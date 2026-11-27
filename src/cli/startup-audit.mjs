@@ -56,6 +56,8 @@ export const DEFAULT_MCP_INSTRUCTIONS_TOKENS_PER_SERVER = 600;
 export const IDLE_COMPACTION_MIN_VERSION = '2.1.290';
 export const DEFAULT_IDLE_COMPACT_MIN_TOKENS = 200000;
 export const SDK_CLI_QUOTA_MULTIPLIER_HEURISTIC = 1.8;
+export const COARSE_META_TOOL_MIN_SERVERS = 3;
+export const COARSE_META_TOOL_MIN_TOKENS = 10000;
 
 export const VERIFIED_CLAUDE_FLAGS = Object.freeze([
   '--chrome',
@@ -951,8 +953,11 @@ function evaluateClaudeEagerMcpGate({
       eagerGateActive: false,
       gateReasons: [],
       enableToolSearch,
+      toolSearchDisabled,
       disableExperimentalBetas,
       isCustomGateway,
+      baseUrl: baseUrl || null,
+      isLocalhostProxy: Boolean(baseUrl && isLocalhostBaseUrl(baseUrl)),
       isSshSession,
       gatewayVerified,
       configuredServerCount: discovered.length,
@@ -987,8 +992,11 @@ function evaluateClaudeEagerMcpGate({
     eagerGateActive: true,
     gateReasons,
     enableToolSearch,
+    toolSearchDisabled,
     disableExperimentalBetas,
     isCustomGateway,
+    baseUrl: baseUrl || null,
+    isLocalhostProxy: Boolean(baseUrl && isLocalhostBaseUrl(baseUrl)),
     isSshSession,
     gatewayVerified,
     configuredServerCount: discovered.length,
@@ -997,6 +1005,107 @@ function evaluateClaudeEagerMcpGate({
     startupTaxTokensPerTurn,
     summaryLine: `MCP startup tax: ~${startupTaxTokensPerTurn.toLocaleString('en-US')} tok/turn (${discovered.length} eager server${discovered.length === 1 ? '' : 's'})`,
     unusedEagerServers
+  };
+}
+
+/**
+ * Returns true if `rawUrl` points to a loopback / localhost proxy endpoint.
+ */
+export function isLocalhostBaseUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return false;
+  try {
+    const u = new URL(s);
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '0.0.0.0' ||
+      host === 'host.docker.internal' ||
+      host.endsWith('.localhost')
+    );
+  } catch {
+    return false; // ignore: malformed ANTHROPIC_BASE_URL is not treated as localhost proxy
+  }
+}
+
+/**
+ * BO-MCP-10: Eager-only coarse meta-tool coaching + local `ANTHROPIC_BASE_URL`
+ * MCP proxy `CACHE-BACKFIRE TRAP` lint. Never emits coarse meta-tool advice when
+ * native deferred `ToolSearch` loading is healthy (`eagerGateActive === false`).
+ */
+export function evaluateMcpProxyAndMetaToolCoaching({
+  harness = 'claude-code',
+  eagerGateActive = false,
+  baseUrl = null,
+  isLocalhostProxy = isLocalhostBaseUrl(baseUrl),
+  gatewayVerified = false,
+  toolSearchDisabled = false,
+  disableExperimentalBetas = false,
+  isSshSession = false,
+  configuredServerCount = 0,
+  configuredServerNames = [],
+  startupTaxTokensPerTurn = 0,
+  file = 'env'
+} = {}) {
+  const proxyLooksLikeMcpGateway = /mcp|proxy|gateway|router/i.test(String(baseUrl || ''));
+  const proxyCacheBackfireTrap = Boolean(
+    harness === 'claude-code' &&
+      isLocalhostProxy &&
+      !gatewayVerified &&
+      !toolSearchDisabled &&
+      !disableExperimentalBetas &&
+      !isSshSession &&
+      (configuredServerCount > 0 || proxyLooksLikeMcpGateway)
+  );
+
+  const meetsCoarseThreshold =
+    configuredServerCount >= COARSE_META_TOOL_MIN_SERVERS ||
+    Number(startupTaxTokensPerTurn || 0) >= COARSE_META_TOOL_MIN_TOKENS;
+  const coarseMetaToolCoaching = Boolean(eagerGateActive && !proxyCacheBackfireTrap && meetsCoarseThreshold);
+
+  const lints = [];
+  let coachingNote = null;
+
+  if (proxyCacheBackfireTrap) {
+    coachingNote =
+      `CACHE-BACKFIRE TRAP (BO-MCP-10): Localhost ANTHROPIC_BASE_URL proxy (${baseUrl}) wraps an otherwise native-deferred Claude Code setup, risking #95087 beta-header stripping (forcing eager MCP fallback) and extra proxy latency. Unset ANTHROPIC_BASE_URL to restore native ToolSearch deferral, or set BURNOFF_GATEWAY_VERIFIED_TOOL_SEARCH=1 if verified.`;
+    lints.push({
+      ruleId: 'BO-MCP-10',
+      kind: 'proxy_cache_backfire',
+      severity: 'warn',
+      harness,
+      file,
+      message: coachingNote,
+      remediation:
+        'Remove unnecessary local ANTHROPIC_BASE_URL MCP proxies when native Claude Code ToolSearch deferral is available.'
+    });
+  } else if (coarseMetaToolCoaching) {
+    coachingNote =
+      `Eager MCP Coarse Meta-Tool Coaching (BO-MCP-10): Eager schema loading active (${configuredServerCount} servers, ~${Number(startupTaxTokensPerTurn || 0).toLocaleString('en-US')} est. tok/turn). Consolidate fine-grained MCP tools into coarse progressive-disclosure meta-tools or disable unused servers between sessions.`;
+    lints.push({
+      ruleId: 'BO-MCP-10',
+      kind: 'eager_coarse_meta_tool',
+      severity: 'info',
+      harness,
+      file,
+      configuredServers: configuredServerNames,
+      message: coachingNote,
+      remediation:
+        'Consolidate chatty fine-grained MCP tools behind coarse domain actions only while eager loading is unavoidable, or re-enable native ToolSearch deferral.'
+    });
+  }
+
+  return {
+    status: proxyCacheBackfireTrap ? 'warn' : coarseMetaToolCoaching ? 'info' : 'pass',
+    eagerGateActive: Boolean(eagerGateActive),
+    isLocalhostProxy: Boolean(isLocalhostProxy),
+    baseUrl: baseUrl || null,
+    proxyCacheBackfireTrap,
+    coarseMetaToolCoaching,
+    coachingNote,
+    lints
   };
 }
 
@@ -2296,6 +2405,20 @@ export function runClaudeStartupAudit({
     settingsLayers,
     harness: 'claude-code'
   });
+  const mcpProxyAndMetaTool = evaluateMcpProxyAndMetaToolCoaching({
+    harness: 'claude-code',
+    eagerGateActive: mcpStartupTax.eagerGateActive,
+    baseUrl: mcpStartupTax.baseUrl,
+    isLocalhostProxy: mcpStartupTax.isLocalhostProxy,
+    gatewayVerified: mcpStartupTax.gatewayVerified,
+    toolSearchDisabled: mcpStartupTax.toolSearchDisabled,
+    disableExperimentalBetas: mcpStartupTax.disableExperimentalBetas,
+    isSshSession: mcpStartupTax.isSshSession,
+    configuredServerCount: mcpStartupTax.configuredServerCount,
+    configuredServerNames: mcpStartupTax.configuredServerNames,
+    startupTaxTokensPerTurn: mcpStartupTax.startupTaxTokensPerTurn,
+    file: 'env'
+  });
   const sdkCliDetected = telemetry.entrypoints.includes('sdk-cli');
   const sdkCliSessionsCount = telemetry.sdkCliSessions7d || (sdkCliDetected ? 1 : 0);
   const sdkCliQuotaHeuristic = {
@@ -2378,6 +2501,7 @@ export function runClaudeStartupAudit({
     });
   }
   lints.push(...deprecatedModelsAndFlags.lints);
+  lints.push(...mcpProxyAndMetaTool.lints);
 
   let issueCount = 0;
   let estimatedTurn0ReclaimableTokens = 0;
@@ -2399,6 +2523,7 @@ export function runClaudeStartupAudit({
     issueCount += 1;
   }
   for (const l of lints) {
+    if (l.severity === 'info') continue;
     if ((l.ruleId === 'BO-CFG-03' || l.ruleId === 'BO-CFG-04') && mcpTaxCounted) continue;
     if (l.ruleId === 'BO-CFG-09' && disableArtifactAlreadyCounted && l.message.includes('"disableArtifact"')) continue;
     issueCount += 1;
@@ -2440,6 +2565,7 @@ export function runClaudeStartupAudit({
         deprecatedModelsAndFlags,
         idleCompactionRoi,
         volatilePrefix,
+        mcpProxyAndMetaTool,
         sdkCliQuotaHeuristic
       }
     },
@@ -2523,6 +2649,9 @@ export function formatClaudeStartupAuditReport(report) {
     }
     if (c.sdkCliQuotaHeuristic?.detected && c.sdkCliQuotaHeuristic.message) {
       lines.push(`  - [info] ${c.sdkCliQuotaHeuristic.message}`);
+    }
+    if (c.mcpProxyAndMetaTool?.coachingNote) {
+      lines.push(`  - [${c.mcpProxyAndMetaTool.status}] ${c.mcpProxyAndMetaTool.coachingNote}`);
     }
   }
 
@@ -2703,9 +2832,17 @@ export function runAntigravityStartupAudit({
     isEstimated: true,
     summaryLine: `Antigravity MCP servers active: ${uniqueServers.length} (~${mcpTaxTokens} est. tok/turn)`
   };
+  const mcpProxyAndMetaTool = evaluateMcpProxyAndMetaToolCoaching({
+    harness: 'antigravity',
+    eagerGateActive: uniqueServers.length > 0,
+    configuredServerCount: uniqueServers.length,
+    configuredServerNames: uniqueServers,
+    startupTaxTokensPerTurn: mcpTaxTokens,
+    file: paths.projectMcpJson.replace(/\\/g, '/')
+  });
 
-  const lints = [...strictJsonSyntax.lints, ...volatilePrefix.lints];
-  let issueCount = lints.length;
+  const lints = [...strictJsonSyntax.lints, ...volatilePrefix.lints, ...mcpProxyAndMetaTool.lints];
+  let issueCount = lints.filter((l) => l.severity !== 'info').length;
   let estimatedTurn0ReclaimableTokens = 0;
   if (mcpStatus === 'warn') {
     issueCount += 1;
@@ -2729,6 +2866,7 @@ export function runAntigravityStartupAudit({
       },
       checks: {
         mcpCheck,
+        mcpProxyAndMetaTool,
         strictJsonSyntax,
         volatilePrefix
       }
@@ -2761,6 +2899,9 @@ export function formatAntigravityStartupAuditReport(report) {
   ];
   if (c?.mcpCheck) {
     lines.push(`  - [${c.mcpCheck.status}] ${c.mcpCheck.summaryLine}`);
+  }
+  if (c?.mcpProxyAndMetaTool?.coachingNote) {
+    lines.push(`  - [${c.mcpProxyAndMetaTool.status}] ${c.mcpProxyAndMetaTool.coachingNote}`);
   }
   if (r) {
     lines.push(
@@ -2973,8 +3114,12 @@ export default {
   IDLE_COMPACTION_MIN_VERSION,
   DEFAULT_IDLE_COMPACT_MIN_TOKENS,
   SDK_CLI_QUOTA_MULTIPLIER_HEURISTIC,
+  COARSE_META_TOOL_MIN_SERVERS,
+  COARSE_META_TOOL_MIN_TOKENS,
   VERIFIED_CLAUDE_FLAGS,
   FORBIDDEN_WORKAROUND_FLAGS,
+  isLocalhostBaseUrl,
+  evaluateMcpProxyAndMetaToolCoaching,
   formatJsonCliArg,
   validateClaudeCliCommand,
   inspectJsoncSyntax,

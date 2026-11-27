@@ -104,9 +104,9 @@ function formatHelp() {
     '  init [--client claude|antigravity|both|auto] [--global] [--dry-run] [--cwd <dir>]  Install Burnoff hooks',
     '  uninstall [--client claude|antigravity|both|auto] [--global] [--dry-run] [--cwd <dir>]  Remove Burnoff hooks',
     '  doctor [--gc] [--json]                    Run Node/SQLite/hooks/daemon/FTS5/ledger diagnostics',
-    '  audit [--startup [--ci] [--strict] [--github-annotations]] [--client auto|claude|antigravity|both] [--session <file>] [--json]  Audit transcripts or Turn-0 config',
-    '  allow-once [DET-01..DET-04|*] [--scope <substr>] [--minutes <N>] [--session <id>] [--list|--clear]  Temporary ask-gate override',
-    '  snooze [DET-01..DET-04|*] [--minutes 15] [--scope <substr>] [--session <id>] [--list|--clear]  Timed ask-gate snooze',
+    '  audit [--startup [--ci] [--strict] [--github-annotations]] [--client auto|claude|antigravity|both] [--session <file>] [--otel <path>] [--json]  Audit transcripts or Turn-0 config',
+    '  allow-once [DET-01..DET-04,DET-07..DET-09|*] [--scope <substr>] [--minutes <N>] [--session <id>] [--list|--clear]  Temporary ask-gate override',
+    '  snooze [DET-01..DET-04,DET-07..DET-09|*] [--minutes 15] [--scope <substr>] [--session <id>] [--list|--clear]  Timed ask-gate snooze',
     '  pr-cost [--base main] [--client auto|claude|antigravity|both] [--json|--markdown] Attribute branch commits to AI cost',
     '  export [--since <sha>] [--out <file>]     Export PR attribution JSON for CI budget gate',
     '  ci-gate [--strict] [--github-annotations] Enforce .burnoff.yaml ciBudgetGate thresholds',
@@ -229,6 +229,7 @@ async function handleAudit(flags, io) {
     homeDir: flags.home || undefined,
     client: clientOpt,
     sessionPath: typeof flags.session === 'string' ? flags.session : undefined,
+    otelPath: typeof flags.otel === 'string' ? flags.otel : undefined,
     limit: flags.limit ? Number(flags.limit) : undefined
   });
   const text = flags.json ? JSON.stringify(report, null, 2) + '\n' : formatAuditReport(report);
@@ -485,7 +486,7 @@ async function handleAllowOnce(cmd, positionals, flags, io) {
   const rawDetArg = positionals[1];
   const detectorId = normalizeSnoozeDetectorId(rawDetArg === undefined ? '*' : rawDetArg);
   if (!detectorId) {
-    io.stderr.write(`Invalid detector ID "${rawDetArg}". Expected DET-01..DET-04, all, or *.\n`);
+    io.stderr.write(`Invalid detector ID "${rawDetArg}". Expected DET-01..DET-04, DET-07..DET-09, all, or *.\n`);
     return 1;
   }
 

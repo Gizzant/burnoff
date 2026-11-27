@@ -61,6 +61,26 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
     parts.push(`sess: ${formatUsd(sessionCost)}`);
   }
 
+  const telemetryOpt = options.telemetry || payload.telemetry || payload.metrics || {};
+  const ttftMs = Number(
+    telemetryOpt.medianTtftMs ?? telemetryOpt.ttftMs ?? telemetryOpt.ttft_ms ?? payload.ttft_ms ?? payload.ttftMs
+  );
+  if (Number.isFinite(ttftMs) && ttftMs > 0) {
+    const ttftLabel = ttftMs >= 1000 ? `${(ttftMs / 1000).toFixed(1)}s` : `${Math.round(ttftMs)}ms`;
+    parts.push(`ttft: ${ttftLabel}`);
+  }
+
+  const tokensPerSec = Number(
+    telemetryOpt.medianTokensPerSec ??
+      telemetryOpt.tokensPerSec ??
+      telemetryOpt.tokens_per_sec ??
+      payload.tokens_per_sec ??
+      payload.tokensPerSec
+  );
+  if (Number.isFinite(tokensPerSec) && tokensPerSec > 0) {
+    parts.push(`${tokensPerSec.toFixed(1)} tok/s`);
+  }
+
   return parts.join(' | ');
 }
 

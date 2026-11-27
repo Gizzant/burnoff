@@ -16,7 +16,19 @@ export const DEFAULT_POLICY = Object.freeze({
     subagentFanoutAction: 'advisory',
     subagentMaxBurstCount: 4,
     subagentBurstWindowSec: 60,
-    subagentMaxPromptChars: 8000
+    subagentMaxPromptChars: 8000,
+    det07Enabled: true,
+    det07Action: 'ask',
+    det07ReadBypassMaxBytes: 16384,
+    det07ReadBypassMaxLines: 250,
+    det08Enabled: true,
+    det08Action: 'ask',
+    det08CheckTestSkip: true,
+    det08CheckEmptyCatch: true,
+    det09Enabled: true,
+    det09Action: 'ask',
+    det09MaxEditsPerFile: 5,
+    det09WindowSec: 300
   }),
   readClamp: Object.freeze({
     enabled: true,

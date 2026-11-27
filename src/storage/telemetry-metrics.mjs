@@ -1,0 +1,703 @@
+/**
+ * @file src/storage/telemetry-metrics.mjs
+ * Read-only TTFT, tokens/sec (`tok/s`), Antigravity SQLite step-metadata protobuf,
+ * and `gen_ai.usage.*` OpenTelemetry span extraction for `burnoff audit` and statusline.
+ * Strictly read-only: zero network calls, zero binary patching, zero fabricated timings.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { getHomeDir } from '../config/paths.mjs';
+import { getDatabaseSyncClass } from './sqlite-client.mjs';
+
+function readVarintBigInt(buf, startOffset, endOffset) {
+  let result = 0n;
+  let shift = 0n;
+  let offset = startOffset;
+  while (offset < endOffset) {
+    const byte = buf[offset++];
+    result |= BigInt(byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) {
+      return { value: result, nextOffset: offset, ok: true };
+    }
+    shift += 7n;
+    if (shift > 63n) {
+      return { value: 0n, nextOffset: endOffset, ok: false };
+    }
+  }
+  return { value: 0n, nextOffset: endOffset, ok: false };
+}
+
+function iterateProtobufFields(buf, startOffset = 0, endOffset = buf?.length ?? 0, onField) {
+  if (!buf || typeof buf.length !== 'number') return;
+  let offset = Math.max(0, startOffset);
+  const limit = Math.min(buf.length, endOffset);
+
+  while (offset < limit) {
+    const tagRes = readVarintBigInt(buf, offset, limit);
+    if (!tagRes.ok || tagRes.value <= 0n) break;
+    offset = tagRes.nextOffset;
+    const fieldNumber = Number(tagRes.value >> 3n);
+    const wireType = Number(tagRes.value & 7n);
+
+    if (wireType === 0) {
+      const valRes = readVarintBigInt(buf, offset, limit);
+      if (!valRes.ok) break;
+      offset = valRes.nextOffset;
+      onField(fieldNumber, wireType, valRes.value, null);
+    } else if (wireType === 1) {
+      if (offset + 8 > limit) break;
+      offset += 8;
+    } else if (wireType === 2) {
+      const lenRes = readVarintBigInt(buf, offset, limit);
+      if (!lenRes.ok) break;
+      const len = Number(lenRes.value);
+      offset = lenRes.nextOffset;
+      if (!Number.isFinite(len) || len < 0 || offset + len > limit) break;
+      const sliceEnd = offset + len;
+      onField(fieldNumber, wireType, null, { buf, start: offset, end: sliceEnd });
+      offset = sliceEnd;
+    } else if (wireType === 5) {
+      if (offset + 4 > limit) break;
+      offset += 4;
+    } else {
+      break;
+    }
+  }
+}
+
+function decodeProtoTimestampMs(buf, start, end) {
+  let seconds = null;
+  let nanos = 0;
+  iterateProtobufFields(buf, start, end, (fieldNumber, wireType, varintVal) => {
+    if (wireType !== 0) return;
+    if (fieldNumber === 1) seconds = Number(varintVal);
+    else if (fieldNumber === 2) nanos = Number(varintVal);
+  });
+  if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) return null;
+  const safeNanos = Number.isFinite(nanos) && nanos >= 0 ? nanos : 0;
+  return Number((seconds * 1000 + safeNanos / 1_000_000).toFixed(3));
+}
+
+function toUint8View(blob) {
+  if (!blob) return null;
+  if (Buffer.isBuffer(blob)) return blob;
+  if (blob instanceof Uint8Array) return blob;
+  if (ArrayBuffer.isView(blob)) return new Uint8Array(blob.buffer, blob.byteOffset, blob.byteLength);
+  if (blob instanceof ArrayBuffer) return new Uint8Array(blob);
+  return null;
+}
+
+/**
+ * Decodes Antigravity `steps.metadata` protobuf BLOB:
+ * - field `1`: created timestamp (`1.1` sec, `1.2` ns)
+ * - field `5`: optional first-token timestamp (`5.1` sec, `5.2` ns)
+ * - field `6`: finished timestamp (`6.1` sec, `6.2` ns)
+ * - field `20.3`: `gen_metadata.idx`
+ * Never fabricates timings; returns `null` when timestamps are absent.
+ */
+export function decodeAntigravityStepMetadata(blob) {
+  const bytes = toUint8View(blob);
+  if (!bytes || bytes.length === 0) {
+    return {
+      createdMs: null,
+      firstTokenMs: null,
+      finishedMs: null,
+      durationMs: null,
+      ttftMs: null,
+      genMetadataIdx: null
+    };
+  }
+
+  let createdMs = null;
+  let firstTokenMs = null;
+  let finishedMs = null;
+  let genMetadataIdx = null;
+
+  iterateProtobufFields(bytes, 0, bytes.length, (fieldNumber, wireType, _varint, span) => {
+    if (wireType !== 2 || !span) return;
+    if (fieldNumber === 1) {
+      createdMs = decodeProtoTimestampMs(span.buf, span.start, span.end);
+    } else if (fieldNumber === 5) {
+      firstTokenMs = decodeProtoTimestampMs(span.buf, span.start, span.end);
+    } else if (fieldNumber === 6) {
+      finishedMs = decodeProtoTimestampMs(span.buf, span.start, span.end);
+    } else if (fieldNumber === 20) {
+      iterateProtobufFields(span.buf, span.start, span.end, (subField, subWire, subVarint) => {
+        if (subField === 3 && subWire === 0) {
+          genMetadataIdx = Number(subVarint);
+        }
+      });
+    }
+  });
+
+  const durationMs =
+    createdMs !== null && finishedMs !== null && finishedMs > createdMs
+      ? Number((finishedMs - createdMs).toFixed(2))
+      : null;
+
+  const ttftMs =
+    createdMs !== null &&
+    firstTokenMs !== null &&
+    firstTokenMs >= createdMs &&
+    (finishedMs === null || firstTokenMs <= finishedMs)
+      ? Number((firstTokenMs - createdMs).toFixed(2))
+      : null;
+
+  return {
+    createdMs,
+    firstTokenMs,
+    finishedMs,
+    durationMs,
+    ttftMs,
+    genMetadataIdx
+  };
+}
+
+/**
+ * Decodes Antigravity `gen_metadata.data` protobuf BLOB:
+ * - `1.4.2`: uncached input tokens
+ * - `1.4.3`: output tokens
+ * - `1.4.5`: cache-read input tokens
+ */
+export function decodeAntigravityGenMetadata(blob) {
+  const bytes = toUint8View(blob);
+  const out = {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0
+  };
+  if (!bytes || bytes.length === 0) return out;
+
+  iterateProtobufFields(bytes, 0, bytes.length, (f1, w1, _v1, span1) => {
+    if (f1 !== 1 || w1 !== 2 || !span1) return;
+    iterateProtobufFields(span1.buf, span1.start, span1.end, (f2, w2, _v2, span2) => {
+      if (f2 !== 4 || w2 !== 2 || !span2) return;
+      iterateProtobufFields(span2.buf, span2.start, span2.end, (f3, w3, v3) => {
+        if (w3 !== 0) return;
+        const n = Number(v3);
+        if (!Number.isFinite(n) || n < 0) return;
+        if (f3 === 2) out.inputTokens = n;
+        else if (f3 === 3) out.outputTokens = n;
+        else if (f3 === 5) out.cacheReadTokens = n;
+      });
+    });
+  });
+
+  return out;
+}
+
+/**
+ * Discovers local Antigravity conversation `.db` files strictly read-only.
+ */
+export function discoverAntigravityConversationDbs({
+  homeDir = getHomeDir(),
+  conversationDirs = null,
+  maxDbs = 50
+} = {}) {
+  const dirs = Array.isArray(conversationDirs)
+    ? conversationDirs
+    : [
+        path.join(homeDir, '.gemini', 'antigravity', 'conversations'),
+        path.join(homeDir, '.gemini', 'antigravity-cli', 'conversations'),
+        path.join(homeDir, '.gemini', 'antigravity-ide', 'conversations')
+      ];
+
+  const found = [];
+  const seen = new Set();
+
+  for (const dir of dirs) {
+    if (!dir || !fs.existsSync(dir)) continue;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue; // ignore: unreadable Antigravity conversations directory
+    }
+    for (const ent of entries) {
+      if (!ent.isFile() || !/\.db$/i.test(ent.name)) continue;
+      const fullPath = path.resolve(dir, ent.name);
+      if (seen.has(fullPath)) continue;
+      seen.add(fullPath);
+      try {
+        const st = fs.statSync(fullPath);
+        if (!st.isFile() || st.size === 0) continue;
+        found.push({ dbPath: fullPath, mtimeMs: st.mtimeMs });
+      } catch {
+        // ignore: unreadable DB stat entry
+      }
+    }
+  }
+
+  found.sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0));
+  const cap = Math.max(1, Number(maxDbs) || 50);
+  return found.slice(0, cap).map((x) => x.dbPath);
+}
+
+/**
+ * Reads an Antigravity conversation SQLite `.db` strictly read-only to extract
+ * step `durationMs`, `ttftMs`, token counts, and `tokensPerSec`.
+ */
+export function readAntigravityConversationDbMetrics(dbPath) {
+  if (!dbPath || !fs.existsSync(dbPath)) {
+    return { ok: false, reason: 'missing_db', dbPath: dbPath || '', stepCount: 0, steps: [] };
+  }
+  const resolved = path.resolve(dbPath);
+  const DbCtor = getDatabaseSyncClass();
+  if (!DbCtor) {
+    return { ok: false, reason: 'sqlite_unavailable', dbPath: resolved, stepCount: 0, steps: [] };
+  }
+
+  let db = null;
+  try {
+    db = new DbCtor(resolved, { readOnly: true });
+    const genMap = new Map();
+    try {
+      const genRows = db.prepare('SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL').all();
+      for (const row of genRows) {
+        genMap.set(Number(row.idx), decodeAntigravityGenMetadata(row.data));
+      }
+    } catch {
+      // ignore: gen_metadata table optional in partial or minimal Antigravity DBs
+    }
+
+    const stepRows = db.prepare('SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL').all();
+    const steps = [];
+    for (const row of stepRows) {
+      const meta = decodeAntigravityStepMetadata(row.metadata);
+      const joinIdx = meta.genMetadataIdx !== null ? meta.genMetadataIdx : Number(row.idx);
+      const gen = genMap.get(joinIdx) || { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 };
+      const tokensPerSec =
+        meta.durationMs !== null && meta.durationMs > 0 && gen.outputTokens > 0
+          ? Number((gen.outputTokens / (meta.durationMs / 1000)).toFixed(2))
+          : null;
+      steps.push({
+        idx: Number(row.idx),
+        createdMs: meta.createdMs,
+        finishedMs: meta.finishedMs,
+        durationMs: meta.durationMs,
+        ttftMs: meta.ttftMs,
+        inputTokens: gen.inputTokens,
+        outputTokens: gen.outputTokens,
+        cacheReadTokens: gen.cacheReadTokens,
+        tokensPerSec
+      });
+    }
+
+    return {
+      ok: true,
+      dbPath: resolved,
+      stepCount: steps.length,
+      steps
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: err?.message || 'sqlite_read_error',
+      dbPath: resolved,
+      stepCount: 0,
+      steps: []
+    };
+  } finally {
+    if (db && typeof db.close === 'function') {
+      try {
+        db.close();
+      } catch {
+        // ignore: read-only SQLite handle cleanup
+      }
+    }
+  }
+}
+
+function readAttrValue(val) {
+  if (val === null || val === undefined) return undefined;
+  if (typeof val !== 'object') return val;
+  if (val.intValue !== undefined) return Number(val.intValue);
+  if (val.doubleValue !== undefined) return Number(val.doubleValue);
+  if (val.stringValue !== undefined) return val.stringValue;
+  if (val.boolValue !== undefined) return Boolean(val.boolValue);
+  return undefined;
+}
+
+function extractSpanAttributes(span = {}) {
+  const map = {};
+  if (Array.isArray(span.attributes)) {
+    for (const entry of span.attributes) {
+      if (entry && typeof entry.key === 'string') {
+        const parsed = readAttrValue(entry.value);
+        if (parsed !== undefined) map[entry.key] = parsed;
+      }
+    }
+  } else if (span.attributes && typeof span.attributes === 'object') {
+    for (const [k, v] of Object.entries(span.attributes)) {
+      map[k] = readAttrValue(v) ?? v;
+    }
+  }
+  for (const [k, v] of Object.entries(span)) {
+    if (k.startsWith('gen_ai.')) {
+      map[k] = v;
+    }
+  }
+  return map;
+}
+
+function collectRawOtelSpans(parsed) {
+  const out = [];
+  if (!parsed || typeof parsed !== 'object') return out;
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) out.push(...collectRawOtelSpans(item));
+    return out;
+  }
+  if (Array.isArray(parsed.resourceSpans)) {
+    for (const rs of parsed.resourceSpans) {
+      const scopeLists = rs?.scopeSpans || rs?.instrumentationLibrarySpans || [];
+      for (const ss of scopeLists) {
+        if (Array.isArray(ss?.spans)) {
+          out.push(...ss.spans);
+        }
+      }
+    }
+  }
+  if (Array.isArray(parsed.spans)) {
+    out.push(...parsed.spans);
+  }
+  if (parsed.attributes || Object.keys(parsed).some((k) => k.startsWith('gen_ai.'))) {
+    out.push(parsed);
+  }
+  return out;
+}
+
+function parseFiniteNonNeg(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function parseFinitePos(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function normalizeOtelGenAiSpan(rawSpan) {
+  const attrs = extractSpanAttributes(rawSpan);
+  const hasGenAiAttr = Object.keys(attrs).some(
+    (k) =>
+      k.startsWith('gen_ai.usage.') ||
+      k === 'gen_ai.server.time_to_first_token' ||
+      k === 'gen_ai.client.time_to_first_token' ||
+      k === 'gen_ai.server.time_to_first_token_ms' ||
+      k === 'gen_ai.client.operation.duration'
+  );
+  if (!hasGenAiAttr) return null;
+
+  const inputTokens = parseFiniteNonNeg(attrs['gen_ai.usage.input_tokens']) ?? 0;
+  const outputTokens = parseFiniteNonNeg(attrs['gen_ai.usage.output_tokens']) ?? 0;
+  const cacheReadTokens =
+    parseFiniteNonNeg(attrs['gen_ai.usage.cache_read.input_tokens'] ?? attrs['gen_ai.usage.cache_read_input_tokens']) ??
+    0;
+  const cacheCreationTokens =
+    parseFiniteNonNeg(
+      attrs['gen_ai.usage.cache_creation.input_tokens'] ?? attrs['gen_ai.usage.cache_creation_input_tokens']
+    ) ?? 0;
+  const model = attrs['gen_ai.response.model'] || attrs['gen_ai.request.model'] || null;
+
+  let durationMs = null;
+  if (rawSpan.startTimeUnixNano !== undefined && rawSpan.endTimeUnixNano !== undefined) {
+    try {
+      const startNs = BigInt(String(rawSpan.startTimeUnixNano));
+      const endNs = BigInt(String(rawSpan.endTimeUnixNano));
+      if (endNs > startNs) {
+        durationMs = Number((Number(endNs - startNs) / 1_000_000).toFixed(2));
+      }
+    } catch {
+      // ignore: invalid nanosecond BigInt falls back to duration attributes
+    }
+  }
+  if (durationMs === null) {
+    const opSec = parseFinitePos(attrs['gen_ai.client.operation.duration']);
+    if (opSec !== null) {
+      durationMs = Number((opSec * 1000).toFixed(2));
+    } else {
+      durationMs = parseFinitePos(rawSpan.durationMs ?? rawSpan.duration_ms);
+    }
+  }
+
+  let ttftMs = null;
+  const ttftSec = parseFinitePos(attrs['gen_ai.server.time_to_first_token'] ?? attrs['gen_ai.client.time_to_first_token']);
+  if (ttftSec !== null) {
+    ttftMs = Number((ttftSec * 1000).toFixed(2));
+  } else {
+    ttftMs = parseFinitePos(
+      attrs['gen_ai.server.time_to_first_token_ms'] ?? rawSpan.ttftMs ?? rawSpan.ttft_ms
+    );
+  }
+
+  const tokensPerSec =
+    durationMs !== null && durationMs > 0 && outputTokens > 0
+      ? Number((outputTokens / (durationMs / 1000)).toFixed(2))
+      : null;
+
+  return {
+    name: rawSpan.name ? String(rawSpan.name) : null,
+    model: model ? String(model) : null,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheCreationTokens,
+    durationMs,
+    ttftMs,
+    tokensPerSec
+  };
+}
+
+/**
+ * Parses local OTLP JSON or JSONL OpenTelemetry span exports for `gen_ai.usage.*` metrics.
+ */
+export function parseOtelGenAiSpans(filePathOrContent = '') {
+  let raw = '';
+  if (typeof filePathOrContent === 'string' && !filePathOrContent.includes('\n') && fs.existsSync(filePathOrContent)) {
+    try {
+      raw = fs.readFileSync(path.resolve(filePathOrContent), 'utf8');
+    } catch {
+      raw = ''; // ignore: unreadable OTel export file
+    }
+  } else {
+    raw = String(filePathOrContent || '');
+  }
+
+  const trimmed = raw.trim();
+  const rawSpans = [];
+  if (trimmed) {
+    let parsedWhole = false;
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        const obj = JSON.parse(trimmed);
+        rawSpans.push(...collectRawOtelSpans(obj));
+        parsedWhole = true;
+      } catch {
+        // ignore: fallback to JSONL line-by-line parsing
+      }
+    }
+    if (!parsedWhole) {
+      for (const line of trimmed.split(/\r?\n/)) {
+        const clean = line.trim();
+        if (!clean) continue;
+        try {
+          rawSpans.push(...collectRawOtelSpans(JSON.parse(clean)));
+        } catch {
+          // ignore: skip malformed JSONL OTel line
+        }
+      }
+    }
+  }
+
+  const spans = [];
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheCreationTokens = 0;
+  const models = new Set();
+
+  for (const rs of rawSpans) {
+    const norm = normalizeOtelGenAiSpan(rs);
+    if (!norm) continue;
+    spans.push(norm);
+    inputTokens += norm.inputTokens;
+    outputTokens += norm.outputTokens;
+    cacheReadTokens += norm.cacheReadTokens;
+    cacheCreationTokens += norm.cacheCreationTokens;
+    if (norm.model) models.add(norm.model);
+  }
+
+  return {
+    spans,
+    summary: {
+      spanCount: spans.length,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheCreationTokens,
+      models: Array.from(models)
+    }
+  };
+}
+
+/**
+ * Discovers local OTel span export files from `--otel <path>` or standard local telemetry folders.
+ */
+export function discoverLocalOtelFiles({ homeDir = getHomeDir(), otelPath = null, maxFiles = 20 } = {}) {
+  const cap = Math.max(1, Number(maxFiles) || 20);
+  if (otelPath && typeof otelPath === 'string') {
+    const resolved = path.resolve(otelPath);
+    if (!fs.existsSync(resolved)) return [];
+    try {
+      const st = fs.statSync(resolved);
+      if (st.isFile()) return [resolved];
+      if (!st.isDirectory()) return [];
+      return fs
+        .readdirSync(resolved, { withFileTypes: true })
+        .filter((e) => e.isFile() && /\.(?:json|jsonl)$/i.test(e.name))
+        .map((e) => {
+          const fp = path.join(resolved, e.name);
+          return { fp, mtimeMs: fs.statSync(fp).mtimeMs };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs)
+        .slice(0, cap)
+        .map((x) => x.fp);
+    } catch {
+      return []; // ignore: unreadable --otel path
+    }
+  }
+
+  const dirs = [path.join(homeDir, '.claude', 'otel'), path.join(homeDir, '.burnoff', 'otel')];
+  const entries = [];
+  for (const dir of dirs) {
+    if (!fs.existsSync(dir)) continue;
+    try {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!e.isFile() || !/\.(?:json|jsonl)$/i.test(e.name)) continue;
+        const fp = path.join(dir, e.name);
+        entries.push({ fp, mtimeMs: fs.statSync(fp).mtimeMs });
+      }
+    } catch {
+      // ignore: unreadable local OTel directory
+    }
+  }
+  entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return entries.slice(0, cap).map((x) => x.fp);
+}
+
+/**
+ * Computes observed timing metrics (`durationMs`, `ttftMs`, `tokensPerSec`) for a single step
+ * without ever fabricating values when timestamps or durations are absent.
+ */
+export function extractStepTimingMetrics(step = {}) {
+  if (!step || typeof step !== 'object') {
+    return { durationMs: null, ttftMs: null, tokensPerSec: null };
+  }
+
+  let durationMs = parseFinitePos(step.durationMs ?? step.duration_ms ?? step.streamDurationMs);
+  if (durationMs === null && step.createdAt && step.finishedAt) {
+    const startMs = Date.parse(step.createdAt);
+    const endMs = Date.parse(step.finishedAt);
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+      durationMs = Number((endMs - startMs).toFixed(2));
+    }
+  }
+
+  let ttftMs = parseFinitePos(step.ttftMs ?? step.ttft_ms);
+  if (ttftMs === null && step.createdAt && step.firstTokenAt) {
+    const startMs = Date.parse(step.createdAt);
+    const firstMs = Date.parse(step.firstTokenAt);
+    if (Number.isFinite(startMs) && Number.isFinite(firstMs) && firstMs >= startMs) {
+      ttftMs = Number((firstMs - startMs).toFixed(2));
+    }
+  }
+
+  const outTokens = parseFinitePos(step.outputTokens ?? step.tokenUsage?.outputTokens);
+  const tokensPerSec =
+    durationMs !== null && durationMs > 0 && outTokens !== null && outTokens > 0
+      ? Number((outTokens / (durationMs / 1000)).toFixed(2))
+      : null;
+
+  return { durationMs, ttftMs, tokensPerSec };
+}
+
+function computeMedian(values) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const med = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  return Number(med.toFixed(2));
+}
+
+function computePercentile(values, pct) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((pct / 100) * sorted.length) - 1));
+  return Number(sorted[idx].toFixed(2));
+}
+
+function computeMean(values) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const sum = values.reduce((acc, v) => acc + v, 0);
+  return Number((sum / values.length).toFixed(2));
+}
+
+/**
+ * Aggregates TTFT (`ms`), generation throughput (`tok/s`), Antigravity DB timings,
+ * and OTel `gen_ai.usage.*` spans. Returns `null` for any unmeasured timing series.
+ */
+export function aggregateTelemetryMetrics({
+  stepTimings = [],
+  otelSpans = [],
+  antigravityDbSteps = [],
+  otelFilesScanned = 0,
+  antigravityDbsScanned = 0
+} = {}) {
+  const ttftSamples = [];
+  const tpsSamples = [];
+  let dbDurationSamples = 0;
+
+  const pushSample = (item, fromDb = false) => {
+    if (!item || typeof item !== 'object') return;
+    const ttft = parseFinitePos(item.ttftMs);
+    const tps = parseFinitePos(item.tokensPerSec);
+    if (ttft !== null) ttftSamples.push(ttft);
+    if (tps !== null) tpsSamples.push(tps);
+    if (fromDb && parseFinitePos(item.durationMs) !== null) dbDurationSamples += 1;
+  };
+
+  for (const s of stepTimings) pushSample(s, false);
+  for (const span of otelSpans) pushSample(span, false);
+  for (const dbStep of antigravityDbSteps) pushSample(dbStep, true);
+
+  let otelInputTokens = 0;
+  let otelOutputTokens = 0;
+  let otelCacheReadTokens = 0;
+  let otelCacheCreationTokens = 0;
+  const otelModels = new Set();
+
+  for (const span of otelSpans) {
+    otelInputTokens += Number(span.inputTokens || 0);
+    otelOutputTokens += Number(span.outputTokens || 0);
+    otelCacheReadTokens += Number(span.cacheReadTokens || 0);
+    otelCacheCreationTokens += Number(span.cacheCreationTokens || 0);
+    if (span.model) otelModels.add(span.model);
+  }
+
+  return {
+    ttftSampleCount: ttftSamples.length,
+    tpsSampleCount: tpsSamples.length,
+    medianTtftMs: computeMedian(ttftSamples),
+    p95TtftMs: computePercentile(ttftSamples, 95),
+    medianTokensPerSec: computeMedian(tpsSamples),
+    meanTokensPerSec: computeMean(tpsSamples),
+    otel: {
+      filesScanned: Number(otelFilesScanned || 0),
+      spanCount: otelSpans.length,
+      inputTokens: otelInputTokens,
+      outputTokens: otelOutputTokens,
+      cacheReadTokens: otelCacheReadTokens,
+      cacheCreationTokens: otelCacheCreationTokens,
+      models: Array.from(otelModels)
+    },
+    antigravityDb: {
+      dbsScanned: Number(antigravityDbsScanned || 0),
+      stepCount: antigravityDbSteps.length,
+      durationSamples: dbDurationSamples
+    }
+  };
+}
+
+export default {
+  decodeAntigravityStepMetadata,
+  decodeAntigravityGenMetadata,
+  discoverAntigravityConversationDbs,
+  readAntigravityConversationDbMetrics,
+  parseOtelGenAiSpans,
+  discoverLocalOtelFiles,
+  extractStepTimingMetrics,
+  aggregateTelemetryMetrics
+};

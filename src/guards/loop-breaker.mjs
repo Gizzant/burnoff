@@ -9,6 +9,7 @@ import path from 'node:path';
 import { withFileLockSync } from '../storage/file-lock.mjs';
 import { atomicWriteJsonSync, sleepSync } from '../storage/atomic-io.mjs';
 import { getBurnoffRuntimeDir, getHomeDir, getWorkspaceStateDir } from '../config/paths.mjs';
+import { isVerificationShellCommand, normalizeEditThrashPath } from './phase5-detectors.mjs';
 
 export const DEFAULT_MAX_CONSECUTIVE_FAILURES = 3;
 export const DEFAULT_SCOPE_LOCK_TTL_MS = 15 * 60 * 1000;
@@ -17,6 +18,12 @@ export const DEFAULT_SUBAGENT_MAX_BURST_COUNT = 4;
 export const DEFAULT_SUBAGENT_BURST_WINDOW_SEC = 60;
 export const DEFAULT_SUBAGENT_MAX_PROMPT_CHARS = 8000;
 const DET04_EXEMPT_READ_TOOLS = /^(?:Read|Grep|Glob)$/i;
+const EDIT_THRASH_TOOL_RE =
+  /^(?:Edit|Write|MultiEdit|NotebookEdit|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content)$/i;
+const EDIT_THRASH_STORAGE_TTL_MS = 60 * 60 * 1000;
+const EDIT_THRASH_MAX_FILES = 24;
+const EDIT_THRASH_MAX_TIMESTAMPS = 16;
+const EXEMPT_MCP_CONFIG_BASENAME_RE = /^(?:\.mcp\.json|mcp_config\.json)$/i;
 
 function readJsonSafe(filePath, fallback = null) {
   if (!filePath) return fallback;
@@ -213,6 +220,48 @@ export function recordToolOutcomeAtomicSync(
       };
       if (isStashPush) {
         next.lastGitStashAtMs = nowMs;
+      }
+
+      // DET-09: Track successful same-file edits and reset on passing verification runs.
+      const prevThrash =
+        base.editThrashHistory && typeof base.editThrashHistory === 'object'
+          ? { ...base.editThrashHistory }
+          : {};
+      if (!failed && command && isVerificationShellCommand(command)) {
+        next.editThrashHistory = {};
+      } else if (
+        !failed &&
+        EDIT_THRASH_TOOL_RE.test(String(toolName || '')) &&
+        filePath &&
+        !EXEMPT_MCP_CONFIG_BASENAME_RE.test(path.basename(String(filePath).trim()))
+      ) {
+        const normKey = normalizeEditThrashPath(filePath, options?.cwd || '');
+        if (normKey) {
+          const cutoff = nowMs - EDIT_THRASH_STORAGE_TTL_MS;
+          const prunedHistory = {};
+          const keys = Object.keys(prevThrash).slice(-EDIT_THRASH_MAX_FILES);
+          for (const k of keys) {
+            const list = Array.isArray(prevThrash[k])
+              ? prevThrash[k]
+                  .map((v) => Number(v))
+                  .filter((v) => Number.isFinite(v) && v >= cutoff && v <= nowMs)
+              : [];
+            if (list.length > 0) {
+              prunedHistory[k] = list.slice(-EDIT_THRASH_MAX_TIMESTAMPS);
+            }
+          }
+          const currentList = prunedHistory[normKey] ? [...prunedHistory[normKey]] : [];
+          currentList.push(nowMs);
+          prunedHistory[normKey] = currentList.slice(-EDIT_THRASH_MAX_TIMESTAMPS);
+
+          const finalKeys = Object.keys(prunedHistory);
+          if (finalKeys.length > EDIT_THRASH_MAX_FILES) {
+            for (const dropKey of finalKeys.slice(0, finalKeys.length - EDIT_THRASH_MAX_FILES)) {
+              if (dropKey !== normKey) delete prunedHistory[dropKey];
+            }
+          }
+          next.editThrashHistory = prunedHistory;
+        }
       }
       return next;
     },

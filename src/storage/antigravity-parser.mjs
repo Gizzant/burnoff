@@ -157,13 +157,30 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
       if (tc.name) toolsUsedSet.add(tc.name);
     }
 
+    const finishedAt = entry.finished_at || entry.finishedAt || entry.completedAt || null;
+    const rawDur = Number(entry.duration_ms ?? entry.durationMs);
+    let durationMs = Number.isFinite(rawDur) && rawDur > 0 ? Number(rawDur.toFixed(2)) : null;
+    const createdAt = entry.created_at || entry.createdAt || null;
+    if (durationMs === null && createdAt && finishedAt) {
+      const startMs = Date.parse(createdAt);
+      const endMs = Date.parse(finishedAt);
+      if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+        durationMs = Number((endMs - startMs).toFixed(2));
+      }
+    }
+    const rawTtft = Number(entry.ttft_ms ?? entry.ttftMs);
+    const ttftMs = Number.isFinite(rawTtft) && rawTtft > 0 ? Number(rawTtft.toFixed(2)) : null;
+
     steps.push({
       stepIndex: Number.isFinite(Number(entry.step_index)) ? Number(entry.step_index) : steps.length,
       type: 'assistant',
       rawType: entry.type,
       client: 'antigravity',
       entrypoint: 'antigravity',
-      createdAt: entry.created_at || entry.createdAt || null,
+      createdAt,
+      finishedAt,
+      durationMs,
+      ttftMs,
       model,
       freshInputTokens,
       cacheReadTokens,

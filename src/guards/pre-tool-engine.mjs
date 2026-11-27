@@ -39,6 +39,12 @@ import {
   consumeMatchingAskSnoozeAtomicSync,
   matchesSnoozeEntry
 } from './snooze.mjs';
+import {
+  PHASE5_DEFAULTS,
+  evaluateDet07CommandOutputGuard,
+  evaluateDet08EditIntegrityGuard,
+  evaluateDet09EditThrash
+} from './phase5-detectors.mjs';
 
 const READ_TOOL_REGEX = /^(?:Read|read_file|view_file)$/i;
 const EDIT_WRITE_OR_READ_REGEX = /^(?:Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|read_file|view_file|grep_search)$/i;
@@ -194,6 +200,72 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
   };
 
   let advisoryNotice = null;
+  const appendAdvisory = (existing, nextVerdict) => {
+    if (!existing) return nextVerdict;
+    return {
+      ...existing,
+      additionalContext: [
+        existing.additionalContext || existing.reason,
+        nextVerdict.additionalContext || nextVerdict.reason
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      reason: [existing.reason, nextVerdict.reason].filter(Boolean).join('\n')
+    };
+  };
+
+  const handlePhase5Verdict = (verdict, snoozeTarget, ledgerCategory) => {
+    if (!verdict || !verdict.triggered) return null;
+    if (verdict.decision === 'allow') {
+      advisoryNotice = appendAdvisory(advisoryNotice, verdict);
+      return null;
+    }
+    if (verdict.decision === 'ask') {
+      const evaluated = evaluateAskWithSnooze(verdict, snoozeTarget);
+      if (evaluated.snoozed) {
+        return evaluated.response;
+      }
+      if (canRecordLedger) {
+        recordSavingsReceipt(
+          {
+            sessionId,
+            cwd: baseCwd,
+            category: ledgerCategory,
+            detectorId: verdict.detectorId,
+            ring0Violation: false,
+            modelId,
+            savedTokens: 0,
+            savedUSD: 0,
+            detail: verdict.reason
+          },
+          cwdOptions
+        );
+      }
+      return evaluated.response;
+    }
+    if (canRecordLedger) {
+      recordSavingsReceipt(
+        {
+          sessionId,
+          cwd: baseCwd,
+          category: ledgerCategory,
+          detectorId: verdict.detectorId,
+          ring0Violation: false,
+          modelId,
+          savedTokens: 0,
+          savedUSD: 0,
+          detail: verdict.reason
+        },
+        cwdOptions
+      );
+    }
+    return finalize({
+      exitCode: 2,
+      stdout: '',
+      stderr: verdict.reason,
+      verdict
+    });
+  };
 
   // 1. DET-20: Concurrent file-scope locks & quota hard brakes
   if (guardsCfg.scopeLockEnabled !== false) {
@@ -441,21 +513,81 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     }
 
     if (det05.triggered) {
-      if (advisoryNotice) {
-        advisoryNotice = {
-          ...advisoryNotice,
-          additionalContext: [
-            advisoryNotice.additionalContext || advisoryNotice.reason,
-            det05.additionalContext || det05.reason
-          ]
-            .filter(Boolean)
-            .join('\n'),
-          reason: [advisoryNotice.reason, det05.reason].filter(Boolean).join('\n')
-        };
-      } else {
-        advisoryNotice = det05;
-      }
+      advisoryNotice = appendAdvisory(advisoryNotice, det05);
     }
+  }
+
+  // 5c. DET-07: Bash Stdout-Flood & Read-Clamp Bypass Guard
+  if (guardsCfg.det07Enabled !== false && SHELL_TOOL_REGEX.test(toolName) && command) {
+    const det07 = evaluateDet07CommandOutputGuard({
+      toolName,
+      command,
+      cwd: baseCwd,
+      mode: guardMode,
+      flightMode,
+      action: options.det07Action ?? guardsCfg.det07Action ?? PHASE5_DEFAULTS.det07Action,
+      maxBytes:
+        options.det07ReadBypassMaxBytes ??
+        guardsCfg.det07ReadBypassMaxBytes ??
+        policy.readClamp?.maxBytes ??
+        PHASE5_DEFAULTS.det07ReadBypassMaxBytes,
+      maxLines:
+        options.det07ReadBypassMaxLines ??
+        guardsCfg.det07ReadBypassMaxLines ??
+        policy.readClamp?.maxLines ??
+        PHASE5_DEFAULTS.det07ReadBypassMaxLines,
+      neverClampExt: policy.readClamp?.neverClampExt ?? [],
+      neverClampCodeOffCliff: policy.readClamp?.neverClampCodeOffCliff ?? true
+    });
+    const det07Response = handlePhase5Verdict(det07, command, 'STDOUT_FLOOD_GUARDED');
+    if (det07Response) return det07Response;
+  }
+
+  // 5d. DET-08: Edit-Time Test-Weakening & Empty-Catch Guard (runs before DET-20 lock)
+  if (guardsCfg.det08Enabled !== false && EDIT_WRITE_SCOPE_LOCK_REGEX.test(toolName) && rawPath) {
+    const det08 = evaluateDet08EditIntegrityGuard({
+      toolName,
+      filePath: rawPath,
+      toolInput: tIn,
+      cwd: baseCwd,
+      mode: guardMode,
+      flightMode,
+      action: options.det08Action ?? guardsCfg.det08Action ?? PHASE5_DEFAULTS.det08Action,
+      checkTestSkip:
+        options.det08CheckTestSkip ?? guardsCfg.det08CheckTestSkip ?? PHASE5_DEFAULTS.det08CheckTestSkip,
+      checkEmptyCatch:
+        options.det08CheckEmptyCatch ?? guardsCfg.det08CheckEmptyCatch ?? PHASE5_DEFAULTS.det08CheckEmptyCatch
+    });
+    const det08Response = handlePhase5Verdict(det08, rawPath, 'EDIT_INTEGRITY_GUARDED');
+    if (det08Response) return det08Response;
+  }
+
+  // 5e. DET-09: Same-File Rapid Edit-Thrash Breaker (runs before DET-20 lock)
+  if (guardsCfg.det09Enabled !== false && EDIT_WRITE_SCOPE_LOCK_REGEX.test(toolName) && rawPath) {
+    const det09 = evaluateDet09EditThrash({
+      toolName,
+      filePath: rawPath,
+      cwd: baseCwd,
+      editThrashHistory:
+        event.editThrashHistory ??
+        options.editThrashHistory ??
+        priorSnap?.editThrashHistory ??
+        {},
+      maxEditsPerFile:
+        options.det09MaxEditsPerFile ??
+        guardsCfg.det09MaxEditsPerFile ??
+        PHASE5_DEFAULTS.det09MaxEditsPerFile,
+      windowSec:
+        options.det09WindowSec ??
+        guardsCfg.det09WindowSec ??
+        PHASE5_DEFAULTS.det09WindowSec,
+      mode: guardMode,
+      flightMode,
+      action: options.det09Action ?? guardsCfg.det09Action ?? PHASE5_DEFAULTS.det09Action,
+      nowMs: options.nowMs ?? Date.now()
+    });
+    const det09Response = handlePhase5Verdict(det09, rawPath, 'EDIT_THRASH_GUARDED');
+    if (det09Response) return det09Response;
   }
 
   // 6. Bounded Read Guard & Per-File Read-Interval Cache (`updatedInput`)

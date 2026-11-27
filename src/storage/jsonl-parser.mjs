@@ -217,11 +217,15 @@ export function stitchClaudeCodeDag(jsonlLinesOrContent = []) {
         prevMsg.content ?? prev.content,
         nextMsg.content ?? node.content
       );
+      const prevTs = prev.firstChunkAt || prev.timestamp || prev.created_at || prev.createdAt || null;
+      const nextTs = node.timestamp || node.created_at || node.createdAt || prev.lastChunkAt || prevTs;
       consolidatedActiveChain[idx] = {
         ...prev,
         ...node,
         uuid: node.uuid || prev.uuid,
         parentUuid: prev.parentUuid,
+        firstChunkAt: prevTs,
+        lastChunkAt: nextTs,
         content: msg ? prev.content : mergedContent,
         tool_calls: [
           ...(Array.isArray(prev.tool_calls) ? prev.tool_calls : []),
@@ -500,7 +504,27 @@ export function parseClaudeCodeJsonl(rawContent = '') {
     ) || 0);
     const model = msg?.model || node.model || null;
     if (model) latestModel = model;
-    const createdAt = node.timestamp || node.created_at || node.createdAt || null;
+    const createdAt = node.firstChunkAt || node.timestamp || node.created_at || node.createdAt || null;
+    const finishedAt = node.finished_at || node.finishedAt || node.completedAt || node.lastChunkAt || null;
+    const firstTokenAt = node.first_token_at || node.firstTokenAt || null;
+    const rawDur = Number(node.durationMs ?? node.duration_ms ?? node.latencyMs);
+    let durationMs = Number.isFinite(rawDur) && rawDur > 0 ? Number(rawDur.toFixed(2)) : null;
+    if (durationMs === null && createdAt && finishedAt) {
+      const startMs = Date.parse(createdAt);
+      const endMs = Date.parse(finishedAt);
+      if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+        durationMs = Number((endMs - startMs).toFixed(2));
+      }
+    }
+    const rawTtft = Number(node.ttftMs ?? node.ttft_ms ?? node.firstTokenLatencyMs);
+    let ttftMs = Number.isFinite(rawTtft) && rawTtft > 0 ? Number(rawTtft.toFixed(2)) : null;
+    if (ttftMs === null && createdAt && firstTokenAt) {
+      const startMs = Date.parse(createdAt);
+      const firstMs = Date.parse(firstTokenAt);
+      if (Number.isFinite(startMs) && Number.isFinite(firstMs) && firstMs >= startMs) {
+        ttftMs = Number((firstMs - startMs).toFixed(2));
+      }
+    }
     const hasUsage = inputTokens > 0 || cacheReadTokens > 0 || cacheCreationTokens > 0 || outputTokens > 0;
     const hadCompactionBefore = hasUsage ? pendingCompaction : false;
     if (hasUsage) {
@@ -544,6 +568,10 @@ export function parseClaudeCodeJsonl(rawContent = '') {
       systemSubtype,
       status: 'DONE',
       createdAt,
+      finishedAt,
+      firstTokenAt,
+      durationMs,
+      ttftMs,
       model: model || latestModel || null,
       toolCalls,
       content,

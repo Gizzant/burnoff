@@ -20,6 +20,14 @@ import {
 import { getSavedQuotaReceiptSummary } from '../storage/ledger.mjs';
 import { attributeUncachedTokens } from '../config/uncached-attribution.mjs';
 import { valuateBatch } from '../config/pricing.mjs';
+import {
+  discoverAntigravityConversationDbs,
+  readAntigravityConversationDbMetrics,
+  discoverLocalOtelFiles,
+  parseOtelGenAiSpans,
+  extractStepTimingMetrics,
+  aggregateTelemetryMetrics
+} from '../storage/telemetry-metrics.mjs';
 
 function summarizeParsedSession(meta, parsed, options = {}) {
   const steps = Array.isArray(parsed?.steps) ? parsed.steps : [];
@@ -111,6 +119,8 @@ function summarizeParsedSession(meta, parsed, options = {}) {
   const uncachedAttribution = attributeUncachedTokens(attributionCalls, {
     claudeCodeVersion: options.claudeCodeVersion || null
   });
+  const stepTimings = steps.map(extractStepTimingMetrics);
+  const sessionTelemetry = aggregateTelemetryMetrics({ stepTimings });
 
   return {
     sessionId,
@@ -134,6 +144,13 @@ function summarizeParsedSession(meta, parsed, options = {}) {
       : 0,
     entrypoint,
     mtimeMs: meta.mtimeMs || 0,
+    telemetry: {
+      ttftSampleCount: sessionTelemetry.ttftSampleCount,
+      tpsSampleCount: sessionTelemetry.tpsSampleCount,
+      medianTtftMs: sessionTelemetry.medianTtftMs,
+      medianTokensPerSec: sessionTelemetry.medianTokensPerSec
+    },
+    _stepTimings: stepTimings,
     attributionCalls,
     uncachedAttribution
   };
@@ -148,6 +165,9 @@ export function auditClaudeSessions(options = {}) {
     : null;
   const homeDir = explicitHomeDir || getHomeDir();
   const limit = Math.max(1, Number(options.limit ?? 20));
+  const clientOpt = String(options.client || 'auto').trim().toLowerCase();
+  const includeAg =
+    clientOpt === 'antigravity' || clientOpt === 'ag' || clientOpt === 'both' || clientOpt === 'auto';
   let candidates;
   if (options.sessionPath) {
     const abs = path.resolve(options.sessionPath);
@@ -162,10 +182,7 @@ export function auditClaudeSessions(options = {}) {
       }
     ];
   } else {
-    const clientOpt = String(options.client || 'auto').trim().toLowerCase();
     const includeClaude = clientOpt !== 'antigravity' && clientOpt !== 'ag';
-    const includeAg =
-      clientOpt === 'antigravity' || clientOpt === 'ag' || clientOpt === 'both' || clientOpt === 'auto';
     const claudeList = includeClaude ? discoverClaudeCodeSessions(homeDir, options) : [];
     const agList = includeAg ? discoverAntigravityTranscripts({ homeDir, cwd: options.cwd }) : [];
     candidates = [...claudeList, ...agList]
@@ -232,11 +249,53 @@ export function auditClaudeSessions(options = {}) {
   const uncachedAttribution = attributeUncachedTokens(allAttributionCalls, {
     claudeCodeVersion: options.claudeCodeVersion || null
   });
-  const cleanSessions = sessions.map(({ attributionCalls: _calls, ...rest }) => rest);
+
+  const otelFiles =
+    options.otelPath || !options.sessionPath
+      ? discoverLocalOtelFiles({ homeDir, otelPath: options.otelPath || null })
+      : [];
+  const otelSpans = [];
+  for (const otelFile of otelFiles) {
+    otelSpans.push(...parseOtelGenAiSpans(otelFile).spans);
+  }
+
+  let dbPaths = [];
+  if (Array.isArray(options.antigravityDbPath)) {
+    dbPaths = options.antigravityDbPath.filter(Boolean);
+  } else if (typeof options.antigravityDbPath === 'string' && options.antigravityDbPath.trim()) {
+    dbPaths = [options.antigravityDbPath.trim()];
+  } else if (options.antigravityDbDir || (includeAg && !options.sessionPath)) {
+    dbPaths = discoverAntigravityConversationDbs({
+      homeDir,
+      conversationDirs: options.antigravityDbDir ? [options.antigravityDbDir] : null,
+      maxDbs: Math.min(limit, 50)
+    });
+  }
+  const antigravityDbSteps = [];
+  let antigravityDbsScanned = 0;
+  for (const dbPath of dbPaths) {
+    const dbRes = readAntigravityConversationDbMetrics(dbPath);
+    if (dbRes.ok) {
+      antigravityDbsScanned += 1;
+      antigravityDbSteps.push(...dbRes.steps);
+    }
+  }
+
+  const allStepTimings = sessions.flatMap((s) => s._stepTimings || []);
+  const telemetry = aggregateTelemetryMetrics({
+    stepTimings: allStepTimings,
+    otelSpans,
+    antigravityDbSteps,
+    otelFilesScanned: otelFiles.length,
+    antigravityDbsScanned
+  });
+
+  const cleanSessions = sessions.map(({ attributionCalls: _calls, _stepTimings: _timings, ...rest }) => rest);
 
   return {
     ok: true,
     totals,
+    telemetry,
     valuation,
     uncachedAttribution,
     ledger: {
@@ -263,6 +322,25 @@ export function formatAuditReport(report = {}) {
     `  Estimated Cost : $${Number(t.estimatedCostUsd || 0).toFixed(4)} | 200k-cliff turns=${t.cliffTurns ?? 0} | rewind branches=${t.rewindBranches ?? 0}${quotaTag}`,
     `  Guard Savings  : $${Number(report.ledger?.avoidedWriteUSD || 0).toFixed(4)} avoided (${(report.ledger?.avoidedWriteTokens || 0).toLocaleString('en-US')} tok)`
   ];
+  const perf = report.telemetry;
+  if (perf) {
+    const perfParts = [];
+    if (perf.medianTtftMs !== null && perf.medianTtftMs !== undefined) {
+      const label = perf.medianTtftMs >= 1000
+        ? `${(perf.medianTtftMs / 1000).toFixed(2)}s`
+        : `${Math.round(perf.medianTtftMs)}ms`;
+      perfParts.push(`TTFT p50=${label}`);
+    }
+    if (perf.medianTokensPerSec !== null && perf.medianTokensPerSec !== undefined) {
+      perfParts.push(`${perf.medianTokensPerSec.toFixed(1)} tok/s (p50)`);
+    }
+    if (Number(perf.otel?.spanCount || 0) > 0) {
+      perfParts.push(`OTel gen_ai spans=${perf.otel.spanCount}`);
+    }
+    if (perfParts.length > 0) {
+      lines.push(`  Performance    : ${perfParts.join(' | ')}`);
+    }
+  }
   if (t.sdkCliSessions > 0 || t.sdkCliHeuristicApplied) {
     lines.push(
       `  Quota Heuristic: headless sdk-cli (claude -p) observed in ${t.sdkCliSessions || 1} session(s) (~1.8x 5h quota burn heuristic per #97074; observational estimate, not a guaranteed constant).`
