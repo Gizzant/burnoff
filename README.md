@@ -80,8 +80,10 @@ Measured directly on **Windows (`win32`, Node `v25.6.0`)** (reproduce locally wi
 
 Example measured `Read`-clamp (`DET-06`) run on an 800-line, `72,000`-byte (`~18,000` est. tokens) log file (`APP_SERVER.log`):
 
+![Burnoff DET-06 Read-clamp demo](docs/assets/read-clamp-demo.gif)
+
 - **Before clamp:** `800` lines / `72,000` bytes (`~18,000` est. tokens).
-- **After `PreToolUse` `updatedInput` (`offset: 1, limit: 182`):** `182` lines / `16,379` bytes (`~4,095` est. tokens) — **`~13,906` est. tokens (`77.3%`) saved** in a single intercepted `Read` while respecting the `16 KB` (`16,384` B) ceiling.
+- **After `PreToolUse` `updatedInput` (`offset: 1, limit: 182`):** `182` lines / `16,379` bytes (`~4,095` est. tokens) — **`~13,905` est. tokens (`77.3%`) saved** in a single intercepted `Read` while respecting the `16 KB` (`16,384` B) ceiling.
 
 ## Local-Only Trust & Privacy
 
