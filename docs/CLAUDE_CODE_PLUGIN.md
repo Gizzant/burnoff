@@ -7,7 +7,7 @@ Burnoff ships a lightweight Claude Code plugin manifest (`.claude-plugin/plugin.
 Run the CLI installer in your repository (or pass `--global` for user-wide defaults):
 
 ```bash
-npx -y burnoff@1.2.0 init --client claude
+npx -y burnoff@1.3.0 init --client claude
 ```
 
 Why hooks are installed via `burnoff init` instead of a static hook file:
@@ -16,7 +16,7 @@ Why hooks are installed via `burnoff init` instead of a static hook file:
 - Verify installation anytime with:
 
 ```bash
-npx -y burnoff@1.2.0 doctor
+npx -y burnoff@1.3.0 doctor
 ```
 
 ## 2. Enable `/burnoff` Slash Command
@@ -58,10 +58,10 @@ burnoff | saved: 14.2k tok ($0.04) | guards: 2 | ctx: 38%
 When interactive `ask` gates pause an intentional edit or command (`DET-01`, `DET-02`, `DET-03`, or `DET-04`), grant a scoped single-use or timed snooze from your terminal:
 
 ```bash
-npx -y burnoff@1.2.0 allow-once DET-03 --scope deploy.yml
-npx -y burnoff@1.2.0 snooze DET-04 --minutes 15
-npx -y burnoff@1.2.0 allow-once --list
-npx -y burnoff@1.2.0 allow-once --clear
+npx -y burnoff@1.3.0 allow-once DET-03 --scope deploy.yml
+npx -y burnoff@1.3.0 snooze DET-04 --minutes 15
+npx -y burnoff@1.3.0 allow-once --list
+npx -y burnoff@1.3.0 allow-once --clear
 ```
 
 Security invariant: `allow-once` and `snooze` apply **only** to `ask` decisions. Ring-0 `deny` / `exitCode: 2` hard blocks (`git push --force`, `.env`/credential reads, strict-mode blocks) are never bypassed.

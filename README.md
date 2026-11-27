@@ -147,10 +147,10 @@ ciBudgetGate:
   failOnMissingTranscripts: false
 ```
 
-See [`.github/workflows/burnoff-pr-gate.yml`](.github/workflows/burnoff-pr-gate.yml) for a SHA-pinned, least-privilege (`permissions: contents: read`) workflow built for `burnoff@1.2.0`:
+See [`.github/workflows/burnoff-pr-gate.yml`](.github/workflows/burnoff-pr-gate.yml) for a SHA-pinned, least-privilege (`permissions: contents: read`) workflow built for `burnoff@1.3.0`:
 
-- Runs `npx -y burnoff@1.2.0 pr-cost` (automatically passing `--provider-usage .burnoff-ci/provider-usage.json` when present) to produce `.burnoff-ci/pr-cost.json` and `.burnoff-ci/pr-cost.md`.
-- Runs `npx -y burnoff@1.2.0 ci-gate --input .burnoff-ci/pr-cost.json --strict --github-annotations`.
+- Runs `npx -y burnoff@1.3.0 pr-cost` (automatically passing `--provider-usage .burnoff-ci/provider-usage.json` when present) to produce `.burnoff-ci/pr-cost.json` and `.burnoff-ci/pr-cost.md`.
+- Runs `npx -y burnoff@1.3.0 ci-gate --input .burnoff-ci/pr-cost.json --strict --github-annotations`.
 - Appends the Markdown breakdown to `$GITHUB_STEP_SUMMARY` and posts non-fork PR summary comments.
 
 > **Note on CI runners:** Ephemeral GitHub Actions runners do not have access to developers' local `~/.claude/projects/` transcripts. `failOnMissingTranscripts` automatically defaults to `true` when `CI` or `GITHUB_ACTIONS` is set (unless explicitly overridden in `.burnoff.yaml`), so upload `.burnoff-ci/provider-usage.json` or session transcripts before running `pr-cost` to enforce budgets cleanly.
@@ -160,7 +160,7 @@ See [`.github/workflows/burnoff-pr-gate.yml`](.github/workflows/burnoff-pr-gate.
 See [`.github/workflows/burnoff-startup-lint.yml`](.github/workflows/burnoff-startup-lint.yml) for a SHA-pinned, repo-local workflow that lints `CLAUDE.md`, `GEMINI.md`, `.claude/**`, `.agents/**`, `.mcp.json`, and `.burnoff.yaml` on PRs without touching runner home directories:
 
 ```bash
-npx -y burnoff@1.2.0 audit --startup --ci --github-annotations --client auto
+npx -y burnoff@1.3.0 audit --startup --ci --github-annotations --client auto
 ```
 
 Pass `--strict` to fail the workflow on warn-level lints as well as error-level secret/deprecated-model findings.
@@ -170,10 +170,10 @@ Pass `--strict` to fail the workflow on warn-level lints as well as error-level 
 When an interactive `ask` prompt (`DET-01` soft discard, `DET-02` public-cert/arg check, `DET-03` lockfile/workflow edit, or `DET-04` warn-mode loop pause) blocks an intentional action:
 
 ```bash
-npx -y burnoff@1.2.0 allow-once DET-03 --scope deploy.yml
-npx -y burnoff@1.2.0 snooze DET-04 --minutes 15
-npx -y burnoff@1.2.0 allow-once --list
-npx -y burnoff@1.2.0 allow-once --clear
+npx -y burnoff@1.3.0 allow-once DET-03 --scope deploy.yml
+npx -y burnoff@1.3.0 snooze DET-04 --minutes 15
+npx -y burnoff@1.3.0 allow-once --list
+npx -y burnoff@1.3.0 allow-once --clear
 ```
 
 `allow-once` and `snooze` apply strictly to `ask` verdicts — Ring-0 `deny` / `exitCode: 2` hard blocks (`git push --force`, `.env`/credential reads, `strict`-mode blocks) are never bypassed.

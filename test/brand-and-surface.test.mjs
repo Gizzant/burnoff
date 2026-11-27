@@ -99,8 +99,8 @@ test('GitHub workflow uses SHA-pinned actions and least-privilege permissions', 
   const yml = fs.readFileSync(wfPath, 'utf8');
   assert.match(yml, /^permissions:\s*\r?\n\s+contents:\s+read/m);
   assert.match(yml, /\.burnoff-ci\//);
-  assert.match(yml, /npx -y burnoff@1\.2\.0 pr-cost/);
-  assert.match(yml, /npx -y burnoff@1\.2\.0 ci-gate --input \.burnoff-ci\/pr-cost\.json/);
+  assert.match(yml, /npx -y burnoff@1\.3\.0 pr-cost/);
+  assert.match(yml, /npx -y burnoff@1\.3\.0 ci-gate --input \.burnoff-ci\/pr-cost\.json/);
 
   const usesMatches = [...yml.matchAll(/uses:\s*([^\s#]+)/g)].map((m) => m[1]);
   assert.ok(usesMatches.length >= 4, 'Expected SHA-pinned workflow actions');
@@ -126,7 +126,7 @@ test('Phase 4: Turn-0 CI lint workflow, Claude plugin manifest, statusline, and 
 
   const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, '.claude-plugin', 'plugin.json'), 'utf8'));
   assert.equal(pluginJson.name, 'burnoff');
-  assert.equal(pluginJson.version, '1.2.0');
+  assert.equal(pluginJson.version, '1.3.0');
   assert.equal(pluginJson.license, 'MIT');
 
   const cmdDoc = fs.readFileSync(path.join(REPO_ROOT, 'commands', 'burnoff.md'), 'utf8');

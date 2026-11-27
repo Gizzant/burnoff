@@ -27,7 +27,7 @@ function getPackageVersion() {
   } catch (err) {
     void err; // ignore: package.json read fallback
   }
-  return '1.2.0';
+  return '1.3.0';
 }
 
 const BOOLEAN_FLAGS = new Set([
