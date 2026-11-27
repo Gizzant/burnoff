@@ -66,7 +66,7 @@ test('package.json has 0 runtime dependencies and clean ESM surface', () => {
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.license, 'MIT');
   assert.deepEqual(pkg.dependencies || {}, {});
-  assert.equal(pkg.bin?.burnoff, './bin/burnoff.mjs');
+  assert.equal(pkg.bin?.burnoff, 'bin/burnoff.mjs');
   assert.ok(Array.isArray(pkg.files) && pkg.files.includes('hooks/*.mjs'));
   assert.ok(pkg.files.includes('.claude-plugin/'));
   assert.ok(pkg.files.includes('commands/'));

@@ -7,7 +7,7 @@
   "author": "Gizzant",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Gizzant/burnoff.git"
+    "url": "git+https://github.com/Gizzant/burnoff.git"
   },
   "homepage": "https://github.com/Gizzant/burnoff#readme",
   "bugs": {
@@ -24,7 +24,7 @@
     "guardrails"
   ],
   "bin": {
-    "burnoff": "./bin/burnoff.mjs"
+    "burnoff": "bin/burnoff.mjs"
   },
   "engines": {
     "node": ">=20.19.0"
