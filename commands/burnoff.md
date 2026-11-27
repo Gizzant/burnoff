@@ -3,7 +3,7 @@ description: Run Burnoff diagnostics, Turn-0 startup audits, ask-gate overrides,
 argument-hint: "[doctor|audit|startup|allow-once <DET-xx>|snooze <DET-xx>|pr-cost|team-digest|init]"
 ---
 
-Run Burnoff (`npx -y burnoff@1.3.0` or local `node bin/burnoff.mjs` when developing in the Burnoff repo) according to `$ARGUMENTS`:
+Run Burnoff (`npx -y burnoff@1.4.0` or local `node bin/burnoff.mjs` when developing in the Burnoff repo) according to `$ARGUMENTS`:
 
 - Empty arguments: run `burnoff doctor` and `burnoff team-digest --days 7` and summarize findings clearly.
 - `doctor`: run `burnoff doctor` to verify Node/SQLite FTS5, hooks, and warm daemon health.

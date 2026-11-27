@@ -30,9 +30,9 @@ Burnoff (`MIT`, zero runtime dependencies, 100% local execution) is onboarding a
 Run inside a representative repo and paste sanitized summary lines only:
 
 ```bash
-npx -y burnoff@1.3.0 doctor
-npx -y burnoff@1.3.0 audit --startup --ci
-npx -y burnoff@1.3.0 team-digest --days 7
+npx -y burnoff@1.4.0 doctor
+npx -y burnoff@1.4.0 audit --startup --ci
+npx -y burnoff@1.4.0 team-digest --days 7
 ```
 
 ### 4. Security & Privacy Requirements

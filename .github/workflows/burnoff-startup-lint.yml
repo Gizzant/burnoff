@@ -27,11 +27,11 @@ jobs:
           node-version: '22'
 
       - name: Run Repo-Local Turn-0 Startup Audit
-        # External consumers copying this workflow can use npx -y burnoff@1.3.0 directly.
+        # External consumers copying this workflow can use npx -y burnoff@1.4.0 directly.
         run: |
           if [ -f bin/burnoff.mjs ]; then
             node bin/burnoff.mjs audit --startup --ci --github-annotations --client auto | tee burnoff-startup-lint.txt
           else
-            npx -y burnoff@1.3.0 audit --startup --ci --github-annotations --client auto | tee burnoff-startup-lint.txt
+            npx -y burnoff@1.4.0 audit --startup --ci --github-annotations --client auto | tee burnoff-startup-lint.txt
           fi
           cat burnoff-startup-lint.txt >> "$GITHUB_STEP_SUMMARY"
