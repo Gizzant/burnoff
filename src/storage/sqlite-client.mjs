@@ -486,12 +486,14 @@ export class JsonlFallbackDatabaseSync {
           }
         }
 
-        if (/SELECT\s+count\(\*\)\s+as\s+count/i.test(normSql)) {
+        const countMatch = normSql.match(/^SELECT\s+count\(\*\)(?:\s+as\s+([A-Za-z0-9_]+))?/i);
+        if (countMatch) {
+          const alias = countMatch[1] || 'count';
           const totalBytes = filtered.reduce(
             (sum, r) => sum + Buffer.byteLength(String(r.raw_output || r.rawOutput || ''), 'utf8'),
             0
           );
-          return [{ count: filtered.length, totalBytes }];
+          return [{ count: filtered.length, [alias]: filtered.length, totalBytes }];
         }
 
         if (/\bLIMIT\s+\?/i.test(normSql) && argIdx < args.length) {

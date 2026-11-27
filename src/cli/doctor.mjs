@@ -287,7 +287,7 @@ export async function runDoctor(options = {}) {
     },
     fts5: {
       dbPath: fts5DbPath,
-      exists: fs.existsSync(fts5DbPath),
+      exists: fs.existsSync(fts5DbPath) || fs.existsSync(resolveFallbackDbPath(fts5DbPath)),
       ...fts5Stats
     },
     ledger: {

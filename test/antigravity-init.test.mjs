@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { initBurnoff, uninstallBurnoff } from '../src/cli/init.mjs';
 import { runDoctor, formatDoctorReport } from '../src/cli/doctor.mjs';
 import { runStartupAudit, formatStartupAuditReport } from '../src/cli/startup-audit.mjs';
+import { hasNativeNodeSqlite } from '../src/config/paths.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -104,7 +105,7 @@ test('initBurnoff --client antigravity --global writes ~/.gemini/config/hooks.js
 
     const doc = await runDoctor({ cwd: tmpDir, homeDir: tmpHome, skipDaemonCheck: true });
     assert.equal(doc.antigravityHooks?.global?.installed, true);
-    assert.equal(doc.status, 'OK');
+    assert.equal(doc.status, hasNativeNodeSqlite(process.versions.node) ? 'OK' : 'WARN');
     assert.match(formatDoctorReport(doc), /Antigravity\s*: installed/);
 
     const startup = runStartupAudit({ cwd: tmpDir, homeDir: tmpHome, client: 'antigravity' });

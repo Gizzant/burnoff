@@ -12,7 +12,7 @@ import {
   pruneExpiredFts5LogsSync,
   searchToolLogsFts5
 } from '../src/storage/fts5-archive.mjs';
-import { openBurnoffDb } from '../src/storage/sqlite-client.mjs';
+import { openBurnoffDb, resolveFallbackDbPath } from '../src/storage/sqlite-client.mjs';
 import { readLedgerEntries } from '../src/storage/ledger.mjs';
 
 test('buildReplacementToolOutput preserves native shapes and rejects unknown object shapes', () => {
@@ -110,8 +110,12 @@ test('PostToolUse FTS5 compression preserves 100% critical errors and indexes se
     }
 
     const dbPath = path.join(tmpDir, '.burnoff', 'cache', 'tool_logs_fts5.db');
-    assert.equal(fs.existsSync(dbPath), true);
+    assert.equal(fs.existsSync(dbPath) || fs.existsSync(resolveFallbackDbPath(dbPath)), true);
     assert.equal(fs.existsSync(path.join(tmpDir, '.claude', 'cache', 'tool_logs_fts5.db')), false);
+    assert.equal(
+      fs.existsSync(resolveFallbackDbPath(path.join(tmpDir, '.claude', 'cache', 'tool_logs_fts5.db'))),
+      false
+    );
     const searchRes = await searchToolLogsFts5(dbPath, {
       turnId,
       keyword: 'test_token_rotation'

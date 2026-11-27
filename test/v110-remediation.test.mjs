@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { hasNativeNodeSqlite } from '../src/config/paths.mjs';
 
 import { canFastAllowBoundedRead } from '../hooks/hook-io.mjs';
 import { runPreToolUseHook } from '../src/guards/pre-tool-engine.mjs';
@@ -241,7 +242,7 @@ test('BUG-05 & BUG-06: hook ledger & FTS5 writes go to homeDir, appear in doctor
     assert.equal(fs.existsSync(path.join(repoDir, '.burnoff')), false);
 
     const docReport = await runDoctor({ cwd: repoDir, homeDir, skipDaemonCheck: true });
-    assert.equal(docReport.status, 'OK');
+    assert.equal(docReport.status, hasNativeNodeSqlite(process.versions.node) ? 'OK' : 'WARN');
     assert.ok(docReport.fts5.logCount >= 1);
     assert.ok(docReport.ledger.avoidedWriteUSD > 0);
     assert.ok(docReport.ledger.entryCount >= 1);

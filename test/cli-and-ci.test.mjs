@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { initBurnoff, uninstallBurnoff } from '../src/cli/init.mjs';
 import { runDoctor, formatDoctorReport } from '../src/cli/doctor.mjs';
+import { hasNativeNodeSqlite } from '../src/config/paths.mjs';
 import { buildPrCostAttribution, formatPrAttributionMarkdown } from '../src/ci/pr-cost.mjs';
 import { evaluateCiBudgetGate } from '../src/ci/ci-gate.mjs';
 import { buildTeamDigest, formatTeamDigest } from '../src/ci/team-digest.mjs';
@@ -150,7 +151,8 @@ test('doctor --gc prunes expired FTS5 rows, reaps stale cache files, and rotates
     assert.equal(report.gc.ledgerRotation.rotatedCount, 1);
 
     const formatted = formatDoctorReport(report);
-    assert.match(formatted, /Burnoff Doctor: OK/);
+    const expectedDoctorStatus = hasNativeNodeSqlite(process.versions.node) ? 'OK' : 'WARN';
+    assert.match(formatted, new RegExp(`Burnoff Doctor: ${expectedDoctorStatus}`));
     assert.match(formatted, /pruned=1 FTS5 rows/);
   } finally {
     if (prevBurnoffHome !== undefined) process.env.BURNOFF_HOME = prevBurnoffHome;
