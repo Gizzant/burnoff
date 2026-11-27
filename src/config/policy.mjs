@@ -1,0 +1,208 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const DEFAULT_POLICY = Object.freeze({
+  guards: Object.freeze({
+    mode: 'guard',
+    det01Enabled: true,
+    det02Enabled: true,
+    det03Enabled: true,
+    det04Enabled: true,
+    det04Threshold: 3,
+    strictTestIntegrity: false,
+    scopeLockEnabled: true
+  }),
+  readClamp: Object.freeze({
+    enabled: true,
+    maxLines: 250,
+    maxBytes: 16384,
+    neverClampCodeOffCliff: true,
+    headProbeMaxBytes: 8388608,
+    codeRealizationDiscount: 0.27
+  }),
+  postTool: Object.freeze({
+    fts5Enabled: true,
+    minBytesToCompress: 6144,
+    retentionDays: 30,
+    outputMode: 'auto'
+  }),
+  ciBudgetGate: Object.freeze({
+    maxPrCostUsd: 25,
+    maxSessionCostUsd: 15,
+    maxCostPerCommitUsd: 10,
+    maxCacheMissRatio: 0.65,
+    maxWasteRatio: 0.35,
+    failOnMissingTranscripts: false
+  })
+});
+
+function cloneDefaultPolicy() {
+  return {
+    guards: { ...DEFAULT_POLICY.guards },
+    readClamp: { ...DEFAULT_POLICY.readClamp },
+    postTool: { ...DEFAULT_POLICY.postTool },
+    ciBudgetGate: { ...DEFAULT_POLICY.ciBudgetGate }
+  };
+}
+
+function stripInlineComment(line) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '\'' && !inDouble) inSingle = !inSingle;
+    else if (ch === '"' && !inSingle) inDouble = !inDouble;
+    else if (ch === '#' && !inSingle && !inDouble) {
+      if (i === 0 || /\s/.test(line[i - 1])) {
+        return line.slice(0, i);
+      }
+    }
+  }
+  return line;
+}
+
+function parseScalar(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  if (
+    (s.startsWith('"') && s.endsWith('"') && s.length >= 2) ||
+    (s.startsWith('\'') && s.endsWith('\'') && s.length >= 2)
+  ) {
+    return s.slice(1, -1);
+  }
+  if (s === 'true') return true;
+  if (s === 'false') return false;
+  if (s === 'null' || s === '~') return null;
+  if (/^-?\d+(?:\.\d+)?$/.test(s)) return Number(s);
+  if (s.startsWith('[') && s.endsWith(']')) {
+    const inner = s.slice(1, -1).trim();
+    if (!inner) return [];
+    return inner.split(',').map((part) => parseScalar(part));
+  }
+  return s;
+}
+
+/**
+ * Zero-dependency YAML subset parser with automatic JSON fallback.
+ * Supports nested maps via indentation, scalars (bool/number/string/null), inline lists `[a, b]`,
+ * and block lists (`- item`).
+ */
+export function parseSimpleYaml(text = '') {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return {};
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    return JSON.parse(trimmed);
+  }
+
+  const lines = trimmed.split(/\r?\n/);
+  const root = {};
+  // Stack entries track { indent, container, pendingKey, parentObj }
+  const stack = [{ indent: -1, container: root }];
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const rawLine = stripInlineComment(lines[idx]);
+    if (!rawLine.trim()) continue;
+    const indent = rawLine.match(/^ */)[0].length;
+    const content = rawLine.trim();
+
+    while (stack.length > 1 && indent <= stack[stack.length - 1].indent) {
+      stack.pop();
+    }
+    const top = stack[stack.length - 1];
+
+    if (content.startsWith('- ')) {
+      const itemText = content.slice(2).trim();
+      if (!Array.isArray(top.container)) {
+        continue;
+      }
+      top.container.push(parseScalar(itemText));
+      continue;
+    }
+
+    const colonIdx = content.indexOf(':');
+    if (colonIdx === -1) continue;
+
+    const key = content.slice(0, colonIdx).trim().replace(/^['"]|['"]$/g, '');
+    const rest = content.slice(colonIdx + 1).trim();
+    if (!key) continue;
+
+    if (rest === '') {
+      // Peek next non-empty line to determine object vs array
+      let nextIsArray = false;
+      for (let j = idx + 1; j < lines.length; j++) {
+        const peek = stripInlineComment(lines[j]);
+        if (!peek.trim()) continue;
+        const peekIndent = peek.match(/^ */)[0].length;
+        if (peekIndent > indent && peek.trim().startsWith('- ')) {
+          nextIsArray = true;
+        }
+        break;
+      }
+      const child = nextIsArray ? [] : {};
+      if (top.container && typeof top.container === 'object' && !Array.isArray(top.container)) {
+        top.container[key] = child;
+        stack.push({ indent, container: child });
+      }
+    } else if (top.container && typeof top.container === 'object' && !Array.isArray(top.container)) {
+      top.container[key] = parseScalar(rest);
+    }
+  }
+
+  return root;
+}
+
+function mergePolicy(base, override) {
+  const result = cloneDefaultPolicy();
+  if (!override || typeof override !== 'object') return result;
+
+  for (const section of ['guards', 'readClamp', 'postTool', 'ciBudgetGate']) {
+    if (override[section] && typeof override[section] === 'object' && !Array.isArray(override[section])) {
+      result[section] = { ...result[section], ...override[section] };
+    }
+  }
+  for (const [k, v] of Object.entries(override)) {
+    if (!(k in result)) {
+      result[k] = v;
+    }
+  }
+  return result;
+}
+
+/**
+ * Loads `.burnoff.yaml` (or `.burnoff.yml`) from `cwd` and merges with `DEFAULT_POLICY`.
+ */
+export function loadBurnoffPolicy(cwd = process.cwd()) {
+  const baseDir = path.resolve(cwd || process.cwd());
+  for (const name of ['.burnoff.yaml', '.burnoff.yml']) {
+    const candidate = path.join(baseDir, name);
+    if (!fs.existsSync(candidate)) continue;
+    try {
+      const raw = fs.readFileSync(candidate, 'utf8');
+      const parsed = parseSimpleYaml(raw);
+      return {
+        ...mergePolicy(DEFAULT_POLICY, parsed),
+        sourcePath: candidate,
+        exists: true
+      };
+    } catch {
+      return {
+        ...cloneDefaultPolicy(),
+        sourcePath: candidate,
+        exists: true,
+        parseError: true
+      };
+    }
+  }
+
+  return {
+    ...cloneDefaultPolicy(),
+    sourcePath: null,
+    exists: false
+  };
+}
+
+export default {
+  DEFAULT_POLICY,
+  parseSimpleYaml,
+  loadBurnoffPolicy
+};

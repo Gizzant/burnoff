@@ -1,0 +1,144 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { performance } from 'node:perf_hooks';
+import {
+  MEASURED_REREAD_P_CODE,
+  evaluateClampExpectedValue,
+  evaluateShieldReadGuard,
+  trimRequestedRangeAgainstIntervals
+} from '../src/guards/read-clamp.mjs';
+import { runPreToolUseHook } from '../src/guards/pre-tool-engine.mjs';
+
+test('1.5 GB sparse file triggers OOM head-probe fast-clamp in <50 ms', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-sparse-'));
+  try {
+    const hugeLog = path.join(tmpDir, 'huge-build.log');
+    const headText = Array.from({ length: 6000 }, (_, i) => `2026-11-26 log line ${i + 1} ok`).join('\n') + '\n';
+    const fd = fs.openSync(hugeLog, 'w');
+    try {
+      fs.writeSync(fd, headText, 0, 'utf8');
+      fs.ftruncateSync(fd, 1536 * 1024 * 1024); // 1.5 GB sparse
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    // Warm up one-time policy/catalog lookup outside the head-probe timer
+    evaluateShieldReadGuard({
+      filePath: '',
+      cwd: tmpDir,
+      sessionId: 'sparse-warmup',
+      recordLedger: false
+    });
+
+    const t0 = performance.now();
+    const res = evaluateShieldReadGuard({
+      filePath: hugeLog,
+      cwd: tmpDir,
+      sessionId: 'sparse-oom',
+      hasSliceBounds: false,
+      recordLedger: false
+    });
+    const elapsedMs = performance.now() - t0;
+
+    assert.equal(res.action, 'clamp');
+    assert.equal(res.clampLimit <= 250, true);
+    assert.ok(elapsedMs < 50, `Expected 1.5 GB head-probe clamp <50 ms, took ${elapsedMs.toFixed(1)} ms`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('neverClampCodeOffCliff allows active source code while clamping oversized markdown docs', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-codecliff-'));
+  try {
+    const codeFile = path.join(tmpDir, 'engine.mjs');
+    const docFile = path.join(tmpDir, 'NOTES.md');
+    const longCode = Array.from({ length: 420 }, (_, i) => `export const val_${i} = ${i};`).join('\n');
+    const longDoc = Array.from({ length: 420 }, (_, i) => `- Documentation bullet ${i + 1}: details here`).join('\n');
+    fs.writeFileSync(codeFile, longCode, 'utf8');
+    fs.writeFileSync(docFile, longDoc, 'utf8');
+
+    const codeRes = runPreToolUseHook(
+      {
+        session_id: 'cliff-test',
+        cwd: tmpDir,
+        tool_name: 'Read',
+        tool_input: { file_path: codeFile },
+        usage: { input_tokens: 195_000 }
+      },
+      { persistState: false, recordLedger: false }
+    );
+    assert.equal(codeRes.exitCode, 0);
+    assert.equal(codeRes.verdict?.decision, 'allow');
+
+    const docRes = runPreToolUseHook(
+      {
+        session_id: 'cliff-test',
+        cwd: tmpDir,
+        tool_name: 'Read',
+        tool_input: { file_path: docFile },
+        usage: { input_tokens: 20_000 }
+      },
+      { persistState: false, recordLedger: false }
+    );
+    assert.equal(docRes.exitCode, 0);
+    const parsed = JSON.parse(docRes.stdout);
+    assert.equal(parsed.hookSpecificOutput.updatedInput.offset, 1);
+    assert.ok(parsed.hookSpecificOutput.updatedInput.limit <= 250);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('read-interval overlap trimming avoids re-reading already cached line ranges', () => {
+  const partial = trimRequestedRangeAgainstIntervals(50, 149, [[1, 100]]);
+  assert.equal(partial.status, 'trimmed');
+  assert.equal(partial.offset, 101);
+  assert.equal(partial.limit, 49);
+  assert.equal(partial.savedLines, 51);
+
+  const full = trimRequestedRangeAgainstIntervals(50, 100, [[1, 100]]);
+  assert.equal(full.status, 'full_covered');
+  assert.equal(full.anchorOffset, 50);
+  assert.equal(full.anchorLimit, 5);
+  assert.equal(full.savedLines, 46);
+});
+
+test('code realization discount applies 0.27 factor (1 - 0.73)', () => {
+  assert.equal(MEASURED_REREAD_P_CODE, 0.73);
+  const codeEv = evaluateClampExpectedValue({
+    clampSavedTokens: 10_000,
+    filePath: 'src/index.mjs',
+    promptTokens: 30_000,
+    rates: { inputPer1M: 3, write5mPer1M: 3.75, readPer1M: 0.3 }
+  });
+  assert.equal(codeEv.isCode, true);
+  assert.equal(codeEv.realizationFactor, 0.27);
+  assert.equal(codeEv.expectedSavedTokens, 2700);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-code-discount-'));
+  try {
+    const codeFile = path.join(tmpDir, 'large-module.mjs');
+    const longCode = Array.from(
+      { length: 900 },
+      (_, i) => `export const item_${i} = 'payload_value_for_ev_gate_${i}';`
+    ).join('\n');
+    fs.writeFileSync(codeFile, longCode, 'utf8');
+
+    const res = evaluateShieldReadGuard({
+      filePath: codeFile,
+      cwd: tmpDir,
+      sessionId: 'code-discount',
+      hasSliceBounds: false,
+      shieldConfig: { neverClampCodeOffCliff: false },
+      recordLedger: false
+    });
+    assert.equal(res.action, 'clamp');
+    assert.equal(res.savedTokens, Math.round(res.rawClampedTokens * 0.27));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,730 @@
+/**
+ * @file src/guards/read-clamp.mjs
+ * Bounded `Read` Firewall (`updatedInput` clamping), 8 MB OOM Head-Probe Guard,
+ * and Atomic Per-File Read-Interval Cache (`DET-11`/`DET-12`).
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { resolveEffectiveRates, getModelPricingCliff } from '../config/loader.mjs';
+import { loadBurnoffPolicy } from '../config/policy.mjs';
+import { withFileLockSync } from '../storage/file-lock.mjs';
+import { atomicWriteFileSync } from '../storage/atomic-io.mjs';
+import { recordInterventionSavings } from '../storage/ledger.mjs';
+
+export const DEFAULT_MAX_UNSLICED_LINES = 250;
+export const DEFAULT_MAX_UNSLICED_BYTES = 16_384;
+export const DEFAULT_MAX_SLICE_LINES = 400;
+export const DEFAULT_MAX_SLICE_BYTES = 24_576;
+export const CLIFF_SHIELD_MAX_UNSLICED_LINES = 150;
+export const CLIFF_SHIELD_MAX_UNSLICED_BYTES = 6_144;
+export const CLIFF_SHIELD_MAX_SLICE_LINES = 150;
+export const CLIFF_SHIELD_MAX_SLICE_BYTES = 8_192;
+export const CLAMP_TARGET_BYTES = 16_384;
+export const CLAMP_TARGET_LINES = 250;
+export const NEVER_TRIM_CODE_HARD_CEILING_BYTES = 131_072; // 128 KB
+export const OOM_HEAD_PROBE_BYTES = 8 * 1024 * 1024; // 8 MB OOM guard threshold
+export const HUGE_FILE_HEAD_PROBE_BYTES = 32_768; // 32 KB bounded head probe
+export const ASSUMED_INDUCED_OUTPUT_TOKENS = 600;
+export const ASSUMED_REMAINING_CACHE_READS = 4;
+export const MEASURED_REREAD_P_CODE = 0.73; // 0.27 realization factor (1 - 0.73)
+export const MEASURED_REREAD_P_DOC = 0.15;
+export const MEASURED_SOLO_TURN_P_GIVEN_REREAD = 0.19;
+export const ASSUMED_MIN_PROMPT_TOKENS = 20_000;
+
+const BURNOFF_CACHE_ARTIFACT_PATH_RE =
+  /(?:^|\/)(?:\.claude\/cache\/artifacts|\.burnoff\/cache)(?:\/|$)/i;
+const GENERATED_OR_MINIFIED_CODE_RE =
+  /(?:\.min|\.bundle|\.chunk)\.(?:m?js|cjs|css)$|(?:^|\/)(?:node_modules|dist|build|vendor|\.next|coverage)(?:\/|$)/i;
+const ACTIVE_SOURCE_CODE_EXT_RE =
+  /\.(?:mjs|cjs|js|jsx|ts|tsx|py|go|rs|java|kt|kts|cs|cpp|cc|cxx|c|h|hpp|rb|php|swift|scala|vue|svelte|sql|sh|bash|zsh|ps1)$/i;
+
+export function isBurnoffArtifactPath(filePath = '') {
+  const norm = String(filePath || '').replace(/\\/g, '/').trim();
+  return BURNOFF_CACHE_ARTIFACT_PATH_RE.test(norm);
+}
+
+export function isGeneratedOrMinifiedCodePath(filePath = '') {
+  const norm = String(filePath || '').replace(/\\/g, '/').trim();
+  return GENERATED_OR_MINIFIED_CODE_RE.test(norm);
+}
+
+export function isActiveSourceCodePath(filePath = '') {
+  const raw = String(filePath || '').trim();
+  if (!raw || isGeneratedOrMinifiedCodePath(raw)) return false;
+  return ACTIVE_SOURCE_CODE_EXT_RE.test(raw);
+}
+
+export function computeByteBoundedSliceWindow(
+  lines = [],
+  targetBytes = CLAMP_TARGET_BYTES,
+  maxClampLines = CLAMP_TARGET_LINES
+) {
+  let accBytes = 0;
+  let accLines = 0;
+  const ceiling = Math.max(15, Math.min(maxClampLines, lines.length));
+  for (let i = 0; i < lines.length && accLines < ceiling; i += 1) {
+    const lineBytes = Buffer.byteLength(lines[i], 'utf8') + 1;
+    if (accLines > 0 && accBytes + lineBytes > targetBytes) break;
+    accBytes += lineBytes;
+    accLines += 1;
+  }
+  const clampLimit = Math.max(15, Math.min(ceiling, accLines));
+  const clampedBytes = Buffer.byteLength(lines.slice(0, clampLimit).join('\n'), 'utf8');
+  return { clampLimit, clampedBytes };
+}
+
+/**
+ * Builds lightweight structural landmarks (markdown headings and top-level symbols)
+ * for unread ranges without requiring an external index generator.
+ */
+export function buildCompactClampLandmarks(
+  rawLines = [],
+  clampStart = 1,
+  clampEnd = 1,
+  maxChars = 900
+) {
+  const landmarks = [];
+  const headingOrSymbolRe =
+    /^(?:#{1,4}\s+\S|(?:export\s+(?:async\s+)?(?:function|class|const|interface|type)|async\s+function|function\s+\w+|class\s+\w+|def\s+\w+|func\s+\w+|(?:pub\s+)?(?:fn|struct|enum|impl)\s+\w+))/;
+
+  for (let idx = 0; idx < rawLines.length; idx += 1) {
+    const lineNum = idx + 1;
+    if (lineNum >= clampStart && lineNum <= clampEnd) continue;
+    const trimmed = String(rawLines[idx] || '').trim();
+    if (!trimmed) continue;
+    if (headingOrSymbolRe.test(trimmed)) {
+      landmarks.push(`  L${lineNum}: ${trimmed.slice(0, 100)}`);
+      if (landmarks.length >= 12) break;
+    }
+  }
+
+  if (landmarks.length === 0) return '';
+  const block = `Landmarks outside L${clampStart}..L${clampEnd}:\n${landmarks.join('\n')}`;
+  return block.length <= maxChars ? block : `${block.slice(0, Math.max(0, maxChars - 4))}\n...`;
+}
+
+/**
+ * Evaluates whether a `clamp` is expected-value net positive once induced-turn cost is weighed
+ * against avoided cache write + future cache reads.
+ */
+export function evaluateClampExpectedValue({
+  clampSavedTokens = 0,
+  filePath = '',
+  nearCliff = false,
+  promptTokens = 0,
+  rates = {}
+} = {}) {
+  const savedTok = Math.max(0, Number(clampSavedTokens) || 0);
+  const isCode = isActiveSourceCodePath(filePath);
+  if (nearCliff) {
+    return {
+      netPositive: savedTok > 200,
+      minBreakEvenTokens: 201,
+      evUSD: 0,
+      pReread: 0,
+      realizationFactor: 1,
+      expectedSavedTokens: savedTok,
+      isCode
+    };
+  }
+  const writeRate = Number(rates.write5mPer1M || rates.inputPer1M || 3.75);
+  const readRate = Number(rates.readPer1M ?? rates.cachedReadPer1M ?? 0.3);
+  const outRate = Number(rates.outputPer1M || 15.0);
+  const effPromptTok = Math.max(ASSUMED_MIN_PROMPT_TOKENS, Number(promptTokens) || 0);
+  const effectivePer1M = writeRate + ASSUMED_REMAINING_CACHE_READS * readRate;
+  const avoidedValueUSD = (savedTok / 1_000_000) * effectivePer1M;
+  const inducedTurnUSD =
+    (ASSUMED_INDUCED_OUTPUT_TOKENS / 1_000_000) * outRate +
+    (effPromptTok / 1_000_000) * readRate;
+  const pReread = isCode ? MEASURED_REREAD_P_CODE : MEASURED_REREAD_P_DOC;
+  const realizationFactor = Number((1 - pReread).toFixed(2));
+  const expectedSavedTokens = Math.round(savedTok * realizationFactor);
+  const pInducedTurn = pReread * MEASURED_SOLO_TURN_P_GIVEN_REREAD;
+  const evUSD = (1 - pReread) * avoidedValueUSD - pInducedTurn * inducedTurnUSD;
+  const minBreakEvenTokens = Math.max(
+    200,
+    effectivePer1M > 0
+      ? Math.ceil(((pInducedTurn / Math.max(0.05, 1 - pReread)) * inducedTurnUSD * 1_000_000) / effectivePer1M)
+      : 2000
+  );
+  return {
+    netPositive: savedTok > minBreakEvenTokens && evUSD > 0,
+    minBreakEvenTokens,
+    evUSD: Number(evUSD.toFixed(6)),
+    avoidedValueUSD: Number(avoidedValueUSD.toFixed(6)),
+    inducedTurnUSD: Number(inducedTurnUSD.toFixed(6)),
+    pReread,
+    pInducedTurn: Number(pInducedTurn.toFixed(4)),
+    realizationFactor,
+    expectedSavedTokens,
+    isCode
+  };
+}
+
+/**
+ * Evaluates an incoming `Read` call for bounded-read clamping (`updatedInput`) and OOM protection.
+ */
+export function evaluateShieldReadGuard({
+  sessionId = 'default',
+  cwd = process.cwd(),
+  filePath = '',
+  hasSliceBounds = false,
+  sliceOffset = null,
+  sliceLimit = null,
+  currentPromptTokens = 0,
+  modelId = 'claude-sonnet-4-6',
+  shieldConfig = null,
+  forceActive = false,
+  recordLedger = true,
+  ledgerPath
+} = {}) {
+  const rawTarget = String(filePath || '').trim();
+  const hasExplicitDimensions = sliceOffset !== null || sliceLimit !== null;
+  if (!rawTarget || (hasSliceBounds && !hasExplicitDimensions)) {
+    return { action: 'allow' };
+  }
+  if (rawTarget.endsWith('.index.md') || isBurnoffArtifactPath(rawTarget)) {
+    return { action: 'allow' };
+  }
+
+  const baseCwd = path.resolve(cwd || process.cwd());
+  const absFile = path.isAbsolute(rawTarget) ? path.resolve(rawTarget) : path.resolve(baseCwd, rawTarget);
+  const relFile = path.relative(baseCwd, absFile).replace(/\\/g, '/');
+  if (isBurnoffArtifactPath(absFile) || isBurnoffArtifactPath(relFile)) {
+    return { action: 'allow' };
+  }
+
+  const policy = loadBurnoffPolicy(baseCwd);
+  const rc = policy.readClamp || {};
+  const enabled = forceActive || (shieldConfig?.enabled !== undefined ? Boolean(shieldConfig.enabled) : rc.enabled !== false);
+  const headProbeMaxBytes = Math.max(
+    65_536,
+    Number(shieldConfig?.headProbeMaxBytes ?? rc.headProbeMaxBytes ?? OOM_HEAD_PROBE_BYTES)
+  );
+  const neverClampCodeOffCliff =
+    shieldConfig?.neverClampCodeOffCliff !== undefined
+      ? Boolean(shieldConfig.neverClampCodeOffCliff)
+      : rc.neverClampCodeOffCliff !== false;
+  const codeCeilingBytes = Math.max(
+    16_384,
+    Number(shieldConfig?.codeNeverClampCeilingBytes ?? NEVER_TRIM_CODE_HARD_CEILING_BYTES)
+  );
+  const codeRealizationFactor = Math.min(
+    1,
+    Math.max(0.05, Number(shieldConfig?.codeRealizationDiscount ?? rc.codeRealizationDiscount ?? (1 - MEASURED_REREAD_P_CODE)))
+  );
+
+  const cfgMaxLines = Number(shieldConfig?.maxUnslicedLines ?? shieldConfig?.maxLines ?? rc.maxLines ?? DEFAULT_MAX_UNSLICED_LINES);
+  const cfgMaxBytes = Number(shieldConfig?.maxUnslicedBytes ?? shieldConfig?.maxBytes ?? rc.maxBytes ?? DEFAULT_MAX_UNSLICED_BYTES);
+  const cfgSliceLines = Number(shieldConfig?.maxSliceLines ?? DEFAULT_MAX_SLICE_LINES);
+  const cfgSliceBytes = Number(shieldConfig?.maxSliceBytes ?? DEFAULT_MAX_SLICE_BYTES);
+
+  const cliffObj = getModelPricingCliff(modelId, { cwd: baseCwd });
+  const cliffTokens = cliffObj ? Number(cliffObj.thresholdTokens || 0) : 0;
+  const promptTok = Math.max(0, Number(currentPromptTokens) || 0);
+  const nearCliff = cliffTokens > 0 && promptTok >= Math.floor(cliffTokens * 0.9);
+
+  if (!enabled && !nearCliff) {
+    return { action: 'allow' };
+  }
+
+  if (!fs.existsSync(absFile)) {
+    return { action: 'allow' };
+  }
+  let stat;
+  try {
+    stat = fs.statSync(absFile);
+  } catch (err) {
+    void err; // ignore: unreadable file stat falls back to allow
+    return { action: 'allow' };
+  }
+  if (!stat.isFile() || stat.size < 1024) {
+    return { action: 'allow' };
+  }
+
+  const isSlicedCheck = Boolean(hasSliceBounds && hasExplicitDimensions);
+  const reqOffset = isSlicedCheck ? Math.max(1, Math.floor(Number(sliceOffset) || 1)) : 1;
+  const reqLimitNum = Number(sliceLimit);
+  const reqLimit =
+    isSlicedCheck && Number.isFinite(reqLimitNum) && reqLimitNum > 0
+      ? Math.floor(reqLimitNum)
+      : null;
+
+  const maxLines = isSlicedCheck
+    ? nearCliff
+      ? Number(shieldConfig?.cliffMaxSliceLines || CLIFF_SHIELD_MAX_SLICE_LINES)
+      : cfgSliceLines
+    : nearCliff
+      ? Number(shieldConfig?.cliffMaxUnslicedLines || CLIFF_SHIELD_MAX_UNSLICED_LINES)
+      : cfgMaxLines;
+  const maxBytes = isSlicedCheck
+    ? nearCliff
+      ? Number(shieldConfig?.cliffMaxSliceBytes || CLIFF_SHIELD_MAX_SLICE_BYTES)
+      : cfgSliceBytes
+    : nearCliff
+      ? Number(shieldConfig?.cliffMaxUnslicedBytes || CLIFF_SHIELD_MAX_UNSLICED_BYTES)
+      : cfgMaxBytes;
+
+  // 8 MB OOM head-probe fast-clamp: never calls fs.readFileSync on full file
+  if (stat.size > headProbeMaxBytes) {
+    const probeBuf = Buffer.allocUnsafe(HUGE_FILE_HEAD_PROBE_BYTES);
+    let bytesRead = 0;
+    const fd = fs.openSync(absFile, 'r');
+    try {
+      bytesRead = fs.readSync(fd, probeBuf, 0, HUGE_FILE_HEAD_PROBE_BYTES, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const usedProbe = probeBuf.subarray(0, bytesRead);
+    if (usedProbe.includes(0x00)) {
+      return { action: 'allow' };
+    }
+    const probeText = usedProbe.toString('utf8');
+    const headLines = probeText.length === 0 ? [] : probeText.replace(/\r\n/g, '\n').split('\n');
+    const avgBytesPerLine = Math.max(1, bytesRead / Math.max(1, headLines.length));
+    const totalLinesEstimate = Math.max(headLines.length, Math.round(stat.size / avgBytesPerLine));
+
+    if (isSlicedCheck && reqLimit !== null && reqLimit <= maxLines && reqOffset > 1) {
+      if (reqLimit * avgBytesPerLine <= maxBytes) {
+        return { action: 'allow' };
+      }
+    }
+
+    const targetClampBytes = nearCliff
+      ? (isSlicedCheck ? CLIFF_SHIELD_MAX_SLICE_BYTES : CLIFF_SHIELD_MAX_UNSLICED_BYTES)
+      : Math.min(CLAMP_TARGET_BYTES, cfgMaxBytes);
+    const targetClampLines = nearCliff
+      ? (isSlicedCheck ? CLIFF_SHIELD_MAX_SLICE_LINES : CLIFF_SHIELD_MAX_UNSLICED_LINES)
+      : Math.min(CLAMP_TARGET_LINES, cfgMaxLines);
+    const { clampLimit, clampedBytes } = computeByteBoundedSliceWindow(
+      headLines,
+      targetClampBytes,
+      targetClampLines
+    );
+
+    const displayFile =
+      !relFile.startsWith('..') && !path.isAbsolute(relFile) ? relFile : path.basename(absFile);
+    const clampSavedTokens = Math.max(0, Math.ceil((stat.size - clampedBytes) / 4));
+    const isCode = isActiveSourceCodePath(absFile);
+    const realizedFactor = isCode ? codeRealizationFactor : 1 - MEASURED_REREAD_P_DOC;
+    const realizedClampSavedTokens = Math.max(0, Math.round(clampSavedTokens * realizedFactor));
+    const rates = resolveEffectiveRates(modelId, promptTok, { cwd: baseCwd });
+    const clampSavedUSD = rates && !rates.unknownModel && Number.isFinite(rates.inputPer1M)
+      ? Number(((realizedClampSavedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
+      : 0;
+    const clampEnd = reqOffset + clampLimit - 1;
+    const hugeReason =
+      `[Burnoff Read Clamp] Fast-clamped huge file ${displayFile} (${(stat.size / (1024 * 1024)).toFixed(1)} MB; ~${totalLinesEstimate.toLocaleString('en-US')} est. lines) ` +
+      `to L${reqOffset}..L${clampEnd} (~${(clampedBytes / 1024).toFixed(1)} KB). Pass bounded offset & limit to inspect other ranges.`;
+
+    if (recordLedger) {
+      const dedupeHash = crypto
+        .createHash('sha256')
+        .update(`${absFile}:${reqOffset}:${clampLimit}:${stat.mtimeMs}`)
+        .digest('hex')
+        .slice(0, 16);
+      recordInterventionSavings(
+        {
+          sessionId,
+          category: 'BOUNDED_READ_ENFORCED',
+          modelId,
+          savedTokens: realizedClampSavedTokens,
+          rawClampedTokens: clampSavedTokens,
+          rereadDiscountApplied: Number((1 - realizedFactor).toFixed(2)),
+          savedUSD: clampSavedUSD,
+          dedupeId: `huge_clamp:${dedupeHash}`,
+          detail: `Fast-clamped huge file ${displayFile} (${(stat.size / (1024 * 1024)).toFixed(1)} MB)`
+        },
+        { cwd: baseCwd, ...(ledgerPath ? { ledgerPath } : {}) }
+      );
+    }
+
+    return {
+      action: 'clamp',
+      detectorId: nearCliff ? 'DET-12' : 'DET-11',
+      triggerReason: 'huge_file_oom_head_probe',
+      reason: hugeReason,
+      clampOffset: reqOffset,
+      clampLimit,
+      hugeFileFastClamp: true,
+      totalLines: totalLinesEstimate,
+      maxLines,
+      fileBytes: stat.size,
+      maxBytes,
+      clampedBytes,
+      nearCliff,
+      savedTokens: realizedClampSavedTokens,
+      rawClampedTokens: clampSavedTokens,
+      savedUSD: clampSavedUSD
+    };
+  }
+
+  let rawText;
+  try {
+    rawText = fs.readFileSync(absFile, 'utf8');
+  } catch (readErr) {
+    void readErr; // ignore: unreadable file falls back to allow
+    return { action: 'allow' };
+  }
+  if (rawText.includes('\0')) {
+    return { action: 'allow' };
+  }
+
+  const rawLines = rawText.length === 0 ? [] : rawText.replace(/\r\n/g, '\n').split('\n');
+  const totalLines = rawLines.length;
+  const targetSliceLines = isSlicedCheck
+    ? rawLines.slice(reqOffset - 1, reqLimit ? reqOffset - 1 + reqLimit : rawLines.length)
+    : rawLines;
+  const targetLineCount = targetSliceLines.length;
+  const targetBytes = isSlicedCheck
+    ? Buffer.byteLength(targetSliceLines.join('\n'), 'utf8')
+    : stat.size;
+
+  const exceedsLineCap = targetLineCount > maxLines;
+  const exceedsByteCap = targetBytes > maxBytes;
+  if (!exceedsLineCap && !exceedsByteCap) {
+    return { action: 'allow' };
+  }
+
+  if (
+    neverClampCodeOffCliff &&
+    !nearCliff &&
+    isActiveSourceCodePath(absFile) &&
+    targetBytes <= codeCeilingBytes
+  ) {
+    return {
+      action: 'allow',
+      codeNeverClampBypassed: true,
+      neverTrimReason: 'active_source_code_off_cliff',
+      fileBytes: stat.size,
+      sliceBytes: targetBytes,
+      ceilingBytes: codeCeilingBytes
+    };
+  }
+
+  if (targetLineCount < 20) {
+    return { action: 'allow', tooShortToClamp: true };
+  }
+
+  const targetClampBytes = nearCliff
+    ? (isSlicedCheck ? CLIFF_SHIELD_MAX_SLICE_BYTES : CLIFF_SHIELD_MAX_UNSLICED_BYTES)
+    : Math.min(CLAMP_TARGET_BYTES, cfgMaxBytes);
+  const targetClampLines = nearCliff
+    ? (isSlicedCheck ? CLIFF_SHIELD_MAX_SLICE_LINES : CLIFF_SHIELD_MAX_UNSLICED_LINES)
+    : Math.min(CLAMP_TARGET_LINES, cfgMaxLines);
+  const { clampLimit, clampedBytes } = computeByteBoundedSliceWindow(
+    targetSliceLines,
+    targetClampBytes,
+    targetClampLines
+  );
+  if (clampLimit >= Math.floor(targetLineCount * 0.8)) {
+    return { action: 'allow', evBypassed: true };
+  }
+
+  const clampEnd = reqOffset + clampLimit - 1;
+  const compactLandmarks = buildCompactClampLandmarks(rawLines, reqOffset, clampEnd, 900);
+  const clampSavedTokens = Math.max(
+    0,
+    Math.ceil((targetBytes - clampedBytes - compactLandmarks.length) / 4)
+  );
+  const rates = resolveEffectiveRates(modelId, promptTok + clampSavedTokens, { cwd: baseCwd });
+  const clampEv = evaluateClampExpectedValue({
+    clampSavedTokens,
+    filePath: absFile,
+    nearCliff,
+    promptTokens: promptTok,
+    rates: rates && !rates.unknownModel ? rates : {}
+  });
+  if (!clampEv.netPositive) {
+    return { action: 'allow', evBypassed: true, ev: clampEv };
+  }
+
+  const isCode = isActiveSourceCodePath(absFile);
+  const realizedFactor = isCode ? codeRealizationFactor : 1 - MEASURED_REREAD_P_DOC;
+  const realizedClampSavedTokens = Math.max(0, Math.round(clampSavedTokens * realizedFactor));
+  const clampSavedUSD = rates && !rates.unknownModel && Number.isFinite(rates.inputPer1M)
+    ? Number(((realizedClampSavedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
+    : 0;
+
+  const displayFile =
+    !relFile.startsWith('..') && !path.isAbsolute(relFile) ? relFile : path.basename(absFile);
+  const cliffTag = nearCliff
+    ? ` (90% of ${(cliffTokens / 1000).toFixed(0)}k pricing cliff)`
+    : '';
+  const triggerReason = isSlicedCheck
+    ? (exceedsLineCap ? 'explicit_slice_line_cap' : 'explicit_slice_byte_cap')
+    : (exceedsLineCap ? 'line_cap' : 'byte_width_cap');
+  const capClause = exceedsLineCap
+    ? `${targetLineCount} lines > ${maxLines}-line cap`
+    : `${targetLineCount} lines / ${(targetBytes / 1024).toFixed(1)} KB > ${(maxBytes / 1024).toFixed(0)} KB byte-width cap`;
+  const unreadParts = [];
+  if (reqOffset > 1) unreadParts.push(`L1..L${reqOffset - 1}`);
+  if (clampEnd < totalLines) unreadParts.push(`L${clampEnd + 1}..L${totalLines}`);
+  const unreadSummary = unreadParts.length > 0 ? unreadParts.join(', ') : 'none';
+  const landBlock = compactLandmarks ? `\n${compactLandmarks}` : '';
+  const clampReason =
+    `[Burnoff Read Clamp] Clamped ${isSlicedCheck ? 'wide slice' : 'unsliced Read'} of ${displayFile} (${capClause}${cliffTag}) ` +
+    `to L${reqOffset}..L${clampEnd} of ${totalLines} lines (~${(clampedBytes / 1024).toFixed(1)} KB; unread: ${unreadSummary}). ` +
+    `Pass offset & limit to inspect remaining sections.${landBlock}`;
+
+  if (recordLedger) {
+    const clampDedupeHash = crypto
+      .createHash('sha256')
+      .update(`${absFile}:${reqOffset}:${clampLimit}:${stat.mtimeMs}`)
+      .digest('hex')
+      .slice(0, 16);
+    recordInterventionSavings(
+      {
+        sessionId,
+        category: 'BOUNDED_READ_ENFORCED',
+        modelId,
+        savedTokens: realizedClampSavedTokens,
+        rawClampedTokens: clampSavedTokens,
+        rereadDiscountApplied: Number((1 - realizedFactor).toFixed(2)),
+        savedUSD: clampSavedUSD,
+        dedupeId: `clamp:${clampDedupeHash}`,
+        detail: `Clamped read of ${displayFile} (${reqOffset}..${clampEnd} of ${totalLines} lines)`
+      },
+      { cwd: baseCwd, ...(ledgerPath ? { ledgerPath } : {}) }
+    );
+  }
+
+  return {
+    action: 'clamp',
+    detectorId: nearCliff ? 'DET-12' : 'DET-11',
+    triggerReason,
+    reason: clampReason,
+    clampOffset: reqOffset,
+    clampLimit,
+    totalLines,
+    maxLines,
+    fileBytes: stat.size,
+    sliceBytes: targetBytes,
+    maxBytes,
+    clampedBytes,
+    nearCliff,
+    savedTokens: realizedClampSavedTokens,
+    rawClampedTokens: clampSavedTokens,
+    savedUSD: clampSavedUSD,
+    ev: clampEv
+  };
+}
+
+export function getReadSnapFilePath(baseCwd, sessionId = 'default') {
+  if (!baseCwd) return '';
+  const safeSid = String(sessionId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'default';
+  return path.join(path.resolve(String(baseCwd)), '.claude', 'cache', `read_snapshots_${safeSid}.json`);
+}
+
+export function loadReadSnapStore(baseCwd, sessionId = 'default') {
+  const snapFilePath = getReadSnapFilePath(baseCwd, sessionId);
+  let store = {};
+  if (snapFilePath && fs.existsSync(snapFilePath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(snapFilePath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) store = parsed;
+    } catch (readErr) {
+      void readErr; // ignore: corrupt read snapshot file resets cleanly
+      store = {};
+    }
+  }
+  return { snapFilePath, store };
+}
+
+export function mergeLineIntervals(intervals = []) {
+  const normalized = [];
+  for (const pair of Array.isArray(intervals) ? intervals : []) {
+    if (!Array.isArray(pair) || pair.length < 2) continue;
+    const s = Math.max(1, Math.floor(Number(pair[0])));
+    const e = Math.floor(Number(pair[1]));
+    if (Number.isFinite(s) && Number.isFinite(e) && e >= s) {
+      normalized.push([s, e]);
+    }
+  }
+  if (normalized.length === 0) return [];
+  normalized.sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]));
+  const merged = [normalized[0]];
+  for (let i = 1; i < normalized.length; i += 1) {
+    const cur = normalized[i];
+    const last = merged[merged.length - 1];
+    if (cur[0] <= last[1] + 1) {
+      last[1] = Math.max(last[1], cur[1]);
+    } else {
+      merged.push([cur[0], cur[1]]);
+    }
+  }
+  return merged;
+}
+
+/**
+ * Checks whether `[reqStart, reqEnd]` overlaps already-in-context intervals and returns a
+ * contiguous unread trim or 5-line anchor when redundant coverage is substantial.
+ */
+export function trimRequestedRangeAgainstIntervals(reqStart, reqEnd, rawIntervals = []) {
+  const start = Math.max(1, Math.floor(Number(reqStart) || 1));
+  const end = Math.floor(Number(reqEnd) || 0);
+  if (end < start) return { status: 'none' };
+  const merged = mergeLineIntervals(rawIntervals);
+  if (merged.length === 0) return { status: 'none' };
+
+  const reqLen = end - start + 1;
+  let overlapLines = 0;
+  const uncovered = [];
+  let cursor = start;
+
+  for (const [is, ie] of merged) {
+    if (ie < start) continue;
+    if (is > end) break;
+    const ovStart = Math.max(start, is);
+    const ovEnd = Math.min(end, ie);
+    if (ovEnd >= ovStart) {
+      overlapLines += ovEnd - ovStart + 1;
+    }
+    if (cursor < is) {
+      uncovered.push([cursor, Math.min(end, is - 1)]);
+    }
+    cursor = Math.max(cursor, ie + 1);
+    if (cursor > end) break;
+  }
+  if (cursor <= end) {
+    uncovered.push([cursor, end]);
+  }
+
+  if (overlapLines === 0) return { status: 'none' };
+  if (overlapLines >= reqLen && reqLen >= 25) {
+    return {
+      status: 'full_covered',
+      anchorOffset: start,
+      anchorLimit: 5,
+      savedLines: reqLen - 5
+    };
+  }
+  if (
+    uncovered.length === 1 &&
+    overlapLines >= Math.ceil(reqLen * 0.5) &&
+    overlapLines >= 10
+  ) {
+    const [uStart, uEnd] = uncovered[0];
+    return {
+      status: 'trimmed',
+      offset: uStart,
+      limit: uEnd - uStart + 1,
+      savedLines: overlapLines
+    };
+  }
+  return { status: 'none' };
+}
+
+export function recordReadIntervalEntry(store, normKey, statObj, startLine, endLine) {
+  if (!store || !normKey || !statObj || endLine < startLine) return;
+  if (!store.__readIntervals || typeof store.__readIntervals !== 'object') {
+    store.__readIntervals = {};
+  }
+  const prev = store.__readIntervals[normKey];
+  const sameStat =
+    prev &&
+    Number(prev.mtimeMs) === Number(statObj.mtimeMs) &&
+    Number(prev.size) === Number(statObj.size);
+  const existing = sameStat && Array.isArray(prev.intervals) ? prev.intervals : [];
+  store.__readIntervals[normKey] = {
+    mtimeMs: Number(statObj.mtimeMs),
+    size: Number(statObj.size),
+    intervals: mergeLineIntervals([...existing, [startLine, endLine]])
+  };
+}
+
+export function saveReadSnapStore(snapFilePath, store, { clearIntervalKeys = [], clearAllIntervals = false } = {}) {
+  if (!snapFilePath) return;
+  try {
+    withFileLockSync(snapFilePath, () => {
+      let diskStore = {};
+      if (fs.existsSync(snapFilePath)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(snapFilePath, 'utf8'));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) diskStore = parsed;
+        } catch (err) {
+          void err; // ignore: corrupt snapshot overwritten cleanly
+        }
+      }
+      const mergedStore = { ...diskStore, ...store };
+      if (clearAllIntervals) {
+        mergedStore.__readIntervals = {};
+      } else if (diskStore.__readIntervals || store.__readIntervals) {
+        const nextIntervals = { ...(diskStore.__readIntervals || {}) };
+        for (const [k, v] of Object.entries(store.__readIntervals || {})) {
+          const prev = nextIntervals[k];
+          if (
+            prev &&
+            v &&
+            Number(prev.mtimeMs) === Number(v.mtimeMs) &&
+            Number(prev.size) === Number(v.size)
+          ) {
+            nextIntervals[k] = {
+              mtimeMs: Number(v.mtimeMs),
+              size: Number(v.size),
+              intervals: mergeLineIntervals([...(prev.intervals || []), ...(v.intervals || [])])
+            };
+          } else {
+            nextIntervals[k] = v;
+          }
+        }
+        for (const delKey of clearIntervalKeys) {
+          delete nextIntervals[delKey];
+        }
+        mergedStore.__readIntervals = nextIntervals;
+      }
+
+      if (mergedStore.__readIntervals && typeof mergedStore.__readIntervals === 'object') {
+        const intervalKeys = Object.keys(mergedStore.__readIntervals);
+        while (intervalKeys.length > 24) {
+          const oldestInterval = intervalKeys.shift();
+          delete mergedStore.__readIntervals[oldestInterval];
+        }
+      }
+      atomicWriteFileSync(snapFilePath, JSON.stringify(mergedStore), { encoding: 'utf8' });
+    });
+  } catch (writeErr) {
+    void writeErr; // ignore: non-fatal read snapshot persistence
+  }
+}
+
+export function updateReadSnapStoreAtomicSync(baseCwd, sessionId, mutatorFn) {
+  const snapFilePath = getReadSnapFilePath(baseCwd, sessionId);
+  if (!snapFilePath || typeof mutatorFn !== 'function') return null;
+  return withFileLockSync(snapFilePath, () => {
+    const { store } = loadReadSnapStore(baseCwd, sessionId);
+    const updated = mutatorFn(store) || store;
+    saveReadSnapStore(snapFilePath, updated);
+    return updated;
+  });
+}
+
+export default {
+  DEFAULT_MAX_UNSLICED_LINES,
+  DEFAULT_MAX_UNSLICED_BYTES,
+  DEFAULT_MAX_SLICE_LINES,
+  DEFAULT_MAX_SLICE_BYTES,
+  CLAMP_TARGET_BYTES,
+  CLAMP_TARGET_LINES,
+  NEVER_TRIM_CODE_HARD_CEILING_BYTES,
+  OOM_HEAD_PROBE_BYTES,
+  HUGE_FILE_HEAD_PROBE_BYTES,
+  MEASURED_REREAD_P_CODE,
+  MEASURED_REREAD_P_DOC,
+  isBurnoffArtifactPath,
+  isGeneratedOrMinifiedCodePath,
+  isActiveSourceCodePath,
+  computeByteBoundedSliceWindow,
+  buildCompactClampLandmarks,
+  evaluateClampExpectedValue,
+  evaluateShieldReadGuard,
+  getReadSnapFilePath,
+  loadReadSnapStore,
+  mergeLineIntervals,
+  trimRequestedRangeAgainstIntervals,
+  recordReadIntervalEntry,
+  saveReadSnapStore,
+  updateReadSnapStoreAtomicSync
+};

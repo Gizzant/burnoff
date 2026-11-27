@@ -1,0 +1,138 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { withFileLockSync } from '../src/storage/file-lock.mjs';
+import {
+  atomicWriteFileSync,
+  getAtomicIoMetrics,
+  resetAtomicIoMetrics
+} from '../src/storage/atomic-io.mjs';
+import { readBreakerStateSnapshot } from '../src/guards/loop-breaker.mjs';
+import { resolveIpcPath } from '../src/ipc/protocol.mjs';
+import { resolveFastIpcPipePath } from '../src/ipc/fast-client.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..');
+const POST_HOOK_PATH = path.join(REPO_ROOT, 'hooks', 'post-tool-use.mjs');
+
+function spawnHook(hookPath, payload) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [hookPath], {
+      cwd: REPO_ROOT,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => {
+      stdout += d.toString('utf8');
+    });
+    child.stderr.on('data', (d) => {
+      stderr += d.toString('utf8');
+    });
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+    child.stdin.end(JSON.stringify(payload));
+  });
+}
+
+test('8 parallel Bash failure PostToolUse hooks yield consecutiveFailures === 8', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-conc-'));
+  const sessionId = `parallel-${Date.now()}`;
+  try {
+    const runs = Array.from({ length: 8 }, (_, idx) =>
+      spawnHook(POST_HOOK_PATH, {
+        session_id: sessionId,
+        cwd: tmpDir,
+        tool_name: 'Bash',
+        tool_input: { command: `npm test -- --shard=${idx}` },
+        is_error: true,
+        exit_code: 1,
+        tool_response: { stdout: '', stderr: `Error: failure ${idx}` }
+      })
+    );
+    const results = await Promise.all(runs);
+    for (const r of results) {
+      assert.equal(r.code, 0, `Unexpected non-zero exit code: ${r.stderr}`);
+    }
+    const snap = readBreakerStateSnapshot(sessionId, { cwd: tmpDir });
+    assert.equal(snap?.consecutiveFailures, 8);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('withFileLockSync reaps stale dead-PID lockfiles cleanly', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-lock-'));
+  try {
+    const targetFile = path.join(tmpDir, 'state.json');
+    const lockFile = `${targetFile}.lock`;
+    fs.writeFileSync(
+      lockFile,
+      JSON.stringify({ pid: 999999, nonce: 'dead', createdAt: Date.now() - 60_000 }),
+      'utf8'
+    );
+
+    let entered = false;
+    withFileLockSync(
+      targetFile,
+      () => {
+        entered = true;
+        fs.writeFileSync(targetFile, '{"ok":true}', 'utf8');
+      },
+      { staleLockAgeMs: 1000, maxWaitMs: 3000 }
+    );
+
+    assert.equal(entered, true);
+    assert.equal(fs.existsSync(lockFile), false);
+    assert.equal(JSON.parse(fs.readFileSync(targetFile, 'utf8')).ok, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('atomicWriteFileSync retries transient Windows EPERM/EBUSY renames and records metrics', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-atomic-'));
+  try {
+    resetAtomicIoMetrics();
+    const target = path.join(tmpDir, 'out.json');
+    let renameCalls = 0;
+    const mockFs = {
+      ...fs,
+      renameSync(src, dst) {
+        renameCalls += 1;
+        if (renameCalls <= 2) {
+          const err = new Error('EPERM: transient lock');
+          err.code = 'EPERM';
+          throw err;
+        }
+        return fs.renameSync(src, dst);
+      }
+    };
+
+    atomicWriteFileSync(target, '{"retried":true}', { fsModule: mockFs, maxRetries: 5 });
+    const metrics = getAtomicIoMetrics();
+    assert.equal(metrics.renameRetries, 2);
+    assert.equal(metrics.renameExhausted, 0);
+    assert.equal(JSON.parse(fs.readFileSync(target, 'utf8')).retried, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('workspace-scoped IPC paths differ across distinct workspaces', () => {
+  const prevEnv = process.env.BURNOFF_IPC_PATH;
+  delete process.env.BURNOFF_IPC_PATH;
+  try {
+    const a = resolveIpcPath({ cwd: path.join(os.tmpdir(), 'ws-alpha') });
+    const b = resolveIpcPath({ cwd: path.join(os.tmpdir(), 'ws-beta') });
+    assert.notEqual(a, b);
+    assert.equal(a, resolveFastIpcPipePath({ cwd: path.join(os.tmpdir(), 'ws-alpha') }));
+  } finally {
+    if (prevEnv !== undefined) process.env.BURNOFF_IPC_PATH = prevEnv;
+  }
+});

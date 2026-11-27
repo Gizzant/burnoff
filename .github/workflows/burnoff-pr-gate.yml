@@ -1,0 +1,71 @@
+name: Burnoff PR Cost & CI Budget Gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  pr-cost-gate:
+    runs-on: ubuntu-latest
+    outputs:
+      summary_path: ${{ steps.gate.outputs.summary_path }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+
+      - name: Compute PR Cost Attribution
+        run: |
+          mkdir -p .burnoff-ci
+          npx burnoff pr-cost --base "origin/${{ github.base_ref }}" --json --out .burnoff-ci/pr-cost.json
+          npx burnoff pr-cost --base "origin/${{ github.base_ref }}" --markdown --out .burnoff-ci/pr-cost.md
+
+      - name: Enforce CI Token-Budget Gate
+        id: gate
+        run: |
+          npx burnoff ci-gate --base "origin/${{ github.base_ref }}" --strict --github-annotations --out .burnoff-ci/ci-gate.md
+          cat .burnoff-ci/pr-cost.md >> "$GITHUB_STEP_SUMMARY"
+          cat .burnoff-ci/ci-gate.md >> "$GITHUB_STEP_SUMMARY"
+          echo "summary_path=.burnoff-ci/pr-cost.md" >> "$GITHUB_OUTPUT"
+
+      - name: Upload PR attribution artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b5fd2b08d0cbd28a89f188154
+        with:
+          name: burnoff-pr-cost
+          path: .burnoff-ci/
+          if-no-files-found: ignore
+
+  pr-comment:
+    needs: pr-cost-gate
+    if: always() && github.event.pull_request.head.repo.fork == false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Download PR attribution artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b975a62879b590290c2497ec
+        with:
+          name: burnoff-pr-cost
+          path: .burnoff-ci
+
+      - name: Post PR Cost Summary Comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -s .burnoff-ci/pr-cost.md ]; then
+            { cat .burnoff-ci/pr-cost.md; echo ""; [ -s .burnoff-ci/ci-gate.md ] && cat .burnoff-ci/ci-gate.md; } > .burnoff-ci/comment.md
+            gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file .burnoff-ci/comment.md
+          fi

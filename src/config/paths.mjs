@@ -1,0 +1,196 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+export const MIN_NODE_VERSION = '20.19.0';
+export const NATIVE_SQLITE_NODE_VERSION = '22.13.0';
+
+/**
+ * Suppresses Node.js `ExperimentalWarning: SQLite is an experimental feature` on CLI and daemon entrypoints.
+ */
+export function suppressSqliteExperimentalWarning() {
+  if (typeof process === 'undefined' || process.__burnoffSqliteWarningSuppressed) return;
+  process.__burnoffSqliteWarningSuppressed = true;
+  if (typeof process.emitWarning === 'function') {
+    const origEmitWarning = process.emitWarning.bind(process);
+    process.emitWarning = function (warning, ...args) {
+      const msg = typeof warning === 'string' ? warning : (warning && warning.message) || '';
+      const type = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].type) || (warning && warning.name) || '';
+      if ((type === 'ExperimentalWarning' && /SQLite/i.test(msg)) || /SQLite is an experimental feature/i.test(msg)) {
+        return;
+      }
+      return origEmitWarning(warning, ...args);
+    };
+  }
+}
+
+suppressSqliteExperimentalWarning();
+
+export function parseNodeVersion(versionStr = (typeof process !== 'undefined' && process.versions?.node) || '0.0.0') {
+  const parts = String(versionStr || '0.0.0')
+    .replace(/^v/i, '')
+    .split('.')
+    .map((n) => parseInt(n, 10) || 0);
+  return { major: parts[0] || 0, minor: parts[1] || 0, patch: parts[2] || 0 };
+}
+
+export function isSupportedNodeVersion(versionStr = (typeof process !== 'undefined' && process.versions?.node) || '0.0.0') {
+  const { major, minor } = parseNodeVersion(versionStr);
+  return major > 20 || (major === 20 && minor >= 19);
+}
+
+export function hasNativeNodeSqlite(versionStr = (typeof process !== 'undefined' && process.versions?.node) || '0.0.0') {
+  if (typeof process !== 'undefined' && process.env?.BURNOFF_FORCE_NO_SQLITE === '1') {
+    return false;
+  }
+  const { major, minor } = parseNodeVersion(versionStr);
+  return major > 22 || (major === 22 && minor >= 13);
+}
+
+/**
+ * Normalizes Windows & POSIX paths and file:// URIs into a canonical forward-slash path.
+ */
+export function canonicalizePath(input) {
+  if (!input || typeof input !== 'string') return '';
+  let str = input.trim();
+  try {
+    str = decodeURIComponent(str);
+  } catch {
+    // ignore: leave malformed URI sequences unmodified
+  }
+
+  str = str.replace(/^file:\/\/\/?/i, '');
+  str = str.replace(/\\+/g, '/');
+
+  if (/^\/[a-zA-Z]:/.test(str)) {
+    str = str.slice(1);
+  }
+
+  if (str.length > 3 && str.endsWith('/')) {
+    str = str.replace(/\/+$/, '');
+  }
+
+  if (process.platform === 'win32' || /^[a-zA-Z]:\//.test(str)) {
+    str = str.toLowerCase();
+  }
+
+  return str;
+}
+
+/**
+ * Resolves user home directory dynamically so isolated tests overriding HOME/USERPROFILE work without reload.
+ */
+export function getHomeDir() {
+  if (process.platform === 'win32') {
+    return process.env.USERPROFILE || process.env.HOME || os.homedir() || path.resolve('/');
+  }
+  return process.env.HOME || process.env.USERPROFILE || os.homedir() || path.resolve('/');
+}
+
+/**
+ * Resolves `~/.burnoff/` (or `BURNOFF_HOME` override) dynamically on every call.
+ */
+export function getBurnoffHomeDir(homeDirOverride = null) {
+  const envOverride = typeof process !== 'undefined' && process.env?.BURNOFF_HOME
+    ? String(process.env.BURNOFF_HOME).trim()
+    : '';
+  if (envOverride) return path.resolve(envOverride);
+  const home = homeDirOverride || getHomeDir();
+  return path.join(home, '.burnoff');
+}
+
+export function getBurnoffCacheDir(homeDirOverride = null) {
+  return path.join(getBurnoffHomeDir(homeDirOverride), 'cache');
+}
+
+export function getBurnoffRuntimeDir(homeDirOverride = null) {
+  return path.join(getBurnoffHomeDir(homeDirOverride), 'runtime');
+}
+
+export function getBurnoffLedgerDir(homeDirOverride = null) {
+  return path.join(getBurnoffHomeDir(homeDirOverride), 'ledger');
+}
+
+export function getBurnoffRunDir(homeDirOverride = null) {
+  return path.join(getBurnoffHomeDir(homeDirOverride), 'run');
+}
+
+export function getClaudeProjectsDir(homeDirOverride = null) {
+  const home = homeDirOverride || getHomeDir();
+  return path.join(home, '.claude', 'projects');
+}
+
+export function ensureDirSync(dirPath, mode = 0o700) {
+  if (!dirPath) return '';
+  const resolved = path.resolve(dirPath);
+  if (!fs.existsSync(resolved)) {
+    fs.mkdirSync(resolved, { recursive: true, mode });
+  }
+  return resolved;
+}
+
+export function formatNodeUpgradeHint(versionStr = (typeof process !== 'undefined' && process.versions?.node) || '0.0.0') {
+  const cleanVer = String(versionStr || '0.0.0').replace(/^v/i, '');
+  if (!isSupportedNodeVersion(versionStr)) {
+    return [
+      `Burnoff requires Node.js >= ${MIN_NODE_VERSION} (detected v${cleanVer}; Node.js >= ${NATIVE_SQLITE_NODE_VERSION} recommended for built-in FTS5).`,
+      '  Upgrade: nvm install 22 && nvm use 22'
+    ].join('\n');
+  }
+  return [
+    `Burnoff running on Node.js v${cleanVer} in JSONL fallback mode (upgrade to Node.js >= ${NATIVE_SQLITE_NODE_VERSION} for native built-in FTS5 SQLite).`,
+    '  Upgrade: nvm install 22 && nvm use 22'
+  ].join('\n');
+}
+
+export function ensureSupportedNodeVersion({
+  exitOnUnsupported = false,
+  stream = process.stderr,
+  versionStr = process.versions?.node,
+  quietFallback = false
+} = {}) {
+  if (!isSupportedNodeVersion(versionStr)) {
+    const message = formatNodeUpgradeHint(versionStr);
+    if (stream && typeof stream.write === 'function') {
+      stream.write(message + '\n');
+    }
+    if (exitOnUnsupported && typeof process !== 'undefined' && typeof process.exit === 'function') {
+      process.exit(1);
+    }
+    return { supported: false, nativeSqlite: false, fallbackMode: false, message };
+  }
+
+  const nativeSqlite = hasNativeNodeSqlite(versionStr);
+  if (!nativeSqlite) {
+    const message = formatNodeUpgradeHint(versionStr);
+    const isJsonOutput = typeof process !== 'undefined' && Array.isArray(process.argv) && process.argv.includes('--json');
+    const alreadyWarned = typeof process !== 'undefined' && Boolean(process.__burnoffNodeFallbackWarned);
+    if (!quietFallback && !isJsonOutput && !alreadyWarned && stream && typeof stream.write === 'function') {
+      stream.write(message + '\n');
+      if (typeof process !== 'undefined') process.__burnoffNodeFallbackWarned = true;
+    }
+    return { supported: true, nativeSqlite: false, fallbackMode: true, message };
+  }
+
+  return { supported: true, nativeSqlite: true, fallbackMode: false, message: '' };
+}
+
+export default {
+  MIN_NODE_VERSION,
+  NATIVE_SQLITE_NODE_VERSION,
+  suppressSqliteExperimentalWarning,
+  parseNodeVersion,
+  isSupportedNodeVersion,
+  hasNativeNodeSqlite,
+  canonicalizePath,
+  getHomeDir,
+  getBurnoffHomeDir,
+  getBurnoffCacheDir,
+  getBurnoffRuntimeDir,
+  getBurnoffLedgerDir,
+  getBurnoffRunDir,
+  getClaudeProjectsDir,
+  ensureDirSync,
+  formatNodeUpgradeHint,
+  ensureSupportedNodeVersion
+};

@@ -1,0 +1,874 @@
+{
+  "schemaVersion": "2026.11.15",
+  "catalogVersion": "2026-11-15",
+  "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models, 2026-11-15) & Claude Code 2.1.325 bakedCatalog",
+  "dateRead": "2026-11-15",
+  "defaultModel": "claude-sonnet-5-5",
+  "cacheWriteMultipliers": {
+    "5m": 1.25,
+    "1h": 2
+  },
+  "effortExpectedOutputTokens": {
+    "low": 800,
+    "medium": 1500,
+    "high": 3500,
+    "xhigh": 5000,
+    "max": 6000
+  },
+  "models": {
+    "claude-fable-5-2": {
+      "id": "claude-fable-5-2",
+      "label": "Claude Fable 5.2",
+      "shortLabel": "Fable 5.2",
+      "family": "fable",
+      "generation": "5.2",
+      "contextCeiling": 1000000,
+      "operationalSoftCeiling": 180000,
+      "ratesPer1M": {
+        "input": 8,
+        "output": 40,
+        "write5m": 10,
+        "write1h": 16,
+        "read": 0.2
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.025
+      },
+      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "sourceUrl": "https://openrouter.ai/api/v1/models",
+      "verifiedAt": "2026-11-15",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-fable-5-1": {
+      "id": "claude-fable-5-1",
+      "label": "Claude Fable 5.1",
+      "shortLabel": "Fable 5.1",
+      "family": "fable",
+      "generation": "5.1",
+      "contextCeiling": 1000000,
+      "operationalSoftCeiling": 180000,
+      "ratesPer1M": {
+        "input": 10,
+        "output": 50,
+        "write5m": 12.5,
+        "write1h": 20,
+        "read": 0.25
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.025
+      },
+      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "sourceUrl": "https://openrouter.ai/api/v1/models",
+      "verifiedAt": "2026-11-15",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-fable-5": {
+      "id": "claude-fable-5",
+      "label": "Claude Fable 5",
+      "shortLabel": "Fable 5",
+      "family": "fable",
+      "generation": "5",
+      "contextCeiling": 1000000,
+      "operationalSoftCeiling": 180000,
+      "ratesPer1M": {
+        "input": 10,
+        "output": 50,
+        "write5m": 12.5,
+        "write1h": 20,
+        "read": 1
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models) & Claude Code 2.1.325 bakedCatalog (tier_10_50)",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-opus-5-5": {
+      "id": "claude-opus-5-5",
+      "label": "Claude Opus 5.5",
+      "shortLabel": "Opus 5.5",
+      "family": "opus",
+      "generation": "5.5",
+      "contextCeiling": 1000000,
+      "operationalSoftCeiling": 180000,
+      "ratesPer1M": {
+        "input": 4,
+        "output": 20,
+        "write5m": 5,
+        "write1h": 8,
+        "read": 0.2
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.05
+      },
+      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "sourceUrl": "https://openrouter.ai/api/v1/models",
+      "verifiedAt": "2026-11-15",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-sonnet-5-5": {
+      "id": "claude-sonnet-5-5",
+      "label": "Claude Sonnet 5.5",
+      "shortLabel": "Sonnet 5.5",
+      "family": "sonnet",
+      "generation": "5.5",
+      "contextCeiling": 1000000,
+      "operationalSoftCeiling": 180000,
+      "ratesPer1M": {
+        "input": 2,
+        "output": 10,
+        "write5m": 2.5,
+        "write1h": 4,
+        "read": 0.1
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.05
+      },
+      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "sourceUrl": "https://openrouter.ai/api/v1/models",
+      "verifiedAt": "2026-11-15",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-haiku-5-5": {
+      "id": "claude-haiku-5-5",
+      "label": "Claude Haiku 5.5",
+      "shortLabel": "Haiku 5.5",
+      "family": "haiku",
+      "generation": "5.5",
+      "contextCeiling": 1000000,
+      "operationalSoftCeiling": 90000,
+      "ratesPer1M": {
+        "input": 0.1,
+        "output": 0.5,
+        "write5m": 0.125,
+        "write1h": 0.2,
+        "read": 0.01
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models) & Claude Code 2.1.325 bakedCatalog (haiku_55)",
+      "dateRead": "2026-11-15",
+      "pricingCliff": {
+        "thresholdTokens": 100000,
+        "preCliffWarningTokens": 90000,
+        "multiplier": 5,
+        "cachedReadMultiplier": 5,
+        "outputMultiplier": 5,
+        "ratesPer1MAboveCliff": {
+          "input": 0.5,
+          "output": 2.5,
+          "write5m": 0.625,
+          "write1h": 1,
+          "read": 0.05
+        }
+      }
+    },
+    "gemini-3-1-pro": {
+      "id": "gemini-3-1-pro",
+      "label": "Gemini 3.1 Pro",
+      "shortLabel": "Gemini 3.1 Pro",
+      "family": "gemini-pro",
+      "generation": "3.1",
+      "contextCeiling": 1000000,
+      "operationalSoftCeiling": 180000,
+      "ratesPer1M": {
+        "input": 2,
+        "output": 12,
+        "write5m": 2,
+        "write1h": 2,
+        "read": 0.2
+      },
+      "multipliers": {
+        "write5m": 1,
+        "write1h": 1,
+        "read": 0.1
+      },
+      "source": "ai.google.dev/gemini-api/docs/pricing (verified 2026-11-26)",
+      "dateRead": "2026-11-26",
+      "pricingCliff": {
+        "thresholdTokens": 200000,
+        "preCliffWarningTokens": 180000,
+        "multiplier": 2,
+        "cachedReadMultiplier": 2,
+        "outputMultiplier": 1.5,
+        "ratesPer1MAboveCliff": {
+          "input": 4,
+          "output": 18,
+          "write5m": 4,
+          "write1h": 4,
+          "read": 0.4
+        }
+      }
+    },
+    "gemini-2-5-pro": {
+      "id": "gemini-2-5-pro",
+      "label": "Gemini 2.5 Pro",
+      "shortLabel": "Gemini 2.5 Pro",
+      "family": "gemini-pro",
+      "generation": "2.5",
+      "contextCeiling": 1000000,
+      "operationalSoftCeiling": 180000,
+      "ratesPer1M": {
+        "input": 1.25,
+        "output": 10,
+        "write5m": 1.25,
+        "write1h": 1.25,
+        "read": 0.125
+      },
+      "multipliers": {
+        "write5m": 1,
+        "write1h": 1,
+        "read": 0.1
+      },
+      "source": "ai.google.dev/gemini-api/docs/pricing (verified 2026-11-26)",
+      "dateRead": "2026-11-26",
+      "pricingCliff": {
+        "thresholdTokens": 200000,
+        "preCliffWarningTokens": 180000,
+        "multiplier": 2,
+        "cachedReadMultiplier": 2,
+        "outputMultiplier": 1.5,
+        "ratesPer1MAboveCliff": {
+          "input": 2.5,
+          "output": 15,
+          "write5m": 2.5,
+          "write1h": 2.5,
+          "read": 0.25
+        }
+      }
+    },
+    "gpt-5-4": {
+      "id": "gpt-5-4",
+      "label": "GPT-5.4",
+      "shortLabel": "GPT-5.4",
+      "family": "openai-gpt5",
+      "generation": "5.4",
+      "contextCeiling": 1050000,
+      "operationalSoftCeiling": 245000,
+      "ratesPer1M": {
+        "input": 2.5,
+        "output": 15,
+        "write5m": 2.5,
+        "write1h": 2.5,
+        "read": 0.25
+      },
+      "multipliers": {
+        "write5m": 1,
+        "write1h": 1,
+        "read": 0.1
+      },
+      "source": "openai.com/api/pricing (verified 2026-11-26)",
+      "dateRead": "2026-11-26",
+      "pricingCliff": {
+        "thresholdTokens": 272000,
+        "preCliffWarningTokens": 245000,
+        "multiplier": 2,
+        "cachedReadMultiplier": 2,
+        "outputMultiplier": 1.5,
+        "ratesPer1MAboveCliff": {
+          "input": 5,
+          "output": 22.5,
+          "write5m": 5,
+          "write1h": 5,
+          "read": 0.5
+        }
+      }
+    },
+    "gemini-4-carbon": {
+      "id": "gemini-4-carbon",
+      "label": "Gemini 4 Carbon",
+      "shortLabel": "Carbon",
+      "family": "carbon",
+      "generation": "4",
+      "contextCeiling": 1048576,
+      "operationalSoftCeiling": 200000,
+      "ratesPer1M": {
+        "input": 2,
+        "output": 10,
+        "write5m": 2,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "multipliers": {
+        "write5m": 1,
+        "write1h": 1,
+        "read": 0.05
+      },
+      "source": "config/modelCatalog.json",
+      "dateRead": "2026-11-26",
+      "pricingCliff": null
+    },
+    "gemini-4-argon": {
+      "id": "gemini-4-argon",
+      "label": "Gemini 4 Argon",
+      "shortLabel": "Argon",
+      "family": "argon",
+      "generation": "4",
+      "contextCeiling": 1048576,
+      "operationalSoftCeiling": 200000,
+      "ratesPer1M": {
+        "input": 1,
+        "output": 5,
+        "write5m": 1,
+        "write1h": 1,
+        "read": 0.05
+      },
+      "multipliers": {
+        "write5m": 1,
+        "write1h": 1,
+        "read": 0.05
+      },
+      "source": "config/modelCatalog.json",
+      "dateRead": "2026-11-26",
+      "pricingCliff": null
+    },
+    "gemini-4-neon": {
+      "id": "gemini-4-neon",
+      "label": "Gemini 4 Neon",
+      "shortLabel": "Neon",
+      "family": "neon",
+      "generation": "4",
+      "contextCeiling": 1048576,
+      "operationalSoftCeiling": 200000,
+      "ratesPer1M": {
+        "input": 0.5,
+        "output": 2.5,
+        "write5m": 0.5,
+        "write1h": 0.5,
+        "read": 0.025
+      },
+      "multipliers": {
+        "write5m": 1,
+        "write1h": 1,
+        "read": 0.05
+      },
+      "source": "config/modelCatalog.json",
+      "dateRead": "2026-11-26",
+      "pricingCliff": null
+    },
+    "gemini-4-hydrogen": {
+      "id": "gemini-4-hydrogen",
+      "label": "Gemini 4 Hydrogen",
+      "shortLabel": "Hydrogen",
+      "family": "hydrogen",
+      "generation": "4",
+      "contextCeiling": 1048576,
+      "operationalSoftCeiling": 200000,
+      "ratesPer1M": {
+        "input": 0.15,
+        "output": 0.6,
+        "write5m": 0.15,
+        "write1h": 0.15,
+        "read": 0.0075
+      },
+      "multipliers": {
+        "write5m": 1,
+        "write1h": 1,
+        "read": 0.05
+      },
+      "source": "config/modelCatalog.json",
+      "dateRead": "2026-11-26",
+      "pricingCliff": null
+    },
+    "gemini-3-8-flash": {
+      "id": "gemini-3-8-flash",
+      "label": "Gemini 3.8 Flash",
+      "shortLabel": "Flash 3.8",
+      "family": "flash",
+      "generation": "3.8",
+      "contextCeiling": 1000000,
+      "operationalSoftCeiling": 200000,
+      "ratesPer1M": {
+        "input": 0.3,
+        "output": 2.5,
+        "write5m": 0.3,
+        "write1h": 0.3,
+        "read": 0.03
+      },
+      "multipliers": {
+        "write5m": 1,
+        "write1h": 1,
+        "read": 0.1
+      },
+      "source": "config/modelCatalog.json",
+      "dateRead": "2026-11-26",
+      "pricingCliff": null
+    },
+    "claude-opus-5": {
+      "id": "claude-opus-5",
+      "label": "Claude Opus 5",
+      "shortLabel": "Opus 5",
+      "family": "opus",
+      "generation": "5",
+      "contextCeiling": 1000000,
+      "operationalSoftCeiling": 180000,
+      "ratesPer1M": {
+        "input": 5,
+        "output": 25,
+        "write5m": 6.25,
+        "write1h": 10,
+        "read": 0.5
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-sonnet-5": {
+      "id": "claude-sonnet-5",
+      "label": "Claude Sonnet 5",
+      "shortLabel": "Sonnet 5",
+      "family": "sonnet",
+      "generation": "5",
+      "contextCeiling": 1000000,
+      "operationalSoftCeiling": 180000,
+      "ratesPer1M": {
+        "input": 2,
+        "output": 10,
+        "write5m": 2.5,
+        "write1h": 4,
+        "read": 0.2
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-opus-4-8": {
+      "id": "claude-opus-4-8",
+      "label": "Claude Opus 4.8",
+      "shortLabel": "Opus 4.8",
+      "family": "opus",
+      "generation": "4.8",
+      "contextCeiling": 1000000,
+      "operationalSoftCeiling": 180000,
+      "ratesPer1M": {
+        "input": 5,
+        "output": 25,
+        "write5m": 6.25,
+        "write1h": 10,
+        "read": 0.5
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "dateRead": "2026-11-15",
+      "pricingCliff": {
+        "thresholdTokens": 200000,
+        "preCliffWarningTokens": 180000,
+        "multiplier": 2,
+        "cachedReadMultiplier": 2,
+        "outputMultiplier": 1.5,
+        "ratesPer1MAboveCliff": {
+          "input": 10,
+          "output": 37.5,
+          "write5m": 12.5,
+          "write1h": 20,
+          "read": 1
+        }
+      }
+    },
+    "claude-opus-4-7": {
+      "id": "claude-opus-4-7",
+      "label": "Claude Opus 4.7",
+      "shortLabel": "Opus 4.7",
+      "family": "opus",
+      "generation": "4.7",
+      "contextCeiling": 1000000,
+      "operationalSoftCeiling": 180000,
+      "ratesPer1M": {
+        "input": 5,
+        "output": 25,
+        "write5m": 6.25,
+        "write1h": 10,
+        "read": 0.5
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "dateRead": "2026-11-15",
+      "pricingCliff": {
+        "thresholdTokens": 200000,
+        "preCliffWarningTokens": 180000,
+        "multiplier": 2,
+        "cachedReadMultiplier": 2,
+        "outputMultiplier": 1.5,
+        "ratesPer1MAboveCliff": {
+          "input": 10,
+          "output": 37.5,
+          "write5m": 12.5,
+          "write1h": 20,
+          "read": 1
+        }
+      }
+    },
+    "claude-opus-4-6": {
+      "id": "claude-opus-4-6",
+      "label": "Claude Opus 4.6",
+      "shortLabel": "Opus 4.6",
+      "family": "opus",
+      "generation": "4.6",
+      "contextCeiling": 200000,
+      "operationalSoftCeiling": 160000,
+      "ratesPer1M": {
+        "input": 5,
+        "output": 25,
+        "write5m": 6.25,
+        "write1h": 10,
+        "read": 0.5
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-opus-4-5": {
+      "id": "claude-opus-4-5",
+      "label": "Claude Opus 4.5",
+      "shortLabel": "Opus 4.5",
+      "family": "opus",
+      "generation": "4.5",
+      "contextCeiling": 200000,
+      "operationalSoftCeiling": 160000,
+      "ratesPer1M": {
+        "input": 5,
+        "output": 25,
+        "write5m": 6.25,
+        "write1h": 10,
+        "read": 0.5
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-opus-4-1": {
+      "id": "claude-opus-4-1",
+      "label": "Claude Opus 4.1",
+      "shortLabel": "Opus 4.1",
+      "family": "opus",
+      "generation": "4.1",
+      "contextCeiling": 200000,
+      "operationalSoftCeiling": 160000,
+      "ratesPer1M": {
+        "input": 15,
+        "output": 75,
+        "write5m": 18.75,
+        "write1h": 30,
+        "read": 1.5
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-opus-4-0": {
+      "id": "claude-opus-4-0",
+      "label": "Claude Opus 4",
+      "shortLabel": "Opus 4",
+      "family": "opus",
+      "generation": "4.0",
+      "contextCeiling": 200000,
+      "operationalSoftCeiling": 160000,
+      "ratesPer1M": {
+        "input": 15,
+        "output": 75,
+        "write5m": 18.75,
+        "write1h": 30,
+        "read": 1.5
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "source": "Claude Code 2.1.325 bakedCatalog (tier_15_75) & OpenRouter /api/v1/models (anthropic/claude-opus-4)",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-sonnet-4-6": {
+      "id": "claude-sonnet-4-6",
+      "label": "Claude Sonnet 4.6",
+      "shortLabel": "Sonnet 4.6",
+      "family": "sonnet",
+      "generation": "4.6",
+      "contextCeiling": 200000,
+      "operationalSoftCeiling": 160000,
+      "ratesPer1M": {
+        "input": 3,
+        "output": 15,
+        "write5m": 3.75,
+        "write1h": 6,
+        "read": 0.3
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-sonnet-4-5": {
+      "id": "claude-sonnet-4-5",
+      "label": "Claude Sonnet 4.5",
+      "shortLabel": "Sonnet 4.5",
+      "family": "sonnet",
+      "generation": "4.5",
+      "contextCeiling": 200000,
+      "operationalSoftCeiling": 160000,
+      "ratesPer1M": {
+        "input": 3,
+        "output": 15,
+        "write5m": 3.75,
+        "write1h": 6,
+        "read": 0.3
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-sonnet-4-0": {
+      "id": "claude-sonnet-4-0",
+      "label": "Claude Sonnet 4",
+      "shortLabel": "Sonnet 4",
+      "family": "sonnet",
+      "generation": "4.0",
+      "contextCeiling": 200000,
+      "operationalSoftCeiling": 160000,
+      "ratesPer1M": {
+        "input": 3,
+        "output": 15,
+        "write5m": 3.75,
+        "write1h": 6,
+        "read": 0.3
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "source": "Claude Code 2.1.325 bakedCatalog (tier_3_15) & OpenRouter /api/v1/models (anthropic/claude-sonnet-4)",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-haiku-4-5": {
+      "id": "claude-haiku-4-5",
+      "label": "Claude Haiku 4.5",
+      "shortLabel": "Haiku 4.5",
+      "family": "haiku",
+      "generation": "4.5",
+      "contextCeiling": 200000,
+      "operationalSoftCeiling": 160000,
+      "ratesPer1M": {
+        "input": 1,
+        "output": 5,
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-3-7-sonnet": {
+      "id": "claude-3-7-sonnet",
+      "label": "Claude Sonnet 3.7",
+      "shortLabel": "Sonnet 3.7",
+      "family": "sonnet",
+      "generation": "3.7",
+      "contextCeiling": 200000,
+      "operationalSoftCeiling": 160000,
+      "ratesPer1M": {
+        "input": 3,
+        "output": 15,
+        "write5m": 3.75,
+        "write1h": 6,
+        "read": 0.3
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "source": "Claude Code 2.1.325 bakedCatalog (tier_3_15) & OpenRouter /api/v1/models (anthropic/claude-3.7-sonnet)",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-3-5-sonnet": {
+      "id": "claude-3-5-sonnet",
+      "label": "Claude Sonnet 3.5",
+      "shortLabel": "Sonnet 3.5",
+      "family": "sonnet",
+      "generation": "3.5",
+      "contextCeiling": 200000,
+      "operationalSoftCeiling": 160000,
+      "ratesPer1M": {
+        "input": 3,
+        "output": 15,
+        "write5m": 3.75,
+        "write1h": 6,
+        "read": 0.3
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "source": "Claude Code 2.1.325 bakedCatalog (tier_3_15) & OpenRouter /api/v1/models",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-3-5-haiku": {
+      "id": "claude-3-5-haiku",
+      "label": "Claude Haiku 3.5",
+      "shortLabel": "Haiku 3.5",
+      "family": "haiku",
+      "generation": "3.5",
+      "contextCeiling": 200000,
+      "operationalSoftCeiling": 160000,
+      "ratesPer1M": {
+        "input": 0.8,
+        "output": 4,
+        "write5m": 1,
+        "write1h": 1.6,
+        "read": 0.08
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "source": "Claude Code 2.1.325 bakedCatalog (haiku_35) & OpenRouter /api/v1/models (anthropic/claude-3.5-haiku)",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-mythos-5": {
+      "id": "claude-mythos-5",
+      "label": "Claude Mythos 5",
+      "shortLabel": "Mythos 5",
+      "family": "mythos",
+      "generation": "5",
+      "contextCeiling": 1000000,
+      "operationalSoftCeiling": 180000,
+      "ratesPer1M": {
+        "input": 10,
+        "output": 50,
+        "write5m": 12.5,
+        "write1h": 20,
+        "read": 1
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.1
+      },
+      "source": "Claude Code 2.1.325 bakedCatalog (tier_10_50; OpenRouter price unverified)",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-mythos-5-1": {
+      "id": "claude-mythos-5-1",
+      "label": "Claude Mythos 5.1",
+      "shortLabel": "Mythos 5.1",
+      "family": "mythos",
+      "generation": "5.1",
+      "contextCeiling": 1000000,
+      "operationalSoftCeiling": 180000,
+      "ratesPer1M": {
+        "input": 10,
+        "output": 50,
+        "write5m": 12.5,
+        "write1h": 20,
+        "read": 0.25
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.025
+      },
+      "source": "Claude Code 2.1.325 bakedCatalog (tier_10_50_cache_read_0_25; OpenRouter price unverified)",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "claude-mythos-5-2": {
+      "id": "claude-mythos-5-2",
+      "label": "Claude Mythos 5.2",
+      "shortLabel": "Mythos 5.2",
+      "family": "mythos",
+      "generation": "5.2",
+      "contextCeiling": 1000000,
+      "operationalSoftCeiling": 180000,
+      "ratesPer1M": {
+        "input": 8,
+        "output": 40,
+        "write5m": 10,
+        "write1h": 16,
+        "read": 0.2
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2,
+        "read": 0.025
+      },
+      "source": "Claude Code 2.1.325 bakedCatalog (tier_8_40_cache_read_0_20; OpenRouter price unverified)",
+      "dateRead": "2026-11-15",
+      "pricingCliff": null
+    }
+  }
+}

@@ -1,0 +1,10 @@
+node_modules/
+.agents/
+.handoff.md
+.burnoff-ci/
+.claude/settings.local.json
+.claude/cache/
+.claude/locks/
+*.bak
+*.tmp
+coverage/
