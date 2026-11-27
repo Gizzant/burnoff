@@ -27,6 +27,7 @@ import {
 import { getSavedQuotaReceiptSummary, rotateMonthlyLedger } from '../storage/ledger.mjs';
 import { openBurnoffDb, resolveFallbackDbPath } from '../storage/sqlite-client.mjs';
 import { sendDaemonRpc, resolveFastIpcPipePath } from '../ipc/fast-client.mjs';
+import { resolvePostOutputMode } from '../guards/post-tool-engine.mjs';
 
 function extractFirstCommand(groups) {
   if (!Array.isArray(groups)) return null;
@@ -389,6 +390,7 @@ export async function runDoctor(options = {}) {
       exists: policy.exists,
       parseError: Boolean(policy.parseError),
       guardMode: policy.guards?.mode || 'guard',
+      postOutputMode: resolvePostOutputMode(policy.postTool),
       strictTestIntegrity: Boolean(policy.guards?.strictTestIntegrity),
       neverClampCodeOffCliff: Boolean(policy.readClamp?.neverClampCodeOffCliff)
     },
@@ -440,7 +442,7 @@ export function formatDoctorReport(report = {}) {
     `  Node.js       : v${report.node?.version || 'unknown'} (${report.node?.supported ? 'supported' : `requires >=${report.node?.minVersion}`})`,
     `  SQLite FTS5   : ${report.sqlite?.mode || 'unknown'}`,
     `  Burnoff Home  : ${report.burnoffHome || ''}`,
-    `  Policy        : ${report.policy?.exists ? report.policy.sourcePath : 'defaults (no .burnoff.yaml)'} [mode=${report.policy?.guardMode || 'guard'}]`,
+    `  Policy        : ${report.policy?.exists ? report.policy.sourcePath : 'defaults (no .burnoff.yaml)'} [mode=${report.policy?.guardMode || 'guard'}, postOutputMode=${report.policy?.postOutputMode || 'replace'}]`,
     `  Claude Hooks  : ${claudeLine} | git exclude=${report.hooks?.gitExcludeProtected ? 'yes' : 'no'}`,
     `  Antigravity   : ${agBase}${agProbe}`,
     `  Warm Daemon   : ${report.daemon?.running ? `running (pid=${report.daemon.pid})` : 'stopped (cold fallback active)'}`,

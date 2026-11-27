@@ -43,7 +43,7 @@ export const DEFAULT_POLICY = Object.freeze({
     fts5Enabled: true,
     minBytesToCompress: 6144,
     retentionDays: 30,
-    outputMode: 'auto'
+    outputMode: 'replace'
   }),
   ciBudgetGate: Object.freeze({
     maxPrCostUsd: 15,

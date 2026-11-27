@@ -210,15 +210,15 @@ export function didToolExecutionFail(event = {}, toolNameHint = '') {
   return false;
 }
 
-function resolvePostOutputMode(policyPost = {}) {
+export function resolvePostOutputMode(policyPost = {}) {
   const envRaw = String(globalThis.process?.env?.BURNOFF_POST_OUTPUT_MODE || '').trim().toLowerCase();
   if (envRaw === 'context' || envRaw === 'additionalcontext') return 'context';
   if (envRaw === 'replace' || envRaw === 'updatedtooloutput') return 'replace';
   if (envRaw === 'auto') return 'auto';
-  const cfgMode = String(policyPost.outputMode || 'auto').trim().toLowerCase();
+  const cfgMode = String(policyPost.outputMode || 'replace').trim().toLowerCase();
   if (cfgMode === 'context' || cfgMode === 'additionalcontext') return 'context';
-  if (cfgMode === 'replace' || cfgMode === 'updatedtooloutput') return 'replace';
-  return 'auto';
+  if (cfgMode === 'auto') return 'auto';
+  return 'replace';
 }
 
 export function enforceArtifactDirCap(
@@ -847,6 +847,7 @@ export default {
   extractPostToolText,
   enforceArtifactDirCap,
   runOpportunisticPostToolGc,
+  resolvePostOutputMode,
   buildReplacementToolOutput,
   isHostTruncatedShellOutput,
   didToolExecutionFail,

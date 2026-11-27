@@ -157,7 +157,7 @@ test('BUG-02: DET-04 tracks identical tool failures, exempts Read/git stash, and
   }
 });
 
-test('BUG-03: PostToolUse avoids updatedToolOutput on Bash in auto mode and honors additionalContext', () => {
+test('BUG-03 / BUG-07: PostToolUse defaults to replace (updatedToolOutput) and honors auto/context/MCP modes', () => {
   const tmpDir = makeTmp('burnoff-bug03-');
   const homeDir = path.join(tmpDir, 'home');
   const wsDir = path.join(tmpDir, 'ws');
@@ -170,10 +170,29 @@ test('BUG-03: PostToolUse avoids updatedToolOutput on Bash in auto mode and hono
 
   try {
     const noisyOutput = Array.from({ length: 300 }, (_, i) => `PASS test case ${i} ok`).join('\n');
-    const autoRes = runPostToolUseHook(
+    const replaceRes = runPostToolUseHook(
       {
         session_id: 'bug03-sess',
         turn_id: 'turn-b03',
+        tool_name: 'Bash',
+        tool_input: { command: 'npm test' },
+        tool_response: { stdout: noisyOutput, stderr: '', interrupted: false, isImage: false, exit_code: 0 }
+      },
+      { cwd: wsDir, homeDir }
+    );
+    assert.equal(replaceRes.exitCode, 0);
+    assert.equal(typeof replaceRes.hookSpecificOutput?.updatedToolOutput?.stdout, 'string');
+    assert.ok(replaceRes.hookSpecificOutput.updatedToolOutput.stdout.length < noisyOutput.length);
+    assert.equal(replaceRes.hookSpecificOutput.updatedToolOutput.interrupted, false);
+    assert.equal(replaceRes.hookSpecificOutput.updatedToolOutput.isImage, false);
+    assert.equal(replaceRes.hookSpecificOutput?.additionalContext, undefined);
+    assert.equal(replaceRes.sanitized?.sanitized, true);
+
+    process.env.BURNOFF_POST_OUTPUT_MODE = 'auto';
+    const autoRes = runPostToolUseHook(
+      {
+        session_id: 'bug03-sess',
+        turn_id: 'turn-b03-auto',
         tool_name: 'Bash',
         tool_input: { command: 'npm test' },
         tool_response: { stdout: noisyOutput, exit_code: 0 }
@@ -200,7 +219,7 @@ test('BUG-03: PostToolUse avoids updatedToolOutput on Bash in auto mode and hono
     assert.equal(ctxRes.hookSpecificOutput?.updatedToolOutput, undefined);
     assert.ok(typeof ctxRes.hookSpecificOutput?.additionalContext === 'string');
 
-    process.env.BURNOFF_POST_OUTPUT_MODE = 'auto';
+    delete process.env.BURNOFF_POST_OUTPUT_MODE;
     const mcpRes = runPostToolUseHook(
       {
         session_id: 'bug03-sess',
