@@ -307,13 +307,41 @@
         "write1h": 2,
         "read": 0.1
       },
+      "rateSchedules": [
+        {
+          "id": "carbon-introductory-pre-2026-12-01",
+          "window": "introductory",
+          "effectiveFrom": "1970-01-01T00:00:00Z",
+          "effectiveUntil": "2026-11-30T23:59:59Z",
+          "ratesPer1M": {
+            "input": 2,
+            "output": 10,
+            "write5m": 2,
+            "write1h": 2,
+            "read": 0.1
+          }
+        },
+        {
+          "id": "carbon-standard-from-2026-12-01",
+          "window": "post_introductory",
+          "effectiveFrom": "2026-12-01T00:00:00Z",
+          "effectiveUntil": null,
+          "ratesPer1M": {
+            "input": 4,
+            "output": 20,
+            "write5m": 4,
+            "write1h": 4,
+            "read": 0.2
+          }
+        }
+      ],
       "multipliers": {
         "write5m": 1,
         "write1h": 1,
         "read": 0.05
       },
       "source": "config/modelCatalog.json",
-      "dateRead": "2026-11-26",
+      "dateRead": "2026-11-27",
       "pricingCliff": null
     },
     "gemini-4-argon": {
@@ -325,19 +353,47 @@
       "contextCeiling": 1048576,
       "operationalSoftCeiling": 200000,
       "ratesPer1M": {
-        "input": 1,
-        "output": 5,
-        "write5m": 1,
-        "write1h": 1,
-        "read": 0.05
+        "input": 2,
+        "output": 10,
+        "write5m": 2,
+        "write1h": 2,
+        "read": 0.1
       },
+      "rateSchedules": [
+        {
+          "id": "argon-introductory-pre-2026-12-01",
+          "window": "introductory",
+          "effectiveFrom": "1970-01-01T00:00:00Z",
+          "effectiveUntil": "2026-11-30T23:59:59Z",
+          "ratesPer1M": {
+            "input": 2,
+            "output": 10,
+            "write5m": 2,
+            "write1h": 2,
+            "read": 0.1
+          }
+        },
+        {
+          "id": "argon-standard-from-2026-12-01",
+          "window": "post_introductory",
+          "effectiveFrom": "2026-12-01T00:00:00Z",
+          "effectiveUntil": null,
+          "ratesPer1M": {
+            "input": 4,
+            "output": 20,
+            "write5m": 4,
+            "write1h": 4,
+            "read": 0.2
+          }
+        }
+      ],
       "multipliers": {
         "write5m": 1,
         "write1h": 1,
         "read": 0.05
       },
       "source": "config/modelCatalog.json",
-      "dateRead": "2026-11-26",
+      "dateRead": "2026-11-27",
       "pricingCliff": null
     },
     "gemini-4-neon": {
@@ -349,11 +405,11 @@
       "contextCeiling": 1048576,
       "operationalSoftCeiling": 200000,
       "ratesPer1M": {
-        "input": 0.5,
-        "output": 2.5,
-        "write5m": 0.5,
-        "write1h": 0.5,
-        "read": 0.025
+        "input": 3,
+        "output": 15,
+        "write5m": 3,
+        "write1h": 3,
+        "read": 0.15
       },
       "multipliers": {
         "write5m": 1,
@@ -361,7 +417,7 @@
         "read": 0.05
       },
       "source": "config/modelCatalog.json",
-      "dateRead": "2026-11-26",
+      "dateRead": "2026-11-27",
       "pricingCliff": null
     },
     "gemini-4-hydrogen": {
@@ -370,14 +426,19 @@
       "shortLabel": "Hydrogen",
       "family": "hydrogen",
       "generation": "4",
+      "aliases": [
+        "gemini-4-hydrogen-tiered-high",
+        "gemini-4-hydrogen-tiered-medium",
+        "gemini-4-hydrogen-tiered-low"
+      ],
       "contextCeiling": 1048576,
       "operationalSoftCeiling": 200000,
       "ratesPer1M": {
-        "input": 0.15,
-        "output": 0.6,
-        "write5m": 0.15,
-        "write1h": 0.15,
-        "read": 0.0075
+        "input": 1.5,
+        "output": 7.5,
+        "write5m": 1.5,
+        "write1h": 1.5,
+        "read": 0.075
       },
       "multipliers": {
         "write5m": 1,
@@ -385,7 +446,7 @@
         "read": 0.05
       },
       "source": "config/modelCatalog.json",
-      "dateRead": "2026-11-26",
+      "dateRead": "2026-11-27",
       "pricingCliff": null
     },
     "gemini-3-8-flash": {
@@ -397,19 +458,47 @@
       "contextCeiling": 1000000,
       "operationalSoftCeiling": 200000,
       "ratesPer1M": {
-        "input": 0.3,
-        "output": 2.5,
-        "write5m": 0.3,
-        "write1h": 0.3,
-        "read": 0.03
+        "input": 0.75,
+        "output": 3.75,
+        "write5m": 0.75,
+        "write1h": 0.75,
+        "read": 0.075
       },
+      "rateSchedules": [
+        {
+          "id": "flash-38-pre-2027-01-01",
+          "window": "introductory",
+          "effectiveFrom": "1970-01-01T00:00:00Z",
+          "effectiveUntil": "2026-12-31T23:59:59Z",
+          "ratesPer1M": {
+            "input": 0.75,
+            "output": 3.75,
+            "write5m": 0.75,
+            "write1h": 0.75,
+            "read": 0.075
+          }
+        },
+        {
+          "id": "flash-38-from-2027-01-01",
+          "window": "post_introductory",
+          "effectiveFrom": "2027-01-01T00:00:00Z",
+          "effectiveUntil": null,
+          "ratesPer1M": {
+            "input": 1.5,
+            "output": 7.5,
+            "write5m": 1.5,
+            "write1h": 1.5,
+            "read": 0.15
+          }
+        }
+      ],
       "multipliers": {
         "write5m": 1,
         "write1h": 1,
         "read": 0.1
       },
       "source": "config/modelCatalog.json",
-      "dateRead": "2026-11-26",
+      "dateRead": "2026-11-27",
       "pricingCliff": null
     },
     "claude-opus-5": {
@@ -868,6 +957,34 @@
       },
       "source": "Claude Code 2.1.325 bakedCatalog (tier_8_40_cache_read_0_20; OpenRouter price unverified)",
       "dateRead": "2026-11-15",
+      "pricingCliff": null
+    },
+    "gpt-6-1-sol": {
+      "id": "gpt-6-1-sol",
+      "label": "GPT-6.1 Sol",
+      "shortLabel": "GPT-6.1 Sol",
+      "family": "openai-gpt6",
+      "generation": "6.1",
+      "aliases": [
+        "gpt-6.1-sol",
+        "openai/gpt-6.1-sol"
+      ],
+      "contextCeiling": 1048576,
+      "operationalSoftCeiling": 200000,
+      "ratesPer1M": {
+        "input": 3,
+        "output": 15,
+        "write5m": 3.75,
+        "write1h": 3.75,
+        "read": 0.15
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 1.25,
+        "read": 0.05
+      },
+      "source": "config/modelCatalog.json",
+      "dateRead": "2026-11-27",
       "pricingCliff": null
     }
   }

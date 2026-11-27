@@ -13,6 +13,8 @@ import {
   parseTranscriptIncremental
 } from '../storage/jsonl-parser.mjs';
 import { getSavedQuotaReceiptSummary } from '../storage/ledger.mjs';
+import { attributeUncachedTokens } from '../config/uncached-attribution.mjs';
+import { valuateBatch } from '../config/pricing.mjs';
 
 function summarizeParsedSession(meta, parsed, options = {}) {
   const steps = Array.isArray(parsed?.steps) ? parsed.steps : [];
@@ -25,6 +27,14 @@ function summarizeParsedSession(meta, parsed, options = {}) {
   let cliffTurns = 0;
   let unknownModelTurns = 0;
   let lastModel = 'claude-sonnet-5-5';
+  const sessionId = meta.sessionId || path.basename(meta.filePath || 'session.jsonl', '.jsonl');
+  const entrypoint =
+    parsed?.claudeDag?.sessionEntrypoint ||
+    parsed?.entrypoint ||
+    parsed?.sessionEntrypoint ||
+    options.entrypoint ||
+    null;
+  const attributionCalls = [];
 
   for (const step of steps) {
     const u = step?.tokenUsage || step || {};
@@ -38,9 +48,30 @@ function summarizeParsedSession(meta, parsed, options = {}) {
     if (inTok + cwTok + crTok + outTok + thinkTok === 0) continue;
 
     if (step.model) lastModel = step.model;
+    const effectiveModel = step.model || lastModel;
+    attributionCalls.push({
+      conv: sessionId,
+      idx: step.stepIndex ?? attributionCalls.length,
+      model: effectiveModel,
+      freshInputTokens: inTok,
+      cacheCreationTokens: cwTok,
+      cacheCreationEphemeral5mInputTokens: w5m,
+      cacheCreationEphemeral1hInputTokens: w1h,
+      cacheReadTokens: crTok,
+      outputTokens: outTok,
+      thinkingTokens: thinkTok,
+      createdAt: step.createdAt || null,
+      hadCompactionBefore: Boolean(step.hadCompactionBefore),
+      isCompactSummary: Boolean(step.isCompactSummary),
+      isCompactionBoundary: Boolean(step.isCompactionBoundary),
+      isSidechain: Boolean(step.isSidechain),
+      entrypoint: step.entrypoint || entrypoint || null,
+      shapeHash: step.shapeHash || null,
+      cacheTtlTier: step.cacheTtlTier || (w1h > 0 ? '1h' : '5m')
+    });
     const costRes = calculateTurnCostUSD(
       {
-        model: step.model || lastModel,
+        model: effectiveModel,
         inputTokens: inTok,
         cacheWrite5mTokens: w5m,
         cacheWrite1hTokens: w1h,
@@ -70,8 +101,12 @@ function summarizeParsedSession(meta, parsed, options = {}) {
   const cacheDenom = inputTokens + cacheWriteTokens + cacheReadTokens;
   const cacheHitPct = cacheDenom > 0 ? Math.round((cacheReadTokens / cacheDenom) * 100) : 0;
 
+  const uncachedAttribution = attributeUncachedTokens(attributionCalls, {
+    claudeCodeVersion: options.claudeCodeVersion || null
+  });
+
   return {
-    sessionId: meta.sessionId || path.basename(meta.filePath || 'session.jsonl', '.jsonl'),
+    sessionId,
     fileName: path.basename(meta.filePath || ''),
     projectSlug: meta.projectSlug || '',
     sessionTitle: parsed?.sessionTitle || '',
@@ -90,7 +125,10 @@ function summarizeParsedSession(meta, parsed, options = {}) {
     rewindBranches: Array.isArray(parsed?.claudeDag?.rewindBranches)
       ? parsed.claudeDag.rewindBranches.length
       : 0,
-    mtimeMs: meta.mtimeMs || 0
+    entrypoint,
+    mtimeMs: meta.mtimeMs || 0,
+    attributionCalls,
+    uncachedAttribution
   };
 }
 
@@ -154,16 +192,32 @@ export function auditClaudeSessions(options = {}) {
   totals.cacheHitPct = denom > 0 ? Math.round((totals.cacheReadTokens / denom) * 100) : 0;
 
   const ledger = getSavedQuotaReceiptSummary({ homeDir });
+  const allAttributionCalls = sessions.flatMap((s) => s.attributionCalls || []);
+  const valuation = valuateBatch(allAttributionCalls, {
+    nowMs: options.nowMs ?? Date.now(),
+    days: options.days ?? 7
+  });
+  const sdkCliSessions = sessions.filter((s) => s.entrypoint === 'sdk-cli').length;
+  totals.normalizedQuotaBurnUnits = valuation.totalNormalizedQuotaBurnUnits;
+  totals.effectiveQuotaMultiplier = valuation.effectiveQuotaMultiplier;
+  totals.sdkCliSessions = sdkCliSessions;
+  totals.sdkCliHeuristicApplied = Boolean(valuation.quotaBurnSummary?.sdkCliHeuristicApplied || sdkCliSessions > 0);
+  const uncachedAttribution = attributeUncachedTokens(allAttributionCalls, {
+    claudeCodeVersion: options.claudeCodeVersion || null
+  });
+  const cleanSessions = sessions.map(({ attributionCalls: _calls, ...rest }) => rest);
 
   return {
     ok: true,
     totals,
+    valuation,
+    uncachedAttribution,
     ledger: {
       avoidedWriteUSD: ledger.burnoffAvoidedWriteUSD,
       avoidedWriteTokens: ledger.burnoffAvoidedWriteTokens,
       platformCacheUSD: ledger.platformCacheDiscountUSD
     },
-    sessions
+    sessions: cleanSessions
   };
 }
 
@@ -172,12 +226,27 @@ export function auditClaudeSessions(options = {}) {
  */
 export function formatAuditReport(report = {}) {
   const t = report.totals || {};
+  const quotaTag =
+    t.normalizedQuotaBurnUnits !== undefined
+      ? ` | Quota Burn: ${Number(t.normalizedQuotaBurnUnits || 0).toFixed(2)} Q-units (${Number(t.effectiveQuotaMultiplier || 1).toFixed(2)}x)`
+      : '';
   const lines = [
     `Burnoff Claude Code Session Audit (${t.sessions ?? 0} sessions, ${t.turns ?? 0} steps)`,
     `  Total Tokens   : ${(t.totalTokens ?? 0).toLocaleString('en-US')} (cache hit ${t.cacheHitPct ?? 0}%)`,
-    `  Estimated Cost : $${Number(t.estimatedCostUsd || 0).toFixed(4)} | 200k-cliff turns=${t.cliffTurns ?? 0} | rewind branches=${t.rewindBranches ?? 0}`,
+    `  Estimated Cost : $${Number(t.estimatedCostUsd || 0).toFixed(4)} | 200k-cliff turns=${t.cliffTurns ?? 0} | rewind branches=${t.rewindBranches ?? 0}${quotaTag}`,
     `  Guard Savings  : $${Number(report.ledger?.avoidedWriteUSD || 0).toFixed(4)} avoided (${(report.ledger?.avoidedWriteTokens || 0).toLocaleString('en-US')} tok)`
   ];
+  if (t.sdkCliSessions > 0 || t.sdkCliHeuristicApplied) {
+    lines.push(
+      `  Quota Heuristic: headless sdk-cli (claude -p) observed in ${t.sdkCliSessions || 1} session(s) (~1.8x 5h quota burn heuristic per #97074; observational estimate, not a guaranteed constant).`
+    );
+  }
+  const claude55Miss = report.uncachedAttribution?.buckets?.compaction_rebuild?.claude55CompactCacheMiss;
+  if (claude55Miss && claude55Miss.calls > 0) {
+    lines.push(
+      `  Provider Quirk : Claude 5.5 /compact warm-cache miss (#99624): ${claude55Miss.calls} calls, ${claude55Miss.tokens.toLocaleString('en-US')} uncached tok`
+    );
+  }
   if (Array.isArray(report.sessions) && report.sessions.length > 0) {
     lines.push('', '  Recent Sessions:');
     for (const s of report.sessions.slice(0, 10)) {

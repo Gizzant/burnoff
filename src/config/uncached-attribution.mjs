@@ -1,0 +1,719 @@
+/**
+ * @file src/config/uncached-attribution.mjs
+ * Mutually exclusive 6-bucket uncached-token partitioner for session transcripts,
+ * enforcing strict 100% reconciliation (`reconciliationDeltaTokens === 0`).
+ */
+
+import { valuateCall } from './pricing.mjs';
+
+export const PROVIDER_QUIRK_CONSTANTS = Object.freeze({
+  GEMINI4_APPEND_FLOOR_TOKENS: 2050,
+  SHORT_GAP_EVICTION_MAX_SECONDS: 60,
+  BIMODAL_EVICTION_MIN_SECONDS: 150,
+  BIMODAL_EVICTION_MAX_SECONDS: 260,
+  SHARD_CUT_MIN_TOKENS: 18000,
+  SHARD_CUT_MAX_TOKENS: 22000,
+  SERVER_INJECTION_DELTA_TOKENS: 701,
+  SERVER_INJECTION_TOLERANCE_TOKENS: 25,
+  CLAUDE_55_COMPACT_MISS_MIN_VERSION: '2.1.289'
+});
+
+export const ATTRIBUTION_BUCKETS = Object.freeze([
+  'cold_start',
+  'compaction_rebuild',
+  'model_or_effort_switch',
+  'idle_ttl_miss',
+  'unexplained_prefix_reset',
+  'incremental_tail'
+]);
+
+export const UNEXPLAINED_RESET_LIKELY_CAUSES = Object.freeze([
+  'dynamic tool-list mutation or /mcp reload',
+  '/reload-plugins --force mid-session',
+  'gateway cache_control stripping or volatile system-prompt header',
+  'provider implicit-cache eviction under server load'
+]);
+
+const UPSTREAM_EVICTION_ADVICE =
+  'Upstream Gemini 4 serving eviction or shard cut detected; do not run /compact or shorten prompts (compacting forces another uncached rebuild).';
+const CLAUDE_55_COMPACT_GUIDANCE =
+  'Claude 5.5 /compact missed the warm prompt cache (#99624), rewriting full history; avoid unnecessary /compact on warm <1h sessions.';
+const ORCHESTRATOR_THRASH_GUIDANCE =
+  'Orchestrator multi-model thrash (#1638): planner/worker model hops broke KV prefix continuity; pin a homogeneous model during deep coding phases.';
+
+function readNum(obj, keys, fallback = 0) {
+  for (const k of keys) {
+    if (obj[k] !== undefined && obj[k] !== null) {
+      const n = Number(obj[k]);
+      if (Number.isFinite(n)) return Math.max(0, n);
+    }
+  }
+  return fallback;
+}
+
+function hasAnyField(obj, keys) {
+  return keys.some((k) => obj[k] !== undefined && obj[k] !== null);
+}
+
+function detectGemini4Family(modelIdOrLabel = '') {
+  const s = String(modelIdOrLabel || '').toLowerCase();
+  const isGemini4 = /gemini[-\s]?4\b|gemini-4-|gemini-pro-orchestrator-|orchestrator \(/.test(s);
+  if (!isGemini4) return null;
+  for (const f of ['Neon', 'Carbon', 'Hydrogen', 'Argon']) {
+    if (s.includes(f.toLowerCase())) return f;
+  }
+  return null;
+}
+
+function isClaude55Model(canonicalModelId = '', rawModel = '') {
+  const canon = String(canonicalModelId || '').toLowerCase();
+  if (canon === 'claude-opus-5-5' || canon === 'claude-sonnet-5-5') return true;
+  const raw = String(rawModel || '').toLowerCase();
+  return /claude[-_\s]?(opus|sonnet)[-_\s]?5[-.]5/.test(raw);
+}
+
+function isOrchestratorOrWorkerModel(model = '', label = '') {
+  return /orchestrator|gemini-flash-worker/i.test(`${model || ''} ${label || ''}`);
+}
+
+function parseVersionTuple(ver) {
+  if (!ver) return null;
+  const m = String(ver).trim().match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function isVersionAtLeast(ver, minVer) {
+  if (!ver) return true;
+  const a = parseVersionTuple(ver);
+  const b = parseVersionTuple(minVer);
+  if (!a || !b) return true;
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] > b[i];
+  }
+  return true;
+}
+
+/**
+ * Normalizes Anthropic exclusive input accounting (`input_tokens` + `cache_creation_input_tokens` +
+ * `cache_read_input_tokens`), Gemini inclusive prompt accounting (`promptTokenCount` containing
+ * `cachedContentTokenCount`), and pre-split exclusive counters into a single canonical shape.
+ */
+export function normalizeCacheTokenAccounting(raw = {}, canonicalModelId = '') {
+  const modelText = String(canonicalModelId || raw.model || raw.modelId || raw.rawModel || '').toLowerCase();
+  const isInclusive =
+    raw.promptTokenAccounting === 'inclusive' ||
+    raw.promptTokenCount !== undefined ||
+    raw.prompt_token_count !== undefined;
+
+  if (isInclusive) {
+    const cacheRead = readNum(raw, [
+      'cachedContentTokenCount',
+      'cached_content_token_count',
+      'cachedTokens',
+      'cacheRead',
+      'cacheReadTokens',
+      'cacheReadInputTokens',
+      'cache_read_input_tokens'
+    ]);
+    const totalPrompt = Math.max(
+      cacheRead,
+      readNum(raw, ['promptTokenCount', 'prompt_token_count', 'promptTokens', 'totalPromptTokens'])
+    );
+    const uncached = Math.max(0, totalPrompt - cacheRead);
+    return {
+      accounting: 'gemini_inclusive',
+      freshInputTokens: uncached,
+      cacheCreationTokens: 0,
+      uncached,
+      cacheRead,
+      totalPrompt,
+      hitRate: totalPrompt > 0 ? cacheRead / totalPrompt : null
+    };
+  }
+
+  const write5m = readNum(raw, [
+    'cacheWrite5mTokens',
+    'write5mTokens',
+    'cache_write_5m_tokens',
+    'cacheCreationEphemeral5mInputTokens'
+  ]);
+  const write1h = readNum(raw, [
+    'cacheWrite1hTokens',
+    'write1hTokens',
+    'cache_write_1h_tokens',
+    'cacheCreationEphemeral1hInputTokens'
+  ]);
+  const genericWrite = readNum(raw, [
+    'cacheCreationTokens',
+    'cacheCreationInputTokens',
+    'cache_creation_input_tokens'
+  ]);
+  const cacheCreation = write5m + write1h + Math.max(0, genericWrite - (write5m + write1h));
+  const freshInputTokens = readNum(raw, [
+    'uncachedTokens',
+    'uncached',
+    'uncachedInputTokens',
+    'freshInputTokens',
+    'inputTokens',
+    'input_tokens'
+  ]);
+  const cacheRead = readNum(raw, [
+    'cachedTokens',
+    'cacheRead',
+    'cacheReadTokens',
+    'cacheReadInputTokens',
+    'cache_read_input_tokens',
+    'cachedContentTokenCount',
+    'cached_content_token_count'
+  ]);
+  const uncached = freshInputTokens + cacheCreation;
+  const totalPrompt = uncached + cacheRead;
+  const hasAnthropicFields = hasAnyField(raw, [
+    'input_tokens',
+    'cache_read_input_tokens',
+    'cache_creation_input_tokens',
+    'cacheCreationTokens',
+    'cacheCreationInputTokens',
+    'cacheCreationEphemeral5mInputTokens',
+    'cacheCreationEphemeral1hInputTokens',
+    'cacheWrite5mTokens',
+    'cacheWrite1hTokens',
+    'freshInputTokens'
+  ]);
+  const accounting =
+    raw.promptTokenAccounting === 'exclusive' || modelText.startsWith('claude') || hasAnthropicFields
+      ? 'anthropic_exclusive'
+      : 'presplit_exclusive';
+
+  return {
+    accounting,
+    freshInputTokens,
+    cacheCreationTokens: cacheCreation,
+    uncached,
+    cacheRead,
+    totalPrompt,
+    hitRate: totalPrompt > 0 ? cacheRead / totalPrompt : null
+  };
+}
+
+/**
+ * Computes normalized cache hit rate (`cacheRead / totalPrompt`) across Gemini inclusive
+ * and Anthropic/pre-split exclusive token schemas.
+ */
+export function computeNormalizedCacheHitRate(raw = {}, canonicalModelId = '') {
+  return normalizeCacheTokenAccounting(raw, canonicalModelId);
+}
+
+function toSec(raw) {
+  if (typeof raw.start === 'number' && Number.isFinite(raw.start)) return raw.start;
+  if (raw.timestampSec !== undefined && raw.timestampSec !== null) {
+    const s = Number(raw.timestampSec);
+    if (Number.isFinite(s)) return s;
+  }
+  if (raw.timestampMs !== undefined && raw.timestampMs !== null) {
+    const ms = Number(raw.timestampMs);
+    if (Number.isFinite(ms)) return ms / 1000;
+  }
+  if (typeof raw.createdAt === 'string' && raw.createdAt.trim()) {
+    const ms = Date.parse(raw.createdAt.trim());
+    if (Number.isFinite(ms)) return ms / 1000;
+  }
+  if (typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)) {
+    return raw.createdAt > 1e12 ? raw.createdAt / 1000 : raw.createdAt;
+  }
+  return null;
+}
+
+function normalizeCallRecord(raw = {}, orderIdx = 0) {
+  const preAcct = normalizeCacheTokenAccounting(raw);
+  const valInput = preAcct.accounting === 'gemini_inclusive'
+    ? { ...raw, uncachedTokens: preAcct.uncached, cachedTokens: preAcct.cacheRead, promptTokens: preAcct.totalPrompt }
+    : raw;
+  const val = valuateCall(valInput);
+  const acct = normalizeCacheTokenAccounting(raw, val.card.modelId);
+  const uncached = preAcct.accounting === 'gemini_inclusive'
+    ? preAcct.uncached
+    : (val.uncachedTokens + val.write5mTokens + val.write1hTokens);
+  const cacheRead = preAcct.accounting === 'gemini_inclusive'
+    ? preAcct.cacheRead
+    : val.cachedTokens;
+  const prompt = uncached + cacheRead;
+  const startSec = toSec(raw);
+  const endSec = (typeof raw.end === 'number' && Number.isFinite(raw.end)) ? raw.end : startSec;
+  const uncachedUsd = (val.card.unmappedModel || val.inputUncachedUsd === null)
+    ? null
+    : (val.inputUncachedUsd + (val.cacheWriteSurchargeUsd || 0));
+  const model = raw.model || raw.modelId || val.card.rawModel || 'unknown';
+  const label = raw.label || null;
+  const gemini4Family = detectGemini4Family(val.card.modelId) || detectGemini4Family(label) || detectGemini4Family(model);
+  const cacheCreationTokens = val.write5mTokens + val.write1hTokens;
+
+  return {
+    conv: String(raw.conv || raw.sessionId || 'default'),
+    idx: raw.idx ?? raw.stepIndex ?? orderIdx,
+    orderIdx,
+    model,
+    label,
+    canonicalModelId: val.card.modelId,
+    gemini4Family,
+    isClaude55: isClaude55Model(val.card.modelId, model),
+    accounting: acct.accounting,
+    streamKey: `${raw.model || raw.modelId || ''}|${raw.label || ''}`,
+    uncached,
+    cacheRead,
+    cacheCreationTokens,
+    prompt,
+    startSec,
+    endSec,
+    minCacheableTokens: val.card.minCacheableTokens || 4096,
+    uncachedUsd,
+    hadCompactionBefore: Boolean(raw.hadCompactionBefore),
+    isCompactSummary: Boolean(raw.isCompactSummary),
+    isCompactionBoundary: Boolean(raw.isCompactionBoundary),
+    isSubagent: Boolean(raw.isSubagent || raw.isSidechain),
+    shapeHash: raw.shapeHash || null,
+    toolsetHash: raw.toolsetHash || null,
+    hadToolsetChange: Boolean(raw.hadToolsetChange),
+    hadMcpReload: Boolean(raw.hadMcpReload),
+    hadHookEdit: Boolean(raw.hadHookEdit),
+    claudeCodeVersion: raw.claudeCodeVersion || null,
+    had1hTtl: Boolean(raw.cacheTtlTier === '1h' || Number(raw.cacheCreationEphemeral1hInputTokens || 0) > 0)
+  };
+}
+
+function classifyUpstreamProviderEviction(c, prevAny, idleSec, idleThreshold) {
+  const C = PROVIDER_QUIRK_CONSTANTS;
+  const localMutation = Boolean(
+    c.hadToolsetChange ||
+    c.hadMcpReload ||
+    c.hadHookEdit ||
+    (c.toolsetHash && prevAny.toolsetHash && c.toolsetHash !== prevAny.toolsetHash) ||
+    (c.shapeHash && prevAny.shapeHash && c.shapeHash !== prevAny.shapeHash)
+  );
+  if (localMutation || !c.gemini4Family) return null;
+
+  const prevPrompt = prevAny.prompt;
+  if (
+    c.cacheRead >= C.SHARD_CUT_MIN_TOKENS &&
+    c.cacheRead <= C.SHARD_CUT_MAX_TOKENS &&
+    prevPrompt > C.SHARD_CUT_MAX_TOKENS
+  ) {
+    return { pattern: 'prefix_shard_cut', issueRef: '#200026' };
+  }
+  const promptDelta = c.prompt - prevPrompt;
+  if (
+    c.cacheRead === 0 &&
+    (idleSec === null || idleSec < idleThreshold) &&
+    Math.abs(promptDelta - C.SERVER_INJECTION_DELTA_TOKENS) <= C.SERVER_INJECTION_TOLERANCE_TOKENS
+  ) {
+    return { pattern: 'server_701_injection', issueRef: '#200026' };
+  }
+  const isNeonOrCarbon = c.gemini4Family === 'Neon' || c.gemini4Family === 'Carbon';
+  if (c.cacheRead === 0 && isNeonOrCarbon && idleSec !== null && idleSec <= C.SHORT_GAP_EVICTION_MAX_SECONDS) {
+    return { pattern: 'neon_carbon_short_cliff', issueRef: '#1665' };
+  }
+  if (
+    c.cacheRead === 0 &&
+    isNeonOrCarbon &&
+    idleSec !== null &&
+    idleSec >= C.BIMODAL_EVICTION_MIN_SECONDS &&
+    idleSec <= C.BIMODAL_EVICTION_MAX_SECONDS
+  ) {
+    return { pattern: 'neon_carbon_bimodal_3_4m_cliff', issueRef: '#1665' };
+  }
+  if (c.cacheRead === 0 && idleSec !== null && idleSec <= C.SHORT_GAP_EVICTION_MAX_SECONDS) {
+    return { pattern: 'short_gap_eviction', issueRef: '#1665' };
+  }
+  return null;
+}
+
+function prorateUsd(rawUsd, partTokens, totalTokens) {
+  if (rawUsd === null || !Number.isFinite(rawUsd) || totalTokens <= 0 || partTokens <= 0) return 0;
+  return rawUsd * (partTokens / totalTokens);
+}
+
+/**
+ * Partitions every model call in `calls` into exactly one mutually exclusive bucket so
+ * `reconciledSumTokens === totalUncachedTokens` (`reconciliationDeltaTokens === 0`).
+ */
+export function attributeUncachedTokens(calls = [], options = {}) {
+  const idleMissSeconds = Number.isFinite(Number(options.idleMissSeconds)) ? Number(options.idleMissSeconds) : 300;
+  const idle1hTtlSeconds = Number.isFinite(Number(options.idle1hTtlSeconds)) ? Number(options.idle1hTtlSeconds) : 3600;
+  const hitMinCachedShare = Number.isFinite(Number(options.hitMinCachedShare)) ? Number(options.hitMinCachedShare) : 0.50;
+  const compactionShrinkRatio = Number.isFinite(Number(options.compactionShrinkRatio)) ? Number(options.compactionShrinkRatio) : 0.80;
+  const unexplainedMinShare = Number.isFinite(Number(options.unexplainedMinShare)) ? Number(options.unexplainedMinShare) : 0.35;
+  const maxExamples = Math.max(0, Number(options.maxExamples ?? 5));
+  const gemini4AppendFloorTokens = Number.isFinite(Number(options.gemini4AppendFloorTokens))
+    ? Math.max(0, Number(options.gemini4AppendFloorTokens))
+    : PROVIDER_QUIRK_CONSTANTS.GEMINI4_APPEND_FLOOR_TOKENS;
+
+  const bucketState = {};
+  for (const name of ATTRIBUTION_BUCKETS) {
+    bucketState[name] = { calls: 0, tokens: 0, rawUsd: 0 };
+  }
+  bucketState.cold_start.subagentCalls = 0;
+
+  const appendFloorState = { calls: 0, tokens: 0, rawUsd: 0 };
+  const newTurnDeltaState = { calls: 0, tokens: 0, rawUsd: 0 };
+  const upstreamEvictionState = { calls: 0, tokens: 0, rawUsd: 0, byPattern: {} };
+  const actionableResetState = { calls: 0, tokens: 0, rawUsd: 0 };
+  const claude55MissState = { calls: 0, tokens: 0, cacheCreationTokens: 0, rawUsd: 0 };
+  const orchestratorThrashState = { calls: 0, tokens: 0, rawUsd: 0 };
+  const accountingTotals = {
+    gemini_inclusive: { calls: 0, promptTokens: 0, cacheReadTokens: 0 },
+    anthropic_exclusive: { calls: 0, promptTokens: 0, cacheReadTokens: 0 },
+    presplit_exclusive: { calls: 0, promptTokens: 0, cacheReadTokens: 0 }
+  };
+  let totalPromptTokens = 0;
+  let totalCacheReadTokens = 0;
+  const unexplainedExamples = [];
+
+  const byConv = new Map();
+  let totalUncachedTokens = 0;
+  for (let i = 0; i < calls.length; i++) {
+    const norm = normalizeCallRecord(calls[i], i);
+    totalUncachedTokens += norm.uncached;
+    totalPromptTokens += norm.prompt;
+    totalCacheReadTokens += norm.cacheRead;
+    const acctAgg = accountingTotals[norm.accounting];
+    if (acctAgg) {
+      acctAgg.calls += 1;
+      acctAgg.promptTokens += norm.prompt;
+      acctAgg.cacheReadTokens += norm.cacheRead;
+    }
+    if (!byConv.has(norm.conv)) byConv.set(norm.conv, []);
+    byConv.get(norm.conv).push(norm);
+  }
+
+  for (const list of byConv.values()) {
+    const allTimed = list.every((c) => c.startSec !== null);
+    list.sort((a, b) => {
+      if (allTimed && a.startSec !== b.startSec) return a.startSec - b.startSec;
+      return a.orderIdx - b.orderIdx;
+    });
+
+    let prevAny = null;
+    let prevPrevAny = null;
+    const lastByKey = new Map();
+
+    for (const c of list) {
+      let bucket = 'incremental_tail';
+      let resetContext = null;
+      let prevRefForFloor = prevAny;
+
+      if (!prevAny) {
+        bucket = 'cold_start';
+        if (c.isSubagent) bucketState.cold_start.subagentCalls += 1;
+      } else if (c.hadCompactionBefore || c.isCompactSummary || c.isCompactionBoundary) {
+        bucket = 'compaction_rebuild';
+      } else {
+        const prevSame = lastByKey.get(c.streamKey) || null;
+        const prevSamePrompt = prevSame ? prevSame.prompt : 0;
+        const prevAnyPrompt = prevAny.prompt;
+        const sameHit = Boolean(
+          prevSame &&
+          prevSamePrompt >= c.minCacheableTokens &&
+          (c.cacheRead / prevSamePrompt) >= hitMinCachedShare
+        );
+
+        if (sameHit) {
+          bucket = 'incremental_tail';
+          prevRefForFloor = prevSame;
+        } else if (c.streamKey !== prevAny.streamKey) {
+          if (prevSame) {
+            const sameIdleSec = (c.startSec !== null && prevSame.endSec !== null)
+              ? Math.max(0, c.startSec - prevSame.endSec)
+              : null;
+            const sameIdleThreshold = prevSame.had1hTtl ? idle1hTtlSeconds : idleMissSeconds;
+            if (prevSamePrompt < c.minCacheableTokens) {
+              bucket = 'cold_start';
+            } else if (c.prompt < compactionShrinkRatio * prevSamePrompt) {
+              bucket = 'compaction_rebuild';
+            } else if (sameIdleSec !== null && sameIdleSec >= sameIdleThreshold) {
+              bucket = 'idle_ttl_miss';
+            } else {
+              bucket = 'model_or_effort_switch';
+            }
+          } else {
+            if (prevAnyPrompt < c.minCacheableTokens) {
+              bucket = 'cold_start';
+            } else {
+              const anyHit = prevAnyPrompt > 0 && (c.cacheRead / prevAnyPrompt) >= hitMinCachedShare;
+              if (!anyHit && c.prompt < compactionShrinkRatio * prevAnyPrompt) {
+                bucket = 'compaction_rebuild';
+              } else if (!anyHit) {
+                bucket = 'model_or_effort_switch';
+              } else {
+                bucket = 'incremental_tail';
+              }
+            }
+          }
+        } else {
+          if (prevAnyPrompt < c.minCacheableTokens) {
+            bucket = 'cold_start';
+          } else {
+            const hit = prevAnyPrompt > 0 && (c.cacheRead / prevAnyPrompt) >= hitMinCachedShare;
+            if (!hit && c.prompt < compactionShrinkRatio * prevAnyPrompt) {
+              bucket = 'compaction_rebuild';
+            } else if (!hit && c.shapeHash && prevAny.shapeHash && c.shapeHash !== prevAny.shapeHash) {
+              bucket = 'model_or_effort_switch';
+            } else {
+              const idleSec = (c.startSec !== null && prevAny.endSec !== null)
+                ? Math.max(0, c.startSec - prevAny.endSec)
+                : null;
+              const idleThreshold = prevAny.had1hTtl ? idle1hTtlSeconds : idleMissSeconds;
+              if (!hit && idleSec !== null && idleSec >= idleThreshold) {
+                bucket = 'idle_ttl_miss';
+              } else if (
+                !hit &&
+                (idleSec === null || idleSec < idleThreshold) &&
+                c.uncached >= Math.max(c.minCacheableTokens, unexplainedMinShare * prevAnyPrompt)
+              ) {
+                bucket = 'unexplained_prefix_reset';
+                const eviction = classifyUpstreamProviderEviction(c, prevAny, idleSec, idleThreshold);
+                resetContext = {
+                  conv: c.conv,
+                  idx: c.idx,
+                  idleSec: idleSec === null ? null : Math.round(idleSec),
+                  prevPrompt: prevAnyPrompt,
+                  cacheRead: c.cacheRead,
+                  uncached: c.uncached,
+                  model: c.model,
+                  label: c.label,
+                  classification: eviction ? 'upstream_provider_eviction' : 'actionable_prefix_reset',
+                  evictionPattern: eviction ? eviction.pattern : null,
+                  issueRef: eviction ? eviction.issueRef : null
+                };
+              } else {
+                bucket = 'incremental_tail';
+              }
+            }
+          }
+        }
+      }
+
+      bucketState[bucket].calls += 1;
+      bucketState[bucket].tokens += c.uncached;
+      if (c.uncachedUsd !== null) bucketState[bucket].rawUsd += c.uncachedUsd;
+
+      if (bucket === 'incremental_tail') {
+        let appendFloorTokens = 0;
+        if (c.gemini4Family !== null && prevRefForFloor && c.uncached > 0) {
+          if (c.uncached <= gemini4AppendFloorTokens) {
+            appendFloorTokens = c.uncached;
+          } else if (
+            prevRefForFloor.prompt > c.cacheRead &&
+            (prevRefForFloor.prompt - c.cacheRead) <= gemini4AppendFloorTokens
+          ) {
+            appendFloorTokens = Math.min(c.uncached, prevRefForFloor.prompt - c.cacheRead);
+          }
+        }
+        const newTurnTokens = c.uncached - appendFloorTokens;
+        if (appendFloorTokens > 0) {
+          appendFloorState.calls += 1;
+          appendFloorState.tokens += appendFloorTokens;
+          appendFloorState.rawUsd += prorateUsd(c.uncachedUsd, appendFloorTokens, c.uncached);
+        }
+        if (newTurnTokens > 0 || appendFloorTokens === 0) {
+          newTurnDeltaState.calls += 1;
+          newTurnDeltaState.tokens += newTurnTokens;
+          newTurnDeltaState.rawUsd += prorateUsd(c.uncachedUsd, newTurnTokens, c.uncached);
+        }
+      }
+
+      if (bucket === 'unexplained_prefix_reset' && resetContext) {
+        if (resetContext.classification === 'upstream_provider_eviction') {
+          upstreamEvictionState.calls += 1;
+          upstreamEvictionState.tokens += c.uncached;
+          if (c.uncachedUsd !== null) upstreamEvictionState.rawUsd += c.uncachedUsd;
+          upstreamEvictionState.byPattern[resetContext.evictionPattern] =
+            (upstreamEvictionState.byPattern[resetContext.evictionPattern] || 0) + 1;
+        } else {
+          actionableResetState.calls += 1;
+          actionableResetState.tokens += c.uncached;
+          if (c.uncachedUsd !== null) actionableResetState.rawUsd += c.uncachedUsd;
+        }
+        unexplainedExamples.push(resetContext);
+      }
+
+      if (bucket === 'compaction_rebuild' && c.isClaude55) {
+        const effVersion = c.claudeCodeVersion || options.claudeCodeVersion || null;
+        const versionAffected = isVersionAtLeast(effVersion, PROVIDER_QUIRK_CONSTANTS.CLAUDE_55_COMPACT_MISS_MIN_VERSION);
+        const warmCache = !prevAny ||
+          c.startSec === null ||
+          prevAny.endSec === null ||
+          Math.max(0, c.startSec - prevAny.endSec) < (prevAny.had1hTtl ? idle1hTtlSeconds : idleMissSeconds);
+        const cacheMiss = prevAny
+          ? c.cacheRead < hitMinCachedShare * prevAny.prompt
+          : c.cacheRead === 0;
+        if (versionAffected && warmCache && cacheMiss && c.cacheCreationTokens >= c.minCacheableTokens) {
+          claude55MissState.calls += 1;
+          claude55MissState.tokens += c.uncached;
+          claude55MissState.cacheCreationTokens += c.cacheCreationTokens;
+          if (c.uncachedUsd !== null) claude55MissState.rawUsd += c.uncachedUsd;
+        }
+      }
+
+      if (bucket === 'model_or_effort_switch' && prevAny) {
+        const idleSec = (c.startSec !== null && prevAny.endSec !== null)
+          ? Math.max(0, c.startSec - prevAny.endSec)
+          : null;
+        const isOrch = isOrchestratorOrWorkerModel(c.model, c.label) || isOrchestratorOrWorkerModel(prevAny.model, prevAny.label);
+        const isRapidPingPong = Boolean(
+          prevPrevAny &&
+          prevPrevAny.streamKey === c.streamKey &&
+          c.streamKey !== prevAny.streamKey &&
+          idleSec !== null &&
+          idleSec <= PROVIDER_QUIRK_CONSTANTS.SHORT_GAP_EVICTION_MAX_SECONDS
+        );
+        if (isOrch || isRapidPingPong) {
+          orchestratorThrashState.calls += 1;
+          orchestratorThrashState.tokens += c.uncached;
+          if (c.uncachedUsd !== null) orchestratorThrashState.rawUsd += c.uncachedUsd;
+        }
+      }
+
+      prevPrevAny = prevAny;
+      prevAny = c;
+      lastByKey.set(c.streamKey, c);
+    }
+  }
+
+  let reconciledSumTokens = 0;
+  const buckets = {};
+  for (const name of ATTRIBUTION_BUCKETS) {
+    const b = bucketState[name];
+    reconciledSumTokens += b.tokens;
+    const outBucket = {
+      calls: b.calls,
+      tokens: b.tokens,
+      sharePct: totalUncachedTokens > 0 ? Number(((b.tokens / totalUncachedTokens) * 100).toFixed(1)) : 0,
+      estimatedUsd: Number(b.rawUsd.toFixed(2))
+    };
+    if (name === 'cold_start') {
+      outBucket.subagentCalls = b.subagentCalls;
+    }
+    if (name === 'incremental_tail') {
+      outBucket.subBuckets = {
+        provider_append_floor: {
+          calls: appendFloorState.calls,
+          tokens: appendFloorState.tokens,
+          shareOfBucketPct: b.tokens > 0 ? Number(((appendFloorState.tokens / b.tokens) * 100).toFixed(1)) : 0,
+          estimatedUsd: Number(appendFloorState.rawUsd.toFixed(2))
+        },
+        new_turn_delta: {
+          calls: newTurnDeltaState.calls,
+          tokens: newTurnDeltaState.tokens,
+          shareOfBucketPct: b.tokens > 0 ? Number(((newTurnDeltaState.tokens / b.tokens) * 100).toFixed(1)) : 0,
+          estimatedUsd: Number(newTurnDeltaState.rawUsd.toFixed(2))
+        }
+      };
+    }
+    if (name === 'compaction_rebuild' && claude55MissState.calls > 0) {
+      outBucket.claude55CompactCacheMiss = {
+        calls: claude55MissState.calls,
+        tokens: claude55MissState.tokens,
+        cacheCreationTokens: claude55MissState.cacheCreationTokens,
+        estimatedUsd: Number(claude55MissState.rawUsd.toFixed(2)),
+        issueRef: '#99624',
+        guidance: CLAUDE_55_COMPACT_GUIDANCE
+      };
+    }
+    if (name === 'model_or_effort_switch' && orchestratorThrashState.calls > 0) {
+      outBucket.orchestratorThrash = {
+        calls: orchestratorThrashState.calls,
+        tokens: orchestratorThrashState.tokens,
+        estimatedUsd: Number(orchestratorThrashState.rawUsd.toFixed(2)),
+        issueRef: '#1638',
+        guidance: ORCHESTRATOR_THRASH_GUIDANCE
+      };
+    }
+    if (name === 'unexplained_prefix_reset') {
+      outBucket.likelyCauses = [...UNEXPLAINED_RESET_LIKELY_CAUSES];
+      outBucket.subBuckets = {
+        upstream_provider_eviction: {
+          calls: upstreamEvictionState.calls,
+          tokens: upstreamEvictionState.tokens,
+          shareOfBucketPct: b.tokens > 0 ? Number(((upstreamEvictionState.tokens / b.tokens) * 100).toFixed(1)) : 0,
+          estimatedUsd: Number(upstreamEvictionState.rawUsd.toFixed(2)),
+          byPattern: { ...upstreamEvictionState.byPattern },
+          advice: UPSTREAM_EVICTION_ADVICE
+        },
+        actionable_prefix_reset: {
+          calls: actionableResetState.calls,
+          tokens: actionableResetState.tokens,
+          shareOfBucketPct: b.tokens > 0 ? Number(((actionableResetState.tokens / b.tokens) * 100).toFixed(1)) : 0,
+          estimatedUsd: Number(actionableResetState.rawUsd.toFixed(2))
+        }
+      };
+      outBucket.examples = unexplainedExamples
+        .sort((a, b) => b.uncached - a.uncached)
+        .slice(0, maxExamples);
+    }
+    buckets[name] = outBucket;
+  }
+
+  const byAccounting = {};
+  for (const [mode, agg] of Object.entries(accountingTotals)) {
+    byAccounting[mode] = {
+      calls: agg.calls,
+      promptTokens: agg.promptTokens,
+      cacheReadTokens: agg.cacheReadTokens,
+      hitRate: agg.promptTokens > 0 ? Number((agg.cacheReadTokens / agg.promptTokens).toFixed(4)) : null
+    };
+  }
+
+  return {
+    totalUncachedTokens,
+    reconciledSumTokens,
+    reconciliationDeltaTokens: totalUncachedTokens - reconciledSumTokens,
+    buckets,
+    providerQuirks: {
+      provider_append_floor: {
+        calls: appendFloorState.calls,
+        tokens: appendFloorState.tokens,
+        estimatedUsd: Number(appendFloorState.rawUsd.toFixed(2)),
+        floorTokens: gemini4AppendFloorTokens
+      },
+      upstream_provider_eviction: {
+        calls: upstreamEvictionState.calls,
+        tokens: upstreamEvictionState.tokens,
+        estimatedUsd: Number(upstreamEvictionState.rawUsd.toFixed(2)),
+        byPattern: { ...upstreamEvictionState.byPattern },
+        advice: UPSTREAM_EVICTION_ADVICE
+      },
+      claude55_compact_cache_miss: {
+        calls: claude55MissState.calls,
+        tokens: claude55MissState.tokens,
+        cacheCreationTokens: claude55MissState.cacheCreationTokens,
+        estimatedUsd: Number(claude55MissState.rawUsd.toFixed(2)),
+        issueRef: '#99624',
+        guidance: CLAUDE_55_COMPACT_GUIDANCE
+      },
+      orchestrator_thrash: {
+        calls: orchestratorThrashState.calls,
+        tokens: orchestratorThrashState.tokens,
+        estimatedUsd: Number(orchestratorThrashState.rawUsd.toFixed(2)),
+        issueRef: '#1638',
+        guidance: ORCHESTRATOR_THRASH_GUIDANCE
+      }
+    },
+    normalizedHitRate: {
+      totalPromptTokens,
+      cacheReadTokens: totalCacheReadTokens,
+      uncachedTokens: totalUncachedTokens,
+      hitRate: totalPromptTokens > 0 ? Number((totalCacheReadTokens / totalPromptTokens).toFixed(4)) : null,
+      byAccounting
+    }
+  };
+}
+
+export default {
+  PROVIDER_QUIRK_CONSTANTS,
+  ATTRIBUTION_BUCKETS,
+  UNEXPLAINED_RESET_LIKELY_CAUSES,
+  normalizeCacheTokenAccounting,
+  computeNormalizedCacheHitRate,
+  attributeUncachedTokens
+};

@@ -75,6 +75,7 @@ function canonicalizeModelToken(rawModelId = '') {
     .replace(/\./g, '-')
     .replace(/-v\d+(?::\d+)?$/i, '')
     .replace(/[@-]\d{8}$/i, '')
+    .replace(/-tiered-(?:xhigh|extra-high|high|medium|med|low)$/i, '')
     .replace(/-(?:thinking|fast|latest|xhigh|extra-high|high|medium|med|low)$/i, '');
 
   const altOrder = s.match(/^claude-([4-9]\d*-\d+)-(opus|sonnet|haiku|fable|mythos)$/);
@@ -444,6 +445,41 @@ export function computeTotalPromptTokens(usage = {}) {
   return Math.max(computedPromptTokens, explicitSingleTurnTotal);
 }
 
+function parseScheduleTimestampMs(rawTs) {
+  if (typeof rawTs === 'number' && Number.isFinite(rawTs)) {
+    return rawTs > 0 && rawTs < 1e12 ? rawTs * 1000 : rawTs;
+  }
+  if (rawTs instanceof Date) {
+    const ms = rawTs.getTime();
+    return Number.isFinite(ms) ? ms : Date.now();
+  }
+  if (typeof rawTs === 'string' && rawTs.trim()) {
+    const parsed = Date.parse(rawTs.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return Date.now();
+}
+
+function isWithinRateSchedule(tsMs, sched) {
+  if (!sched || typeof sched !== 'object') return false;
+  if (sched.effectiveFrom) {
+    const fromMs = Date.parse(sched.effectiveFrom);
+    if (Number.isFinite(fromMs) && tsMs < fromMs) return false;
+  }
+  if (sched.effectiveUntil) {
+    const untilStr = String(sched.effectiveUntil).trim();
+    const untilMs = Date.parse(untilStr);
+    if (Number.isFinite(untilMs)) {
+      if (untilStr.endsWith('00:00:00Z')) {
+        if (tsMs >= untilMs) return false;
+      } else if (tsMs > untilMs + 999) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export function resolveEffectiveRates(modelId = 'claude-sonnet-5-5', totalPromptTokens = 0, options = {}) {
   const spec = getModelSpec(modelId, options);
   const promptTokens = Math.max(0, Number(totalPromptTokens || 0));
@@ -453,6 +489,9 @@ export function resolveEffectiveRates(modelId = 'claude-sonnet-5-5', totalPrompt
       modelId: UNKNOWN_MODEL_ID,
       rawModelId: spec.rawModelId || String(modelId || '').trim(),
       unknownModel: true,
+      unmappedModel: true,
+      unmapped_model: true,
+      cachedReadWeight: 0.05,
       label: spec.label,
       shortLabel: spec.shortLabel || 'Unknown Model',
       family: 'unknown',
@@ -474,6 +513,21 @@ export function resolveEffectiveRates(modelId = 'claude-sonnet-5-5', totalPrompt
     };
   }
 
+  let baseRates = spec.ratesPer1M;
+  let scheduleWindow = 'standard';
+  if (Array.isArray(spec.rateSchedules) && spec.rateSchedules.length > 0) {
+    const tsMs = parseScheduleTimestampMs(
+      options.eventTimestampUtc ?? options.timestampMs ?? options.timestamp ?? null
+    );
+    const matched =
+      spec.rateSchedules.find((s) => isWithinRateSchedule(tsMs, s)) ||
+      spec.rateSchedules[spec.rateSchedules.length - 1];
+    if (matched?.ratesPer1M) {
+      baseRates = matched.ratesPer1M;
+      scheduleWindow = matched.window || 'standard';
+    }
+  }
+
   const cliff = spec.pricingCliff || null;
   const cliffTriggered = Boolean(cliff && promptTokens > cliff.thresholdTokens);
   const preCliffWarningTriggered = Boolean(
@@ -482,14 +536,17 @@ export function resolveEffectiveRates(modelId = 'claude-sonnet-5-5', totalPrompt
 
   const activeRates = cliffTriggered && cliff.ratesPer1MAboveCliff
     ? cliff.ratesPer1MAboveCliff
-    : spec.ratesPer1M;
+    : baseRates;
 
   return {
     modelId: spec.id,
     unknownModel: false,
+    unmappedModel: false,
+    unmapped_model: false,
     label: spec.label,
     shortLabel: spec.shortLabel || spec.label,
     family: spec.family,
+    pricingWindow: cliffTriggered ? 'above_cliff' : scheduleWindow,
     contextCeiling: spec.contextCeiling,
     operationalSoftCeiling: spec.operationalSoftCeiling,
     inputPer1M: activeRates.input,

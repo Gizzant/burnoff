@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getHomeDir } from '../config/paths.mjs';
+import { DEFAULT_UNMAPPED_CACHED_WEIGHT, valuateCall } from '../config/pricing.mjs';
 import { readLedgerEntries } from '../storage/ledger.mjs';
 import {
   discoverClaudeCodeSessions,
@@ -239,6 +240,8 @@ function extractStepFields(step = {}, cwd = '') {
     (step.decision === 'deny' && RING0_DETECTORS.has(detector));
 
   return {
+    model: step.model || step.modelId || usage.model || null,
+    label: step.label || null,
     inTok,
     cacheReadTok,
     outTok,
@@ -251,7 +254,22 @@ function extractStepFields(step = {}, cwd = '') {
 }
 
 function computeStepCostUsd(inTok, cacheReadTok, outTok, pricePerMillionUsd = 3.0) {
-  return ((inTok * 1.0 + cacheReadTok * 0.1 + outTok * 5.0) / 1_000_000) * pricePerMillionUsd;
+  return ((inTok * 1.0 + cacheReadTok * DEFAULT_UNMAPPED_CACHED_WEIGHT + outTok * 5.0) / 1_000_000) * pricePerMillionUsd;
+}
+
+function computeStepUsdWithModel(st, pricePerMillionUsd, hasExplicitPriceOverride) {
+  if (!hasExplicitPriceOverride && st?.model) {
+    const val = valuateCall({
+      model: st.model,
+      label: st.label,
+      timestampMs: st.tsMs,
+      uncachedTokens: st.inTok,
+      cachedTokens: st.cacheReadTok,
+      outputTokens: st.outTok
+    });
+    if (val.totalEstimatedUsd !== null) return val.totalEstimatedUsd;
+  }
+  return computeStepCostUsd(st.inTok, st.cacheReadTok, st.outTok, pricePerMillionUsd);
 }
 
 /**
@@ -262,6 +280,7 @@ export function buildPrCostAttribution(options = {}) {
   const homeDir = options.homeDir || getHomeDir();
   const base = String(options.base || 'main');
   const head = String(options.head || 'HEAD');
+  const hasExplicitPriceOverride = options.pricePerMillionUsd !== undefined && options.pricePerMillionUsd !== null;
   const pricePerMillionUsd = Number(options.pricePerMillionUsd || 3.0);
 
   let commits = Array.isArray(options.commits) ? options.commits : null;
@@ -347,6 +366,7 @@ export function buildPrCostAttribution(options = {}) {
   let unmatchedIn = 0;
   let unmatchedCache = 0;
   let unmatchedOut = 0;
+  let unmatchedUsd = 0;
   let unmatchedWaste = 0;
   let unmatchedRing0 = 0;
 
@@ -384,6 +404,7 @@ export function buildPrCostAttribution(options = {}) {
       unmatchedIn += st.inTok;
       unmatchedCache += st.cacheReadTok;
       unmatchedOut += st.outTok;
+      unmatchedUsd += computeStepUsdWithModel(st, pricePerMillionUsd, hasExplicitPriceOverride);
       unmatchedWaste += st.wasteTok;
       if (st.isRing0) unmatchedRing0 += 1;
     }
@@ -393,6 +414,7 @@ export function buildPrCostAttribution(options = {}) {
   let sumIn = 0;
   let sumCache = 0;
   let sumOut = 0;
+  let sumCostUsd = 0;
   let sumWaste = 0;
   let sumRing0 = unmatchedRing0;
 
@@ -408,11 +430,15 @@ export function buildPrCostAttribution(options = {}) {
     const cTotal = cIn + cCache + cOut;
     const cDenom = cIn + cCache;
     const cHitPct = cDenom > 0 ? Math.round((cCache / cDenom) * 100) : 0;
-    const cCostUsd = Number(computeStepCostUsd(cIn, cCache, cOut, pricePerMillionUsd).toFixed(4));
+    const rawBucketUsd =
+      bucket.reduce((s, st) => s + computeStepUsdWithModel(st, pricePerMillionUsd, hasExplicitPriceOverride), 0) +
+      unmatchedUsd * locShare;
+    const cCostUsd = Number(rawBucketUsd.toFixed(4));
 
     sumIn += cIn;
     sumCache += cCache;
     sumOut += cOut;
+    sumCostUsd += rawBucketUsd;
     sumWaste += cWaste;
     sumRing0 += cRing0;
 
@@ -458,7 +484,7 @@ export function buildPrCostAttribution(options = {}) {
   const totalTokens = sumIn + sumCache + sumOut;
   const cacheDenom = sumIn + sumCache;
   const cacheHitPct = cacheDenom > 0 ? Math.round((sumCache / cacheDenom) * 100) : 0;
-  const estimatedCostUsd = Number(computeStepCostUsd(sumIn, sumCache, sumOut, pricePerMillionUsd).toFixed(4));
+  const estimatedCostUsd = Number(sumCostUsd.toFixed(4));
   const wasteRatioPct = totalTokens > 0 ? Math.round((sumWaste / totalTokens) * 100) : 0;
   const uniqueFiles = new Set(commitRows.flatMap((_, idx) => sortedCommits[idx].files.map((f) => f.filePath)));
   const totalAdditions = sortedCommits.reduce((s, c) => s + c.totalAdditions, 0);

@@ -13,6 +13,7 @@ import { atomicWriteFileSync } from './atomic-io.mjs';
 import { getHomeDir, getBurnoffCacheDir, getClaudeProjectsDir } from '../config/paths.mjs';
 
 export const SCHEMA_REV = 4;
+export const ATTRIBUTION_SCHEMA_REV = 1;
 export const DEFAULT_CLAUDE_TAIL_BYTES = 8 * 1024 * 1024;
 const PREFIX_HASH_BYTES = 4096;
 
@@ -42,10 +43,25 @@ export function stitchClaudeCodeDag(jsonlLinesOrContent = []) {
   let explicitLeafUuid = null;
   let lastEntryUuid = null;
   let inferredSystemPromptTokens = 0;
+  let sessionEntrypoint = null;
+  let toolsUsed = [];
+  const compactRawIndices = [];
 
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
     if (!e || typeof e !== 'object') continue;
+
+    if (e.entrypoint && !sessionEntrypoint) sessionEntrypoint = String(e.entrypoint);
+    if (e.type === 'tools-used' && Array.isArray(e.tools)) {
+      toolsUsed = [...e.tools];
+    }
+    if (
+      e.type === 'summary' ||
+      Boolean(e.isCompactSummary) ||
+      (e.type === 'system' && e.subtype === 'compact_boundary')
+    ) {
+      compactRawIndices.push(i);
+    }
 
     if (e.leafUuid) explicitLeafUuid = e.leafUuid;
     if (e.type === 'file-history-snapshot' || e.snapshot) {
@@ -229,7 +245,10 @@ export function stitchClaudeCodeDag(jsonlLinesOrContent = []) {
     activeBranchSteps: consolidatedActiveChain.map((n, idx) => ({ ...n, stepIndex: idx })),
     rewindBranches,
     restorePoints,
-    inferredSystemPromptTokens
+    inferredSystemPromptTokens,
+    sessionEntrypoint,
+    toolsUsed,
+    compactRawIndices
   };
 }
 
@@ -299,10 +318,21 @@ export function parseClaudeCodeJsonl(rawContent = '') {
   let sessionTitle = '';
   let workspacePath = '';
   let latestModel = null;
+  let pendingCompaction = false;
+  let latestShapeHash = null;
+  let latestEntrypoint = dag.sessionEntrypoint || null;
+  let latestToolsUsed = Array.isArray(dag.toolsUsed) ? [...dag.toolsUsed] : [];
 
   for (let i = 0; i < dag.activeBranchSteps.length; i++) {
     const node = dag.activeBranchSteps[i];
     if (!node || typeof node !== 'object') continue;
+    if (node.entrypoint) latestEntrypoint = String(node.entrypoint);
+    if (node.type === 'api-request-shape' && node.shapeHash) {
+      latestShapeHash = String(node.shapeHash);
+    }
+    if (node.type === 'tools-used' && Array.isArray(node.tools)) {
+      latestToolsUsed = [...node.tools];
+    }
     if (node.type === 'file-history-snapshot' && !node.message && !node.content) {
       continue;
     }
@@ -314,6 +344,13 @@ export function parseClaudeCodeJsonl(rawContent = '') {
     const role = String(msg?.role || node.role || node.type || '').toLowerCase();
     const isUser = role === 'user' || node.type === 'USER_INPUT' || node.source === 'USER_EXPLICIT';
     const isSummary = role === 'summary' || node.type === 'summary' || node.type === 'CHECKPOINT';
+    const isCompactionMarker =
+      isSummary ||
+      Boolean(node.isCompactSummary) ||
+      (node.type === 'system' && node.subtype === 'compact_boundary');
+    if (isCompactionMarker) {
+      pendingCompaction = true;
+    }
 
     const toolCalls = Array.isArray(node.tool_calls)
       ? [...node.tool_calls]
@@ -399,8 +436,17 @@ export function parseClaudeCodeJsonl(rawContent = '') {
     const model = msg?.model || node.model || null;
     if (model) latestModel = model;
     const createdAt = node.timestamp || node.created_at || node.createdAt || null;
+    const hasUsage = inputTokens > 0 || cacheReadTokens > 0 || cacheCreationTokens > 0 || outputTokens > 0;
+    const hadCompactionBefore = hasUsage ? pendingCompaction : false;
+    if (hasUsage) {
+      pendingCompaction = false;
+    }
+    const cacheTtlTier = cacheCreationEphemeral1hInputTokens > 0 ? '1h' : '5m';
+    const systemSubtype = node.type === 'system' ? (node.subtype || null) : null;
+    const stepToolsUsed = node.type === 'tools-used' && Array.isArray(node.tools) ? [...node.tools] : null;
+    const stepEntrypoint = node.entrypoint ? String(node.entrypoint) : latestEntrypoint;
 
-    if (inputTokens > 0 || cacheReadTokens > 0 || cacheCreationTokens > 0 || outputTokens > 0) {
+    if (hasUsage) {
       usageTurns.push({
         stepIndex: steps.length,
         freshInputTokens: inputTokens,
@@ -412,7 +458,14 @@ export function parseClaudeCodeJsonl(rawContent = '') {
         totalPromptTokens,
         outputTokens,
         model: model || latestModel,
-        createdAt
+        createdAt,
+        hadCompactionBefore,
+        isCompactSummary: Boolean(node.isCompactSummary),
+        isCompactionBoundary: Boolean(isCompactionMarker),
+        isSidechain: Boolean(node.isSidechain),
+        shapeHash: latestShapeHash || null,
+        entrypoint: stepEntrypoint,
+        cacheTtlTier
       });
     }
 
@@ -422,8 +475,11 @@ export function parseClaudeCodeJsonl(rawContent = '') {
       messageId: msg?.id || node.message_id || node.messageId || null,
       source: isUser ? 'USER_EXPLICIT' : (isSummary ? 'SYSTEM' : 'MODEL'),
       type: isSummary ? 'CHECKPOINT' : (isUser ? 'USER_INPUT' : 'PLANNER_RESPONSE'),
+      rawType: node.type || null,
+      systemSubtype,
       status: 'DONE',
       createdAt,
+      model: model || latestModel || null,
       toolCalls,
       content,
       freshInputTokens: inputTokens,
@@ -437,7 +493,16 @@ export function parseClaudeCodeJsonl(rawContent = '') {
       totalPromptEnvelopeTokens: totalPromptTokens,
       thinkingTokens,
       untruncatedLength: content.length,
-      isTruncated: false
+      isTruncated: false,
+      isCompactSummary: Boolean(node.isCompactSummary),
+      compactMetadata: node.compactMetadata || null,
+      isCompactionBoundary: Boolean(isCompactionMarker),
+      hadCompactionBefore,
+      isSidechain: Boolean(node.isSidechain),
+      shapeHash: latestShapeHash || null,
+      toolsUsed: stepToolsUsed,
+      entrypoint: stepEntrypoint,
+      cacheTtlTier
     });
   }
 
@@ -492,7 +557,9 @@ export function parseClaudeCodeJsonl(rawContent = '') {
     rewindDetected: dag.rewindBranches.length > 0,
     genMetadata,
     sessionTitle,
-    workspacePath
+    workspacePath,
+    entrypoint: latestEntrypoint || dag.sessionEntrypoint || null,
+    toolsUsed: latestToolsUsed
   };
 }
 
@@ -563,6 +630,7 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
   if (!filePath) {
     return {
       schemaRev: SCHEMA_REV,
+      attributionSchemaRev: ATTRIBUTION_SCHEMA_REV,
       steps: [],
       filePath: null,
       lastByteOffset: 0,
@@ -571,7 +639,9 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
       claudeDag: null,
       genMetadata: null,
       sessionTitle: '',
-      workspacePath: ''
+      workspacePath: '',
+      entrypoint: null,
+      toolsUsed: []
     };
   }
 
@@ -583,6 +653,7 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
 
   let cached = {
     schemaRev: 0,
+    attributionSchemaRev: 0,
     lastByteOffset: 0,
     prefixSha256: '',
     filePath,
@@ -591,7 +662,9 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
     claudeDag: null,
     genMetadata: null,
     sessionTitle: '',
-    workspacePath: ''
+    workspacePath: '',
+    entrypoint: null,
+    toolsUsed: []
   };
   let rewindDetected = false;
   let cacheHit = false;
@@ -600,6 +673,7 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
   if (
     memCached &&
     memCached.schemaRev === SCHEMA_REV &&
+    memCached.attributionSchemaRev === ATTRIBUTION_SCHEMA_REV &&
     memCached.filePath === filePath &&
     fs.existsSync(cacheFile)
   ) {
@@ -612,7 +686,11 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
   } else if (fs.existsSync(cacheFile)) {
     try {
       const cachedData = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
-      if (cachedData.schemaRev === SCHEMA_REV && cachedData.filePath === filePath) {
+      if (
+        cachedData.schemaRev === SCHEMA_REV &&
+        cachedData.attributionSchemaRev === ATTRIBUTION_SCHEMA_REV &&
+        cachedData.filePath === filePath
+      ) {
         if (cachedData.lastByteOffset <= stat.size && cachedData.prefixSha256 === currentPrefixSha256) {
           cached = cachedData;
           cacheHit = true;
@@ -629,6 +707,7 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
   if (cacheHit && cached.lastByteOffset === stat.size) {
     return {
       schemaRev: SCHEMA_REV,
+      attributionSchemaRev: ATTRIBUTION_SCHEMA_REV,
       steps: cached.steps,
       filePath,
       lastByteOffset: stat.size,
@@ -637,7 +716,9 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
       claudeDag: cached.claudeDag || null,
       genMetadata: cached.genMetadata || null,
       sessionTitle: cached.sessionTitle || '',
-      workspacePath: cached.workspacePath || ''
+      workspacePath: cached.workspacePath || '',
+      entrypoint: cached.entrypoint || null,
+      toolsUsed: Array.isArray(cached.toolsUsed) ? cached.toolsUsed : []
     };
   }
 
@@ -662,10 +743,15 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
       }
       const mergedTitle = cached.sessionTitle || parsedAppend.sessionTitle || '';
       const mergedWorkspace = cached.workspacePath || parsedAppend.workspacePath || '';
+      const mergedEntrypoint = cached.entrypoint || parsedAppend.entrypoint || null;
+      const mergedToolsUsed = (Array.isArray(parsedAppend.toolsUsed) && parsedAppend.toolsUsed.length > 0)
+        ? parsedAppend.toolsUsed
+        : (Array.isArray(cached.toolsUsed) ? cached.toolsUsed : []);
       const allSteps = [...(cached.steps || []), ...appendedSteps];
 
       const updatedCachePayload = {
         schemaRev: SCHEMA_REV,
+        attributionSchemaRev: ATTRIBUTION_SCHEMA_REV,
         filePath,
         prefixSha256: currentPrefixSha256,
         lastByteOffset: stat.size,
@@ -675,7 +761,9 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
         claudeDag: cached.claudeDag || null,
         genMetadata: mergedGenMetadata,
         sessionTitle: mergedTitle,
-        workspacePath: mergedWorkspace
+        workspacePath: mergedWorkspace,
+        entrypoint: mergedEntrypoint,
+        toolsUsed: mergedToolsUsed
       };
       if (incrementalMemCache.size > 24) incrementalMemCache.clear();
       incrementalMemCache.set(cacheFile, updatedCachePayload);
@@ -686,6 +774,7 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
       }
       return {
         schemaRev: SCHEMA_REV,
+        attributionSchemaRev: ATTRIBUTION_SCHEMA_REV,
         steps: allSteps,
         filePath,
         lastByteOffset: stat.size,
@@ -694,7 +783,9 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
         claudeDag: cached.claudeDag || null,
         genMetadata: mergedGenMetadata,
         sessionTitle: mergedTitle,
-        workspacePath: mergedWorkspace
+        workspacePath: mergedWorkspace,
+        entrypoint: mergedEntrypoint,
+        toolsUsed: mergedToolsUsed
       };
     }
   }
@@ -717,6 +808,7 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
   const finalRewind = rewindDetected || Boolean(parsedClaude.rewindDetected);
   const updatedCachePayload = {
     schemaRev: SCHEMA_REV,
+    attributionSchemaRev: ATTRIBUTION_SCHEMA_REV,
     filePath,
     prefixSha256: currentPrefixSha256,
     lastByteOffset: stat.size,
@@ -726,7 +818,9 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
     claudeDag: parsedClaude.claudeDag,
     genMetadata: parsedClaude.genMetadata,
     sessionTitle: parsedClaude.sessionTitle,
-    workspacePath: parsedClaude.workspacePath
+    workspacePath: parsedClaude.workspacePath,
+    entrypoint: parsedClaude.entrypoint,
+    toolsUsed: parsedClaude.toolsUsed
   };
   if (incrementalMemCache.size > 24) incrementalMemCache.clear();
   incrementalMemCache.set(cacheFile, updatedCachePayload);
@@ -738,6 +832,7 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
 
   return {
     schemaRev: SCHEMA_REV,
+    attributionSchemaRev: ATTRIBUTION_SCHEMA_REV,
     steps: parsedClaude.steps,
     filePath,
     lastByteOffset: stat.size,
@@ -746,12 +841,15 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
     claudeDag: parsedClaude.claudeDag,
     genMetadata: parsedClaude.genMetadata,
     sessionTitle: parsedClaude.sessionTitle,
-    workspacePath: parsedClaude.workspacePath
+    workspacePath: parsedClaude.workspacePath,
+    entrypoint: parsedClaude.entrypoint,
+    toolsUsed: parsedClaude.toolsUsed
   };
 }
 
 export default {
   SCHEMA_REV,
+  ATTRIBUTION_SCHEMA_REV,
   DEFAULT_CLAUDE_TAIL_BYTES,
   stitchClaudeCodeDag,
   discoverClaudeCodeSessions,

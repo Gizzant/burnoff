@@ -87,7 +87,7 @@ function formatHelp() {
     '  init [--dry-run] [--cwd <dir>]            Install PreToolUse/PostToolUse hooks in .claude/settings.local.json',
     '  uninstall [--dry-run] [--cwd <dir>]       Remove Burnoff hooks and .git/info/exclude entries',
     '  doctor [--gc] [--json]                    Run Node/SQLite/hooks/daemon/FTS5/ledger diagnostics',
-    '  audit [--session <file>] [--json]         Audit Claude Code JSONL transcripts and spend',
+    '  audit [--startup] [--session <file>] [--json] Audit Claude Code JSONL transcripts or Turn-0 startup config',
     '  pr-cost [--base main] [--json|--markdown] Attribute branch commits to Claude Code token/USD cost',
     '  ci-gate [--strict] [--github-annotations] Enforce .burnoff.yaml ciBudgetGate thresholds',
     '  team-digest [--days 7] [--json]           Generate 5-line Engineering Manager spend & savings digest',
@@ -148,6 +148,17 @@ async function handleDoctor(flags, io) {
 }
 
 async function handleAudit(flags, io) {
+  if (flags.startup) {
+    const { runClaudeStartupAudit, formatClaudeStartupAuditReport } = await import('../src/cli/startup-audit.mjs');
+    const report = runClaudeStartupAudit({
+      cwd: flags.cwd || process.cwd(),
+      homeDir: flags.home || getHomeDir(),
+      days: flags.days ? Number(flags.days) : 7
+    });
+    const text = flags.json ? JSON.stringify(report, null, 2) + '\n' : formatClaudeStartupAuditReport(report);
+    writeOut(text, flags.out, io.stdout);
+    return 0;
+  }
   const { auditClaudeSessions, formatAuditReport } = await import('../src/cli/audit.mjs');
   const report = auditClaudeSessions({
     cwd: flags.cwd || process.cwd(),

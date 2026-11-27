@@ -120,6 +120,35 @@ export function getClaudeProjectsDir(homeDirOverride = null) {
   return path.join(home, '.claude', 'projects');
 }
 
+/**
+ * Resolves Claude Code configuration, rules, MCP, and transcript paths for a workspace.
+ */
+export function resolveClaudeConfigPaths({
+  homeDir = getHomeDir(),
+  cwd = process.cwd(),
+  platform = process.platform
+} = {}) {
+  const resolvedHome = homeDir || getHomeDir();
+  const resolvedCwd = path.resolve(cwd || process.cwd());
+  return {
+    homeDir: resolvedHome,
+    cwd: resolvedCwd,
+    platform,
+    claudeJson: path.join(resolvedHome, '.claude.json'),
+    userSettings: path.join(resolvedHome, '.claude', 'settings.json'),
+    projectSettings: path.join(resolvedCwd, '.claude', 'settings.json'),
+    projectLocalSettings: path.join(resolvedCwd, '.claude', 'settings.local.json'),
+    projectMcpJson: path.join(resolvedCwd, '.mcp.json'),
+    projectsDir: path.join(resolvedHome, '.claude', 'projects'),
+    rulesFiles: [
+      path.join(resolvedHome, '.claude', 'CLAUDE.md'),
+      path.join(resolvedCwd, 'CLAUDE.md'),
+      path.join(resolvedCwd, '.claude', 'CLAUDE.md'),
+      path.join(resolvedCwd, 'AGENTS.md')
+    ]
+  };
+}
+
 export function ensureDirSync(dirPath, mode = 0o700) {
   if (!dirPath) return '';
   const resolved = path.resolve(dirPath);
@@ -190,6 +219,7 @@ export default {
   getBurnoffLedgerDir,
   getBurnoffRunDir,
   getClaudeProjectsDir,
+  resolveClaudeConfigPaths,
   ensureDirSync,
   formatNodeUpgradeHint,
   ensureSupportedNodeVersion
