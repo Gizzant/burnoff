@@ -1,0 +1,293 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { detectClient, normalizeHookEvent } from '../src/clients/detect.mjs';
+import { runPreToolUseHook } from '../src/guards/pre-tool-engine.mjs';
+import { runPostToolUseHook } from '../src/guards/post-tool-engine.mjs';
+import { canFastAllowBoundedRead } from '../hooks/hook-io.mjs';
+import { BurnoffDaemon } from '../src/ipc/daemon.mjs';
+import { tryFastDaemonRpc } from '../src/ipc/fast-client.mjs';
+import { getWorkspaceStateDir } from '../src/config/paths.mjs';
+
+test('client detection distinguishes Antigravity, Claude Code, and BURNOFF_CLIENT override', () => {
+  assert.equal(
+    detectClient({
+      conversationId: 'conv-1',
+      toolCall: { id: 't1', name: 'run_command', args: { CommandLine: 'npm test' } }
+    }),
+    'antigravity'
+  );
+  assert.equal(
+    detectClient({
+      session_id: 'sess-1',
+      tool_name: 'Bash',
+      tool_input: { command: 'npm test' }
+    }),
+    'claude-code'
+  );
+  assert.equal(
+    detectClient(
+      { session_id: 'sess-1', tool_name: 'Bash' },
+      { client: 'antigravity' }
+    ),
+    'antigravity'
+  );
+});
+
+test('Antigravity adapter normalizes both Antigravity 2.0 and IDE v1 tool schemas', () => {
+  const v2Read = normalizeHookEvent({
+    conversationId: 'c-v2',
+    workspacePaths: ['/repo'],
+    modelName: 'gemini-4-carbon-medium',
+    lastUserInput: 'Inspect readme',
+    toolCall: {
+      id: 'tc-1',
+      name: 'read_file',
+      args: { Path: 'README.md', StartLine: 10, EndLine: 29 }
+    }
+  });
+  assert.equal(v2Read.client, 'antigravity');
+  assert.equal(v2Read.canonical.toolName, 'Read');
+  assert.equal(v2Read.canonical.toolInput.file_path, 'README.md');
+  assert.equal(v2Read.canonical.toolInput.offset, 10);
+  assert.equal(v2Read.canonical.toolInput.limit, 20);
+  assert.equal(v2Read.canonical.model, 'gemini-4-carbon-medium');
+  assert.equal(v2Read.canonical.lastUserInput, 'Inspect readme');
+
+  const v1View = normalizeHookEvent({
+    conversationId: 'c-v1',
+    cwd: '/repo',
+    toolCall: {
+      id: 'tc-2',
+      name: 'view_file',
+      args: { AbsolutePath: '/repo/docs/guide.md', StartLine: 1, EndLine: 500 }
+    }
+  });
+  assert.equal(v1View.canonical.toolName, 'Read');
+  assert.equal(v1View.canonical.toolInput.file_path, '/repo/docs/guide.md');
+  assert.equal(v1View.canonical.toolInput.offset, 1);
+  assert.equal(v1View.canonical.toolInput.limit, 500);
+
+  const v1Edit = normalizeHookEvent({
+    conversationId: 'c-v1',
+    toolCall: {
+      id: 'tc-3',
+      name: 'replace_file_content',
+      args: { TargetFile: 'package-lock.json' }
+    }
+  });
+  assert.equal(v1Edit.canonical.toolName, 'Edit');
+  assert.equal(v1Edit.canonical.toolInput.file_path, 'package-lock.json');
+
+  const v2Write = normalizeHookEvent({
+    conversationId: 'c-v2',
+    toolCall: {
+      id: 'tc-4',
+      name: 'write_file',
+      args: { Path: '.github/workflows/ci.yml' }
+    }
+  });
+  assert.equal(v2Write.canonical.toolName, 'Write');
+  assert.equal(v2Write.canonical.toolInput.file_path, '.github/workflows/ci.yml');
+});
+
+test('Antigravity PreToolUse renders deny, ask, allow, and overwrite read-clamp contracts without hookSpecificOutput', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-ag-pre-'));
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-ag-home-'));
+  try {
+    // 1. DET-01 destructive shell command -> exitCode 0 + JSON { decision: "deny", reason }
+    const det01Res = runPreToolUseHook(
+      {
+        conversationId: 'ag-pre-1',
+        cwd: tmpDir,
+        toolCall: {
+          id: 't1',
+          name: 'run_command',
+          args: { CommandLine: 'git push --force origin main' }
+        }
+      },
+      { homeDir: tmpHome, persistState: false, recordLedger: false }
+    );
+    assert.equal(det01Res.exitCode, 0);
+    assert.equal(det01Res.stderr, '');
+    const det01Json = JSON.parse(det01Res.stdout);
+    assert.equal(det01Json.decision, 'deny');
+    assert.equal(det01Json.hookSpecificOutput, undefined);
+    assert.match(det01Json.reason, /DET-01/);
+
+    // 2. DET-02 secret boundary (.env blocked, .env.example allowed)
+    const secretBlock = runPreToolUseHook(
+      {
+        conversationId: 'ag-pre-2',
+        cwd: tmpDir,
+        toolCall: { id: 't2', name: 'read_file', args: { Path: '.env' } }
+      },
+      { homeDir: tmpHome, persistState: false, recordLedger: false }
+    );
+    assert.equal(secretBlock.exitCode, 0);
+    assert.equal(JSON.parse(secretBlock.stdout).decision, 'deny');
+
+    const exampleAllow = runPreToolUseHook(
+      {
+        conversationId: 'ag-pre-2',
+        cwd: tmpDir,
+        toolCall: { id: 't3', name: 'read_file', args: { Path: '.env.example', StartLine: 1, EndLine: 20 } }
+      },
+      { homeDir: tmpHome, persistState: false, recordLedger: false }
+    );
+    assert.equal(exampleAllow.exitCode, 0);
+    assert.equal(JSON.parse(exampleAllow.stdout).decision, 'allow');
+
+    // 3. DET-03 workflow edit -> decision: "ask"
+    const askRes = runPreToolUseHook(
+      {
+        conversationId: 'ag-pre-3',
+        cwd: tmpDir,
+        toolCall: { id: 't4', name: 'edit_file', args: { Path: '.github/workflows/deploy.yml' } }
+      },
+      { homeDir: tmpHome, persistState: false, recordLedger: false }
+    );
+    assert.equal(askRes.exitCode, 0);
+    const askJson = JSON.parse(askRes.stdout);
+    assert.equal(askJson.decision, 'ask');
+    assert.equal(askJson.hookSpecificOutput, undefined);
+
+    // 4. DET-06 oversized markdown clamp -> overwrite: { StartLine, EndLine } without offset/limit
+    const bigMd = path.join(tmpDir, 'LARGE_GUIDE.md');
+    fs.writeFileSync(
+      bigMd,
+      Array.from({ length: 650 }, (_, i) => `Line ${i + 1}: documentation content padding text here`).join('\n'),
+      'utf8'
+    );
+    const clampRes = runPreToolUseHook(
+      {
+        conversationId: 'ag-pre-4',
+        workspacePaths: [tmpDir],
+        modelName: 'gemini-4-carbon-medium',
+        toolCall: { id: 't5', name: 'read_file', args: { Path: bigMd } }
+      },
+      { homeDir: tmpHome, persistState: false, recordLedger: false }
+    );
+    assert.equal(clampRes.exitCode, 0);
+    const clampJson = JSON.parse(clampRes.stdout);
+    assert.equal(clampJson.decision, 'allow');
+    assert.equal(clampJson.hookSpecificOutput, undefined);
+    assert.equal(clampJson.overwrite?.StartLine, 1);
+    assert.ok(clampJson.overwrite?.EndLine >= 15 && clampJson.overwrite?.EndLine <= 250);
+    assert.equal(clampJson.overwrite?.limit, undefined);
+    assert.equal(clampJson.overwrite?.offset, undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity PostToolUse drives DET-04 breaker via error field, writes state to ~/.burnoff/state/<wshash>, and honors fast-allow + daemon IPC', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-ag-post-'));
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-ag-state-'));
+  const suffix = `${process.pid}-${Date.now()}`;
+  const ipcPath =
+    process.platform === 'win32'
+      ? `\\\\.\\pipe\\burnoff-ag-test-${suffix}`
+      : path.join(tmpDir, `daemon-ag-${suffix}.sock`);
+  const daemon = new BurnoffDaemon({ cwd: tmpDir, homeDir: tmpHome, ipcPath });
+  await daemon.listen();
+
+  try {
+    const smallCode = path.join(tmpDir, 'app.mjs');
+    fs.writeFileSync(smallCode, 'export const ok = true;\n', 'utf8');
+    const convId = 'ag-det04-conv';
+
+    // Fast-allow bounded read works before breaker trips
+    assert.equal(
+      canFastAllowBoundedRead(
+        {
+          conversationId: convId,
+          cwd: tmpDir,
+          toolCall: { name: 'read_file', args: { Path: smallCode, StartLine: 1, EndLine: 20 } }
+        },
+        { cwd: tmpDir, homeDir: tmpHome }
+      ),
+      true
+    );
+
+    // 3 consecutive failed run_command PostToolUse calls
+    for (let i = 0; i < 3; i += 1) {
+      const postRes = runPostToolUseHook(
+        {
+          conversationId: convId,
+          workspacePaths: [tmpDir],
+          toolCall: { id: `fail-${i}`, name: 'run_command', args: { CommandLine: 'npm test' } },
+          error: 'exit status 1'
+        },
+        { homeDir: tmpHome, persistState: true }
+      );
+      assert.equal(postRes.exitCode, 0);
+      assert.equal(postRes.stdout, '{}');
+    }
+
+    // State must live under ~/.burnoff/state/<wshash>/ and NOT .claude/cache/
+    const wsStateDir = getWorkspaceStateDir(tmpDir, tmpHome);
+    assert.equal(fs.existsSync(path.join(wsStateDir, `burnoff_breaker_state_${convId}.json`)), true);
+    assert.equal(fs.existsSync(path.join(tmpDir, '.claude', 'cache')), false);
+
+    // Fast-allow MUST return false once breaker state exists
+    assert.equal(
+      canFastAllowBoundedRead(
+        {
+          conversationId: convId,
+          cwd: tmpDir,
+          toolCall: { name: 'read_file', args: { Path: smallCode, StartLine: 1, EndLine: 20 } }
+        },
+        { cwd: tmpDir, homeDir: tmpHome }
+      ),
+      false
+    );
+
+    // 4th PreToolUse on same failing command trips DET-04 via daemon RPC
+    const tripped = await tryFastDaemonRpc(
+      'hook.preToolUse',
+      {
+        client: 'antigravity',
+        event: {
+          conversationId: convId,
+          workspacePaths: [tmpDir],
+          toolCall: { id: 'fail-4', name: 'run_command', args: { CommandLine: 'npm test' } }
+        },
+        options: { homeDir: tmpHome }
+      },
+      { ipcPath }
+    );
+    assert.equal(tripped?.fullVerdict, true);
+    assert.equal(tripped?.exitCode, 0);
+    assert.equal(JSON.parse(tripped.stdout).decision, 'deny');
+
+    // Successful PostToolUse resets breaker
+    const resetRes = runPostToolUseHook(
+      {
+        conversationId: convId,
+        workspacePaths: [tmpDir],
+        toolCall: { id: 'pass-5', name: 'run_command', args: { CommandLine: 'npm test' } },
+        error: ''
+      },
+      { homeDir: tmpHome, persistState: true }
+    );
+    assert.equal(resetRes.stdout, '{}');
+
+    const afterReset = runPreToolUseHook(
+      {
+        conversationId: convId,
+        workspacePaths: [tmpDir],
+        toolCall: { id: 'pass-6', name: 'run_command', args: { CommandLine: 'npm test' } }
+      },
+      { homeDir: tmpHome, persistState: true }
+    );
+    assert.equal(JSON.parse(afterReset.stdout).decision, 'allow');
+  } finally {
+    await daemon.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

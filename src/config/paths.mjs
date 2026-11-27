@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -115,9 +116,62 @@ export function getBurnoffRunDir(homeDirOverride = null) {
   return path.join(getBurnoffHomeDir(homeDirOverride), 'run');
 }
 
+/**
+ * Computes a deterministic 10-char SHA-1 workspace hash matching IPC pipe naming.
+ */
+export function getWorkspaceHash(cwd = process.cwd()) {
+  const wsTarget = path.resolve(String(cwd || process.cwd()));
+  return crypto.createHash('sha1').update(wsTarget.toLowerCase()).digest('hex').slice(0, 10);
+}
+
+/**
+ * Resolves `~/.burnoff/state/<wshash>/` for per-workspace runtime state isolation.
+ */
+export function getWorkspaceStateDir(cwd = process.cwd(), homeDirOverride = null) {
+  return path.join(getBurnoffHomeDir(homeDirOverride), 'state', getWorkspaceHash(cwd));
+}
+
 export function getClaudeProjectsDir(homeDirOverride = null) {
   const home = homeDirOverride || getHomeDir();
   return path.join(home, '.claude', 'projects');
+}
+
+/**
+ * Resolves Google Antigravity configuration, rules, MCP, and transcript paths for a workspace.
+ */
+export function resolveAntigravityConfigPaths({
+  homeDir = getHomeDir(),
+  cwd = process.cwd(),
+  platform = process.platform
+} = {}) {
+  const resolvedHome = homeDir || getHomeDir();
+  const resolvedCwd = path.resolve(cwd || process.cwd());
+  const geminiConfigDir = path.join(resolvedHome, '.gemini', 'config');
+  const geminiRootDir = path.join(resolvedHome, '.gemini');
+  return {
+    homeDir: resolvedHome,
+    cwd: resolvedCwd,
+    platform,
+    geminiConfigDir,
+    userHooksJson: path.join(geminiConfigDir, 'hooks.json'),
+    userMcpJson: path.join(geminiConfigDir, 'mcp_config.json'),
+    projectAgentsDir: path.join(resolvedCwd, '.agents'),
+    projectHooksJson: path.join(resolvedCwd, '.agents', 'hooks.json'),
+    projectMcpJson: path.join(resolvedCwd, '.agents', 'mcp_config.json'),
+    projectRulesDir: path.join(resolvedCwd, '.agents', 'rules'),
+    globalRulesDir: path.join(geminiConfigDir, 'rules'),
+    brainDirs: [
+      path.join(geminiRootDir, 'antigravity', 'brain'),
+      path.join(geminiRootDir, 'antigravity-cli', 'brain'),
+      path.join(geminiRootDir, 'antigravity-ide', 'brain')
+    ],
+    rulesFiles: [
+      path.join(geminiConfigDir, 'GEMINI.md'),
+      path.join(geminiConfigDir, 'AGENTS.md'),
+      path.join(resolvedCwd, 'GEMINI.md'),
+      path.join(resolvedCwd, 'AGENTS.md')
+    ]
+  };
 }
 
 /**
@@ -218,8 +272,11 @@ export default {
   getBurnoffRuntimeDir,
   getBurnoffLedgerDir,
   getBurnoffRunDir,
+  getWorkspaceHash,
+  getWorkspaceStateDir,
   getClaudeProjectsDir,
   resolveClaudeConfigPaths,
+  resolveAntigravityConfigPaths,
   ensureDirSync,
   formatNodeUpgradeHint,
   ensureSupportedNodeVersion

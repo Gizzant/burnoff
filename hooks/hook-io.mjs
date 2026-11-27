@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { getWorkspaceStateDir } from '../src/config/paths.mjs';
 
 const BOUNDED_READ_TOOL_RE = /^(?:Read|read_file|view_file)$/i;
 const SENSITIVE_SEGMENT_RE =
@@ -379,7 +380,7 @@ export function recordHookTrace(eventName, payload = {}, details = {}) {
  * Returns `false` whenever any active guard, lock, breaker failure state, policy file,
  * or read-interval overlap could require full evaluation.
  */
-export function canFastAllowBoundedRead(payload = {}, { cwd = '' } = {}) {
+export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null } = {}) {
   if (!payload || typeof payload !== 'object') return false;
   if (payload.shieldForceActive || payload.shieldConfig || payload.consecutiveFailures) {
     return false;
@@ -442,19 +443,30 @@ export function canFastAllowBoundedRead(payload = {}, { cwd = '' } = {}) {
   ) {
     return false;
   }
-  if (fs.existsSync(path.join(baseCwd, '.claude', 'locks', 'active_scopes.json'))) {
+
+  const wsStateDir = getWorkspaceStateDir(baseCwd, homeDir);
+  if (
+    fs.existsSync(path.join(baseCwd, '.claude', 'locks', 'active_scopes.json')) ||
+    fs.existsSync(path.join(wsStateDir, 'active_scopes.json'))
+  ) {
     return false;
   }
 
-  const sessionId = String(payload.session_id || payload.sessionId || 'default');
+  const sessionId = String(payload.session_id || payload.sessionId || payload.conversationId || 'default');
   const safeSid = sessionId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'default';
-  const breakerPath = path.join(baseCwd, '.claude', 'cache', `burnoff_breaker_state_${safeSid}.json`);
-  if (fs.existsSync(breakerPath)) {
+  if (
+    fs.existsSync(path.join(baseCwd, '.claude', 'cache', `burnoff_breaker_state_${safeSid}.json`)) ||
+    fs.existsSync(path.join(wsStateDir, `burnoff_breaker_state_${safeSid}.json`))
+  ) {
     return false;
   }
 
-  const snapPath = path.join(baseCwd, '.claude', 'cache', `read_snapshots_${safeSid.slice(0, 64)}.json`);
-  if (fs.existsSync(snapPath)) {
+  const snapCandidates = [
+    path.join(baseCwd, '.claude', 'cache', `read_snapshots_${safeSid.slice(0, 64)}.json`),
+    path.join(wsStateDir, `read_snapshots_${safeSid.slice(0, 64)}.json`)
+  ];
+  for (const snapPath of snapCandidates) {
+    if (!fs.existsSync(snapPath)) continue;
     try {
       const snap = JSON.parse(fs.readFileSync(snapPath, 'utf8'));
       const absTarget = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseCwd, rawPath);

@@ -9,6 +9,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { resolveEffectiveRates } from '../config/loader.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
+import { getWorkspaceStateDir } from '../config/paths.mjs';
 import { withFileLockSync } from '../storage/file-lock.mjs';
 import { atomicWriteFileSync } from '../storage/atomic-io.mjs';
 import { recordInterventionSavings } from '../storage/ledger.mjs';
@@ -520,14 +521,17 @@ export function evaluateShieldReadGuard({
   };
 }
 
-export function getReadSnapFilePath(baseCwd, sessionId = 'default') {
+export function getReadSnapFilePath(baseCwd, sessionId = 'default', options = {}) {
   if (!baseCwd) return '';
   const safeSid = String(sessionId || 'default').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64) || 'default';
+  if (options?.client === 'antigravity') {
+    return path.join(getWorkspaceStateDir(baseCwd, options.homeDir), `read_snapshots_${safeSid}.json`);
+  }
   return path.join(path.resolve(String(baseCwd)), '.claude', 'cache', `read_snapshots_${safeSid}.json`);
 }
 
-export function loadReadSnapStore(baseCwd, sessionId = 'default') {
-  const snapFilePath = getReadSnapFilePath(baseCwd, sessionId);
+export function loadReadSnapStore(baseCwd, sessionId = 'default', options = {}) {
+  const snapFilePath = getReadSnapFilePath(baseCwd, sessionId, options);
   let store = {};
   if (snapFilePath && fs.existsSync(snapFilePath)) {
     try {
@@ -568,7 +572,7 @@ export function mergeLineIntervals(intervals = []) {
 
 /**
  * Checks whether `[reqStart, reqEnd]` overlaps already-in-context intervals and returns a
- * contiguous unread trim or 5-line anchor when redundant coverage is substantial.
+ * contiguous unread trim when partial overlap is substantial.
  */
 export function trimRequestedRangeAgainstIntervals(reqStart, reqEnd, rawIntervals = []) {
   const start = Math.max(1, Math.floor(Number(reqStart) || 1));
@@ -601,14 +605,6 @@ export function trimRequestedRangeAgainstIntervals(reqStart, reqEnd, rawInterval
   }
 
   if (overlapLines === 0) return { status: 'none' };
-  if (overlapLines >= reqLen && reqLen >= 25) {
-    return {
-      status: 'full_covered',
-      anchorOffset: start,
-      anchorLimit: 5,
-      savedLines: reqLen - 5
-    };
-  }
   if (
     uncovered.length === 1 &&
     overlapLines >= Math.ceil(reqLen * 0.5) &&
@@ -705,11 +701,11 @@ export function saveReadSnapStore(snapFilePath, store, options = {}) {
   }
 }
 
-export function updateReadSnapStoreAtomicSync(baseCwd, sessionId, mutatorFn) {
-  const snapFilePath = getReadSnapFilePath(baseCwd, sessionId);
+export function updateReadSnapStoreAtomicSync(baseCwd, sessionId, mutatorFn, options = {}) {
+  const snapFilePath = getReadSnapFilePath(baseCwd, sessionId, options);
   if (!snapFilePath || typeof mutatorFn !== 'function') return null;
   return withFileLockSync(snapFilePath, () => {
-    const { store } = loadReadSnapStore(baseCwd, sessionId);
+    const { store } = loadReadSnapStore(baseCwd, sessionId, options);
     const updated = mutatorFn(store) || store;
     return writeReadSnapStoreUnlocked(snapFilePath, updated);
   });

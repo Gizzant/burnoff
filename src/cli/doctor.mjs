@@ -27,6 +27,53 @@ import { getSavedQuotaReceiptSummary, rotateMonthlyLedger } from '../storage/led
 import { openBurnoffDb, resolveFallbackDbPath } from '../storage/sqlite-client.mjs';
 import { sendDaemonRpc, resolveFastIpcPipePath } from '../ipc/fast-client.mjs';
 
+function inspectAntigravityHookWiring(cwd, homeDir = getHomeDir()) {
+  const projectHooksPath = path.join(cwd, '.agents', 'hooks.json');
+  const globalHooksPath = path.join(homeDir, '.gemini', 'config', 'hooks.json');
+  const inspectFile = (filePath) => {
+    if (!filePath || !fs.existsSync(filePath)) {
+      return { path: filePath, installed: false, preToolHook: false, postToolHook: false, enabled: false };
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      const entry = parsed?.burnoff;
+      if (!entry || typeof entry !== 'object') {
+        return { path: filePath, installed: false, preToolHook: false, postToolHook: false, enabled: false };
+      }
+      const enabled = entry.enabled !== false;
+      const containsHook = (groups, targetName, shimToken) =>
+        Array.isArray(groups) &&
+        groups.some((g) => {
+          const checkCmd = (c) => {
+            const s = String(c || '');
+            return s.includes(targetName) || (s.includes('hook-shim.mjs') && s.includes(shimToken));
+          };
+          return Array.isArray(g?.hooks) ? g.hooks.some((h) => checkCmd(h?.command)) : checkCmd(g?.command);
+        });
+      const preToolHook = containsHook(entry.PreToolUse, 'pre-tool-use.mjs', ' pre');
+      const postToolHook = containsHook(entry.PostToolUse, 'post-tool-use.mjs', ' post');
+      return {
+        path: filePath,
+        installed: enabled && preToolHook && postToolHook,
+        enabled,
+        preToolHook,
+        postToolHook
+      };
+    } catch (err) {
+      void err; // ignore: malformed hooks.json reported as unwired
+      return { path: filePath, installed: false, preToolHook: false, postToolHook: false, enabled: false };
+    }
+  };
+
+  const project = inspectFile(projectHooksPath);
+  const global = inspectFile(globalHooksPath);
+  return {
+    installed: project.installed || global.installed,
+    project,
+    global
+  };
+}
+
 function inspectHookWiring(cwd) {
   const settingsLocalPath = path.join(cwd, '.claude', 'settings.local.json');
   let preToolHook = false;
@@ -138,6 +185,7 @@ export async function runDoctor(options = {}) {
   const nativeSqlite = hasNativeNodeSqlite(nodeVersion);
   const policy = loadBurnoffPolicy(cwd);
   const hooks = inspectHookWiring(cwd);
+  const antigravityHooks = inspectAntigravityHookWiring(cwd, homeDir);
   const fts5DbPath = getDefaultToolLogsDbPath(homeDir);
   const fts5Stats = getFts5CompressionStats(fts5DbPath, { homeDir });
   const ledgerSummary = getSavedQuotaReceiptSummary({ homeDir, nowMs });
@@ -172,22 +220,39 @@ export async function runDoctor(options = {}) {
     const homeCacheReaped = reapStaleCacheFiles(getBurnoffCacheDir(homeDir), cutoffMs);
     const wsCacheReaped = reapStaleCacheFiles(path.join(cwd, '.claude', 'cache'), cutoffMs);
     const wsArtifactsReaped = reapStaleCacheFiles(path.join(cwd, '.claude', 'cache', 'artifacts'), cutoffMs);
+    const stateRootDir = path.join(getBurnoffHomeDir(homeDir), 'state');
+    let agStateRemoved = 0;
+    let agStateBytes = 0;
+    if (fs.existsSync(stateRootDir)) {
+      try {
+        for (const ent of fs.readdirSync(stateRootDir, { withFileTypes: true })) {
+          if (ent.isDirectory()) {
+            const sub = reapStaleCacheFiles(path.join(stateRootDir, ent.name), cutoffMs);
+            agStateRemoved += sub.removedFiles;
+            agStateBytes += sub.reclaimedBytes;
+          }
+        }
+      } catch (err) {
+        void err; // ignore: unreadable state root during gc
+      }
+    }
     const ledgerRotation = rotateMonthlyLedger({ homeDir, nowMs });
     gcResult = {
       performed: true,
       maxCacheAgeDays,
       fts5Pruned,
       reapedCacheFiles:
-        homeCacheReaped.removedFiles + wsCacheReaped.removedFiles + wsArtifactsReaped.removedFiles,
+        homeCacheReaped.removedFiles + wsCacheReaped.removedFiles + wsArtifactsReaped.removedFiles + agStateRemoved,
       reclaimedBytes:
-        homeCacheReaped.reclaimedBytes + wsCacheReaped.reclaimedBytes + wsArtifactsReaped.reclaimedBytes,
+        homeCacheReaped.reclaimedBytes + wsCacheReaped.reclaimedBytes + wsArtifactsReaped.reclaimedBytes + agStateBytes,
       ledgerRotation
     };
   }
 
+  const anyHooksInstalled = hooks.installed || antigravityHooks.installed;
   const status = !nodeSupported
     ? 'ERROR'
-    : (!nativeSqlite || policy.parseError || !hooks.installed ? 'WARN' : 'OK');
+    : (!nativeSqlite || policy.parseError || !anyHooksInstalled ? 'WARN' : 'OK');
 
   return {
     ok: nodeSupported,
@@ -213,6 +278,7 @@ export async function runDoctor(options = {}) {
       neverClampCodeOffCliff: Boolean(policy.readClamp?.neverClampCodeOffCliff)
     },
     hooks,
+    antigravityHooks,
     daemon: {
       ipcPath,
       running: Boolean(daemonPing?.pong),
@@ -248,6 +314,7 @@ export function formatDoctorReport(report = {}) {
     `  Burnoff Home  : ${report.burnoffHome || ''}`,
     `  Policy        : ${report.policy?.exists ? report.policy.sourcePath : 'defaults (no .burnoff.yaml)'} [mode=${report.policy?.guardMode || 'guard'}]`,
     `  Claude Hooks  : ${report.hooks?.installed ? 'installed (.claude/settings.local.json)' : 'not installed'} | git exclude=${report.hooks?.gitExcludeProtected ? 'yes' : 'no'}`,
+    `  Antigravity   : ${report.antigravityHooks?.project?.installed ? 'installed (.agents/hooks.json)' : report.antigravityHooks?.global?.installed ? 'installed (~/.gemini/config/hooks.json)' : 'not installed'}`,
     `  Warm Daemon   : ${report.daemon?.running ? `running (pid=${report.daemon.pid})` : 'stopped (cold fallback active)'}`,
     `  FTS5 Archive  : ${report.fts5?.logCount ?? 0} logs (~${report.fts5?.formattedSavedK || '0.0k'} tok compressed)`,
     `  Ledger        : $${Number(report.ledger?.avoidedWriteUSD || 0).toFixed(4)} avoided | $${Number(report.ledger?.platformCacheUSD || 0).toFixed(4)} cache discount (${report.ledger?.entryCount ?? 0} receipts)`,

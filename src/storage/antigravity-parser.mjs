@@ -1,0 +1,258 @@
+/**
+ * @file src/storage/antigravity-parser.mjs
+ * Parser and discovery helpers for Google Antigravity `transcript.jsonl` logs.
+ * Emits the same `steps[]` contract consumed by `audit.mjs`, `pr-cost.mjs`, and `team-digest.mjs`.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { getHomeDir, resolveAntigravityConfigPaths } from '../config/paths.mjs';
+
+function unwrapQuotedArgString(val) {
+  if (typeof val !== 'string') return val;
+  const trimmed = val.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const unquoted = JSON.parse(trimmed);
+      if (typeof unquoted === 'string') return unquoted;
+    } catch {
+      // ignore: keep original string if not valid JSON-escaped string
+    }
+  }
+  return val;
+}
+
+function normalizeToolCallArgs(args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(args)) {
+    out[k] = unwrapQuotedArgString(v);
+  }
+  return out;
+}
+
+function normalizeToolCalls(rawCalls = []) {
+  if (!Array.isArray(rawCalls)) return [];
+  return rawCalls
+    .filter((c) => c && typeof c === 'object')
+    .map((c) => ({
+      name: String(c.name || ''),
+      args: normalizeToolCallArgs(c.args || c.arguments || {})
+    }));
+}
+
+function extractSessionTitleFromUserInput(rawContent = '') {
+  const cleaned = String(rawContent || '')
+    .replace(/<\/?USER_REQUEST>/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.slice(0, 80);
+}
+
+/**
+ * Returns true if the given JSONL string or parsed lines match Antigravity's transcript schema.
+ */
+export function isAntigravityTranscriptContent(jsonlLinesOrContent = '') {
+  const lines = Array.isArray(jsonlLinesOrContent)
+    ? jsonlLinesOrContent
+    : String(jsonlLinesOrContent || '').split(/\r?\n/);
+
+  for (const raw of lines) {
+    if (!raw) continue;
+    let obj = raw;
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      try {
+        obj = JSON.parse(trimmed);
+      } catch {
+        continue; // ignore: skip malformed line when probing transcript format
+      }
+    }
+    if (!obj || typeof obj !== 'object') continue;
+    if (
+      typeof obj.step_index === 'number' &&
+      (obj.type === 'USER_INPUT' || obj.type === 'PLANNER_RESPONSE' || obj.type === 'GENERIC')
+    ) {
+      return true;
+    }
+    if (obj.type === 'PLANNER_RESPONSE' && (obj.input_tokens !== undefined || obj.cache_read_tokens !== undefined)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Reads the head of a file to determine whether it is an Antigravity `transcript.jsonl`.
+ */
+export function isAntigravityTranscriptFile(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return false;
+  let fd = null;
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size === 0) return false;
+    const probeLen = Math.min(stat.size, 8192);
+    const buf = Buffer.alloc(probeLen);
+    fd = fs.openSync(filePath, 'r');
+    const bytesRead = fs.readSync(fd, buf, 0, probeLen, 0);
+    return isAntigravityTranscriptContent(buf.subarray(0, bytesRead).toString('utf8'));
+  } catch {
+    return false; // ignore: unreadable file falls back to false
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch { /* ignore: fd close guard */ }
+    }
+  }
+}
+
+/**
+ * Parses an Antigravity `transcript.jsonl` string or file path into Burnoff's normalized `steps[]` contract.
+ */
+export function parseAntigravityTranscript(filePathOrContent = '', options = {}) {
+  let rawContent = '';
+  let resolvedPath = null;
+  if (
+    typeof filePathOrContent === 'string' &&
+    !filePathOrContent.includes('\n') &&
+    fs.existsSync(filePathOrContent)
+  ) {
+    resolvedPath = path.resolve(filePathOrContent);
+    rawContent = fs.readFileSync(resolvedPath, 'utf8');
+  } else {
+    rawContent = String(filePathOrContent || '');
+  }
+
+  const lines = rawContent.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const steps = [];
+  let sessionTitle = '';
+  let lastModel = null;
+  const toolsUsedSet = new Set();
+
+  for (let i = 0; i < lines.length; i += 1) {
+    let entry = null;
+    try {
+      entry = JSON.parse(lines[i]);
+    } catch {
+      continue; // ignore: skip malformed JSONL line
+    }
+    if (!entry || typeof entry !== 'object') continue;
+
+    if (entry.type === 'USER_INPUT' && !sessionTitle && entry.content) {
+      sessionTitle = extractSessionTitleFromUserInput(entry.content);
+    }
+
+    if (entry.type !== 'PLANNER_RESPONSE') continue;
+
+    const freshInputTokens = Math.max(0, Number(entry.input_tokens ?? entry.inputTokens ?? 0));
+    const cacheReadTokens = Math.max(0, Number(entry.cache_read_tokens ?? entry.cacheReadTokens ?? 0));
+    const outputTokens = Math.max(0, Number(entry.output_tokens ?? entry.outputTokens ?? 0));
+    const thinkingTokens = Math.max(0, Number(entry.thinking_tokens ?? entry.thinkingTokens ?? 0));
+    const totalPromptTokens = freshInputTokens + cacheReadTokens;
+    const model = entry.model ? String(entry.model) : lastModel;
+    if (model) lastModel = model;
+
+    const toolCalls = normalizeToolCalls(entry.tool_calls || entry.toolCalls || []);
+    for (const tc of toolCalls) {
+      if (tc.name) toolsUsedSet.add(tc.name);
+    }
+
+    steps.push({
+      stepIndex: Number.isFinite(Number(entry.step_index)) ? Number(entry.step_index) : steps.length,
+      type: 'assistant',
+      rawType: entry.type,
+      client: 'antigravity',
+      entrypoint: 'antigravity',
+      createdAt: entry.created_at || entry.createdAt || null,
+      model,
+      freshInputTokens,
+      cacheReadTokens,
+      cacheCreationTokens: 0,
+      outputTokens,
+      thinkingTokens,
+      totalPromptTokens,
+      tokenUsage: {
+        freshInputTokens,
+        inputTokens: freshInputTokens,
+        cacheReadTokens,
+        cacheCreationTokens: 0,
+        outputTokens,
+        thinkingTokens
+      },
+      toolCalls
+    });
+  }
+
+  return {
+    schemaRev: 1,
+    client: 'antigravity',
+    filePath: resolvedPath,
+    sessionId: options.sessionId || (resolvedPath ? path.basename(path.dirname(path.dirname(path.dirname(resolvedPath)))) : 'antigravity-session'),
+    sessionTitle,
+    entrypoint: 'antigravity',
+    toolsUsed: Array.from(toolsUsedSet),
+    steps
+  };
+}
+
+/**
+ * Discovers local Google Antigravity `transcript.jsonl` files across CLI, 2.0 App, and IDE brain directories.
+ */
+export function discoverAntigravityTranscripts(homeDirOrOptions = getHomeDir(), extraOptions = {}) {
+  const opts =
+    homeDirOrOptions && typeof homeDirOrOptions === 'object'
+      ? homeDirOrOptions
+      : { homeDir: homeDirOrOptions, ...extraOptions };
+  const homeDir = opts.homeDir || getHomeDir();
+  const cwd = opts.cwd || process.cwd();
+  const brainDirs = Array.isArray(opts.brainDirs)
+    ? opts.brainDirs
+    : resolveAntigravityConfigPaths({ homeDir, cwd }).brainDirs;
+
+  const discovered = [];
+  const seenFiles = new Set();
+
+  for (const brainDir of brainDirs) {
+    if (!brainDir || !fs.existsSync(brainDir)) continue;
+    let convDirs = [];
+    try {
+      convDirs = fs.readdirSync(brainDir, { withFileTypes: true }).filter((e) => e.isDirectory());
+    } catch {
+      continue; // ignore: unreadable brain directory
+    }
+
+    for (const convDir of convDirs) {
+      const candidates = [
+        path.join(brainDir, convDir.name, '.system_generated', 'logs', 'transcript.jsonl'),
+        path.join(brainDir, convDir.name, 'transcript.jsonl')
+      ];
+      for (const filePath of candidates) {
+        if (!fs.existsSync(filePath) || seenFiles.has(filePath)) continue;
+        seenFiles.add(filePath);
+        try {
+          const st = fs.statSync(filePath);
+          if (!st.isFile() || st.size === 0) continue;
+          discovered.push({
+            filePath,
+            sessionId: convDir.name,
+            projectSlug: 'antigravity',
+            client: 'antigravity',
+            mtimeMs: st.mtimeMs
+          });
+        } catch {
+          // ignore: unreadable transcript metadata
+        }
+      }
+    }
+  }
+
+  discovered.sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0));
+  return discovered;
+}
+
+export default {
+  isAntigravityTranscriptContent,
+  isAntigravityTranscriptFile,
+  parseAntigravityTranscript,
+  discoverAntigravityTranscripts
+};

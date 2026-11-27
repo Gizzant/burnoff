@@ -17,6 +17,7 @@ import {
   tryTier1PreToolFastPath
 } from './hook-io.mjs';
 import { tryFastDaemonRpc } from '../src/ipc/fast-client.mjs';
+import { getClientAdapter, normalizeHookEvent } from '../src/clients/detect.mjs';
 
 let _engineMod = null;
 if (!isCliEntrypoint(import.meta.url)) {
@@ -41,8 +42,19 @@ export function runPreToolUseHook(event = {}, options = {}) {
   return _engineMod.runPreToolUseHook(event, options);
 }
 
-function exitOnInternalFault(err, ioOverride = {}) {
+function exitOnInternalFault(err, ioOverride = {}, client = 'claude-code') {
   const msg = err?.message || String(err);
+  if (client === 'antigravity') {
+    const adapter = getClientAdapter(client);
+    const failRes = adapter.renderFailOpen(msg, 'PreToolUse');
+    const writeStderr =
+      ioOverride.stderrWrite ||
+      ioOverride.writeStderr ||
+      ((s) => globalThis.process?.stderr?.write?.(s));
+    writeStderr(failRes.stderr);
+    exitWithStdoutJson(failRes.stdout, ioOverride);
+    return;
+  }
   const strict =
     String(globalThis.process?.env?.BURNOFF_PRETOOL_FAIL_MODE || '').toLowerCase() === 'closed';
   if (strict) {
@@ -52,78 +64,68 @@ function exitOnInternalFault(err, ioOverride = {}) {
   exitDiagnosticZero(`internal error, tool call allowed (fail-open): ${msg}`, 'PreToolUse', ioOverride);
 }
 
+function emitPreToolResult(res, payload, traceBase, pathLabel, ioOverride) {
+  if (res.exitCode === 2) {
+    recordHookTrace('PreToolUse', payload, { ...traceBase, outcome: 'block', path: pathLabel, exitCode: 2 });
+    exitHardBlockStderr(res.stderr, 'PreToolUse', ioOverride);
+  } else if (res.stdout) {
+    recordHookTrace('PreToolUse', payload, { ...traceBase, outcome: 'stdout_json', path: pathLabel, exitCode: 0 });
+    exitWithStdoutJson(res.stdout, ioOverride);
+  } else {
+    recordHookTrace('PreToolUse', payload, { ...traceBase, outcome: 'pass_through', path: pathLabel, exitCode: 0 });
+    exitPassThrough(ioOverride.exitFn);
+  }
+}
+
 export async function executePreToolUseCli(cliOptions = {}) {
   const readPayload = cliOptions.readPayload || readStdinJsonAsync;
   const ioOverride = cliOptions.ioOverride || {};
   let payload = {};
+  let detectedClient = 'claude-code';
   try {
     payload = await readPayload(cliOptions.timeoutMs);
+    const { client, adapter, canonical } = normalizeHookEvent(payload, cliOptions.hookOptions);
+    detectedClient = client;
     const hasCustomOptions = Boolean(cliOptions.runHook || cliOptions.hookOptions);
     const traceBase = { tracePath: cliOptions.tracePath };
 
     if (cliOptions.runHook) {
       const res = cliOptions.runHook(payload, { persistState: true, ...(cliOptions.hookOptions || {}) });
-      if (res.exitCode === 2) {
-        recordHookTrace('PreToolUse', payload, { ...traceBase, outcome: 'block', path: 'custom', exitCode: 2 });
-        exitHardBlockStderr(res.stderr, 'PreToolUse', ioOverride);
-      } else if (res.stdout) {
-        recordHookTrace('PreToolUse', payload, { ...traceBase, outcome: 'stdout_json', path: 'custom', exitCode: 0 });
-        exitWithStdoutJson(res.stdout, ioOverride);
-      } else {
-        recordHookTrace('PreToolUse', payload, { ...traceBase, outcome: 'pass_through', path: 'custom', exitCode: 0 });
-        exitPassThrough(ioOverride.exitFn);
-      }
+      emitPreToolResult(res, payload, traceBase, 'custom', ioOverride);
       return;
     }
 
     if (!hasCustomOptions) {
-      if (tryTier1PreToolFastPath(payload)) {
-        recordHookTrace('PreToolUse', payload, { ...traceBase, outcome: 'pass_through', path: 'tier1_fast', exitCode: 0 });
-        exitPassThrough(ioOverride.exitFn);
+      const tier1 = tryTier1PreToolFastPath(canonical);
+      if (tier1) {
+        const rendered = client === 'antigravity' ? adapter.renderPre(tier1) : tier1;
+        emitPreToolResult(rendered, payload, traceBase, 'tier1_fast', ioOverride);
         return;
       }
 
       const ipcRes = await tryFastDaemonRpc(
-        'hook.claude.preToolUse',
-        { event: payload },
+        'hook.preToolUse',
+        { client, event: payload },
         { ipcPath: cliOptions.ipcPath }
       );
       if (ipcRes && ipcRes.fullVerdict === true) {
-        if (ipcRes.exitCode === 2) {
-          recordHookTrace('PreToolUse', payload, { ...traceBase, outcome: 'block', path: 'daemon_ipc', exitCode: 2 });
-          exitHardBlockStderr(ipcRes.stderr, 'PreToolUse', ioOverride);
-        } else if (ipcRes.stdout) {
-          recordHookTrace('PreToolUse', payload, { ...traceBase, outcome: 'stdout_json', path: 'daemon_ipc', exitCode: 0 });
-          exitWithStdoutJson(ipcRes.stdout, ioOverride);
-        } else {
-          recordHookTrace('PreToolUse', payload, { ...traceBase, outcome: 'pass_through', path: 'daemon_ipc', exitCode: 0 });
-          exitPassThrough(ioOverride.exitFn);
-        }
+        emitPreToolResult(ipcRes, payload, traceBase, 'daemon_ipc', ioOverride);
         return;
       }
 
-      if (canFastAllowBoundedRead(payload, { cwd: payload?.cwd })) {
-        recordHookTrace('PreToolUse', payload, { ...traceBase, outcome: 'pass_through', path: 'bounded_read_fast', exitCode: 0 });
-        exitPassThrough(ioOverride.exitFn);
+      if (canFastAllowBoundedRead(payload, { cwd: canonical.cwd })) {
+        const fastRes = client === 'antigravity' ? adapter.renderPre({ exitCode: 0, stdout: '', stderr: '', verdict: { decision: 'allow' } }) : { exitCode: 0, stdout: '', stderr: '' };
+        emitPreToolResult(fastRes, payload, traceBase, 'bounded_read_fast', ioOverride);
         return;
       }
     }
 
     const { runPreToolUseHook: runCore } = await import('../src/guards/pre-tool-engine.mjs');
     const res = runCore(payload, { persistState: true, ...(cliOptions.hookOptions || {}) });
-
-    if (res.exitCode === 2) {
-      recordHookTrace('PreToolUse', payload, { ...traceBase, outcome: 'block', path: 'core', exitCode: 2 });
-      exitHardBlockStderr(res.stderr, 'PreToolUse', ioOverride);
-    } else if (res.stdout) {
-      recordHookTrace('PreToolUse', payload, { ...traceBase, outcome: 'stdout_json', path: 'core', exitCode: 0 });
-      exitWithStdoutJson(res.stdout, ioOverride);
-    } else {
-      recordHookTrace('PreToolUse', payload, { ...traceBase, outcome: 'pass_through', path: 'core', exitCode: 0 });
-      exitPassThrough(ioOverride.exitFn);
-    }
+    emitPreToolResult(res, payload, traceBase, 'core', ioOverride);
   } catch (err) {
     const strict =
+      detectedClient !== 'antigravity' &&
       String(globalThis.process?.env?.BURNOFF_PRETOOL_FAIL_MODE || '').toLowerCase() === 'closed';
     recordHookTrace('PreToolUse', payload, {
       tracePath: cliOptions.tracePath,
@@ -132,7 +134,7 @@ export async function executePreToolUseCli(cliOptions = {}) {
       exitCode: strict ? 2 : 0,
       error: err?.message || String(err)
     });
-    exitOnInternalFault(err, ioOverride);
+    exitOnInternalFault(err, ioOverride, detectedClient);
   }
 }
 

@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { getClientAdapter, normalizeHookEvent } from '../clients/detect.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { getHomeDir } from '../config/paths.mjs';
 import { computeTotalPromptTokens, resolveEffectiveRates } from '../config/loader.mjs';
@@ -153,6 +154,10 @@ export function isHostTruncatedShellOutput(toolName, rawOutput) {
 }
 
 export function didToolExecutionFail(event = {}) {
+  const hookEventName = String(event.hook_event_name || event.hookEventName || '');
+  if (hookEventName === 'PostToolUseFailure') {
+    return true;
+  }
   if (
     event.is_error === true ||
     event.isError === true ||
@@ -313,39 +318,49 @@ function appendMissingCriticalLines(summaryText, criticalLines) {
 }
 
 /**
- * Evaluates a `PostToolUse` hook event and returns Claude Code's structured output contract.
+ * Evaluates a `PostToolUse` hook event and returns the host-formatted output contract.
  */
 export function runPostToolUseHook(event = {}, options = {}) {
-  const toolName = String(event.tool_name || event.toolName || 'Bash');
-  const rawOutput = extractPostToolText(event);
+  const { client, adapter, canonical } =
+    event && event.__canonical === true
+      ? { client: event.client || 'claude-code', adapter: getClientAdapter(event.client || 'claude-code'), canonical: event }
+      : normalizeHookEvent(event, options);
+
+  const finalize = (res) => (client === 'antigravity' ? adapter.renderPost(res) : res);
+
+  const rawEvent = canonical.raw || event;
+  const toolName = String(canonical.toolName || 'Bash');
+  const rawOutput = extractPostToolText(rawEvent);
   const tier1Active = Boolean(
     options.tier1Active ||
-      event.tier1Active ||
+      rawEvent.tier1Active ||
       globalThis.process?.env?.BURNOFF_TIER1_ACTIVE === '1'
   );
+  const failed = canonical.failed === true || didToolExecutionFail(rawEvent);
+
   if (
     tier1Active &&
     /^(?:Grep|Glob)$/i.test(toolName) &&
     rawOutput.length < 16_000 &&
-    !didToolExecutionFail(event)
+    !failed
   ) {
-    return {
+    return finalize({
       exitCode: 0,
       stdout: '',
       stderr: '',
       fastPath: 'tier1_active',
       sanitized: { modified: false, offloaded: false, savedTokens: 0 }
-    };
+    });
   }
 
-  const sessionId = String(event.session_id || event.sessionId || 'default');
-  const hasExplicitCwd = Boolean(event.cwd || options.cwd);
-  const baseCwd = path.resolve(String(event.cwd || options.cwd || process.cwd()));
-  const cwdOptions = hasExplicitCwd ? { ...options, cwd: baseCwd } : options;
+  const sessionId = String(canonical.sessionId || 'default');
+  const hasExplicitCwd = Boolean(canonical.cwd || options.cwd);
+  const baseCwd = path.resolve(String(canonical.cwd || options.cwd || process.cwd()));
+  const cwdOptions = { ...(hasExplicitCwd ? { ...options, cwd: baseCwd } : options), client };
   const policy = options.policy || loadBurnoffPolicy(baseCwd);
   const postCfg = policy.postTool || {};
 
-  const toolInput = event.tool_input || event.toolInput || {};
+  const toolInput = canonical.toolInput || {};
   const filePath = String(
     toolInput.file_path || toolInput.notebook_path || toolInput.filePath || toolInput.path || toolInput.Path || toolInput.TargetFile || event.filePath || ''
   ).trim();
@@ -357,11 +372,10 @@ export function runPostToolUseHook(event = {}, options = {}) {
     event.exitCode ??
     event.tool_response?.exit_code ??
     event.tool_response?.exitCode;
-  const failed = didToolExecutionFail(event);
 
   const shouldPersistState =
     options.persistState !== false &&
-    Boolean(event.cwd || options.cwd || options.breakerStatePath || options.persistState);
+    Boolean(canonical.cwd || options.cwd || options.breakerStatePath || options.persistState);
 
   if (shouldPersistState) {
     recordToolOutcomeAtomicSync(
@@ -375,6 +389,16 @@ export function runPostToolUseHook(event = {}, options = {}) {
       },
       cwdOptions
     );
+  }
+
+  // Antigravity PostToolUse expects `{}` only and provides no tool stdout to compress.
+  if (client === 'antigravity') {
+    return finalize({
+      exitCode: 0,
+      stdout: '{}',
+      stderr: '',
+      sanitized: { eligible: false, sanitized: false, offloaded: false, savedTokens: 0 }
+    });
   }
 
   if (isHostTruncatedShellOutput(toolName, rawOutput)) {

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { withFileLockSync } from '../storage/file-lock.mjs';
 import { atomicWriteJsonSync, sleepSync } from '../storage/atomic-io.mjs';
-import { getBurnoffRuntimeDir, getHomeDir } from '../config/paths.mjs';
+import { getBurnoffRuntimeDir, getHomeDir, getWorkspaceStateDir } from '../config/paths.mjs';
 
 export const DEFAULT_MAX_CONSECUTIVE_FAILURES = 3;
 export const DEFAULT_SCOPE_LOCK_TTL_MS = 15 * 60 * 1000;
@@ -123,6 +123,10 @@ export function getBreakerStateFilePath(sessionId = 'default', options = {}) {
     return path.resolve(String(options.breakerStatePath));
   }
   const safeSid = sanitizeBreakerSessionId(sessionId);
+  if (options?.client === 'antigravity') {
+    const wsCwd = options?.cwd ? path.resolve(String(options.cwd)) : getEffectiveCwd(options);
+    return path.join(getWorkspaceStateDir(wsCwd, options.homeDir), `burnoff_breaker_state_${safeSid}.json`);
+  }
   if (options?.cwd) {
     return path.join(path.resolve(String(options.cwd)), '.claude', 'cache', `burnoff_breaker_state_${safeSid}.json`);
   }
@@ -295,6 +299,9 @@ export function matchesScopePattern(targetFilePath, scopePattern, cwd = '') {
 
 export function getScopeLocksPath(options = {}) {
   if (options?.locksFilePath) return path.resolve(String(options.locksFilePath));
+  if (options?.client === 'antigravity') {
+    return path.join(getWorkspaceStateDir(getEffectiveCwd(options), options.homeDir), 'active_scopes.json');
+  }
   return path.join(getEffectiveCwd(options), '.claude', 'locks', 'active_scopes.json');
 }
 

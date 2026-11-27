@@ -430,7 +430,7 @@ function cleanModelString(raw = '') {
     .toLowerCase()
     .replace(/\[[12]m\]/gi, '')
     .replace(/\s*\((?:low|medium|med|high|xhigh|extra[\s-]*high|max|minimal|auto|fast|thinking|standard|extended[\s-]*thinking)(?:\s*[,/|]\s*(?:low|medium|med|high|xhigh|extra[\s-]*high|max|minimal|auto|fast|thinking|standard|extended[\s-]*thinking))*\)\s*$/i, '')
-    .replace(/^(?:google|anthropic|openai)\//i, '')
+    .replace(/^(?:google|anthropic|openai|models)\//i, '')
     .replace(/[()]+/g, ' ')
     .replace(/\s+/g, '-')
     .replace(/-+/g, '-')

@@ -74,33 +74,46 @@ export class BurnoffDaemon {
       return { stopping: true, pid: process.pid };
     });
 
-    this.registerMethod('hook.claude.preToolUse', async (params = {}) => {
+    const handlePreToolUse = async (params = {}) => {
       const event = params.event || params.input || params || {};
-      const sessionId = String(event.session_id || event.sessionId || 'default');
+      const sessionId = String(event.conversationId || event.session_id || event.sessionId || 'default');
       const baseOpts = this.options.cwd && !event.cwd
         ? { persistState: true, cwd: this.options.cwd }
         : { persistState: true };
-      const hookOpts = { ...baseOpts, ...(params.options || {}) };
+      const hookOpts = {
+        ...baseOpts,
+        ...(params.client ? { client: params.client } : {}),
+        ...(params.options || {})
+      };
 
       return this.enqueueSessionTask(sessionId, async () => {
         const res = runPreToolUseHook(event, hookOpts);
         return { fullVerdict: true, ...res };
       });
-    });
+    };
 
-    this.registerMethod('hook.claude.postToolUse', async (params = {}) => {
+    const handlePostToolUse = async (params = {}) => {
       const event = params.event || params.input || params || {};
-      const sessionId = String(event.session_id || event.sessionId || 'default');
+      const sessionId = String(event.conversationId || event.session_id || event.sessionId || 'default');
       const baseOpts = this.options.cwd && !event.cwd
         ? { persistState: true, cwd: this.options.cwd }
         : { persistState: true };
-      const hookOpts = { ...baseOpts, ...(params.options || {}) };
+      const hookOpts = {
+        ...baseOpts,
+        ...(params.client ? { client: params.client } : {}),
+        ...(params.options || {})
+      };
 
       return this.enqueueSessionTask(sessionId, async () => {
         const res = runPostToolUseHook(event, hookOpts);
         return { fullVerdict: true, ...res };
       });
-    });
+    };
+
+    this.registerMethod('hook.preToolUse', handlePreToolUse);
+    this.registerMethod('hook.postToolUse', handlePostToolUse);
+    this.registerMethod('hook.claude.preToolUse', handlePreToolUse);
+    this.registerMethod('hook.claude.postToolUse', handlePostToolUse);
   }
 
   registerMethod(name, handler) {

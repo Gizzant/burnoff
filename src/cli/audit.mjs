@@ -12,6 +12,11 @@ import {
   discoverClaudeCodeSessions,
   parseTranscriptIncremental
 } from '../storage/jsonl-parser.mjs';
+import {
+  discoverAntigravityTranscripts,
+  isAntigravityTranscriptFile,
+  parseAntigravityTranscript
+} from '../storage/antigravity-parser.mjs';
 import { getSavedQuotaReceiptSummary } from '../storage/ledger.mjs';
 import { attributeUncachedTokens } from '../config/uncached-attribution.mjs';
 import { valuateBatch } from '../config/pricing.mjs';
@@ -133,28 +138,45 @@ function summarizeParsedSession(meta, parsed, options = {}) {
 }
 
 /**
- * Audits local Claude Code JSONL transcripts (or a single `--session <path>` file).
+ * Audits local Claude Code and/or Google Antigravity JSONL transcripts (or a single `--session <path>` file).
  */
 export function auditClaudeSessions(options = {}) {
   const homeDir = options.homeDir || getHomeDir();
   const limit = Math.max(1, Number(options.limit ?? 20));
-  const candidates = options.sessionPath
-    ? [
-        {
-          filePath: path.resolve(options.sessionPath),
-          sessionId: path.basename(options.sessionPath, '.jsonl'),
-          projectSlug: '',
-          mtimeMs: 0
-        }
-      ]
-    : discoverClaudeCodeSessions(homeDir, options).slice(0, limit);
+  let candidates;
+  if (options.sessionPath) {
+    const abs = path.resolve(options.sessionPath);
+    const isAg = isAntigravityTranscriptFile(abs);
+    candidates = [
+      {
+        filePath: abs,
+        sessionId: path.basename(options.sessionPath, '.jsonl'),
+        projectSlug: isAg ? 'antigravity' : '',
+        client: isAg ? 'antigravity' : 'claude-code',
+        mtimeMs: 0
+      }
+    ];
+  } else {
+    const clientOpt = String(options.client || 'auto').trim().toLowerCase();
+    const includeClaude = clientOpt !== 'antigravity' && clientOpt !== 'ag';
+    const includeAg =
+      clientOpt === 'antigravity' || clientOpt === 'ag' || clientOpt === 'both' || clientOpt === 'auto';
+    const claudeList = includeClaude ? discoverClaudeCodeSessions(homeDir, options) : [];
+    const agList = includeAg ? discoverAntigravityTranscripts({ homeDir, cwd: options.cwd }) : [];
+    candidates = [...claudeList, ...agList]
+      .sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0))
+      .slice(0, limit);
+  }
 
   const sessions = [];
   for (const meta of candidates) {
-    const parsed = parseTranscriptIncremental(meta.filePath, {
-      homeDir,
-      tailBytes: options.tailBytes
-    });
+    const useAg = meta.client === 'antigravity' || isAntigravityTranscriptFile(meta.filePath);
+    const parsed = useAg
+      ? parseAntigravityTranscript(meta.filePath, { sessionId: meta.sessionId })
+      : parseTranscriptIncremental(meta.filePath, {
+          homeDir,
+          tailBytes: options.tailBytes
+        });
     sessions.push(summarizeParsedSession(meta, parsed, options));
   }
 

@@ -1,31 +1,46 @@
 # Burnoff
 
-**Burnoff CI — Infracost-style AI spend gates, Turn-0 config linting, deterministic circuit breakers, and bounded file-read guards for Claude Code teams.**
+**Burnoff CI — Infracost-style AI spend gates, Turn-0 config linting, deterministic circuit breakers, and bounded file-read guards for Claude Code and Google Antigravity teams.**
 
-Burnoff gives engineering teams deterministic local guardrails and enforceable pull-request cost governance for Claude Code — stopping runaway failure loops, blocking destructive shell commands and credential leaks, bounding oversized file reads, linting Turn-0 startup bloat, and gating PR AI spend in GitHub Actions.
+Burnoff gives engineering teams deterministic local guardrails and enforceable pull-request cost governance for **Claude Code** and **Google Antigravity** (2.0 CLI/App & IDE) — stopping runaway failure loops, blocking destructive shell commands and credential leaks, bounding oversized file reads, linting Turn-0 startup bloat, and gating PR AI spend in GitHub Actions.
 
 ## Why Burnoff?
 
-- **Infracost-Style PR Spend Gates:** Correlates branch commits to Claude Code session spend, optionally reconciles against provider billing exports (`--provider-usage`), and enforces `.burnoff.yaml` budgets in GitHub Actions without touching shared `.claude/settings.json`.
-- **Turn-0 Startup Config Linter:** Audits `.mcp.json`, Claude Code settings, rule files, and tool bloat before a session starts, flagging reclaimable per-turn prompt overhead and misconfigurations.
+- **Infracost-Style PR Spend Gates:** Correlates branch commits to Claude Code and Google Antigravity session spend, optionally reconciles against provider billing exports (`--provider-usage`), and enforces `.burnoff.yaml` budgets in GitHub Actions without touching shared `.claude/settings.json`.
+- **Turn-0 Startup Config Linter:** Audits `.mcp.json`, Claude Code settings, `.agents/mcp_config.json`, `GEMINI.md`/`AGENTS.md`/`.agents/rules/*.md`, and tool bloat before a session starts, flagging reclaimable per-turn prompt overhead and misconfigurations.
 - **Deterministic Runaway Loop Breaker:** Halts repeating tool or command failure loops after 3 consecutive identical failures using cross-process state locking, exempting read-only recovery steps and resetting cleanly on success or `git stash`.
 - **Destructive Shell & Credential Guards:** Blocks high-risk shell/git commands (`git push --force`, `--no-verify`, `rm -rf`) and sensitive credential/env reads (allowing `.env.example` templates), while routing reversible resets through interactive confirmation.
-- **Bounded File-Read & CLI Output Guards:** Clamps oversized non-code reads (`250 lines / 16 KB`), skips overlapping re-reads, leaves active source files unclamped, and archives verbose test/build stdout into local SQLite FTS5 (`burnoff search`) while preserving critical failure lines.
+- **Bounded File-Read & CLI Output Guards:** Clamps oversized non-code reads (`250 lines / 16 KB`), skips overlapping re-reads, leaves active source files unclamped, and archives verbose test/build stdout into local SQLite FTS5 (`burnoff search`) while preserving critical failure lines on Claude Code.
 
 ## Requirements & Scope
 
-- **Supported Agent:** Designed specifically for **Claude Code** (`v1.1.0` supports Claude Code only).
+- **Supported Agents:** **Claude Code** and **Google Antigravity** (2.0 CLI/App & IDE v1).
 - **Runtime:** **Node.js `>=20.19.0`** (`Node.js >=22.13.0` recommended for built-in `node:sqlite` FTS5 indexing; older supported Node.js versions automatically run in atomic JSONL fallback mode).
 - **Dependencies:** **Zero runtime npm dependencies.**
 
+### Client Capability Matrix
+
+| Capability | Claude Code | Google Antigravity |
+| :--- | :---: | :---: |
+| **DET-01 / 02 / 03** (Shell, secret & protected-file guards) | Yes | Yes (`decision: deny \| ask`) |
+| **DET-04** (Runaway loop breaker) | Yes (`PostToolUse` / `PostToolUseFailure`) | Yes (`PostToolUse.error`) |
+| **DET-06** (Bounded file-read clamp & overlap trim) | Yes (`updatedInput`) | Yes (`overwrite: { StartLine, EndLine }`) |
+| **DET-20** (Scope locks & quota hard brakes) | Yes | Yes (`~/.burnoff/state/<wshash>/`) |
+| **`PostToolUse` context compression & 4k offload** | **Yes** | **No** (Claude Code only; Antigravity `PostToolUse` returns `{}`) |
+| **Turn-0 startup audit (`burnoff audit --startup`)** | Yes | Yes (`GEMINI.md`, `AGENTS.md`, `.agents/`) |
+| **FinOps (`audit`, `pr-cost`, `ci-gate`)** | Yes | Yes (Gemini rate cards & `transcript.jsonl`) |
+
 ## Quickstart
 
-Install Burnoff in your project (or globally), preview changes, wire Claude Code hooks, and run your Turn-0 health & startup audit:
+Install Burnoff in your project (or globally), preview changes, wire Claude Code or Google Antigravity hooks, and run your Turn-0 health & startup audit:
 
 ```bash
 npm i -D burnoff
 npx burnoff init --dry-run
-npx burnoff init
+npx burnoff init                              # Claude Code (.claude/settings.local.json)
+npx burnoff init --client antigravity         # Google Antigravity (.agents/hooks.json)
+npx burnoff init --client antigravity --global # Global (~/.gemini/config/hooks.json)
+npx burnoff init --client both                # Wire both clients
 npx burnoff audit --startup
 npx burnoff doctor
 ```
@@ -34,6 +49,7 @@ Remove hooks cleanly at any time:
 
 ```bash
 npx burnoff uninstall
+npx burnoff uninstall --client antigravity [--global]
 ```
 
 ## Verified `v1.1.0` Output Samples
@@ -150,10 +166,10 @@ ciBudgetGate:
 
 ## GitHub Actions PR Gate
 
-See [`.github/workflows/burnoff-pr-gate.yml`](.github/workflows/burnoff-pr-gate.yml) for a SHA-pinned, least-privilege (`permissions: contents: read`) workflow built for `burnoff@1.1.0`:
+See [`.github/workflows/burnoff-pr-gate.yml`](.github/workflows/burnoff-pr-gate.yml) for a SHA-pinned, least-privilege (`permissions: contents: read`) workflow built for `burnoff@1.2.0`:
 
-- Runs `npx -y burnoff@1.1.0 pr-cost` (automatically passing `--provider-usage .burnoff-ci/provider-usage.json` when present) to produce `.burnoff-ci/pr-cost.json` and `.burnoff-ci/pr-cost.md`.
-- Runs `npx -y burnoff@1.1.0 ci-gate --input .burnoff-ci/pr-cost.json --strict --github-annotations`.
+- Runs `npx -y burnoff@1.2.0 pr-cost` (automatically passing `--provider-usage .burnoff-ci/provider-usage.json` when present) to produce `.burnoff-ci/pr-cost.json` and `.burnoff-ci/pr-cost.md`.
+- Runs `npx -y burnoff@1.2.0 ci-gate --input .burnoff-ci/pr-cost.json --strict --github-annotations`.
 - Appends the Markdown breakdown to `$GITHUB_STEP_SUMMARY` and posts non-fork PR summary comments.
 
 ## Burnoff Team Cloud (Waitlist)

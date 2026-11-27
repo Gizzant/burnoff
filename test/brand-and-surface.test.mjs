@@ -15,7 +15,6 @@ test('zero legacy brand strings across shipped files', () => {
       'high' + 'beam',
       'attention[-_]' + 'horizon',
       'ga-visual' + 'izer-v2',
-      'anti' + 'gravity',
       'pro_' + 'license',
       'ah-status' + 'line',
       '\\bHB' + '-(?:CFG|MCP|SEC)-',
@@ -62,9 +61,9 @@ test('package.json has 0 runtime dependencies and clean ESM surface', () => {
   assert.equal(pkg.bin?.burnoff, './bin/burnoff.mjs');
 });
 
-test('hook wiring is strictly limited to PreToolUse and PostToolUse', () => {
+test('hook wiring is limited to PreToolUse, PostToolUse, and PostToolUseFailure', () => {
   const generated = buildClaudeHooksConfig();
-  assert.deepEqual(Object.keys(generated).sort(), ['PostToolUse', 'PreToolUse']);
+  assert.deepEqual(Object.keys(generated).sort(), ['PostToolUse', 'PostToolUseFailure', 'PreToolUse']);
 
   const hooksJsonPath = path.join(REPO_ROOT, 'hooks', 'hooks.json');
   if (fs.existsSync(hooksJsonPath)) {
@@ -78,8 +77,8 @@ test('GitHub workflow uses SHA-pinned actions and least-privilege permissions', 
   const yml = fs.readFileSync(wfPath, 'utf8');
   assert.match(yml, /^permissions:\s*\r?\n\s+contents:\s+read/m);
   assert.match(yml, /\.burnoff-ci\//);
-  assert.match(yml, /npx -y burnoff@1\.1\.0 pr-cost/);
-  assert.match(yml, /npx -y burnoff@1\.1\.0 ci-gate --input \.burnoff-ci\/pr-cost\.json/);
+  assert.match(yml, /npx -y burnoff@1\.2\.0 pr-cost/);
+  assert.match(yml, /npx -y burnoff@1\.2\.0 ci-gate --input \.burnoff-ci\/pr-cost\.json/);
 
   const usesMatches = [...yml.matchAll(/uses:\s*([^\s#]+)/g)].map((m) => m[1]);
   assert.ok(usesMatches.length >= 4, 'Expected SHA-pinned workflow actions');

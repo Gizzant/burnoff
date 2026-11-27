@@ -28,7 +28,7 @@ function getPackageVersion() {
   } catch (err) {
     void err; // ignore: package.json read fallback
   }
-  return '1.1.0';
+  return '1.2.0';
 }
 
 const BOOLEAN_FLAGS = new Set([
@@ -41,6 +41,7 @@ const BOOLEAN_FLAGS = new Set([
   'startup',
   'foreground',
   'skip-daemon',
+  'global',
   'help',
   'version'
 ]);
@@ -92,17 +93,17 @@ function writeOut(text, outPath, stream = process.stdout) {
 
 function formatHelp() {
   return [
-    `burnoff v${getPackageVersion()} — Deterministic circuit breakers, bounded file-read guards, and CI spend gates for Claude Code`,
+    `burnoff v${getPackageVersion()} — Deterministic circuit breakers, bounded file-read guards, and CI spend gates for Claude Code & Google Antigravity`,
     '',
     'Usage:',
     '  burnoff <command> [options]',
     '',
     'Commands:',
-    '  init [--dry-run] [--cwd <dir>]            Install PreToolUse/PostToolUse hooks in .claude/settings.local.json',
-    '  uninstall [--dry-run] [--cwd <dir>]       Remove Burnoff hooks and .git/info/exclude entries',
+    '  init [--client claude|antigravity|both|auto] [--global] [--dry-run] [--cwd <dir>]  Install Burnoff hooks',
+    '  uninstall [--client claude|antigravity|both|auto] [--global] [--dry-run] [--cwd <dir>]  Remove Burnoff hooks',
     '  doctor [--gc] [--json]                    Run Node/SQLite/hooks/daemon/FTS5/ledger diagnostics',
-    '  audit [--startup] [--session <file>] [--json] Audit Claude Code JSONL transcripts or Turn-0 startup config',
-    '  pr-cost [--base main] [--json|--markdown] Attribute branch commits to Claude Code token/USD cost',
+    '  audit [--startup] [--client auto|claude|antigravity] [--session <file>] [--json] Audit transcripts or Turn-0 config',
+    '  pr-cost [--base main] [--client auto|claude|antigravity|both] [--json|--markdown] Attribute branch commits to AI cost',
     '  ci-gate [--strict] [--github-annotations] Enforce .burnoff.yaml ciBudgetGate thresholds',
     '  team-digest [--days 7] [--json]           Generate 5-line Engineering Manager spend & savings digest',
     '  search <turnId> [keyword]                 Query archived FTS5 tool outputs',
@@ -119,13 +120,21 @@ async function handleInit(flags, io) {
   const { initBurnoff } = await import('../src/cli/init.mjs');
   const res = initBurnoff({
     cwd: flags.cwd || process.cwd(),
+    homeDir: flags.home || getHomeDir(),
+    client: typeof flags.client === 'string' ? flags.client : 'claude',
+    global: Boolean(flags.global),
     dryRun: Boolean(flags['dry-run'])
   });
   if (flags.json) {
     io.stdout.write(JSON.stringify(res, null, 2) + '\n');
   } else {
+    const targets = [];
+    if (res.clients?.includes('claude')) targets.push(res.settingsPath);
+    if (res.clients?.includes('antigravity') && res.antigravityHooksPath) {
+      targets.push(res.antigravityHooksPath);
+    }
     io.stdout.write(
-      `Burnoff hooks ${res.dryRun ? '[DRY RUN] ' : ''}installed in ${res.settingsPath}\n` +
+      `Burnoff hooks ${res.dryRun ? '[DRY RUN] ' : ''}installed in ${targets.join(' and ')}\n` +
         (res.excludePath ? `  git exclude: ${res.excludePath}\n` : '') +
         (Array.isArray(res.warnings) && res.warnings.length > 0
           ? res.warnings.map((w) => `  warning: ${w}\n`).join('')
@@ -139,13 +148,21 @@ async function handleUninstall(flags, io) {
   const { uninstallBurnoff } = await import('../src/cli/init.mjs');
   const res = uninstallBurnoff({
     cwd: flags.cwd || process.cwd(),
+    homeDir: flags.home || getHomeDir(),
+    client: typeof flags.client === 'string' ? flags.client : undefined,
+    global: Boolean(flags.global),
     dryRun: Boolean(flags['dry-run'])
   });
   if (flags.json) {
     io.stdout.write(JSON.stringify(res, null, 2) + '\n');
   } else {
+    const targets = [];
+    if (res.clients?.includes('claude')) targets.push(res.settingsPath);
+    if (res.clients?.includes('antigravity') && res.antigravityHooksPath) {
+      targets.push(res.antigravityHooksPath);
+    }
     io.stdout.write(
-      `Burnoff hooks ${res.dryRun ? '[DRY RUN] ' : ''}removed from ${res.settingsPath}\n`
+      `Burnoff hooks ${res.dryRun ? '[DRY RUN] ' : ''}removed from ${targets.join(' and ')}\n`
     );
   }
   return 0;
@@ -165,14 +182,16 @@ async function handleDoctor(flags, io) {
 }
 
 async function handleAudit(flags, io) {
+  const clientOpt = typeof flags.client === 'string' ? flags.client : 'auto';
   if (flags.startup) {
-    const { runClaudeStartupAudit, formatClaudeStartupAuditReport } = await import('../src/cli/startup-audit.mjs');
-    const report = runClaudeStartupAudit({
+    const { runStartupAudit, formatStartupAuditReport } = await import('../src/cli/startup-audit.mjs');
+    const report = runStartupAudit({
       cwd: flags.cwd || process.cwd(),
       homeDir: flags.home || getHomeDir(),
-      days: flags.days ? Number(flags.days) : 7
+      days: flags.days ? Number(flags.days) : 7,
+      client: clientOpt
     });
-    const text = flags.json ? JSON.stringify(report, null, 2) + '\n' : formatClaudeStartupAuditReport(report);
+    const text = flags.json ? JSON.stringify(report, null, 2) + '\n' : formatStartupAuditReport(report);
     writeOut(text, flags.out, io.stdout);
     return 0;
   }
@@ -180,6 +199,7 @@ async function handleAudit(flags, io) {
   const report = auditClaudeSessions({
     cwd: flags.cwd || process.cwd(),
     homeDir: flags.home || getHomeDir(),
+    client: clientOpt,
     sessionPath: typeof flags.session === 'string' ? flags.session : undefined,
     limit: flags.limit ? Number(flags.limit) : undefined
   });
@@ -193,6 +213,7 @@ async function handlePrCost(flags, io) {
   const report = buildPrCostAttribution({
     cwd: flags.cwd || process.cwd(),
     homeDir: flags.home || getHomeDir(),
+    client: typeof flags.client === 'string' ? flags.client : 'auto',
     base: typeof flags.base === 'string' ? flags.base : 'main',
     head: typeof flags.head === 'string' ? flags.head : 'HEAD',
     providerUsagePath: typeof flags['provider-usage'] === 'string' ? flags['provider-usage'] : undefined

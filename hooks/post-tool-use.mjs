@@ -15,6 +15,7 @@ import {
   tryTier1PostToolFastPath
 } from './hook-io.mjs';
 import { tryFastDaemonRpc } from '../src/ipc/fast-client.mjs';
+import { getClientAdapter, normalizeHookEvent } from '../src/clients/detect.mjs';
 
 let _engineMod = null;
 if (!isCliEntrypoint(import.meta.url)) {
@@ -39,60 +40,56 @@ export function runPostToolUseHook(event = {}, options = {}) {
   return _engineMod.runPostToolUseHook(event, options);
 }
 
+function emitPostToolResult(res, payload, traceBase, pathLabel, ioOverride) {
+  if (res.stdout) {
+    recordHookTrace('PostToolUse', payload, { ...traceBase, outcome: 'stdout_json', path: pathLabel, exitCode: 0 });
+    exitWithStdoutJson(res.stdout, ioOverride);
+  } else {
+    recordHookTrace('PostToolUse', payload, { ...traceBase, outcome: 'pass_through', path: pathLabel, exitCode: 0 });
+    exitPassThrough(ioOverride.exitFn);
+  }
+}
+
 export async function executePostToolUseCli(cliOptions = {}) {
   const readPayload = cliOptions.readPayload || readStdinJsonAsync;
   const ioOverride = cliOptions.ioOverride || {};
   let payload = {};
+  let detectedClient = 'claude-code';
   try {
     payload = await readPayload(cliOptions.timeoutMs);
+    const { client, adapter, canonical } = normalizeHookEvent(payload, cliOptions.hookOptions);
+    detectedClient = client;
     const hasCustomOptions = Boolean(cliOptions.runHook || cliOptions.hookOptions);
     const traceBase = { tracePath: cliOptions.tracePath };
 
     if (cliOptions.runHook) {
       const res = cliOptions.runHook(payload, { persistState: true, ...(cliOptions.hookOptions || {}) });
-      if (res.stdout) {
-        recordHookTrace('PostToolUse', payload, { ...traceBase, outcome: 'stdout_json', path: 'custom', exitCode: 0 });
-        exitWithStdoutJson(res.stdout, ioOverride);
-      } else {
-        recordHookTrace('PostToolUse', payload, { ...traceBase, outcome: 'pass_through', path: 'custom', exitCode: 0 });
-        exitPassThrough(ioOverride.exitFn);
-      }
+      emitPostToolResult(res, payload, traceBase, 'custom', ioOverride);
       return;
     }
 
     if (!hasCustomOptions) {
-      if (tryTier1PostToolFastPath(payload)) {
-        recordHookTrace('PostToolUse', payload, { ...traceBase, outcome: 'pass_through', path: 'tier1_fast', exitCode: 0 });
-        exitPassThrough(ioOverride.exitFn);
+      const tier1 = tryTier1PostToolFastPath(canonical);
+      if (tier1) {
+        const rendered = client === 'antigravity' ? adapter.renderPost(tier1) : tier1;
+        emitPostToolResult(rendered, payload, traceBase, 'tier1_fast', ioOverride);
         return;
       }
 
       const ipcRes = await tryFastDaemonRpc(
-        'hook.claude.postToolUse',
-        { event: payload },
+        'hook.postToolUse',
+        { client, event: payload },
         { ipcPath: cliOptions.ipcPath }
       );
       if (ipcRes && ipcRes.fullVerdict === true) {
-        if (ipcRes.stdout) {
-          recordHookTrace('PostToolUse', payload, { ...traceBase, outcome: 'stdout_json', path: 'daemon_ipc', exitCode: 0 });
-          exitWithStdoutJson(ipcRes.stdout, ioOverride);
-        } else {
-          recordHookTrace('PostToolUse', payload, { ...traceBase, outcome: 'pass_through', path: 'daemon_ipc', exitCode: 0 });
-          exitPassThrough(ioOverride.exitFn);
-        }
+        emitPostToolResult(ipcRes, payload, traceBase, 'daemon_ipc', ioOverride);
         return;
       }
     }
 
     const { runPostToolUseHook: runCore } = await import('../src/guards/post-tool-engine.mjs');
     const res = runCore(payload, { persistState: true, ...(cliOptions.hookOptions || {}) });
-    if (res.stdout) {
-      recordHookTrace('PostToolUse', payload, { ...traceBase, outcome: 'stdout_json', path: 'core', exitCode: 0 });
-      exitWithStdoutJson(res.stdout, ioOverride);
-    } else {
-      recordHookTrace('PostToolUse', payload, { ...traceBase, outcome: 'pass_through', path: 'core', exitCode: 0 });
-      exitPassThrough(ioOverride.exitFn);
-    }
+    emitPostToolResult(res, payload, traceBase, 'core', ioOverride);
   } catch (err) {
     recordHookTrace('PostToolUse', payload, {
       tracePath: cliOptions.tracePath,
@@ -101,6 +98,16 @@ export async function executePostToolUseCli(cliOptions = {}) {
       exitCode: 0,
       error: err?.message || String(err)
     });
+    if (detectedClient === 'antigravity') {
+      const failRes = getClientAdapter(detectedClient).renderFailOpen(err?.message || String(err), 'PostToolUse');
+      const writeStderr =
+        ioOverride.stderrWrite ||
+        ioOverride.writeStderr ||
+        ((s) => globalThis.process?.stderr?.write?.(s));
+      writeStderr(failRes.stderr);
+      exitWithStdoutJson(failRes.stdout, ioOverride);
+      return;
+    }
     exitDiagnosticZero(err?.message || String(err), 'PostToolUse', ioOverride);
   }
 }

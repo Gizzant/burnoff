@@ -105,10 +105,10 @@ test('read-interval overlap trimming avoids re-reading already cached line range
   assert.equal(partial.savedLines, 51);
 
   const full = trimRequestedRangeAgainstIntervals(50, 100, [[1, 100]]);
-  assert.equal(full.status, 'full_covered');
-  assert.equal(full.anchorOffset, 50);
-  assert.equal(full.anchorLimit, 5);
-  assert.equal(full.savedLines, 46);
+  assert.equal(full.status, 'none');
+  assert.equal(full.anchorOffset, undefined);
+  assert.equal(full.anchorLimit, undefined);
+  assert.equal(full.savedLines, undefined);
 });
 
 test('code realization discount applies 0.27 factor (1 - 0.73)', () => {

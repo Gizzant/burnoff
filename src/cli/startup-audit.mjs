@@ -7,7 +7,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { getHomeDir, canonicalizePath, resolveClaudeConfigPaths } from '../config/paths.mjs';
+import {
+  getHomeDir,
+  canonicalizePath,
+  resolveClaudeConfigPaths,
+  resolveAntigravityConfigPaths
+} from '../config/paths.mjs';
 import { resolveModelRateCard } from '../config/pricing.mjs';
 
 export const CALIBRATION_MANIFEST = Object.freeze({
@@ -2319,6 +2324,291 @@ export function formatClaudeStartupAuditReport(report) {
   return lines.join('\n') + '\n';
 }
 
+function listMarkdownFilesInDir(dirPath) {
+  if (!dirPath || !fs.existsSync(dirPath)) return [];
+  try {
+    return fs
+      .readdirSync(dirPath, { withFileTypes: true })
+      .filter((e) => e.isFile() && /\.md$/i.test(e.name))
+      .map((e) => path.join(dirPath, e.name));
+  } catch {
+    return []; // ignore: unreadable rules directory
+  }
+}
+
+function parseRuleTriggerMode(markdown = '') {
+  const m = String(markdown || '').match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
+  if (!m) return 'always_on';
+  const trig = m[1].match(/^\s*trigger\s*:\s*([^\r\n#]+)/im);
+  if (!trig) return 'always_on';
+  return trig[1].trim().toLowerCase() || 'always_on';
+}
+
+function auditAntigravityRulesFiles(filePaths = []) {
+  const seen = new Set();
+  const files = [];
+  let totalTokensEst = 0;
+  let totalRuleCount = 0;
+  let onDemandCount = 0;
+
+  for (const fp of filePaths) {
+    if (!fp || !fs.existsSync(fp)) continue;
+    let dedupeKey = canonicalizePath(fp);
+    try {
+      dedupeKey = canonicalizePath(fs.realpathSync(fp));
+    } catch {
+      // ignore: fallback to canonicalized path when realpath fails
+    }
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    try {
+      const text = fs.readFileSync(fp, 'utf8');
+      const triggerMode = parseRuleTriggerMode(text);
+      const chars = text.length;
+      const tokensEst = Math.ceil(chars / CHARS_PER_TOKEN);
+      const ruleCount = countDiscreteRules(text);
+      const isAlwaysOn = triggerMode !== 'model_decision' && triggerMode !== 'manual';
+      files.push({
+        path: String(fp).replace(/\\/g, '/'),
+        triggerMode,
+        alwaysOn: isAlwaysOn,
+        chars,
+        tokensEst,
+        ruleCount
+      });
+      if (isAlwaysOn) {
+        totalTokensEst += tokensEst;
+        totalRuleCount += ruleCount;
+      } else {
+        onDemandCount += 1;
+      }
+    } catch {
+      // ignore: unreadable Antigravity rule markdown
+    }
+  }
+
+  let status = 'pass';
+  const advisories = [];
+  if (totalRuleCount >= RULES_THRESHOLDS.ifScaleCliffRuleCount) {
+    status = 'warn';
+    advisories.push(
+      `IFScale instruction cliff exceeded (${totalRuleCount} >= ${RULES_THRESHOLDS.ifScaleCliffRuleCount} always-on rules); set trigger: model_decision or move domain rules into skills.`
+    );
+  } else if (totalRuleCount >= RULES_THRESHOLDS.cautionRuleCount) {
+    status = 'caution';
+    advisories.push(
+      `Approaching IFScale instruction adherence drop-off (${totalRuleCount} >= ${RULES_THRESHOLDS.cautionRuleCount} always-on rules).`
+    );
+  }
+  if (totalTokensEst >= RULES_THRESHOLDS.tokenWarning) {
+    status = 'warn';
+    advisories.push(
+      `Static Turn-0 prefix bloat (${totalTokensEst} >= ${RULES_THRESHOLDS.tokenWarning} est. tokens across always-on Antigravity rules).`
+    );
+  }
+
+  return { files, totalTokensEst, totalRuleCount, onDemandCount, status, advisories };
+}
+
+/**
+ * Runs Turn-0 startup config, rules-count, and MCP config audit for Google Antigravity.
+ */
+export function runAntigravityStartupAudit({
+  homeDir = getHomeDir(),
+  cwd = process.cwd(),
+  hostPlatform = process.platform,
+  nowMs = Date.now()
+} = {}) {
+  const paths = resolveAntigravityConfigPaths({ homeDir, cwd, platform: hostPlatform });
+  const projectHooks = parseJsoncReadOnly(paths.projectHooksJson);
+  const userHooks = parseJsoncReadOnly(paths.userHooksJson);
+  const projectMcp = parseJsoncReadOnly(paths.projectMcpJson);
+  const userMcp = parseJsoncReadOnly(paths.userMcpJson);
+
+  const ruleFiles = [
+    ...paths.rulesFiles,
+    ...listMarkdownFilesInDir(paths.projectRulesDir),
+    ...listMarkdownFilesInDir(paths.globalRulesDir)
+  ];
+  const rulesBucket = auditAntigravityRulesFiles(ruleFiles);
+  const strictJsonSyntax = collectStrictJsonLints([
+    { res: projectHooks },
+    { res: userHooks },
+    { res: projectMcp },
+    { res: userMcp }
+  ]);
+
+  const configuredServers = [];
+  for (const src of [userMcp.parsed, projectMcp.parsed]) {
+    if (src && typeof src.mcpServers === 'object' && !Array.isArray(src.mcpServers)) {
+      for (const [name, cfg] of Object.entries(src.mcpServers)) {
+        if (cfg && cfg.disabled !== true) {
+          configuredServers.push(name);
+        }
+      }
+    }
+  }
+  const uniqueServers = [...new Set(configuredServers)];
+  const mcpTaxTokens = uniqueServers.length * DEFAULT_MCP_INSTRUCTIONS_TOKENS_PER_SERVER;
+  const mcpStatus = uniqueServers.length >= SUBAGENT_MCP_MIN_SERVERS ? 'warn' : 'pass';
+  const mcpCheck = {
+    status: mcpStatus,
+    configuredServerNames: uniqueServers,
+    startupTaxTokensPerTurn: mcpTaxTokens,
+    isEstimated: true,
+    summaryLine: `Antigravity MCP servers active: ${uniqueServers.length} (~${mcpTaxTokens} est. tok/turn)`
+  };
+
+  const lints = [...strictJsonSyntax.lints];
+  let issueCount = lints.length;
+  let estimatedTurn0ReclaimableTokens = 0;
+  if (mcpStatus === 'warn') {
+    issueCount += 1;
+    estimatedTurn0ReclaimableTokens += mcpTaxTokens;
+  }
+  if (rulesBucket.status === 'warn' || rulesBucket.status === 'caution') {
+    issueCount += 1;
+  }
+
+  return {
+    ok: true,
+    schemaVersion: '1.0.0',
+    platform: hostPlatform,
+    harnessesAudited: ['antigravity'],
+    antigravity: {
+      configFiles: {
+        projectHooks: formatConfigStatus(projectHooks),
+        userHooks: formatConfigStatus(userHooks),
+        projectMcp: formatConfigStatus(projectMcp),
+        userMcp: formatConfigStatus(userMcp)
+      },
+      checks: {
+        mcpCheck,
+        strictJsonSyntax
+      }
+    },
+    rulesAudit: {
+      thresholds: RULES_THRESHOLDS,
+      byHarness: {
+        antigravity: rulesBucket
+      }
+    },
+    lints,
+    summary: {
+      issueCount,
+      estimatedTurn0ReclaimableTokens,
+      estimatedWeeklySavingsUsd: estimateWeeklySavingsUsd(estimatedTurn0ReclaimableTokens, nowMs)
+    }
+  };
+}
+
+/**
+ * Formats `runAntigravityStartupAudit()` for terminal output.
+ */
+export function formatAntigravityStartupAuditReport(report) {
+  if (!report?.ok) return 'Burnoff Antigravity Startup Audit failed\n';
+  const s = report.summary || {};
+  const c = report.antigravity?.checks;
+  const r = report.rulesAudit?.byHarness?.antigravity;
+  const lines = [
+    `Burnoff Antigravity Turn-0 Startup Audit | Findings: ${s.issueCount ?? 0} | Reclaimable: ~${Number(s.estimatedTurn0ReclaimableTokens || 0).toLocaleString('en-US')} tok/turn (est.) (~$${Number(s.estimatedWeeklySavingsUsd || 0).toFixed(2)}/wk)`
+  ];
+  if (c?.mcpCheck) {
+    lines.push(`  - [${c.mcpCheck.status}] ${c.mcpCheck.summaryLine}`);
+  }
+  if (r) {
+    lines.push(
+      `  - Rules [${r.status}]: ${r.files.length} file(s), ${r.totalRuleCount} always-on rules (${r.onDemandCount} on-demand), ~${r.totalTokensEst.toLocaleString('en-US')} est. tokens`
+    );
+    for (const adv of r.advisories || []) {
+      lines.push(`    Advisories: ${adv}`);
+    }
+  }
+  if (Array.isArray(report.lints) && report.lints.length > 0) {
+    lines.push('  JSON & Config Lints:');
+    for (const l of report.lints) {
+      lines.push(`    - [${l.severity}] ${l.ruleId}: ${l.message}`);
+    }
+  }
+  return lines.join('\n') + '\n';
+}
+
+/**
+ * Unified startup audit supporting `--client claude|antigravity|both|auto`.
+ */
+export function runStartupAudit(options = {}) {
+  const cwd = path.resolve(options.cwd || process.cwd());
+  const homeDir = options.homeDir || getHomeDir();
+  const rawClient = String(options.client || 'auto').trim().toLowerCase();
+
+  let target = rawClient;
+  if (rawClient === 'auto') {
+    const hasAg =
+      fs.existsSync(path.join(cwd, '.agents')) ||
+      fs.existsSync(path.join(cwd, 'GEMINI.md')) ||
+      fs.existsSync(path.join(homeDir, '.gemini', 'config', 'hooks.json'));
+    const hasClaude =
+      fs.existsSync(path.join(cwd, '.claude')) ||
+      fs.existsSync(path.join(homeDir, '.claude'));
+    if (hasAg && hasClaude) target = 'both';
+    else if (hasAg) target = 'antigravity';
+    else target = 'claude';
+  }
+
+  if (target === 'antigravity' || target === 'ag') {
+    return runAntigravityStartupAudit(options);
+  }
+  if (target === 'both') {
+    const claudeReport = runClaudeStartupAudit(options);
+    const agReport = runAntigravityStartupAudit(options);
+    return {
+      ...claudeReport,
+      harnessesAudited: ['claude-code', 'antigravity'],
+      antigravity: agReport.antigravity,
+      rulesAudit: {
+        thresholds: RULES_THRESHOLDS,
+        byHarness: {
+          ...claudeReport.rulesAudit.byHarness,
+          ...agReport.rulesAudit.byHarness
+        }
+      },
+      lints: [...(claudeReport.lints || []), ...(agReport.lints || [])],
+      summary: {
+        issueCount: (claudeReport.summary?.issueCount || 0) + (agReport.summary?.issueCount || 0),
+        estimatedTurn0ReclaimableTokens:
+          (claudeReport.summary?.estimatedTurn0ReclaimableTokens || 0) +
+          (agReport.summary?.estimatedTurn0ReclaimableTokens || 0),
+        estimatedWeeklySavingsUsd: Number(
+          ((claudeReport.summary?.estimatedWeeklySavingsUsd || 0) +
+            (agReport.summary?.estimatedWeeklySavingsUsd || 0)).toFixed(2)
+        )
+      }
+    };
+  }
+  return runClaudeStartupAudit(options);
+}
+
+export function formatStartupAuditReport(report) {
+  if (report?.harnessesAudited?.length === 1 && report.harnessesAudited[0] === 'antigravity') {
+    return formatAntigravityStartupAuditReport(report);
+  }
+  if (report?.harnessesAudited?.includes('antigravity') && report?.claudeCode) {
+    return (
+      formatClaudeStartupAuditReport(report) +
+      '\n' +
+      formatAntigravityStartupAuditReport({
+        ok: report.ok,
+        antigravity: report.antigravity,
+        rulesAudit: report.rulesAudit,
+        lints: (report.lints || []).filter((l) => l.file?.includes('.agents') || l.file?.includes('.gemini')),
+        summary: report.summary
+      })
+    );
+  }
+  return formatClaudeStartupAuditReport(report);
+}
+
 export default {
   CALIBRATION_MANIFEST,
   RULES_THRESHOLDS,
@@ -2344,5 +2634,9 @@ export default {
   estimateSubagentMcpInstructionsTax,
   auditIdleCompactionConfig,
   runClaudeStartupAudit,
-  formatClaudeStartupAuditReport
+  formatClaudeStartupAuditReport,
+  runAntigravityStartupAudit,
+  formatAntigravityStartupAuditReport,
+  runStartupAudit,
+  formatStartupAuditReport
 };

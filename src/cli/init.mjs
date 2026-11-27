@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { getHomeDir } from '../config/paths.mjs';
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../storage/atomic-io.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -17,14 +18,22 @@ export const PRE_TOOL_MATCHER =
   'Bash|PowerShell|Edit|MultiEdit|Write|NotebookEdit|Read|Grep|Glob|Task|Agent|WebFetch|mcp__.*';
 export const POST_TOOL_MATCHER =
   'Bash|PowerShell|Grep|Glob|Task|Agent|WebFetch|mcp__.*';
+export const ANTIGRAVITY_PRE_TOOL_MATCHER =
+  'run_command|read_file|view_file|write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content|grep_search|find_by_name|list_dir|invoke_subagent|read_url_content|call_mcp_tool|mcp_.*';
+export const ANTIGRAVITY_POST_TOOL_MATCHER =
+  'run_command|read_file|view_file|write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content|grep_search|find_by_name|invoke_subagent|read_url_content|call_mcp_tool|mcp_.*';
 
 const EXCLUDE_START_MARKER = '# burnoff-managed:start';
 const EXCLUDE_END_MARKER = '# burnoff-managed:end';
-const EXCLUDE_PATTERNS = Object.freeze([
+const CLAUDE_EXCLUDE_PATTERNS = Object.freeze([
   '.claude/settings.local.json',
   '.claude/burnoff-hook-shim.mjs',
   '.claude/cache/',
   '.claude/locks/',
+  '.burnoff/',
+  '.burnoff-ci/'
+]);
+const ANTIGRAVITY_EXCLUDE_PATTERNS = Object.freeze([
   '.burnoff/',
   '.burnoff-ci/'
 ]);
@@ -70,12 +79,12 @@ function resolveGitDir(cwd) {
   return null;
 }
 
-function buildExcludeBlock() {
-  return [EXCLUDE_START_MARKER, ...EXCLUDE_PATTERNS, EXCLUDE_END_MARKER].join('\n');
+function buildExcludeBlock(patterns = CLAUDE_EXCLUDE_PATTERNS) {
+  return [EXCLUDE_START_MARKER, ...patterns, EXCLUDE_END_MARKER].join('\n');
 }
 
-function upsertExcludeBlock(existingContent = '') {
-  const block = buildExcludeBlock();
+function upsertExcludeBlock(existingContent = '', patterns = CLAUDE_EXCLUDE_PATTERNS) {
+  const block = buildExcludeBlock(patterns);
   const blockRe = new RegExp(
     `${EXCLUDE_START_MARKER}[\\s\\S]*?${EXCLUDE_END_MARKER}\\r?\\n?`,
     'g'
@@ -129,20 +138,26 @@ function buildHookShimSource(fallbackPackageRoot) {
   return `import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const hookArg = process.argv[2] === 'post' ? 'post-tool-use.mjs' : 'pre-tool-use.mjs';
 const cwd = process.cwd();
+const parentDir = path.dirname(cwd);
+const shimDir = path.dirname(fileURLToPath(import.meta.url));
 const candidates = [
-  path.join(cwd, 'node_modules', 'burnoff', 'hooks', hookArg)
+  path.join(cwd, 'node_modules', 'burnoff', 'hooks', hookArg),
+  path.join(parentDir, 'node_modules', 'burnoff', 'hooks', hookArg),
+  path.join(shimDir, '..', 'node_modules', 'burnoff', 'hooks', hookArg)
 ];
 
-try {
-  const req = createRequire(path.join(cwd, 'package.json'));
-  const pkgPath = req.resolve('burnoff/package.json');
-  candidates.push(path.join(path.dirname(pkgPath), 'hooks', hookArg));
-} catch {
-  // ignore: local/global resolution miss falls back to bundled path
+for (const baseDir of [cwd, parentDir, path.join(shimDir, '..')]) {
+  try {
+    const req = createRequire(path.join(baseDir, 'package.json'));
+    const pkgPath = req.resolve('burnoff/package.json');
+    candidates.push(path.join(path.dirname(pkgPath), 'hooks', hookArg));
+  } catch {
+    // ignore: local/global resolution miss falls back to bundled path
+  }
 }
 
 candidates.push(path.join(${JSON.stringify(fallback)}, 'hooks', hookArg));
@@ -203,66 +218,204 @@ export function buildClaudeHooksConfig(options = {}) {
           }
         ]
       }
+    ],
+    PostToolUseFailure: [
+      {
+        matcher: options.postMatcher || POST_TOOL_MATCHER,
+        hooks: [
+          {
+            type: 'command',
+            command: postCmd,
+            timeout
+          }
+        ]
+      }
     ]
   };
 }
 
+function resolveAntigravityHookCommand(hookFileName, shimArg, options = {}) {
+  const cwd = path.resolve(options.cwd || process.cwd());
+  const root = path.resolve(options.packageRoot || PACKAGE_ROOT);
+  const isGlobal = Boolean(options.global);
+
+  if (options.shimPath) {
+    const shimAbs = path.resolve(options.shimPath);
+    if (!isGlobal) {
+      const hooksDir = path.join(cwd, '.agents');
+      const rel = path.relative(hooksDir, shimAbs).replace(/\\/g, '/');
+      return `node "${rel}" ${shimArg}`;
+    }
+    return `node "${normalizeCommandPath(shimAbs)}" ${shimArg}`;
+  }
+
+  if (!isGlobal) {
+    const localNodeModulesRoot = path.resolve(cwd, 'node_modules', 'burnoff');
+    if (normalizeCommandPath(root).toLowerCase() === normalizeCommandPath(localNodeModulesRoot).toLowerCase()) {
+      return `node "../node_modules/burnoff/hooks/${hookFileName}"`;
+    }
+  }
+
+  return `node "${normalizeCommandPath(path.join(root, 'hooks', hookFileName))}"`;
+}
+
 /**
- * Installs Burnoff hooks into `<cwd>/.claude/settings.local.json` and adds local state paths
- * to `<gitDir>/info/exclude` without touching `.claude/settings.json` or `.gitignore`.
+ * Builds Google Antigravity `hooks.json` `"burnoff"` entry supporting both Antigravity 2.0 and IDE v1.
+ */
+export function buildAntigravityHooksConfig(options = {}) {
+  const preCmd = resolveAntigravityHookCommand('pre-tool-use.mjs', 'pre', options);
+  const postCmd = resolveAntigravityHookCommand('post-tool-use.mjs', 'post', options);
+  const timeout = Number.isFinite(Number(options.timeout)) ? Number(options.timeout) : 5;
+
+  return {
+    enabled: true,
+    PreToolUse: [
+      {
+        matcher: options.preMatcher || ANTIGRAVITY_PRE_TOOL_MATCHER,
+        hooks: [
+          {
+            type: 'command',
+            command: preCmd,
+            timeout
+          }
+        ]
+      }
+    ],
+    PostToolUse: [
+      {
+        matcher: options.postMatcher || ANTIGRAVITY_POST_TOOL_MATCHER,
+        hooks: [
+          {
+            type: 'command',
+            command: postCmd,
+            timeout
+          }
+        ]
+      }
+    ]
+  };
+}
+
+export function resolveInitClients(clientOpt = 'claude', { cwd = process.cwd(), homeDir = getHomeDir() } = {}) {
+  const raw = String(clientOpt || 'claude').trim().toLowerCase();
+  if (raw === 'antigravity' || raw === 'ag') return ['antigravity'];
+  if (raw === 'both' || raw === 'all') return ['claude', 'antigravity'];
+  if (raw === 'auto') {
+    const detected = [];
+    if (fs.existsSync(path.join(cwd, '.claude'))) detected.push('claude');
+    if (
+      fs.existsSync(path.join(cwd, '.agents')) ||
+      fs.existsSync(path.join(homeDir, '.gemini', 'config'))
+    ) {
+      detected.push('antigravity');
+    }
+    return detected.length > 0 ? detected : ['claude'];
+  }
+  return ['claude'];
+}
+
+/**
+ * Installs Burnoff hooks for Claude Code (`.claude/settings.local.json`) and/or
+ * Google Antigravity (`.agents/hooks.json` or `--global` `~/.gemini/config/hooks.json`).
  */
 export function initBurnoff(options = {}) {
   const cwd = path.resolve(options.cwd || process.cwd());
+  const homeDir = options.homeDir || getHomeDir();
   const dryRun = Boolean(options.dryRun);
+  const isGlobal = Boolean(options.global);
   const pkgRoot = path.resolve(options.packageRoot || PACKAGE_ROOT);
   const ephemeralNpx = isEphemeralNpxPath(pkgRoot);
   const useShim = Boolean(options.useShim || ephemeralNpx);
-  const shimPath = useShim ? path.join(cwd, '.claude', 'burnoff-hook-shim.mjs') : null;
+  const clients = resolveInitClients(options.client || 'claude', { cwd, homeDir });
+  const installClaude = clients.includes('claude');
+  const installAntigravity = clients.includes('antigravity');
+
   const warnings = [];
+  const shimPath = installClaude && useShim ? path.join(cwd, '.claude', 'burnoff-hook-shim.mjs') : null;
+  const agShimPath =
+    installAntigravity && useShim
+      ? (shimPath || path.join(cwd, '.burnoff', 'hook-shim.mjs'))
+      : null;
+
   if (ephemeralNpx) {
     warnings.push(
-      'Ephemeral npx cache path detected; wrote .claude/burnoff-hook-shim.mjs. Install persistently with "npm i -D burnoff" or "npm i -g burnoff".'
+      `Ephemeral npx cache path detected; wrote ${agShimPath && !shimPath ? '.burnoff/hook-shim.mjs' : '.claude/burnoff-hook-shim.mjs'}. Install persistently with "npm i -D burnoff" or "npm i -g burnoff".`
     );
   }
-  const settingsPath = path.join(cwd, '.claude', 'settings.local.json');
-  const hooks = buildClaudeHooksConfig({
-    ...options,
-    packageRoot: pkgRoot,
-    ...(shimPath ? { shimPath } : {})
-  });
 
-  const current = readJsonObjectSafe(settingsPath);
-  const existingHooks =
-    current.hooks && typeof current.hooks === 'object' && !Array.isArray(current.hooks)
-      ? { ...current.hooks }
-      : {};
+  let settingsPath = path.join(cwd, '.claude', 'settings.local.json');
+  let hooks = null;
+  if (installClaude) {
+    hooks = buildClaudeHooksConfig({
+      ...options,
+      packageRoot: pkgRoot,
+      ...(shimPath ? { shimPath } : {})
+    });
 
-  const prevPre = filterOutBurnoffMatcherGroups(existingHooks.PreToolUse);
-  const prevPost = filterOutBurnoffMatcherGroups(existingHooks.PostToolUse);
+    const current = readJsonObjectSafe(settingsPath);
+    const existingHooks =
+      current.hooks && typeof current.hooks === 'object' && !Array.isArray(current.hooks)
+        ? { ...current.hooks }
+        : {};
 
-  const nextSettings = {
-    ...current,
-    hooks: {
-      ...existingHooks,
-      PreToolUse: [...prevPre, ...hooks.PreToolUse],
-      PostToolUse: [...prevPost, ...hooks.PostToolUse]
+    const prevPre = filterOutBurnoffMatcherGroups(existingHooks.PreToolUse);
+    const prevPost = filterOutBurnoffMatcherGroups(existingHooks.PostToolUse);
+    const prevPostFail = filterOutBurnoffMatcherGroups(existingHooks.PostToolUseFailure);
+
+    const nextSettings = {
+      ...current,
+      hooks: {
+        ...existingHooks,
+        PreToolUse: [...prevPre, ...hooks.PreToolUse],
+        PostToolUse: [...prevPost, ...hooks.PostToolUse],
+        PostToolUseFailure: [...prevPostFail, ...hooks.PostToolUseFailure]
+      }
+    };
+
+    if (!dryRun) {
+      if (shimPath) {
+        atomicWriteFileSync(shimPath, buildHookShimSource(pkgRoot), { encoding: 'utf8' });
+      }
+      atomicWriteJsonSync(settingsPath, nextSettings);
     }
-  };
+  }
 
-  if (!dryRun) {
-    if (shimPath) {
-      atomicWriteFileSync(shimPath, buildHookShimSource(pkgRoot), { encoding: 'utf8' });
+  let antigravityHooksPath = null;
+  let antigravityHooks = null;
+  if (installAntigravity) {
+    antigravityHooksPath = isGlobal
+      ? path.join(homeDir, '.gemini', 'config', 'hooks.json')
+      : path.join(cwd, '.agents', 'hooks.json');
+    antigravityHooks = buildAntigravityHooksConfig({
+      ...options,
+      cwd,
+      global: isGlobal,
+      packageRoot: pkgRoot,
+      ...(agShimPath ? { shimPath: agShimPath } : {})
+    });
+
+    const currentAg = readJsonObjectSafe(antigravityHooksPath);
+    const nextAg = {
+      ...currentAg,
+      burnoff: antigravityHooks
+    };
+
+    if (!dryRun) {
+      if (agShimPath && agShimPath !== shimPath) {
+        atomicWriteFileSync(agShimPath, buildHookShimSource(pkgRoot), { encoding: 'utf8' });
+      }
+      atomicWriteJsonSync(antigravityHooksPath, nextAg);
     }
-    atomicWriteJsonSync(settingsPath, nextSettings);
   }
 
   let excludePath = null;
   let excludeUpdated = false;
-  const gitDir = resolveGitDir(cwd);
+  const gitDir = !isGlobal || installClaude ? resolveGitDir(cwd) : null;
   if (gitDir) {
     excludePath = path.join(gitDir, 'info', 'exclude');
     const prevExclude = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
-    const nextExclude = upsertExcludeBlock(prevExclude);
+    const patterns = installClaude ? CLAUDE_EXCLUDE_PATTERNS : ANTIGRAVITY_EXCLUDE_PATTERNS;
+    const nextExclude = upsertExcludeBlock(prevExclude, patterns);
     if (nextExclude !== prevExclude) {
       excludeUpdated = true;
       if (!dryRun) {
@@ -275,81 +428,140 @@ export function initBurnoff(options = {}) {
     ok: true,
     dryRun,
     cwd,
+    clients,
+    global: isGlobal,
     settingsPath,
-    shimPath,
+    antigravityHooksPath,
+    shimPath: shimPath || agShimPath,
     ephemeralNpx,
     warnings,
     excludePath,
     excludeUpdated,
-    hooks
+    hooks,
+    antigravityHooks
   };
 }
 
 /**
- * Removes Burnoff hooks from `<cwd>/.claude/settings.local.json` and cleans `<gitDir>/info/exclude`.
+ * Removes Burnoff hooks for Claude Code and/or Google Antigravity and cleans `<gitDir>/info/exclude`.
  */
 export function uninstallBurnoff(options = {}) {
   const cwd = path.resolve(options.cwd || process.cwd());
+  const homeDir = options.homeDir || getHomeDir();
   const dryRun = Boolean(options.dryRun);
+  const isGlobal = Boolean(options.global);
+  const clients = options.client
+    ? resolveInitClients(options.client, { cwd, homeDir })
+    : ['claude', 'antigravity'];
+  const uninstallClaude = clients.includes('claude');
+  const uninstallAntigravity = clients.includes('antigravity');
+
   const settingsPath = path.join(cwd, '.claude', 'settings.local.json');
   let removedSettings = false;
   let updatedSettings = false;
 
-  const shimPath = path.join(cwd, '.claude', 'burnoff-hook-shim.mjs');
-  let removedShim = false;
-  if (fs.existsSync(shimPath)) {
-    removedShim = true;
-    if (!dryRun) {
+  if (uninstallClaude) {
+    const shimPath = path.join(cwd, '.claude', 'burnoff-hook-shim.mjs');
+    if (fs.existsSync(shimPath) && !dryRun) {
       try {
         fs.unlinkSync(shimPath);
       } catch (err) {
         void err; // ignore: shim unlink best-effort
       }
     }
-  }
 
-  if (fs.existsSync(settingsPath)) {
-    const current = readJsonObjectSafe(settingsPath);
-    const nextHooks =
-      current.hooks && typeof current.hooks === 'object' && !Array.isArray(current.hooks)
-        ? { ...current.hooks }
-        : {};
+    if (fs.existsSync(settingsPath)) {
+      const current = readJsonObjectSafe(settingsPath);
+      const nextHooks =
+        current.hooks && typeof current.hooks === 'object' && !Array.isArray(current.hooks)
+          ? { ...current.hooks }
+          : {};
 
-    if (nextHooks.PreToolUse) {
-      const keptPre = filterOutBurnoffMatcherGroups(nextHooks.PreToolUse);
-      if (keptPre.length > 0) nextHooks.PreToolUse = keptPre;
-      else delete nextHooks.PreToolUse;
-    }
-    if (nextHooks.PostToolUse) {
-      const keptPost = filterOutBurnoffMatcherGroups(nextHooks.PostToolUse);
-      if (keptPost.length > 0) nextHooks.PostToolUse = keptPost;
-      else delete nextHooks.PostToolUse;
-    }
+      if (nextHooks.PreToolUse) {
+        const keptPre = filterOutBurnoffMatcherGroups(nextHooks.PreToolUse);
+        if (keptPre.length > 0) nextHooks.PreToolUse = keptPre;
+        else delete nextHooks.PreToolUse;
+      }
+      if (nextHooks.PostToolUse) {
+        const keptPost = filterOutBurnoffMatcherGroups(nextHooks.PostToolUse);
+        if (keptPost.length > 0) nextHooks.PostToolUse = keptPost;
+        else delete nextHooks.PostToolUse;
+      }
+      if (nextHooks.PostToolUseFailure) {
+        const keptPostFail = filterOutBurnoffMatcherGroups(nextHooks.PostToolUseFailure);
+        if (keptPostFail.length > 0) nextHooks.PostToolUseFailure = keptPostFail;
+        else delete nextHooks.PostToolUseFailure;
+      }
 
-    const nextSettings = { ...current };
-    if (Object.keys(nextHooks).length > 0) {
-      nextSettings.hooks = nextHooks;
-    } else {
-      delete nextSettings.hooks;
-    }
+      const nextSettings = { ...current };
+      if (Object.keys(nextHooks).length > 0) {
+        nextSettings.hooks = nextHooks;
+      } else {
+        delete nextSettings.hooks;
+      }
 
-    if (Object.keys(nextSettings).length === 0) {
-      removedSettings = true;
-      if (!dryRun) {
-        fs.unlinkSync(settingsPath);
-        const claudeDir = path.dirname(settingsPath);
-        try {
-          if (fs.existsSync(claudeDir) && fs.readdirSync(claudeDir).length === 0) {
-            fs.rmdirSync(claudeDir);
+      if (Object.keys(nextSettings).length === 0) {
+        removedSettings = true;
+        if (!dryRun) {
+          fs.unlinkSync(settingsPath);
+          const claudeDir = path.dirname(settingsPath);
+          try {
+            if (fs.existsSync(claudeDir) && fs.readdirSync(claudeDir).length === 0) {
+              fs.rmdirSync(claudeDir);
+            }
+          } catch (err) {
+            void err; // ignore: non-empty or locked .claude directory left intact
           }
-        } catch (err) {
-          void err; // ignore: non-empty or locked .claude directory left intact
+        }
+      } else {
+        updatedSettings = true;
+        if (!dryRun) {
+          atomicWriteJsonSync(settingsPath, nextSettings);
         }
       }
-    } else {
-      updatedSettings = true;
-      if (!dryRun) {
-        atomicWriteJsonSync(settingsPath, nextSettings);
+    }
+  }
+
+  const antigravityHooksPath = isGlobal
+    ? path.join(homeDir, '.gemini', 'config', 'hooks.json')
+    : path.join(cwd, '.agents', 'hooks.json');
+  let removedAntigravityHooks = false;
+  let updatedAntigravityHooks = false;
+
+  if (uninstallAntigravity) {
+    const agShimPath = path.join(cwd, '.burnoff', 'hook-shim.mjs');
+    if (fs.existsSync(agShimPath) && !dryRun) {
+      try {
+        fs.unlinkSync(agShimPath);
+      } catch (err) {
+        void err; // ignore: Antigravity shim unlink best-effort
+      }
+    }
+
+    if (fs.existsSync(antigravityHooksPath)) {
+      const currentAg = readJsonObjectSafe(antigravityHooksPath);
+      if (Object.prototype.hasOwnProperty.call(currentAg, 'burnoff')) {
+        const nextAg = { ...currentAg };
+        delete nextAg.burnoff;
+        if (Object.keys(nextAg).length === 0) {
+          removedAntigravityHooks = true;
+          if (!dryRun) {
+            fs.unlinkSync(antigravityHooksPath);
+            const agDir = path.dirname(antigravityHooksPath);
+            try {
+              if (!isGlobal && fs.existsSync(agDir) && fs.readdirSync(agDir).length === 0) {
+                fs.rmdirSync(agDir);
+              }
+            } catch (err) {
+              void err; // ignore: non-empty or locked .agents directory left intact
+            }
+          }
+        } else {
+          updatedAntigravityHooks = true;
+          if (!dryRun) {
+            atomicWriteJsonSync(antigravityHooksPath, nextAg);
+          }
+        }
       }
     }
   }
@@ -375,9 +587,14 @@ export function uninstallBurnoff(options = {}) {
     ok: true,
     dryRun,
     cwd,
+    clients,
+    global: isGlobal,
     settingsPath,
     removedSettings,
     updatedSettings,
+    antigravityHooksPath,
+    removedAntigravityHooks,
+    updatedAntigravityHooks,
     excludePath,
     excludeUpdated
   };
@@ -387,7 +604,11 @@ export default {
   PACKAGE_ROOT,
   PRE_TOOL_MATCHER,
   POST_TOOL_MATCHER,
+  ANTIGRAVITY_PRE_TOOL_MATCHER,
+  ANTIGRAVITY_POST_TOOL_MATCHER,
   buildClaudeHooksConfig,
+  buildAntigravityHooksConfig,
+  resolveInitClients,
   initBurnoff,
   uninstallBurnoff
 };

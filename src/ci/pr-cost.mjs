@@ -19,6 +19,10 @@ import {
   discoverClaudeCodeSessions,
   parseTranscriptIncremental
 } from '../storage/jsonl-parser.mjs';
+import {
+  discoverAntigravityTranscripts,
+  parseAntigravityTranscript
+} from '../storage/antigravity-parser.mjs';
 
 export const PR_ATTRIBUTION_FORMAT = 'burnoff-pr-attribution/v1';
 
@@ -364,10 +368,28 @@ export function buildPrCostAttribution(options = {}) {
   }
   if (!Array.isArray(options.steps) && !Array.isArray(options.sessions) && options.readSessions !== false) {
     const maxSessions = Math.max(1, Number(options.maxSessions ?? 20));
-    const discovered = discoverClaudeCodeSessions(homeDir, { cwd }).slice(0, maxSessions);
-    sessionCount = discovered.length;
-    for (const meta of discovered) {
+    const clientOpt = String(options.client || 'auto').trim().toLowerCase();
+    const includeClaude = clientOpt !== 'antigravity' && clientOpt !== 'ag';
+    const includeAg = clientOpt === 'antigravity' || clientOpt === 'ag' || clientOpt === 'both' || clientOpt === 'auto';
+
+    const claudeDiscovered = includeClaude ? discoverClaudeCodeSessions(homeDir, { cwd }).slice(0, maxSessions) : [];
+    const agDiscovered = includeAg ? discoverAntigravityTranscripts({ homeDir, cwd }).slice(0, maxSessions) : [];
+    sessionCount = claudeDiscovered.length + agDiscovered.length;
+
+    for (const meta of claudeDiscovered) {
       const parsed = parseTranscriptIncremental(meta.filePath, { homeDir });
+      if (Array.isArray(parsed?.steps)) {
+        rawSteps.push(
+          ...parsed.steps.map((st) => ({
+            ...st,
+            sessionId: st.sessionId || meta.sessionId || 'default'
+          }))
+        );
+      }
+    }
+
+    for (const meta of agDiscovered) {
+      const parsed = parseAntigravityTranscript(meta.filePath, { sessionId: meta.sessionId });
       if (Array.isArray(parsed?.steps)) {
         rawSteps.push(
           ...parsed.steps.map((st) => ({

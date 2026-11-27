@@ -7,6 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { getClientAdapter, normalizeHookEvent } from '../clients/detect.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { computeTotalPromptTokens } from '../config/loader.mjs';
 import { recordInterventionSavings, recordSavingsReceipt } from '../storage/ledger.mjs';
@@ -41,47 +42,50 @@ function isTier1ActiveFastPath(toolName, event, options) {
   return tier1Active && /^(?:Grep|Glob)$/i.test(toolName);
 }
 
-/**
- * Evaluates a `PreToolUse` hook event and returns Claude Code's structured exit/stdout contract.
- */
-export function runPreToolUseHook(event = {}, options = {}) {
-  const toolName = String(event.tool_name || event.toolName || '');
+function evaluatePreToolUseCore(event = {}, options = {}) {
+  const { client, adapter, canonical } =
+    event && event.__canonical === true
+      ? { client: event.client || 'claude-code', adapter: getClientAdapter(event.client || 'claude-code'), canonical: event }
+      : normalizeHookEvent(event, options);
+
+  const finalize = (res) => (client === 'antigravity' ? adapter.renderPre(res) : res);
+
+  const toolName = String(canonical.toolName || '');
   if (isTier1ActiveFastPath(toolName, event, options)) {
-    return {
+    return finalize({
       exitCode: 0,
       stdout: '',
       stderr: '',
       fastPath: 'tier1_active',
       verdict: { triggered: false, decision: 'allow', reason: 'Handled via Tier-1 fast path' }
-    };
+    });
   }
 
-  const sessionId = String(event.session_id || event.sessionId || 'default');
-  const rawCwd = event.cwd || options.cwd || '';
-  const cwdOptions = rawCwd ? { ...options, cwd: rawCwd } : options;
+  const sessionId = String(canonical.sessionId || 'default');
+  const rawCwd = canonical.cwd || options.cwd || '';
+  const cwdOptions = { ...(rawCwd ? { ...options, cwd: rawCwd } : options), client };
   const baseCwd = rawCwd ? path.resolve(String(rawCwd)) : process.cwd();
   const policy = options.policy || loadBurnoffPolicy(baseCwd);
   const guardsCfg = policy.guards || {};
 
   const shouldPersistState =
     options.persistState !== false &&
-    Boolean(event.cwd || options.cwd || options.breakerStatePath || options.persistState);
+    Boolean(canonical.cwd || options.cwd || options.breakerStatePath || options.persistState);
   const canRecordLedger =
     options.recordLedger !== false &&
-    Boolean(event.cwd || options.cwd || options.ledgerPath || options.recordLedger);
+    Boolean(canonical.cwd || options.cwd || options.ledgerPath || options.recordLedger);
 
   const priorSnap = shouldPersistState
     ? readBreakerStateSnapshot(sessionId, cwdOptions)
     : null;
 
-  const tIn = event.tool_input || event.toolInput || event.args || {};
+  const tIn = canonical.toolInput || {};
   const command = String(tIn.command || tIn.CommandLine || tIn.cmd || event.command || '');
   const rawPath = String(
     tIn.file_path || tIn.notebook_path || tIn.filePath || tIn.path || tIn.Path || tIn.TargetFile || event.filePath || ''
   ).trim();
-  const modelId =
-    (typeof event.model === 'string' ? event.model : event.model?.id || event.modelId || event.model_id) ||
-    'claude-sonnet-5-5';
+  const modelId = canonical.model || 'claude-sonnet-5-5';
+  const lastUserInput = canonical.lastUserInput || '';
 
   let advisoryNotice = null;
 
@@ -100,12 +104,12 @@ export function runPreToolUseHook(event = {}, options = {}) {
     );
     if (det20.triggered) {
       if (det20.decision === 'deny') {
-        return {
+        return finalize({
           exitCode: 2,
           stdout: '',
           stderr: det20.reason,
           verdict: det20
-        };
+        });
       }
       advisoryNotice = det20;
     }
@@ -122,7 +126,7 @@ export function runPreToolUseHook(event = {}, options = {}) {
         event.recentGitStashAtMs ?? options.recentGitStashAtMs ?? priorSnap?.lastGitStashAtMs ?? null,
       strictTestIntegrity:
         options.strictTestIntegrity ?? event.strictTestIntegrity ?? guardsCfg.strictTestIntegrity ?? false,
-      lastUserInput: event.prompt || event.lastUserInput || '',
+      lastUserInput,
       nowMs: options.nowMs
     });
     if (det01.triggered) {
@@ -134,12 +138,12 @@ export function runPreToolUseHook(event = {}, options = {}) {
             permissionDecisionReason: det01.reason
           }
         };
-        return {
+        return finalize({
           exitCode: 0,
           stdout: JSON.stringify(askOut),
           stderr: '',
           verdict: det01
-        };
+        });
       }
       if (canRecordLedger) {
         recordSavingsReceipt(
@@ -157,12 +161,12 @@ export function runPreToolUseHook(event = {}, options = {}) {
           cwdOptions
         );
       }
-      return {
+      return finalize({
         exitCode: 2,
         stdout: '',
         stderr: det01.reason,
         verdict: det01
-      };
+      });
     }
   }
 
@@ -191,12 +195,12 @@ export function runPreToolUseHook(event = {}, options = {}) {
           cwdOptions
         );
       }
-      return {
+      return finalize({
         exitCode: 2,
         stdout: '',
         stderr: det02.reason,
         verdict: det02
-      };
+      });
     }
   }
 
@@ -214,12 +218,12 @@ export function runPreToolUseHook(event = {}, options = {}) {
           permissionDecisionReason: det03.reason
         }
       };
-      return {
+      return finalize({
         exitCode: 0,
         stdout: JSON.stringify(askOut),
         stderr: '',
         verdict: det03
-      };
+      });
     }
   }
 
@@ -254,12 +258,12 @@ export function runPreToolUseHook(event = {}, options = {}) {
           cwdOptions
         );
       }
-      return {
+      return finalize({
         exitCode: 2,
         stdout: '',
         stderr: det04.reason,
         verdict: det04
-      };
+      });
     }
   }
 
@@ -296,7 +300,7 @@ export function runPreToolUseHook(event = {}, options = {}) {
           const stInt = fs.statSync(absIntPath);
           if (stInt.isFile() && stInt.size > 0 && stInt.size <= 1024 * 1024) {
             const normIntKey = absIntPath.replace(/\\/g, '/').toLowerCase();
-            const { store: intStore } = loadReadSnapStore(baseCwd, sessionId);
+            const { store: intStore } = loadReadSnapStore(baseCwd, sessionId, cwdOptions);
             const entry = intStore.__readIntervals?.[normIntKey];
             const entryValid =
               entry &&
@@ -313,56 +317,6 @@ export function runPreToolUseHook(event = {}, options = {}) {
                 ? Math.min(totalFileLines, reqStart + effectiveSliceLimit - 1)
                 : totalFileLines;
               const trimRes = trimRequestedRangeAgainstIntervals(reqStart, reqEnd, entry.intervals);
-              if (trimRes.status === 'full_covered') {
-                const avgBytesPerLine = totalFileLines > 0 ? stInt.size / totalFileLines : 40;
-                const savedTok = Math.max(10, Math.round((trimRes.savedLines * avgBytesPerLine) / 4));
-                const updatedInput = { ...tIn };
-                delete updatedInput.StartLine;
-                delete updatedInput.EndLine;
-                updatedInput.offset = trimRes.anchorOffset;
-                updatedInput.limit = trimRes.anchorLimit;
-                if (canRecordLedger) {
-                  recordInterventionSavings(
-                    {
-                      sessionId,
-                      category: 'BOUNDED_READ_ENFORCED',
-                      modelId,
-                      savedTokens: savedTok,
-                      dedupeId:
-                        event.tool_use_id ||
-                        event.toolUseId ||
-                        `interval_anchor:${sessionId}:${path.basename(absIntPath)}:${reqStart}:${reqEnd}`,
-                      detail: `Read-interval cache anchor on ${path.basename(absIntPath)} L${reqStart}-L${reqEnd}`
-                    },
-                    cwdOptions
-                  );
-                }
-                const reasonMsg =
-                  `[Burnoff Read-Interval Cache] L${reqStart}..L${reqEnd} of ${path.basename(absIntPath)} (${totalFileLines} lines) ` +
-                  `already loaded cleanly; anchored to L${trimRes.anchorOffset}..L${trimRes.anchorOffset + trimRes.anchorLimit - 1}.`;
-                const allowOut = {
-                  hookSpecificOutput: {
-                    hookEventName: 'PreToolUse',
-                    permissionDecision: 'allow',
-                    updatedInput,
-                    additionalContext: reasonMsg
-                  }
-                };
-                return {
-                  exitCode: 0,
-                  stdout: JSON.stringify(allowOut),
-                  stderr: '',
-                  verdict: {
-                    triggered: true,
-                    detectorId: 'DET-06',
-                    subType: 'READ_INTERVAL_ANCHOR',
-                    decision: 'allow',
-                    updatedInput,
-                    savedTokens: savedTok,
-                    reason: reasonMsg
-                  }
-                };
-              }
               if (trimRes.status === 'trimmed') {
                 const avgBytesPerLine = totalFileLines > 0 ? stInt.size / totalFileLines : 40;
                 const savedTok = Math.max(10, Math.round((trimRes.savedLines * avgBytesPerLine) / 4));
@@ -418,16 +372,21 @@ export function runPreToolUseHook(event = {}, options = {}) {
             const stClamp = fs.statSync(absClampPath);
             const clampStart = shieldVerdict.clampOffset || 1;
             const clampEnd = clampStart + shieldVerdict.clampLimit - 1;
-            updateReadSnapStoreAtomicSync(baseCwd, sessionId, (store) => {
-              recordReadIntervalEntry(
-                store,
-                absClampPath.replace(/\\/g, '/').toLowerCase(),
-                stClamp,
-                clampStart,
-                clampEnd
-              );
-              return store;
-            });
+            updateReadSnapStoreAtomicSync(
+              baseCwd,
+              sessionId,
+              (store) => {
+                recordReadIntervalEntry(
+                  store,
+                  absClampPath.replace(/\\/g, '/').toLowerCase(),
+                  stClamp,
+                  clampStart,
+                  clampEnd
+                );
+                return store;
+              },
+              cwdOptions
+            );
           }
         } catch (clampIntErr) {
           void clampIntErr; // ignore: non-fatal read interval update after clamp
@@ -447,7 +406,7 @@ export function runPreToolUseHook(event = {}, options = {}) {
           additionalContext: shieldVerdict.reason
         }
       };
-      return {
+      return finalize({
         exitCode: 0,
         stdout: JSON.stringify(clampOut),
         stderr: '',
@@ -468,7 +427,7 @@ export function runPreToolUseHook(event = {}, options = {}) {
           rawClampedTokens: shieldVerdict.rawClampedTokens,
           savedUSD: shieldVerdict.savedUSD
         }
-      };
+      });
     }
 
     if (shieldVerdict.action === 'deny') {
@@ -479,7 +438,7 @@ export function runPreToolUseHook(event = {}, options = {}) {
           permissionDecisionReason: shieldVerdict.reason
         }
       };
-      return {
+      return finalize({
         exitCode: 0,
         stdout: JSON.stringify(denyOut),
         stderr: '',
@@ -494,20 +453,25 @@ export function runPreToolUseHook(event = {}, options = {}) {
           savedTokens: shieldVerdict.savedTokens,
           savedUSD: shieldVerdict.savedUSD
         }
-      };
+      });
     }
 
     if (trimmedByInterval) {
-      updateReadSnapStoreAtomicSync(baseCwd, sessionId, (store) => {
-        recordReadIntervalEntry(
-          store,
-          trimmedByInterval.normKey,
-          trimmedByInterval.statObj,
-          trimmedByInterval.offset,
-          trimmedByInterval.offset + trimmedByInterval.limit - 1
-        );
-        return store;
-      });
+      updateReadSnapStoreAtomicSync(
+        baseCwd,
+        sessionId,
+        (store) => {
+          recordReadIntervalEntry(
+            store,
+            trimmedByInterval.normKey,
+            trimmedByInterval.statObj,
+            trimmedByInterval.offset,
+            trimmedByInterval.offset + trimmedByInterval.limit - 1
+          );
+          return store;
+        },
+        cwdOptions
+      );
       if (canRecordLedger) {
         recordInterventionSavings(
           {
@@ -516,8 +480,7 @@ export function runPreToolUseHook(event = {}, options = {}) {
             modelId,
             savedTokens: trimmedByInterval.savedTokens,
             dedupeId:
-              event.tool_use_id ||
-              event.toolUseId ||
+              canonical.toolUseId ||
               `interval_trim:${sessionId}:${path.basename(trimmedByInterval.absPath)}:${trimmedByInterval.reqStart}:${trimmedByInterval.reqEnd}`,
             detail: `Trimmed overlapping read of ${path.basename(trimmedByInterval.absPath)} to L${trimmedByInterval.offset}-L${trimmedByInterval.offset + trimmedByInterval.limit - 1}`
           },
@@ -540,7 +503,7 @@ export function runPreToolUseHook(event = {}, options = {}) {
           additionalContext: trimReason
         }
       };
-      return {
+      return finalize({
         exitCode: 0,
         stdout: JSON.stringify(allowOut),
         stderr: '',
@@ -553,7 +516,7 @@ export function runPreToolUseHook(event = {}, options = {}) {
           savedTokens: trimmedByInterval.savedTokens,
           reason: trimReason
         }
-      };
+      });
     }
 
     // Record clean explicit or small full Read interval into read_snapshots_<sid>.json
@@ -570,16 +533,21 @@ export function runPreToolUseHook(event = {}, options = {}) {
             const recEnd = hasExplicitLineSlice && effectiveSliceLimit
               ? Math.min(totalRecLines, recStart + effectiveSliceLimit - 1)
               : totalRecLines;
-            updateReadSnapStoreAtomicSync(baseCwd, sessionId, (store) => {
-              recordReadIntervalEntry(
-                store,
-                absRecPath.replace(/\\/g, '/').toLowerCase(),
-                stRec,
-                recStart,
-                recEnd
-              );
-              return store;
-            });
+            updateReadSnapStoreAtomicSync(
+              baseCwd,
+              sessionId,
+              (store) => {
+                recordReadIntervalEntry(
+                  store,
+                  absRecPath.replace(/\\/g, '/').toLowerCase(),
+                  stRec,
+                  recStart,
+                  recEnd
+                );
+                return store;
+              },
+              cwdOptions
+            );
           }
         }
       } catch (recErr) {
@@ -596,20 +564,27 @@ export function runPreToolUseHook(event = {}, options = {}) {
         additionalContext: advisoryNotice.additionalContext || advisoryNotice.reason
       }
     };
-    return {
+    return finalize({
       exitCode: 0,
       stdout: JSON.stringify(advOut),
       stderr: '',
       verdict: advisoryNotice
-    };
+    });
   }
 
-  return {
+  return finalize({
     exitCode: 0,
     stdout: '',
     stderr: '',
     verdict: { triggered: false, decision: 'allow', reason: null }
-  };
+  });
+}
+
+/**
+ * Evaluates a `PreToolUse` hook event and returns the host-formatted exit/stdout contract.
+ */
+export function runPreToolUseHook(event = {}, options = {}) {
+  return evaluatePreToolUseCore(event, options);
 }
 
 export default { runPreToolUseHook };
