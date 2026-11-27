@@ -11,7 +11,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { getClientAdapter, normalizeHookEvent } from '../clients/detect.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
-import { getHomeDir } from '../config/paths.mjs';
+import { getBurnoffCacheDir, getHomeDir } from '../config/paths.mjs';
 import { computeTotalPromptTokens, resolveEffectiveRates } from '../config/loader.mjs';
 import { atomicWriteFileSync } from '../storage/atomic-io.mjs';
 import {
@@ -19,11 +19,14 @@ import {
   classifyShellPostToolPolicy,
   getDefaultToolLogsDbPath
 } from '../storage/fts5-archive.mjs';
-import { recordSavingsReceipt, LEDGER_BUCKETS } from '../storage/ledger.mjs';
-import { recordToolOutcomeAtomicSync } from './loop-breaker.mjs';
+import { recordSavingsReceipt, rotateMonthlyLedger, LEDGER_BUCKETS } from '../storage/ledger.mjs';
+import { recordToolOutcomeAtomicSync, releaseScopeLock } from './loop-breaker.mjs';
 
 export const OFFLOAD_TOKEN_THRESHOLD = 4000;
 export const CHARS_PER_TOKEN_ESTIMATE = 4;
+export const DEFAULT_ARTIFACT_MAX_FILES = 200;
+export const DEFAULT_ARTIFACT_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
+export const OPPORTUNISTIC_GC_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 export const CRITICAL_ERROR_REGEX =
   /(Error|Exception|FAIL|error\[E\d+\]|panic:|ERR!|ERESOLVE|AssertionError|SyntaxError)/i;
@@ -43,6 +46,7 @@ const HTML_BOILERPLATE_BLOCK_REGEX =
 const SHELL_TOOL_NAME_RE = /^(?:Bash|PowerShell|pwsh|cmd|sh|run_command|execute_bash)$/i;
 const PROTECTED_WORKSPACE_TOOL_RE =
   /^(?:Read|read_file|view_file|View|Edit|edit_file|Write|write_file|replace_file_content|MultiEdit|NotebookEdit)$/i;
+const EDIT_WRITE_SCOPE_LOCK_REGEX = /^(?:Edit|Write|MultiEdit|NotebookEdit)$/i;
 const ELIGIBLE_POST_TOOL_RE =
   /^(?:Bash|PowerShell|pwsh|cmd|sh|run_command|execute_bash|WebFetch|Grep|Glob|Task|Agent|mcp__.+)$/i;
 
@@ -153,7 +157,7 @@ export function isHostTruncatedShellOutput(toolName, rawOutput) {
   return String(rawOutput || '').length >= resolveHostShellOutputCap() - 100;
 }
 
-export function didToolExecutionFail(event = {}) {
+export function didToolExecutionFail(event = {}, toolNameHint = '') {
   const hookEventName = String(event.hook_event_name || event.hookEventName || '');
   if (hookEventName === 'PostToolUseFailure') {
     return true;
@@ -184,6 +188,25 @@ export function didToolExecutionFail(event = {}) {
       return true;
     }
   }
+
+  const rawTool = String(
+    toolNameHint || event.tool_name || event.toolName || event.toolCall?.name || event.name || ''
+  ).trim();
+  const isShellLike =
+    !rawTool || SHELL_TOOL_NAME_RE.test(rawTool) || /^(?:Shell|Command)$/i.test(rawTool);
+  if (isShellLike) {
+    const rawText = stripAnsiAndSpinners(extractPostToolText(event));
+    if (rawText) {
+      const exitMarkerRe =
+        /(?:^|\r?\n)\s*(?:exit\s+(?:code|status)|command\s+exited\s+with\s+(?:code|status)|process\s+exited\s+with\s+(?:code|status)|returned\s+non-zero\s+exit\s+status)\s*[:=]?\s*(-?\d+)\b/gim;
+      for (const m of rawText.matchAll(exitMarkerRe)) {
+        const code = Number(m[1]);
+        if (Number.isFinite(code) && code !== 0) {
+          return true;
+        }
+      }
+    }
+  }
   return false;
 }
 
@@ -198,9 +221,177 @@ function resolvePostOutputMode(policyPost = {}) {
   return 'auto';
 }
 
-function offloadOversizedOutput(toolName, cleanText, filteredLines, criticalErrorLines, baseCwd) {
+export function enforceArtifactDirCap(
+  artifactsDir,
+  {
+    maxFiles = DEFAULT_ARTIFACT_MAX_FILES,
+    maxTotalBytes = DEFAULT_ARTIFACT_MAX_TOTAL_BYTES,
+    keepPath = null
+  } = {}
+) {
+  if (!artifactsDir || !fs.existsSync(artifactsDir)) {
+    return { removedFiles: 0, reclaimedBytes: 0 };
+  }
+  const keepAbs = keepPath ? path.resolve(keepPath) : null;
+  let entries;
+  try {
+    entries = fs.readdirSync(artifactsDir, { withFileTypes: true });
+  } catch (err) {
+    void err; // ignore: unreadable artifacts dir skips cap
+    return { removedFiles: 0, reclaimedBytes: 0 };
+  }
+
+  const files = [];
+  let totalBytes = 0;
+  for (const ent of entries) {
+    if (!ent.isFile() || !/^burnoff_.*\.txt$/i.test(ent.name)) continue;
+    const full = path.join(artifactsDir, ent.name);
+    try {
+      const st = fs.statSync(full);
+      files.push({ full, abs: path.resolve(full), mtimeMs: st.mtimeMs || 0, size: st.size || 0 });
+      totalBytes += st.size || 0;
+    } catch (err) {
+      void err; // ignore: vanished artifact entry skipped
+    }
+  }
+
+  if (files.length <= maxFiles && totalBytes <= maxTotalBytes) {
+    return { removedFiles: 0, reclaimedBytes: 0 };
+  }
+
+  files.sort((a, b) => a.mtimeMs - b.mtimeMs);
+  let remainingFiles = files.length;
+  let remainingBytes = totalBytes;
+  let removedFiles = 0;
+  let reclaimedBytes = 0;
+
+  for (const f of files) {
+    if (remainingFiles <= maxFiles && remainingBytes <= maxTotalBytes) break;
+    if (keepAbs && f.abs === keepAbs) continue;
+    try {
+      fs.unlinkSync(f.full);
+      remainingFiles -= 1;
+      remainingBytes -= f.size;
+      removedFiles += 1;
+      reclaimedBytes += f.size;
+    } catch (err) {
+      void err; // ignore: locked or already removed artifact
+    }
+  }
+
+  return { removedFiles, reclaimedBytes };
+}
+
+function reapStaleFilesInDir(dirPath, cutoffMs, skipNames = new Set()) {
+  if (!dirPath || !fs.existsSync(dirPath)) {
+    return { removedFiles: 0, reclaimedBytes: 0 };
+  }
+  let entries;
+  try {
+    entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch (err) {
+    void err; // ignore: unreadable cache directory
+    return { removedFiles: 0, reclaimedBytes: 0 };
+  }
+  let removedFiles = 0;
+  let reclaimedBytes = 0;
+  for (const ent of entries) {
+    if (!ent.isFile()) continue;
+    if (
+      skipNames.has(ent.name) ||
+      ent.name.startsWith('tool_logs_fts5.db') ||
+      ent.name.startsWith('tool_logs_fallback.json')
+    ) {
+      continue;
+    }
+    const full = path.join(dirPath, ent.name);
+    try {
+      const st = fs.statSync(full);
+      if (st.mtimeMs < cutoffMs) {
+        fs.unlinkSync(full);
+        removedFiles += 1;
+        reclaimedBytes += st.size;
+      }
+    } catch (err) {
+      void err; // ignore: locked or concurrently unlinked cache file
+    }
+  }
+  return { removedFiles, reclaimedBytes };
+}
+
+/**
+ * Throttled (<= 1x per 24h) cache reap, artifact cap enforcement, and monthly ledger rotation.
+ */
+export function runOpportunisticPostToolGc({
+  baseCwd = null,
+  homeDir = null,
+  maxCacheAgeDays = 14,
+  nowMs = Date.now(),
+  force = false,
+  artifactMaxFiles = DEFAULT_ARTIFACT_MAX_FILES,
+  artifactMaxBytes = DEFAULT_ARTIFACT_MAX_TOTAL_BYTES
+} = {}) {
+  const cacheDir = getBurnoffCacheDir(homeDir);
+  const stampPath = path.join(cacheDir, 'burnoff_last_gc.json');
+  const skipNames = new Set(['burnoff_last_gc.json']);
+
+  if (!force && fs.existsSync(stampPath)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(stampPath, 'utf8'));
+      const lastGcMs = Number(raw?.lastGcMs || 0);
+      if (lastGcMs > 0 && nowMs - lastGcMs < OPPORTUNISTIC_GC_INTERVAL_MS) {
+        return { skipped: true, reason: 'throttled_24h', lastGcMs };
+      }
+    } catch (err) {
+      void err; // ignore: corrupt stamp file falls through to run GC
+    }
+  }
+
+  try {
+    fs.mkdirSync(cacheDir, { recursive: true });
+    atomicWriteFileSync(stampPath, JSON.stringify({ lastGcMs: nowMs }) + '\n', {
+      encoding: 'utf8',
+      mode: 0o600,
+      dirMode: 0o700
+    });
+  } catch (err) {
+    void err; // ignore: stamp write error does not fail hook
+  }
+
+  const cutoffMs = nowMs - Math.max(1, Number(maxCacheAgeDays || 14)) * 24 * 60 * 60 * 1000;
+  const homeReap = reapStaleFilesInDir(cacheDir, cutoffMs, skipNames);
+  const wsCacheReap = baseCwd
+    ? reapStaleFilesInDir(path.join(baseCwd, '.claude', 'cache'), cutoffMs, skipNames)
+    : { removedFiles: 0, reclaimedBytes: 0 };
+  const artifactsDir = baseCwd ? path.join(baseCwd, '.claude', 'cache', 'artifacts') : null;
+  const wsArtifactsReap = artifactsDir
+    ? reapStaleFilesInDir(artifactsDir, cutoffMs, skipNames)
+    : { removedFiles: 0, reclaimedBytes: 0 };
+  const cappedArtifacts = artifactsDir
+    ? enforceArtifactDirCap(artifactsDir, { maxFiles: artifactMaxFiles, maxTotalBytes: artifactMaxBytes })
+    : { removedFiles: 0, reclaimedBytes: 0 };
+  const ledgerRotation = rotateMonthlyLedger({ homeDir, nowMs });
+
+  return {
+    skipped: false,
+    lastGcMs: nowMs,
+    reapedFiles: homeReap.removedFiles + wsCacheReap.removedFiles + wsArtifactsReap.removedFiles,
+    reclaimedBytes:
+      homeReap.reclaimedBytes + wsCacheReap.reclaimedBytes + wsArtifactsReap.reclaimedBytes + cappedArtifacts.reclaimedBytes,
+    cappedArtifacts,
+    ledgerRotation
+  };
+}
+
+function offloadOversizedOutput(
+  toolName,
+  cleanText,
+  filteredLines,
+  criticalErrorLines,
+  baseCwd,
+  { artifactMaxFiles = DEFAULT_ARTIFACT_MAX_FILES, artifactMaxBytes = DEFAULT_ARTIFACT_MAX_TOTAL_BYTES } = {}
+) {
   const sha256 = crypto.createHash('sha256').update(cleanText, 'utf8').digest('hex');
-  const relativeArtifactPath = `.claude/cache/artifacts/burnoff_${sha256}.txt`;
   const candidateArtifactPath = path.join(
     baseCwd,
     '.claude',
@@ -211,6 +402,11 @@ function offloadOversizedOutput(toolName, cleanText, filteredLines, criticalErro
 
   try {
     atomicWriteFileSync(candidateArtifactPath, cleanText, { encoding: 'utf8', mode: 0o600, dirMode: 0o700 });
+    enforceArtifactDirCap(path.dirname(candidateArtifactPath), {
+      maxFiles: artifactMaxFiles,
+      maxTotalBytes: artifactMaxBytes,
+      keepPath: candidateArtifactPath
+    });
   } catch (err) {
     void err; // ignore: fail-open offload preserves ANSI-cleaned output in memory
     return { offloaded: false, artifactPath: null, output: cleanText };
@@ -221,8 +417,7 @@ function offloadOversizedOutput(toolName, cleanText, filteredLines, criticalErro
   const nonEmpty = filteredLines.filter((l) => l.trim().length > 0);
   const sampleLines = nonEmpty.slice(0, 3);
   const summaryParts = [
-    `[Burnoff Artifact Offload: ${originalTokens.toLocaleString('en-US')} tokens (${rawLines.length} lines) -> ${relativeArtifactPath}]`,
-    `Full lossless ${toolName} output saved to: ${candidateArtifactPath}`,
+    `[Burnoff Artifact Offload: ${originalTokens.toLocaleString('en-US')} tokens (${rawLines.length} lines) archived locally]`,
     `Sample lines (1..${sampleLines.length}):`,
     ...sampleLines.map((l, idx) => `  ${idx + 1}: ${l.slice(0, 200)}`)
   ];
@@ -336,7 +531,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
       rawEvent.tier1Active ||
       globalThis.process?.env?.BURNOFF_TIER1_ACTIVE === '1'
   );
-  const failed = canonical.failed === true || didToolExecutionFail(rawEvent);
+  const failed = canonical.failed === true || didToolExecutionFail(rawEvent, toolName);
 
   if (
     tier1Active &&
@@ -389,6 +584,40 @@ export function runPostToolUseHook(event = {}, options = {}) {
       },
       cwdOptions
     );
+
+    if (
+      EDIT_WRITE_SCOPE_LOCK_REGEX.test(toolName) &&
+      filePath &&
+      policy.guards?.scopeLockEnabled !== false
+    ) {
+      const ownerId = String(
+        canonical.agentId || rawEvent.ownerId || rawEvent.agentId || rawEvent.subagentId || sessionId
+      );
+      try {
+        releaseScopeLock(ownerId, {
+          ...cwdOptions,
+          scope: filePath,
+          nowMs: options.nowMs ?? Date.now()
+        });
+      } catch (err) {
+        void err; // ignore: best-effort scope lock release
+      }
+    }
+
+    if (options.disableOpportunisticGc !== true) {
+      try {
+        runOpportunisticPostToolGc({
+          baseCwd: hasExplicitCwd ? baseCwd : null,
+          homeDir: options.homeDir || null,
+          maxCacheAgeDays: Number(postCfg.retentionDays ?? 30),
+          nowMs: options.nowMs ?? Date.now(),
+          artifactMaxFiles: Number(options.artifactMaxFiles ?? postCfg.artifactMaxFiles ?? DEFAULT_ARTIFACT_MAX_FILES),
+          artifactMaxBytes: Number(options.artifactMaxBytes ?? postCfg.artifactMaxBytes ?? DEFAULT_ARTIFACT_MAX_TOTAL_BYTES)
+        });
+      } catch (gcErr) {
+        void gcErr; // ignore: non-fatal opportunistic post-tool gc
+      }
+    }
   }
 
   // Antigravity PostToolUse expects `{}` only and provides no tool stdout to compress.
@@ -454,7 +683,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
       const ftsDbPath =
         options.dbPath ||
         options.ftsDbPath ||
-        getDefaultToolLogsDbPath(options.homeDir || getHomeDir());
+        getDefaultToolLogsDbPath(options.homeDir || null);
       const turnId = String(event.tool_use_id || event.turn_id || event.turnId || `turn-${Date.now()}`);
       const ftsComp = compressCliOutputFts5Sync({
         sessionId,
@@ -463,7 +692,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
         exitCode: typeof rawExit === 'number' ? rawExit : (failed ? 1 : 0),
         rawOutput: ansiCleanShell,
         dbPath: ftsDbPath,
-        homeDir: options.homeDir || getHomeDir(),
+        homeDir: options.homeDir || null,
         recordLedger: false,
         minBytes: minFtsBytes,
         minTokensSaved: Number(options.minTokensSaved ?? 500),
@@ -497,9 +726,14 @@ export function runPostToolUseHook(event = {}, options = {}) {
     }
   }
 
+  const isMcpTool = /^mcp__/i.test(toolName);
+  const postOutputMode = resolvePostOutputMode(postCfg);
+
   if (ftsSavedTokens === 0) {
     const allowOffload =
-      !(isShellTool && shellPolicy.allowOffload === false) && options.disableOffload !== true;
+      (isMcpTool || postOutputMode !== 'auto') &&
+      !(isShellTool && shellPolicy.allowOffload === false) &&
+      options.disableOffload !== true;
     sanitized = sanitizePostOutputFallback(toolName, rawOutput, {
       baseCwd: hasExplicitCwd ? baseCwd : null,
       allowOffload,
@@ -511,20 +745,17 @@ export function runPostToolUseHook(event = {}, options = {}) {
     wasModified = sanitized.sanitized;
   }
 
-  const isMcpTool = /^mcp__/i.test(toolName);
-  const postOutputMode = resolvePostOutputMode(postCfg);
   const replacement =
     !isMcpTool && wasModified && postOutputMode === 'replace'
       ? buildReplacementToolOutput(event, finalOutput)
       : { ok: false };
   const wouldInflate = !isMcpTool && replacement.ok && finalOutput.length >= rawOutput.length;
   const effectiveReplacementOk = replacement.ok && !wouldInflate;
-  const hasActionablePointer = Boolean(sanitized.offloaded || ftsSavedTokens > 0);
   const emitContext =
     !isMcpTool &&
     !effectiveReplacementOk &&
     wasModified &&
-    (postOutputMode === 'context' || (postOutputMode === 'auto' && hasActionablePointer));
+    postOutputMode === 'context';
 
   if (!wasModified || (!isMcpTool && !effectiveReplacementOk && !emitContext)) {
     return {
@@ -607,10 +838,15 @@ export function runPostToolUseHook(event = {}, options = {}) {
 export default {
   OFFLOAD_TOKEN_THRESHOLD,
   CHARS_PER_TOKEN_ESTIMATE,
+  DEFAULT_ARTIFACT_MAX_FILES,
+  DEFAULT_ARTIFACT_MAX_TOTAL_BYTES,
+  OPPORTUNISTIC_GC_INTERVAL_MS,
   CRITICAL_ERROR_REGEX,
   stripAnsiAndSpinners,
   extractCriticalErrorLines,
   extractPostToolText,
+  enforceArtifactDirCap,
+  runOpportunisticPostToolGc,
   buildReplacementToolOutput,
   isHostTruncatedShellOutput,
   didToolExecutionFail,

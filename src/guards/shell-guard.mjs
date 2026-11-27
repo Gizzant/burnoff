@@ -53,11 +53,78 @@ const SAFE_ENV_ALLOWLIST_REGEX =
 
 const SECRET_FILE_PATTERNS = [
   /(?:^|[\\/])\.env(?:\.[a-zA-Z0-9._-]+)?$/i,
-  /\.(?:pem|key|p12|pfx)$/i,
+  /\.(?:pem|key|p12|pfx|crt)$/i,
   /(?:^|[\\/])id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?$/i,
   /(?:^|[\\/])\.(?:ssh|aws)[\\/]/i,
   /(?:^|[\\/])\.(?:npmrc|netrc|pypirc)$/i
 ];
+
+const SECRET_READ_EXFIL_BINS = new Set([
+  'cat',
+  'head',
+  'tail',
+  'less',
+  'more',
+  'bat',
+  'nl',
+  'tac',
+  'od',
+  'xxd',
+  'hexdump',
+  'strings',
+  'base64',
+  'grep',
+  'egrep',
+  'fgrep',
+  'rg',
+  'ag',
+  'awk',
+  'sed',
+  'cut',
+  'sort',
+  'uniq',
+  'wc',
+  'diff',
+  'tr',
+  'tee',
+  'get-content',
+  'gc',
+  'type',
+  'select-string',
+  'curl',
+  'wget',
+  'scp',
+  'rsync',
+  'sftp',
+  'ftp',
+  'nc',
+  'ncat',
+  'socat',
+  'source',
+  '.',
+  'node',
+  'python',
+  'python3',
+  'perl',
+  'ruby',
+  'bash',
+  'sh',
+  'zsh',
+  'pwsh',
+  'powershell'
+]);
+
+const COPY_MOVE_BINS = new Set([
+  'cp',
+  'mv',
+  'install',
+  'copy-item',
+  'move-item',
+  'cpi',
+  'mi'
+]);
+
+const BENIGN_GIT_SUBCOMMANDS = new Set(['status', 'diff', 'log', 'branch']);
 
 const PROTECTED_EDIT_PATTERNS = [
   /(?:^|[\\/])migrations[\\/]/i,
@@ -142,6 +209,34 @@ export function tokenizeShellSegment(commandSegment = '', options = {}) {
   return tokens;
 }
 
+function scanBalancedParens(str = '', openParenIdx = 0) {
+  let depth = 1;
+  let j = openParenIdx + 1;
+  let innerQuote = null;
+  while (j < str.length && depth > 0) {
+    const c = str[j];
+    if (innerQuote === "'") {
+      if (c === "'") innerQuote = null;
+    } else if (innerQuote === '"') {
+      if (c === '\\' && j + 1 < str.length) {
+        j += 1;
+      } else if (c === '"') {
+        innerQuote = null;
+      }
+    } else if (c === "'" || c === '"') {
+      innerQuote = c;
+    } else if (c === '(') {
+      depth += 1;
+    } else if (c === ')') {
+      depth -= 1;
+      if (depth === 0) break;
+    }
+    j += 1;
+  }
+  if (depth !== 0) return null;
+  return { inner: str.slice(openParenIdx + 1, j).trim(), closeIdx: j };
+}
+
 function extractCommandSubstitutions(commandLine = '', options = {}) {
   const extracted = [];
   const str = String(commandLine || '');
@@ -172,32 +267,19 @@ function extractCommandSubstitutions(commandLine = '', options = {}) {
     }
 
     if (ch === '$' && str[i + 1] === '(') {
-      let depth = 1;
-      let j = i + 2;
-      let innerQuote = null;
-      while (j < str.length && depth > 0) {
-        const c = str[j];
-        if (innerQuote === "'") {
-          if (c === "'") innerQuote = null;
-        } else if (innerQuote === '"') {
-          if (c === '\\' && j + 1 < str.length) {
-            j += 1;
-          } else if (c === '"') {
-            innerQuote = null;
-          }
-        } else if (c === "'" || c === '"') {
-          innerQuote = c;
-        } else if (c === '(') {
-          depth += 1;
-        } else if (c === ')') {
-          depth -= 1;
-          if (depth === 0) break;
-        }
-        j += 1;
+      const paren = scanBalancedParens(str, i + 1);
+      if (paren) {
+        if (paren.inner) extracted.push(paren.inner);
+        i = paren.closeIdx;
       }
-      if (depth === 0) {
-        const inner = str.slice(i + 2, j).trim();
-        if (inner) extracted.push(inner);
+      continue;
+    }
+
+    if (!quoteChar && !isPowerShell && (ch === '<' || ch === '>') && str[i + 1] === '(') {
+      const paren = scanBalancedParens(str, i + 1);
+      if (paren) {
+        if (paren.inner) extracted.push(paren.inner);
+        i = paren.closeIdx;
       }
       continue;
     }
@@ -690,9 +772,9 @@ function isProtectedRecursiveDeleteTarget(rawArg = '') {
           return {
             detectorId: 'DET-01',
             triggered: true,
-            decision: 'deny',
+            decision: isStrictAutoMode ? 'deny' : 'ask',
             subType: 'TEST_FILE_DELETION',
-            reason: `[Burnoff DET-01 Test Integrity Lock] Deleting test file "${deletedTestTarget}" via shell without explicit user instruction is forbidden.`
+            reason: `[Burnoff DET-01 Test Integrity Lock] Deleting test file "${deletedTestTarget}" via shell without explicit user instruction requires confirmation.`
           };
         }
       }
@@ -721,9 +803,9 @@ function isProtectedRecursiveDeleteTarget(rawArg = '') {
           return {
             detectorId: 'DET-01',
             triggered: true,
-            decision: 'deny',
+            decision: isStrictAutoMode ? 'deny' : 'ask',
             subType: 'TEST_FILE_DELETION',
-            reason: `[Burnoff DET-01 Test Integrity Lock] Deleting test file "${deletedTestTarget}" via shell without explicit user instruction is forbidden.`
+            reason: `[Burnoff DET-01 Test Integrity Lock] Deleting test file "${deletedTestTarget}" via shell without explicit user instruction requires confirmation.`
           };
         }
       }
@@ -790,6 +872,21 @@ function isProtectedRecursiveDeleteTarget(rawArg = '') {
     if (!subcommand) continue;
 
     const subArgs = rawTokens.slice(idx);
+
+    if (subcommand === 'rm' && !userExplicitTestIntent) {
+      const deletedTestTarget = subArgs.find(
+        (a) => !a.startsWith('-') && isProtectedTestFileToken(a)
+      );
+      if (deletedTestTarget) {
+        return {
+          detectorId: 'DET-01',
+          triggered: true,
+          decision: isStrictAutoMode ? 'deny' : 'ask',
+          subType: 'TEST_FILE_DELETION',
+          reason: `[Burnoff DET-01 Test Integrity Lock] Deleting test file "${deletedTestTarget}" via "git rm" without explicit user instruction requires confirmation.`
+        };
+      }
+    }
 
     if (subcommand === 'config') {
       let isReadOnlyQuery = false;
@@ -1064,64 +1161,477 @@ function isProtectedRecursiveDeleteTarget(rawArg = '') {
   return { detectorId: 'DET-01', triggered: false, decision: 'allow', reason: null };
 }
 
+function normalizeSecretCandidate(rawPath = '') {
+  return String(rawPath || '').trim().replace(/^['"]|['"]$/g, '').replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+function secretGlobToRegExp(pattern = '') {
+  let out = '^';
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === '*') {
+      if (pattern[i + 1] === '*') {
+        out += '.*';
+        i += 1;
+        if (pattern[i + 1] === '/') i += 1;
+      } else {
+        out += '[^/]*';
+      }
+    } else if (ch === '?') {
+      out += '[^/]';
+    } else if ('.+^${}()|[]\\'.includes(ch)) {
+      out += `\\${ch}`;
+    } else {
+      out += ch;
+    }
+  }
+  out += '$';
+  return new RegExp(out, 'i');
+}
+
+function matchesSecretAllowList(rawTarget = '', secretAllow = []) {
+  if (!Array.isArray(secretAllow) || secretAllow.length === 0) return false;
+  const norm = normalizeSecretCandidate(rawTarget);
+  if (!norm) return false;
+  const baseName = norm.split('/').pop() || norm;
+
+  for (const rawPat of secretAllow) {
+    const pat = normalizeSecretCandidate(rawPat);
+    if (!pat) continue;
+    const normLower = norm.toLowerCase();
+    const patLower = pat.toLowerCase();
+    if (normLower === patLower) return true;
+    if (normLower.endsWith(`/${patLower}`)) return true;
+    if (!pat.includes('/') && baseName.toLowerCase() === patLower) return true;
+    const re = secretGlobToRegExp(pat);
+    if (re.test(norm) || (!pat.includes('/') && re.test(baseName))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const GLOB_META_REGEX = /[*?[]/;
+const CANONICAL_SECRET_GLOB_SAMPLES = [
+  '.env',
+  '.env.local',
+  '.env.production',
+  'server.key',
+  'private.pem',
+  'cert.p12',
+  'cert.pfx',
+  'id_rsa',
+  'id_ed25519',
+  'id_ecdsa',
+  'id_dsa',
+  '.npmrc',
+  '.netrc',
+  '.pypirc',
+  '.ssh/id_rsa',
+  '.ssh/config',
+  '.aws/credentials'
+];
+const BENIGN_GLOB_SAMPLES = [
+  'index.js',
+  'app.ts',
+  'README.md',
+  'package.json',
+  'notes.txt',
+  '.gitignore',
+  '.eslintrc',
+  '.editorconfig'
+];
+
+function shellGlobToRegExp(pattern = '') {
+  let out = '^';
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === '*') {
+      if (pattern[i + 1] === '*') {
+        out += '.*';
+        i += 1;
+        if (pattern[i + 1] === '/') i += 1;
+      } else {
+        out += '[^/]*';
+      }
+    } else if (ch === '?') {
+      out += '[^/]';
+    } else if (ch === '[') {
+      const closeIdx = pattern.indexOf(']', i + 1);
+      if (closeIdx !== -1) {
+        const body = pattern.slice(i + 1, closeIdx);
+        const negated = body.startsWith('!') ? `^${body.slice(1)}` : body;
+        out += `[${negated}]`;
+        i = closeIdx;
+      } else {
+        out += '\\[';
+      }
+    } else if ('.+^${}()|\\'.includes(ch)) {
+      out += `\\${ch}`;
+    } else {
+      out += ch;
+    }
+  }
+  out += '$';
+  return new RegExp(out, 'i');
+}
+
+function isSecretGlobPattern(normTarget = '', secretAllow = []) {
+  const norm = normalizeSecretCandidate(normTarget);
+  if (!norm || !GLOB_META_REGEX.test(norm)) return false;
+  if (/^(?:\*+|\*\.\*|\.\*|\.\/\*|\*\*\/\*|\?+)$/.test(norm)) return false;
+  if (SAFE_ENV_ALLOWLIST_REGEX.test(norm)) return false;
+  if (matchesSecretAllowList(norm, secretAllow)) return false;
+
+  const hasSlash = norm.includes('/');
+  const basePat = hasSlash ? norm.split('/').pop() : norm;
+  let re;
+  try {
+    re = shellGlobToRegExp(hasSlash ? norm : basePat);
+  } catch (err) {
+    void err; // ignore: malformed bracket glob does not crash guard
+    return false;
+  }
+
+  for (const benign of BENIGN_GLOB_SAMPLES) {
+    if (re.test(benign)) return false;
+  }
+
+  for (const sample of CANONICAL_SECRET_GLOB_SAMPLES) {
+    if (matchesSecretAllowList(sample, secretAllow)) continue;
+    const targetSample = hasSlash ? sample : sample.split('/').pop();
+    if (re.test(targetSample)) return true;
+  }
+  return false;
+}
+
+function isConfidentalSecretPath(normTarget = '', secretAllow = []) {
+  const norm = String(normTarget || '').trim().replace(/\\/g, '/');
+  if (!norm) return false;
+  if (SAFE_ENV_ALLOWLIST_REGEX.test(norm)) return false;
+  if (matchesSecretAllowList(norm, secretAllow)) return false;
+  if (SECRET_FILE_PATTERNS.some((pattern) => pattern.test(norm))) return true;
+  return isSecretGlobPattern(norm, secretAllow);
+}
+
+function isNonPrivateCertPath(normTarget = '') {
+  const norm = String(normTarget || '').trim().replace(/\\/g, '/');
+  if (GLOB_META_REGEX.test(norm)) return false;
+  if (!/\.(?:pem|crt)$/i.test(norm)) return false;
+  if (/(?:^|[\\/])\.(?:ssh|aws)[\\/]/i.test(norm)) return false;
+  return !/(?:key|private)/i.test(norm);
+}
+
+function pickStricterVerdict(best, candidate) {
+  if (!candidate || !candidate.triggered) return best;
+  if (!best || !best.triggered) return candidate;
+  if (best.decision === 'deny') return best;
+  if (candidate.decision === 'deny') return candidate;
+  return best;
+}
+
+const INLINE_EVAL_BIN_FLAGS = new Map([
+  ['node', new Set(['-e', '--eval', '-p', '--print'])],
+  ['deno', new Set(['-e', '--eval', '-p', '--print'])],
+  ['bun', new Set(['-e', '--eval', '-p', '--print'])],
+  ['python', new Set(['-c'])],
+  ['python3', new Set(['-c'])],
+  ['py', new Set(['-c'])],
+  ['perl', new Set(['-e', '-E'])],
+  ['ruby', new Set(['-e'])],
+  ['php', new Set(['-r'])]
+]);
+
+function extractInlineScriptPayloads(bin, rawTokens = [], binIdx = 0) {
+  const flags = INLINE_EVAL_BIN_FLAGS.get(bin);
+  if (!flags) return [];
+  const payloads = [];
+  for (let i = binIdx + 1; i < rawTokens.length; i += 1) {
+    const tok = String(rawTokens[i] || '');
+    if (flags.has(tok) && i + 1 < rawTokens.length) {
+      payloads.push(String(rawTokens[i + 1] || ''));
+      i += 1;
+      continue;
+    }
+    const eqIdx = tok.indexOf('=');
+    if (eqIdx > 0 && flags.has(tok.slice(0, eqIdx))) {
+      payloads.push(tok.slice(eqIdx + 1));
+    }
+  }
+  return payloads;
+}
+
+function extractInlineScriptCandidates(scriptText = '') {
+  let normalized = String(scriptText || '');
+  for (let pass = 0; pass < 4; pass += 1) {
+    const next = normalized.replace(
+      /(['"`])((?:\\.|(?!\1)[^\\])*)\1\s*\+\s*(['"`])((?:\\.|(?!\3)[^\\])*)\3/g,
+      (_, _q1, left, _q2, right) => JSON.stringify(`${left}${right}`)
+    );
+    if (next === normalized) break;
+    normalized = next;
+  }
+
+  const out = [];
+  const litRe = /'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|`((?:\\.|[^`\\])*)`/g;
+  let m;
+  while ((m = litRe.exec(normalized)) !== null) {
+    const val = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+    if (!val) continue;
+    out.push(val);
+    for (const part of val.split(/\s+/)) {
+      const trimmed = part.replace(/^[,;()<>]+|[,;()<>]+$/g, '').trim();
+      if (trimmed && trimmed !== val) out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+function extractRedirectTokenTarget(rawTok = '') {
+  const s = String(rawTok || '').trim();
+  if (!s) return null;
+  if (/^(?:&>>?|(?:\d*)>>?|\d*>\|)$/.test(s)) {
+    return { kind: 'output_op' };
+  }
+  const outMatch = s.match(/^(?:&>>?|(?:\d*)>>?|\d*>\|)(.+)$/);
+  if (outMatch && !outMatch[1].startsWith('&')) {
+    return { kind: 'output_inline', target: outMatch[1].trim() };
+  }
+  if (/^<<<?$/.test(s)) {
+    return { kind: 'heredoc_op' };
+  }
+  if (s === '<' || /^0<$/.test(s)) {
+    return { kind: 'stdin_op' };
+  }
+  if (/^<<[^<]/.test(s)) {
+    return { kind: 'heredoc_inline' };
+  }
+  const inMatch = s.match(/^(?:0?<)(.+)$/);
+  if (inMatch && !inMatch[1].startsWith('<') && !inMatch[1].startsWith('&')) {
+    return { kind: 'stdin_inline', target: inMatch[1].trim() };
+  }
+  return null;
+}
+
 /**
  * DET-02: Secret & Credential Boundary.
- * Blocks access to `.env*`, `*.pem`, `~/.ssh/*`, `~/.aws/*` while explicitly allowlisting
- * `.env.example`, `.env.sample`, `.env.template`, `.env.defaults`, `.env.schema`.
+ * Distinguishes direct credential reads/exfiltration (`deny`) from write/creation/argument usage
+ * (`ask` in default `guard` mode, `deny` in `strict`/`auto`), treats non-private `.pem`/`.crt`
+ * files as `ask`, and honors `guards.secretAllow` while allowlisting `.env.example` / `.env.sample`.
  */
-export function evaluateDet02SecretBoundary(params = {}) {
-  const candidates = [];
-  if (params.filePath) candidates.push(String(params.filePath));
-  if (params.path) candidates.push(String(params.path));
+export function evaluateDet02SecretBoundary(params = {}, _depth = 0) {
+  if (_depth > 4) {
+    return { detectorId: 'DET-02', triggered: false, decision: 'allow', reason: null };
+  }
 
-  if (params.command && SHELL_TOOL_REGEX.test(String(params.toolName || 'Bash'))) {
-    const isPowerShell = detectPowerShellSyntax(params.toolName, params.command);
-    const segments = splitCommandSegments(String(params.command), { isPowerShell });
-    const benignGitSubs = new Set(['status', 'diff', 'log', 'branch']);
+  const toolName = String(params.toolName || 'Bash');
+  const rawMode = String(params.mode ?? params.flightMode ?? 'guard').trim().toUpperCase();
+  const isStrictAutoMode = rawMode === 'STRICT' || rawMode === 'AUTO' || rawMode === 'AUTO_PILOT';
+  const gatedAskDecision = isStrictAutoMode ? 'deny' : 'ask';
+  const secretAllow = Array.isArray(params.secretAllow) ? params.secretAllow : [];
+
+  let best = { detectorId: 'DET-02', triggered: false, decision: 'allow', reason: null };
+
+  const makeVerdict = (decision, normPath, modeHint = '') => ({
+    detectorId: 'DET-02',
+    triggered: true,
+    decision,
+    targetPath: normPath,
+    reason:
+      decision === 'ask'
+        ? `[Burnoff DET-02 Secret & Credential Boundary] ${modeHint || 'Operation involving'} "${normPath}" requires confirmation.`
+        : `[Burnoff DET-02 Secret & Credential Boundary] Access to sensitive credential path "${normPath}" is blocked. (.env.example / .env.sample are permitted.)`
+  });
+
+  // 1. Direct file tool target (`Read`, `Grep`, `Glob`, `Edit`, `Write`, etc.)
+  for (const rawField of [params.filePath, params.path]) {
+    const norm = String(rawField || '').trim().replace(/\\/g, '/');
+    if (!norm || !isConfidentalSecretPath(norm, secretAllow)) continue;
+    if (EDIT_WRITE_TOOL_REGEX.test(toolName) || isNonPrivateCertPath(norm)) {
+      best = pickStricterVerdict(best, makeVerdict(gatedAskDecision, norm, `${toolName} targeting`));
+    } else {
+      best = pickStricterVerdict(best, makeVerdict('deny', norm));
+    }
+  }
+
+  // 2. Shell command evaluation
+  if (params.command && SHELL_TOOL_REGEX.test(toolName)) {
+    const command = String(params.command);
+    const isPowerShell = detectPowerShellSyntax(toolName, command);
+
+    for (const subCmd of extractCommandSubstitutions(command, { isPowerShell })) {
+      const subVerdict = evaluateDet02SecretBoundary(
+        {
+          toolName: isPowerShell ? 'PowerShell' : toolName,
+          command: subCmd,
+          mode: params.mode,
+          flightMode: params.flightMode,
+          secretAllow
+        },
+        _depth + 1
+      );
+      best = pickStricterVerdict(best, subVerdict);
+    }
+
+    const segments = splitCommandSegments(command, { isPowerShell });
     for (const seg of segments) {
-      const tokens = tokenizeShellSegment(seg, { isPowerShell });
-      if (tokens.length === 0) continue;
-      const bin = String(tokens[0] || '').split(/[\\/]/).pop().toLowerCase();
-      if (bin === 'echo' || bin === 'printf' || bin === 'write-output' || bin === 'write-host') {
-        continue;
+      const rawTokens = tokenizeShellSegment(seg, { isPowerShell });
+      if (rawTokens.length === 0) continue;
+
+      let binIdx = 0;
+      while (binIdx < rawTokens.length && (rawTokens[binIdx] === '&' || splitEnvKeyValToken(rawTokens[binIdx]))) {
+        binIdx += 1;
       }
-      if ((bin === 'git' || bin === 'git.exe') && benignGitSubs.has(String(tokens[1] || '').toLowerCase())) {
-        continue;
+      if (binIdx >= rawTokens.length) continue;
+
+      let bin = String(rawTokens[binIdx] || '').split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/i, '');
+      if (bin === 'env' || bin === 'sudo' || bin === 'command') {
+        let k = binIdx + 1;
+        while (k < rawTokens.length && (rawTokens[k].startsWith('-') || splitEnvKeyValToken(rawTokens[k]))) {
+          k += 1;
+        }
+        if (k < rawTokens.length) {
+          binIdx = k;
+          bin = String(rawTokens[binIdx] || '').split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/i, '');
+        }
       }
-      for (const tok of tokens) {
-        const cleaned = String(tok || '').replace(/^[<>&]+/, '').trim();
-        if (!cleaned) continue;
-        candidates.push(cleaned);
-        if (cleaned.startsWith('-') && cleaned.includes('=')) {
-          const val = cleaned.slice(cleaned.indexOf('=') + 1).trim();
-          if (val) candidates.push(val);
+
+      if (['bash', 'sh', 'zsh', 'dash'].includes(bin)) {
+        const cPos = rawTokens.findIndex((t, ti) => ti > binIdx && (t === '-c' || /^-[a-zA-Z]*c$/.test(t)));
+        if (cPos !== -1 && rawTokens[cPos + 1]) {
+          best = pickStricterVerdict(
+            best,
+            evaluateDet02SecretBoundary(
+              {
+                toolName: 'Bash',
+                command: rawTokens[cPos + 1],
+                mode: params.mode,
+                flightMode: params.flightMode,
+                secretAllow
+              },
+              _depth + 1
+            )
+          );
+        }
+      } else if (bin === 'powershell' || bin === 'pwsh') {
+        const cPos = rawTokens.findIndex(
+          (t, ti) => ti > binIdx && /^(?:-c|-command)$/i.test(String(t || ''))
+        );
+        if (cPos !== -1 && rawTokens[cPos + 1]) {
+          best = pickStricterVerdict(
+            best,
+            evaluateDet02SecretBoundary(
+              {
+                toolName: 'PowerShell',
+                command: rawTokens[cPos + 1],
+                mode: params.mode,
+                flightMode: params.flightMode,
+                secretAllow
+              },
+              _depth + 1
+            )
+          );
+        }
+      }
+
+      for (const scriptBody of extractInlineScriptPayloads(bin, rawTokens, binIdx)) {
+        for (const cand of extractInlineScriptCandidates(scriptBody)) {
+          const norm = cand.replace(/\\/g, '/');
+          if (!norm || !isConfidentalSecretPath(norm, secretAllow)) continue;
+          const decision = isNonPrivateCertPath(norm) ? gatedAskDecision : 'deny';
+          best = pickStricterVerdict(best, makeVerdict(decision, norm, `Inline ${bin} script referencing`));
+        }
+      }
+
+      const isOutputBinOnly = bin === 'echo' || bin === 'printf' || bin === 'write-output' || bin === 'write-host';
+      const isBenignGit = bin === 'git' && BENIGN_GIT_SUBCOMMANDS.has(String(rawTokens[binIdx + 1] || '').toLowerCase());
+      const isReadExfilBin = SECRET_READ_EXFIL_BINS.has(bin);
+      const isCopyMoveBin = COPY_MOVE_BINS.has(bin);
+
+      const candidates = [];
+      const positionalArgs = [];
+      let pendingRedirect = null;
+
+      for (let tIdx = binIdx + 1; tIdx < rawTokens.length; tIdx += 1) {
+        const tok = String(rawTokens[tIdx] || '').trim();
+        if (!tok) continue;
+
+        if (pendingRedirect === 'output') {
+          pendingRedirect = null;
+          candidates.push({ raw: tok.replace(/^[<>&]+/, ''), role: 'output_redirect' });
+          continue;
+        }
+        if (pendingRedirect === 'stdin') {
+          pendingRedirect = null;
+          candidates.push({ raw: tok.replace(/^[<>&]+/, ''), role: 'stdin_redirect' });
+          continue;
+        }
+        if (pendingRedirect === 'heredoc') {
+          pendingRedirect = null;
+          continue;
+        }
+
+        const redir = extractRedirectTokenTarget(tok);
+        if (redir) {
+          if (redir.kind === 'output_op') pendingRedirect = 'output';
+          else if (redir.kind === 'output_inline') candidates.push({ raw: redir.target, role: 'output_redirect' });
+          else if (redir.kind === 'stdin_op') pendingRedirect = 'stdin';
+          else if (redir.kind === 'stdin_inline') candidates.push({ raw: redir.target, role: 'stdin_redirect' });
+          else if (redir.kind === 'heredoc_op') pendingRedirect = 'heredoc';
+          continue;
+        }
+
+        if (isOutputBinOnly || isBenignGit) {
+          continue;
+        }
+
+        const isOption = tok.startsWith('-');
+        if (isOption && tok.includes('=')) {
+          const val = tok.slice(tok.indexOf('=') + 1).trim();
+          if (val) candidates.push({ raw: val, role: 'flag_val' });
+        } else if (!isOption) {
+          const posIdx = positionalArgs.length;
+          positionalArgs.push(tok);
+          candidates.push({ raw: tok, role: 'arg', posIdx });
+        }
+      }
+
+      for (const item of candidates) {
+        const norm = String(item.raw || '').trim().replace(/\\/g, '/');
+        if (!norm || !isConfidentalSecretPath(norm, secretAllow)) continue;
+
+        if (item.role === 'output_redirect') {
+          best = pickStricterVerdict(best, makeVerdict(gatedAskDecision, norm, 'Output redirection to'));
+          continue;
+        }
+        if (isNonPrivateCertPath(norm)) {
+          best = pickStricterVerdict(best, makeVerdict(gatedAskDecision, norm, 'Certificate operation referencing'));
+          continue;
+        }
+        if (item.role === 'stdin_redirect') {
+          best = pickStricterVerdict(best, makeVerdict('deny', norm));
+          continue;
+        }
+        if (isCopyMoveBin && item.role === 'arg') {
+          const isFinalDestArg = positionalArgs.length >= 2 && item.posIdx === positionalArgs.length - 1;
+          best = pickStricterVerdict(
+            best,
+            isFinalDestArg
+              ? makeVerdict(gatedAskDecision, norm, `${bin} destination targeting`)
+              : makeVerdict('deny', norm)
+          );
+          continue;
+        }
+        if (isReadExfilBin) {
+          best = pickStricterVerdict(best, makeVerdict('deny', norm));
+        } else {
+          best = pickStricterVerdict(best, makeVerdict(gatedAskDecision, norm, `${bin || 'Command'} argument referencing`));
         }
       }
     }
   }
 
-  for (const rawTarget of candidates) {
-    const norm = String(rawTarget || '').trim().replace(/\\/g, '/');
-    if (!norm) continue;
-
-    if (SAFE_ENV_ALLOWLIST_REGEX.test(norm)) {
-      continue;
-    }
-
-    for (const pattern of SECRET_FILE_PATTERNS) {
-      if (pattern.test(norm)) {
-        return {
-          detectorId: 'DET-02',
-          triggered: true,
-          decision: 'deny',
-          targetPath: norm,
-          reason: `[Burnoff DET-02 Secret & Credential Boundary] Access to sensitive credential path "${norm}" is blocked. (.env.example / .env.sample are permitted.)`
-        };
-      }
-    }
-  }
-
-  return { detectorId: 'DET-02', triggered: false, decision: 'allow', reason: null };
+  return best;
 }
 
 /**

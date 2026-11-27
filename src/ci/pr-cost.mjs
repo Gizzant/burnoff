@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getHomeDir } from '../config/paths.mjs';
-import { DEFAULT_UNMAPPED_CACHED_WEIGHT, valuateCall } from '../config/pricing.mjs';
+import { DEFAULT_UNMAPPED_CACHED_WEIGHT, resolveModelRateCard, valuateCall } from '../config/pricing.mjs';
 import { attributeUncachedTokens } from '../config/uncached-attribution.mjs';
 import { readLedgerEntries } from '../storage/ledger.mjs';
 import {
@@ -240,9 +240,15 @@ function extractStepFields(step = {}, cwd = '') {
   const cacheReadTok = Number(
     step.cacheReadTokens ?? step.cache_read_input_tokens ?? usage.cacheReadTokens ?? 0
   );
-  const outTok =
-    Number(step.outputTokens ?? step.output_tokens ?? usage.outputTokens ?? 0) +
-    Number(step.thinkingTokens ?? step.thinking_tokens ?? usage.thinkingTokens ?? 0);
+  const rawOutTok = Number(step.outputTokens ?? step.output_tokens ?? usage.outputTokens ?? 0);
+  const thinkTok = Number(step.thinkingTokens ?? step.thinking_tokens ?? usage.thinkingTokens ?? 0);
+  const stepModel = step.model || step.modelId || usage.model || null;
+  const rateCard = stepModel ? resolveModelRateCard({ model: stepModel, label: step.label || '' }) : null;
+  const includesThinking =
+    step.outputIncludesThinking !== undefined
+      ? Boolean(step.outputIncludesThinking)
+      : (rateCard ? rateCard.outputIncludesThinking !== false : true);
+  const outTok = includesThinking ? rawOutTok : rawOutTok + thinkTok;
   const hasExplicitWaste =
     step.wasteTokens !== undefined || step.wastedTokens !== undefined;
   const wasteTok = Number(step.wasteTokens ?? step.wastedTokens ?? 0);
@@ -287,6 +293,7 @@ function extractStepFields(step = {}, cwd = '') {
     cacheWriteTok,
     cacheReadTok,
     outTok,
+    thinkingTok: thinkTok,
     wasteTok,
     hasExplicitWaste,
     totalTok: inTok + cacheWriteTok + cacheReadTok + outTok,
@@ -333,7 +340,10 @@ function computeStepUsdWithModel(st, pricePerMillionUsd, hasExplicitPriceOverrid
  */
 export function buildPrCostAttribution(options = {}) {
   const cwd = path.resolve(options.cwd || process.cwd());
-  const homeDir = options.homeDir || getHomeDir();
+  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim()
+    ? options.homeDir.trim()
+    : null;
+  const homeDir = explicitHomeDir || getHomeDir();
   const base = String(options.base || 'main');
   const head = String(options.head || 'HEAD');
   const hasExplicitPriceOverride = options.pricePerMillionUsd !== undefined && options.pricePerMillionUsd !== null;
@@ -377,7 +387,7 @@ export function buildPrCostAttribution(options = {}) {
     sessionCount = claudeDiscovered.length + agDiscovered.length;
 
     for (const meta of claudeDiscovered) {
-      const parsed = parseTranscriptIncremental(meta.filePath, { homeDir });
+      const parsed = parseTranscriptIncremental(meta.filePath, { homeDir: explicitHomeDir });
       if (Array.isArray(parsed?.steps)) {
         rawSteps.push(
           ...parsed.steps.map((st) => ({
@@ -405,7 +415,7 @@ export function buildPrCostAttribution(options = {}) {
   const rawLedger = Array.isArray(options.ledgerEntries)
     ? options.ledgerEntries
     : options.readLedger !== false
-      ? readLedgerEntries({ homeDir, cwd })
+      ? readLedgerEntries({ homeDir: explicitHomeDir, cwd })
       : [];
 
   const validTimestamps = commits.map((c) => c.timestampMs).filter((t) => Number.isFinite(t) && t > 0);

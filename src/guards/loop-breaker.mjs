@@ -12,6 +12,10 @@ import { getBurnoffRuntimeDir, getHomeDir, getWorkspaceStateDir } from '../confi
 
 export const DEFAULT_MAX_CONSECUTIVE_FAILURES = 3;
 export const DEFAULT_SCOPE_LOCK_TTL_MS = 15 * 60 * 1000;
+export const SUBAGENT_TOOL_REGEX = /^(?:Task|Agent|invoke_subagent)$/i;
+export const DEFAULT_SUBAGENT_MAX_BURST_COUNT = 4;
+export const DEFAULT_SUBAGENT_BURST_WINDOW_SEC = 60;
+export const DEFAULT_SUBAGENT_MAX_PROMPT_CHARS = 8000;
 const DET04_EXEMPT_READ_TOOLS = /^(?:Read|Grep|Glob)$/i;
 
 function readJsonSafe(filePath, fallback = null) {
@@ -42,8 +46,8 @@ export function computeToolFailureKey({ toolName = '', command = '', filePath = 
   const normTool = String(toolName || '').trim() || 'unknown';
   const rawCmd = String(command || '').trim();
   if (rawCmd) {
-    const cmdPrefix = rawCmd.split(/\s+/).slice(0, 2).join(' ');
-    return `${normTool}:${cmdPrefix}`;
+    const normalizedCmd = rawCmd.replace(/\s+/g, ' ').slice(0, 240);
+    return `${normTool}:${normalizedCmd}`;
   }
   const rawFile = String(filePath || '').trim();
   if (rawFile) {
@@ -53,7 +57,7 @@ export function computeToolFailureKey({ toolName = '', command = '', filePath = 
 }
 
 /**
- * DET-04: Consecutive Tool Failure Breaker (`>= maxConsecutiveFailures` -> block next attempt).
+ * DET-04: Consecutive Tool Failure Breaker (`>= maxConsecutiveFailures` -> gate next attempt).
  */
 export function evaluateDet04ConsecutiveFailures(params = {}) {
   const toolName = String(params.toolName || '');
@@ -86,15 +90,17 @@ export function evaluateDet04ConsecutiveFailures(params = {}) {
   const count = sameTool ? Math.max(0, Number(params.consecutiveFailures || 0)) : 0;
   const threshold = Math.max(1, Number(params.maxConsecutiveFailures ?? params.threshold ?? DEFAULT_MAX_CONSECUTIVE_FAILURES));
   const toolSuffix = params.toolName ? ` on ${params.toolName}` : '';
+  const rawMode = String(params.mode ?? params.flightMode ?? 'guard').trim().toUpperCase();
+  const isStrictAutoMode = rawMode === 'STRICT' || rawMode === 'AUTO' || rawMode === 'AUTO_PILOT';
 
   if (count >= threshold) {
     return {
       detectorId: 'DET-04',
       triggered: true,
-      decision: 'deny',
+      decision: isStrictAutoMode ? 'deny' : 'ask',
       consecutiveFailures: count,
       lastFailedToolKey: params.lastFailedToolKey || incomingKey || null,
-      reason: `[Burnoff DET-04 Consecutive Failure Breaker] ${count} consecutive identical tool failures detected${toolSuffix}. Halting next attempt to prevent retry churn; re-verify assumptions before retrying.`
+      reason: `[Burnoff DET-04 Consecutive Failure Breaker] ${count} consecutive identical tool failures detected${toolSuffix}. Confirm retry or re-verify assumptions before continuing.`
     };
   }
 
@@ -110,9 +116,13 @@ export function evaluateDet04ConsecutiveFailures(params = {}) {
 
 /**
  * Sanitizes a session ID for `burnoff_breaker_state_<sessionId>.json`.
+ * Rejects non-string values so objects never stringify into `_object_Object_`.
  */
 export function sanitizeBreakerSessionId(sessionId = 'default') {
-  return String(sessionId || 'default').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'default';
+  if (typeof sessionId !== 'string') return 'default';
+  const trimmed = sessionId.trim();
+  if (!trimmed) return 'default';
+  return trimmed.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'default';
 }
 
 /**
@@ -131,7 +141,7 @@ export function getBreakerStateFilePath(sessionId = 'default', options = {}) {
     return path.join(path.resolve(String(options.cwd)), '.claude', 'cache', `burnoff_breaker_state_${safeSid}.json`);
   }
   if (options?.useRuntimeDir) {
-    return path.join(getBurnoffRuntimeDir(options.homeDir || getHomeDir()), `burnoff_breaker_state_${safeSid}.json`);
+    return path.join(getBurnoffRuntimeDir(options.homeDir || null), `burnoff_breaker_state_${safeSid}.json`);
   }
   return path.join(getEffectiveCwd(options), '.claude', 'cache', `burnoff_breaker_state_${safeSid}.json`);
 }
@@ -392,10 +402,17 @@ export function acquireScopeLock(params = {}, options = {}) {
         }
       }
 
+      const mergeOwnerScopes = Boolean(params.mergeOwnerScopes ?? options.mergeOwnerScopes);
+      const existingOwner = mergeOwnerScopes
+        ? currentLocks.find((l) => l.ownerId === ownerId)
+        : null;
+      const mergedScopes = existingOwner
+        ? [...new Set([...(existingOwner.scopes || []), ...requestedScopes])]
+        : requestedScopes;
       const nextRecord = {
         ownerId,
-        scopes: requestedScopes,
-        acquiredAt: nowMs,
+        scopes: mergedScopes,
+        acquiredAt: existingOwner?.acquiredAt || nowMs,
         expiresAt: nowMs + ttlMs
       };
       const nextLocks = [
@@ -414,18 +431,56 @@ export function acquireScopeLock(params = {}, options = {}) {
       );
       return { acquired: true, lock: nextRecord, conflict: null };
     },
-    options
+    {
+      ...options,
+      fallbackValue: { ok: false, acquired: false, skippedByLockTimeout: true, conflict: null }
+    }
   );
 }
 
 export function releaseScopeLock(ownerId, options = {}) {
   const nowMs = options.nowMs ?? Date.now();
+  const cwd = getEffectiveCwd(options);
   const filePath = getScopeLocksPath(options);
+  const targetOwner = String(ownerId || '').trim();
+  const targetScope = options.scope ? normalizeScopePath(options.scope, cwd) : '';
+
   return withFileLockSync(
     filePath,
     () => {
       const currentLocks = parseLocksFromRaw(readJsonSafe(filePath, { locks: [] }), nowMs);
-      const nextLocks = currentLocks.filter((l) => l.ownerId !== ownerId);
+      let nextLocks;
+      if (targetScope) {
+        nextLocks = [];
+        for (const lock of currentLocks) {
+          if (lock.ownerId !== targetOwner) {
+            nextLocks.push(lock);
+            continue;
+          }
+          const remainingScopes = (lock.scopes || []).filter(
+            (s) => normalizeScopePath(s, cwd).toLowerCase() !== targetScope.toLowerCase()
+          );
+          if (remainingScopes.length > 0) {
+            nextLocks.push({ ...lock, scopes: remainingScopes });
+          }
+        }
+      } else {
+        nextLocks = currentLocks.filter((l) => l.ownerId !== targetOwner);
+      }
+
+      if (nextLocks.length === 0) {
+        if (fs.existsSync(filePath)) {
+          try {
+            fs.unlinkSync(filePath);
+          } catch (err) {
+            if (err?.code !== 'ENOENT') {
+              void err; // ignore: lock file unlink best-effort when empty
+            }
+          }
+        }
+        return { released: true, remainingLocks: 0 };
+      }
+
       atomicWriteJsonSync(
         filePath,
         {
@@ -438,7 +493,10 @@ export function releaseScopeLock(ownerId, options = {}) {
       );
       return { released: true, remainingLocks: nextLocks.length };
     },
-    options
+    {
+      ...options,
+      fallbackValue: { ok: false, released: false, skippedByLockTimeout: true, remainingLocks: 0 }
+    }
   );
 }
 
@@ -543,11 +601,131 @@ export function evaluateScopeAndQuotaBrake(params = {}, options = {}) {
   };
 }
 
+/**
+ * DET-05: Subagent Fan-Out & Prompt-Bloat Guard (`Task|Agent|invoke_subagent`).
+ * Flags rapid parallel subagent bursts or oversized child prompts that multiply prefill cost.
+ */
+export function evaluateDet05SubagentFanout(params = {}) {
+  const toolName = String(params.toolName || '');
+  if (!SUBAGENT_TOOL_REGEX.test(toolName)) {
+    return {
+      detectorId: 'DET-05',
+      triggered: false,
+      decision: 'allow',
+      subType: null,
+      burstCount: 0,
+      promptChars: 0,
+      reason: null,
+      additionalContext: null
+    };
+  }
+
+  const nowMs = Number.isFinite(Number(params.nowMs)) ? Number(params.nowMs) : Date.now();
+  const maxBurstCount = Math.max(1, Number(params.maxBurstCount ?? DEFAULT_SUBAGENT_MAX_BURST_COUNT));
+  const burstWindowSec = Math.max(1, Number(params.burstWindowSec ?? DEFAULT_SUBAGENT_BURST_WINDOW_SEC));
+  const maxPromptChars = Math.max(256, Number(params.maxPromptChars ?? DEFAULT_SUBAGENT_MAX_PROMPT_CHARS));
+  const windowStartMs = nowMs - burstWindowSec * 1000;
+
+  const recentRaw = Array.isArray(params.recentSpawnTimestampsMs) ? params.recentSpawnTimestampsMs : [];
+  const pruned = recentRaw
+    .map((ts) => Number(ts))
+    .filter((ts) => Number.isFinite(ts) && ts >= windowStartMs && ts <= nowMs);
+  const burstCount = pruned.length + 1;
+  const promptChars = String(params.promptText || '').length;
+
+  const burstExceeded = burstCount > maxBurstCount;
+  const promptExceeded = promptChars > maxPromptChars;
+
+  if (!burstExceeded && !promptExceeded) {
+    return {
+      detectorId: 'DET-05',
+      triggered: false,
+      decision: 'allow',
+      subType: null,
+      burstCount,
+      promptChars,
+      reason: null,
+      additionalContext: null
+    };
+  }
+
+  const subType =
+    burstExceeded && promptExceeded
+      ? 'BOTH'
+      : burstExceeded
+        ? 'BURST_FANOUT'
+        : 'OVERSIZED_PROMPT';
+  const action = String(params.action || 'advisory').trim().toLowerCase();
+  const decision = action === 'deny' ? 'deny' : 'allow';
+
+  const parts = [];
+  if (burstExceeded) {
+    parts.push(`burst spawn ${burstCount} > ${maxBurstCount} within ${burstWindowSec}s`);
+  }
+  if (promptExceeded) {
+    const estTok = Math.ceil(promptChars / 4);
+    parts.push(`child prompt ${promptChars.toLocaleString('en-US')} chars (~${estTok.toLocaleString('en-US')} est. tok) > ${maxPromptChars.toLocaleString('en-US')} chars`);
+  }
+  const reason =
+    `[Burnoff DET-05 Subagent Fan-Out Guard] ${parts.join(' and ')} on ${toolName}. ` +
+    `Pass narrow targeted task slices instead of full parent transcripts and keep parallel fan-out bounded.`;
+
+  return {
+    detectorId: 'DET-05',
+    triggered: true,
+    decision,
+    subType,
+    burstCount,
+    promptChars,
+    reason,
+    additionalContext: decision === 'allow' ? reason : null
+  };
+}
+
+/**
+ * Atomically records a subagent spawn timestamp within the active burst window.
+ */
+export function recordSubagentSpawnAtomicSync(
+  sessionId = 'default',
+  { nowMs = Date.now(), burstWindowSec = DEFAULT_SUBAGENT_BURST_WINDOW_SEC } = {},
+  options = {}
+) {
+  const ts = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const winMs = Math.max(1, Number(burstWindowSec || DEFAULT_SUBAGENT_BURST_WINDOW_SEC)) * 1000;
+  const cutoff = ts - winMs;
+  return updateBreakerStateAtomicSync(
+    sessionId,
+    (prior) => {
+      const base = prior && typeof prior === 'object' ? { ...prior } : {};
+      const existing = Array.isArray(base.subagentSpawnTimestampsMs)
+        ? base.subagentSpawnTimestampsMs
+            .map((v) => Number(v))
+            .filter((v) => Number.isFinite(v) && v >= cutoff && v <= ts)
+        : [];
+      existing.push(ts);
+      return {
+        ...base,
+        schemaVersion: '1.0.0',
+        sessionId: String(sessionId || 'default'),
+        subagentSpawnTimestampsMs: existing.slice(-32),
+        updatedAt: ts
+      };
+    },
+    options
+  );
+}
+
 export default {
   DEFAULT_MAX_CONSECUTIVE_FAILURES,
   DEFAULT_SCOPE_LOCK_TTL_MS,
+  SUBAGENT_TOOL_REGEX,
+  DEFAULT_SUBAGENT_MAX_BURST_COUNT,
+  DEFAULT_SUBAGENT_BURST_WINDOW_SEC,
+  DEFAULT_SUBAGENT_MAX_PROMPT_CHARS,
   computeToolFailureKey,
   evaluateDet04ConsecutiveFailures,
+  evaluateDet05SubagentFanout,
+  recordSubagentSpawnAtomicSync,
   sanitizeBreakerSessionId,
   getBreakerStateFilePath,
   readBreakerStateSnapshot,

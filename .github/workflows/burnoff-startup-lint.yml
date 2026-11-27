@@ -1,0 +1,37 @@
+name: Burnoff Turn-0 Config & Rules Lint
+
+on:
+  pull_request:
+    paths:
+      - 'CLAUDE.md'
+      - 'GEMINI.md'
+      - '.claude/**'
+      - '.agents/**'
+      - '.mcp.json'
+      - '.burnoff.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  startup-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+
+      - name: Run Repo-Local Turn-0 Startup Audit
+        # External consumers copying this workflow can use npx -y burnoff@1.2.0 directly.
+        run: |
+          if [ -f bin/burnoff.mjs ]; then
+            node bin/burnoff.mjs audit --startup --ci --github-annotations --client auto | tee burnoff-startup-lint.txt
+          else
+            npx -y burnoff@1.2.0 audit --startup --ci --github-annotations --client auto | tee burnoff-startup-lint.txt
+          fi
+          cat burnoff-startup-lint.txt >> "$GITHUB_STEP_SUMMARY"

@@ -7,7 +7,11 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { BurnoffDaemon } from '../src/ipc/daemon.mjs';
-import { sendDaemonRpc, tryFastDaemonRpc } from '../src/ipc/fast-client.mjs';
+import {
+  resolveFastDaemonMarkerPath,
+  sendDaemonRpc,
+  tryFastDaemonRpc
+} from '../src/ipc/fast-client.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -174,5 +178,53 @@ test('BurnoffDaemon enforces FIFO enqueueSessionTask ordering, handles PreToolUs
   } finally {
     await daemon.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('BUG-22: cold daemon probe bails immediately without connectTimeoutMs stall when marker is absent or stale, and succeeds when daemon writes marker', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-win-marker-ws-'));
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-win-marker-home-'));
+  const prevIpc = process.env.BURNOFF_IPC_PATH;
+  delete process.env.BURNOFF_IPC_PATH;
+
+  try {
+    const tAbsent0 = performance.now();
+    const absentRes = await tryFastDaemonRpc(
+      'daemon.ping',
+      {},
+      { cwd: tmpDir, homeDir: tmpHome, connectTimeoutMs: 300 }
+    );
+    const absentElapsedMs = performance.now() - tAbsent0;
+    assert.equal(absentRes, null);
+    assert.ok(absentElapsedMs < 80, `Expected <80ms fast bailout with 300ms timeout, got ${absentElapsedMs.toFixed(1)}ms`);
+
+    const markerPath = resolveFastDaemonMarkerPath({ cwd: tmpDir, homeDir: tmpHome });
+    if (process.platform === 'win32') {
+      fs.mkdirSync(path.dirname(markerPath), { recursive: true });
+      fs.writeFileSync(markerPath, JSON.stringify({ pid: 999999 }), 'utf8');
+      const staleRes = await sendDaemonRpc('daemon.ping', {}, { cwd: tmpDir, homeDir: tmpHome, connectTimeoutMs: 300 });
+      assert.equal(staleRes, null);
+      assert.equal(fs.existsSync(markerPath), false, 'Stale dead-PID daemon marker should be reaped');
+    }
+
+    const daemon = new BurnoffDaemon({ cwd: tmpDir, homeDir: tmpHome });
+    await daemon.listen();
+    try {
+      if (process.platform === 'win32') {
+        assert.equal(fs.existsSync(markerPath), true, 'BurnoffDaemon should write Windows readiness marker');
+      }
+      const ping = await sendDaemonRpc('daemon.ping', {}, { cwd: tmpDir, homeDir: tmpHome });
+      assert.equal(ping?.pong, true);
+      assert.equal(ping?.pid, process.pid);
+    } finally {
+      await daemon.close();
+    }
+    if (process.platform === 'win32') {
+      assert.equal(fs.existsSync(markerPath), false, 'daemon.close() must clean up Windows readiness marker');
+    }
+  } finally {
+    if (prevIpc !== undefined) process.env.BURNOFF_IPC_PATH = prevIpc;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });

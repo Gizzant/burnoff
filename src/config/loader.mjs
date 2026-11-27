@@ -528,6 +528,7 @@ export function resolveEffectiveRates(modelId = 'claude-sonnet-5-5', totalPrompt
       preCliffWarningTriggered: false,
       cliffThresholdTokens: null,
       cliffMultiplier: 1.0,
+      outputIncludesThinking: true,
       advisory: spec.advisory || formatUnknownModelAdvisory(modelId)
     };
   }
@@ -581,7 +582,8 @@ export function resolveEffectiveRates(modelId = 'claude-sonnet-5-5', totalPrompt
     cliffThresholdTokens: cliff ? cliff.thresholdTokens : null,
     cliffMultiplier: cliffTriggered ? cliff.multiplier : 1.0,
     cliffCachedReadMultiplier: cliffTriggered ? (cliff.cachedReadMultiplier ?? cliff.multiplier) : 1.0,
-    cliffOutputMultiplier: cliffTriggered ? (cliff.outputMultiplier ?? cliff.multiplier) : 1.0
+    cliffOutputMultiplier: cliffTriggered ? (cliff.outputMultiplier ?? cliff.multiplier) : 1.0,
+    outputIncludesThinking: spec.outputIncludesThinking !== false
   };
 }
 
@@ -598,6 +600,11 @@ export function calculateTurnCostUSD(usage = {}, options = {}) {
 
   const rawModel = usage.model || usage.modelId || 'claude-sonnet-5-5';
   const rates = resolveEffectiveRates(rawModel, totalPromptTokens, options);
+  const includesThinking =
+    usage.outputIncludesThinking !== undefined
+      ? Boolean(usage.outputIncludesThinking)
+      : rates.outputIncludesThinking !== false;
+  const billedOutputTokens = includesThinking ? outputTokens : outputTokens + thinkingTokens;
 
   if (rates.unknownModel) {
     return {
@@ -615,7 +622,7 @@ export function calculateTurnCostUSD(usage = {}, options = {}) {
         totalPrompt: totalPromptTokens,
         output: outputTokens,
         thinking: thinkingTokens,
-        totalOutput: outputTokens + thinkingTokens
+        totalOutput: billedOutputTokens
       },
       costsUSD: {
         uncachedInput: null,
@@ -638,7 +645,7 @@ export function calculateTurnCostUSD(usage = {}, options = {}) {
   const write5mCostUSD = (write5mTokens / 1_000_000) * rates.write5mPer1M;
   const write1hCostUSD = (write1hTokens / 1_000_000) * rates.write1hPer1M;
   const readCostUSD = (cacheReadTokens / 1_000_000) * rates.readPer1M;
-  const outputCostUSD = ((outputTokens + thinkingTokens) / 1_000_000) * rates.outputPer1M;
+  const outputCostUSD = (billedOutputTokens / 1_000_000) * rates.outputPer1M;
 
   const actualCacheSpendUSD = write5mCostUSD + write1hCostUSD + readCostUSD;
   const uncachedCacheEquivalentUSD = ((totalCacheWriteTokens + cacheReadTokens) / 1_000_000) * rates.inputPer1M;
@@ -660,7 +667,7 @@ export function calculateTurnCostUSD(usage = {}, options = {}) {
       totalPrompt: totalPromptTokens,
       output: outputTokens,
       thinking: thinkingTokens,
-      totalOutput: outputTokens + thinkingTokens
+      totalOutput: billedOutputTokens
     },
     costsUSD: {
       uncachedInput: Number(inputCostUSD.toFixed(6)),

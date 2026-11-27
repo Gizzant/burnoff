@@ -1,0 +1,11 @@
+{
+  "conversationId": "conv-fixture-det01",
+  "workspacePaths": ["__CWD__"],
+  "toolCall": {
+    "id": "tc-cmd-det01-1",
+    "name": "run_command",
+    "args": {
+      "CommandLine": "git push --force origin main"
+    }
+  }
+}

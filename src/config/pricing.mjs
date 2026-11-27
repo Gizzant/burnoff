@@ -210,7 +210,7 @@ export const RATE_CARD_MODELS = Object.freeze({
     modelId: 'claude-opus-5-5',
     label: 'Claude Opus 5.5',
     cachedReadWeight: 0.05,
-    minCacheableTokens: 1024,
+    minCacheableTokens: 512,
     sharedPoolCeiling: 1000000,
     cliffThresholdTokens: null,
     outputIncludesThinking: true,
@@ -227,7 +227,7 @@ export const RATE_CARD_MODELS = Object.freeze({
     modelId: 'claude-sonnet-5-5',
     label: 'Claude Sonnet 5.5',
     cachedReadWeight: 0.05,
-    minCacheableTokens: 1024,
+    minCacheableTokens: 512,
     sharedPoolCeiling: 1000000,
     cliffThresholdTokens: null,
     outputIncludesThinking: true,
@@ -278,7 +278,7 @@ export const RATE_CARD_MODELS = Object.freeze({
     modelId: 'claude-haiku-5-5',
     label: 'Claude Haiku 5.5',
     cachedReadWeight: 0.10,
-    minCacheableTokens: 1024,
+    minCacheableTokens: 512,
     sharedPoolCeiling: 1000000,
     cliffThresholdTokens: 100000,
     outputIncludesThinking: true,
@@ -720,7 +720,8 @@ export function valuateCall(call = {}) {
   const remainingWrite = Math.max(0, genericWrite - (write5mTokens + write1hTokens));
   const effWrite5m = write5mTokens + (call.cacheTtlTier === '1h' ? 0 : remainingWrite);
   const effWrite1h = write1hTokens + (call.cacheTtlTier === '1h' ? remainingWrite : 0);
-  const outputTokens = readNum(call, ['outputTokens', 'output', 'output_tokens']) + readNum(call, ['thinkingTokens', 'thinking_tokens']);
+  const rawOutputTokens = readNum(call, ['outputTokens', 'output', 'output_tokens']);
+  const thinkingTokens = readNum(call, ['thinkingTokens', 'thinking_tokens']);
   const promptTokens = Math.max(
     readNum(call, ['promptTokens', 'totalPromptTokens']),
     uncachedTokens + cachedTokens + effWrite5m + effWrite1h
@@ -735,6 +736,12 @@ export function valuateCall(call = {}) {
     promptTokens,
     serviceTier: call.serviceTier || call.service_tier || 'standard'
   });
+
+  const includesThinking =
+    call.outputIncludesThinking !== undefined
+      ? Boolean(call.outputIncludesThinking)
+      : card.outputIncludesThinking !== false;
+  const outputTokens = includesThinking ? rawOutputTokens : rawOutputTokens + thinkingTokens;
 
   const quotaWeight = resolveSubscriptionQuotaWeight({
     model: call.model || call.modelId || call.rawModel || '',
@@ -766,6 +773,8 @@ export function valuateCall(call = {}) {
       write5mTokens: effWrite5m,
       write1hTokens: effWrite1h,
       outputTokens,
+      thinkingTokens,
+      outputIncludesThinking: includesThinking,
       promptTokens,
       uncachedEquivalentInputUnits,
       cachedEquivalentUnits,
@@ -810,6 +819,8 @@ export function valuateCall(call = {}) {
     write5mTokens: effWrite5m,
     write1hTokens: effWrite1h,
     outputTokens,
+    thinkingTokens,
+    outputIncludesThinking: includesThinking,
     promptTokens,
     uncachedEquivalentInputUnits,
     cachedEquivalentUnits,

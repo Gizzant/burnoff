@@ -146,3 +146,71 @@ test('code realization discount applies 0.27 factor (1 - 0.73)', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('BUG-16: structured data <128 KB is never clamped while >=128 KB and readClamp.neverClampExt[] work', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-bug16-'));
+  try {
+    const structuredExts = ['json', 'yaml', 'yml', 'toml', 'xml', 'csv'];
+    for (const ext of structuredExts) {
+      const file = path.join(tmpDir, `config.${ext}`);
+      const content = Array.from({ length: 480 }, (_, i) => `row_${i} = "structured_payload_value_padded_${i}"`).join('\n');
+      fs.writeFileSync(file, content, 'utf8');
+      assert.ok(Buffer.byteLength(content, 'utf8') > 16_384 && Buffer.byteLength(content, 'utf8') < 131_072);
+
+      const res = evaluateShieldReadGuard({
+        filePath: file,
+        cwd: tmpDir,
+        sessionId: 'bug16-structured',
+        hasSliceBounds: false,
+        recordLedger: false
+      });
+      assert.equal(res.action, 'allow', `Expected .${ext} < 128 KB not to clamp`);
+      assert.equal(res.structuredDataNeverClampBypassed, true);
+    }
+
+    const hugeJson = path.join(tmpDir, 'package-lock.json');
+    const largePayload = Array.from({ length: 3500 }, (_, i) => `  "pkg_${i}": "1.0.${i}_long_metadata_entry"`).join(',\n');
+    fs.writeFileSync(hugeJson, `{\n${largePayload}\n}\n`, 'utf8');
+    assert.ok(fs.statSync(hugeJson).size >= 131_072);
+    const largeRes = evaluateShieldReadGuard({
+      filePath: hugeJson,
+      cwd: tmpDir,
+      sessionId: 'bug16-large-json',
+      hasSliceBounds: false,
+      recordLedger: false
+    });
+    assert.equal(largeRes.action, 'clamp');
+
+    fs.writeFileSync(
+      path.join(tmpDir, '.burnoff.yaml'),
+      'readClamp:\n  neverClampExt:\n    - .graphql\n    - proto\n',
+      'utf8'
+    );
+    const gqlFile = path.join(tmpDir, 'schema.graphql');
+    const docFile = path.join(tmpDir, 'GUIDE.md');
+    const sharedLines = Array.from({ length: 420 }, (_, i) => `type Item_${i} { id: ID! name: String! }`).join('\n');
+    fs.writeFileSync(gqlFile, sharedLines, 'utf8');
+    fs.writeFileSync(docFile, sharedLines, 'utf8');
+
+    const gqlRes = evaluateShieldReadGuard({
+      filePath: gqlFile,
+      cwd: tmpDir,
+      sessionId: 'bug16-custom-ext',
+      hasSliceBounds: false,
+      recordLedger: false
+    });
+    assert.equal(gqlRes.action, 'allow');
+    assert.equal(gqlRes.neverClampExtBypassed, true);
+
+    const docRes = evaluateShieldReadGuard({
+      filePath: docFile,
+      cwd: tmpDir,
+      sessionId: 'bug16-doc',
+      hasSliceBounds: false,
+      recordLedger: false
+    });
+    assert.equal(docRes.action, 'clamp');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

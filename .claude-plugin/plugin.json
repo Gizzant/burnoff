@@ -1,0 +1,11 @@
+{
+  "name": "burnoff",
+  "version": "1.2.0",
+  "description": "Deterministic circuit breakers, bounded file-read guards, Turn-0 CI linters, and PR spend gates for Claude Code.",
+  "author": {
+    "name": "Gizzant"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/Gizzant/burnoff",
+  "commands": "./commands/"
+}

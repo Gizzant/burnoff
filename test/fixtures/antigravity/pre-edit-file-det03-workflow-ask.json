@@ -1,0 +1,13 @@
+{
+  "conversationId": "conv-fixture-det03",
+  "workspacePaths": ["__CWD__"],
+  "toolCall": {
+    "id": "tc-edit-det03-1",
+    "name": "edit_file",
+    "args": {
+      "Path": ".github/workflows/deploy.yml",
+      "Target": "on: [push]",
+      "Replacement": "on: [workflow_dispatch]"
+    }
+  }
+}

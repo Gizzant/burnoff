@@ -1,0 +1,14 @@
+{
+  "conversationId": "conv-fixture-view-ide-v1",
+  "cwd": "__CWD__",
+  "modelName": "gemini-4-carbon-medium",
+  "toolCall": {
+    "id": "tc-view-ide-1",
+    "name": "view_file",
+    "args": {
+      "AbsolutePath": "__LARGE_FILE__",
+      "StartLine": 1,
+      "EndLine": 650
+    }
+  }
+}

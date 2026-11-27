@@ -121,11 +121,20 @@ test('BUG-02: DET-04 tracks identical tool failures, exempts Read/git stash, and
     const snap3 = recordToolOutcomeAtomicSync(sid, { toolName: 'Bash', command: 'pytest -q', failed: true }, opts);
     assert.equal(snap3.consecutiveFailures, 3);
 
-    const preSame = runPreToolUseHook(
+    const preSameAsk = runPreToolUseHook(
       { session_id: sid, tool_name: 'Bash', tool_input: { command: 'pytest -q' } },
       { cwd: tmpDir, homeDir: tmpDir }
     );
-    assert.equal(preSame.exitCode, 2);
+    assert.equal(preSameAsk.exitCode, 0);
+    assert.equal(preSameAsk.verdict?.detectorId, 'DET-04');
+    assert.equal(preSameAsk.verdict?.decision, 'ask');
+    assert.equal(JSON.parse(preSameAsk.stdout).hookSpecificOutput?.permissionDecision, 'ask');
+
+    const preSameStrict = runPreToolUseHook(
+      { session_id: sid, tool_name: 'Bash', tool_input: { command: 'pytest -q' } },
+      { cwd: tmpDir, homeDir: tmpDir, mode: 'strict' }
+    );
+    assert.equal(preSameStrict.exitCode, 2);
 
     // Read remains allowed during active DET-04
     const readme = path.join(tmpDir, 'README.md');
@@ -173,7 +182,9 @@ test('BUG-03: PostToolUse avoids updatedToolOutput on Bash in auto mode and hono
     );
     assert.equal(autoRes.exitCode, 0);
     assert.equal(autoRes.hookSpecificOutput?.updatedToolOutput, undefined);
-    assert.ok(typeof autoRes.hookSpecificOutput?.additionalContext === 'string');
+    assert.equal(autoRes.stdout, '');
+    assert.equal(autoRes.hookSpecificOutput?.additionalContext, undefined);
+    assert.equal(autoRes.sanitized?.sanitized, true);
 
     process.env.BURNOFF_POST_OUTPUT_MODE = 'additionalContext';
     const ctxRes = runPostToolUseHook(
@@ -188,6 +199,20 @@ test('BUG-03: PostToolUse avoids updatedToolOutput on Bash in auto mode and hono
     );
     assert.equal(ctxRes.hookSpecificOutput?.updatedToolOutput, undefined);
     assert.ok(typeof ctxRes.hookSpecificOutput?.additionalContext === 'string');
+
+    process.env.BURNOFF_POST_OUTPUT_MODE = 'auto';
+    const mcpRes = runPostToolUseHook(
+      {
+        session_id: 'bug03-sess',
+        turn_id: 'turn-b03-mcp',
+        tool_name: 'mcp__github__list_issues',
+        tool_input: { repo: 'acme/app' },
+        tool_response: noisyOutput
+      },
+      { cwd: wsDir, homeDir }
+    );
+    assert.equal(mcpRes.exitCode, 0);
+    assert.ok(typeof mcpRes.hookSpecificOutput?.updatedMCPToolOutput === 'string');
   } finally {
     if (prevMode !== undefined) process.env.BURNOFF_POST_OUTPUT_MODE = prevMode;
     else delete process.env.BURNOFF_POST_OUTPUT_MODE;
@@ -343,10 +368,16 @@ test('BUG-08, BUG-09, BUG-10, BUG-15, BUG-16: cwd filtering, policy defaults, un
 });
 
 test('BUG-11, BUG-12, BUG-21: offset-only Read rejected, chained/extension secrets blocked, echo allowed, rm -rf src/ blocked', () => {
-  assert.equal(canFastAllowBoundedRead({ tool_name: 'Read', tool_input: { file_path: 'huge.md', offset: 1 } }), false);
-  assert.equal(canFastAllowBoundedRead({ tool_name: 'Read', tool_input: { file_path: 'huge.md', offset: 1, limit: 0 } }), false);
-  assert.equal(canFastAllowBoundedRead({ tool_name: 'Read', tool_input: { file_path: 'src/app.mjs', StartLine: 50, EndLine: 10 } }), false);
-  assert.equal(canFastAllowBoundedRead({ tool_name: 'Read', tool_input: { file_path: 'src/app.mjs', offset: 1, limit: 100 } }), true);
+  const cleanDir = makeTmp('burnoff-fastallow-');
+  try {
+    const fastOpts = { cwd: cleanDir, homeDir: cleanDir };
+    assert.equal(canFastAllowBoundedRead({ tool_name: 'Read', tool_input: { file_path: 'huge.md', offset: 1 } }, fastOpts), false);
+    assert.equal(canFastAllowBoundedRead({ tool_name: 'Read', tool_input: { file_path: 'huge.md', offset: 1, limit: 0 } }, fastOpts), false);
+    assert.equal(canFastAllowBoundedRead({ tool_name: 'Read', tool_input: { file_path: 'src/app.mjs', StartLine: 50, EndLine: 10 } }, fastOpts), false);
+    assert.equal(canFastAllowBoundedRead({ tool_name: 'Read', tool_input: { file_path: 'src/app.mjs', offset: 1, limit: 100 } }, fastOpts), true);
+  } finally {
+    fs.rmSync(cleanDir, { recursive: true, force: true });
+  }
 
   for (const cmd of ['cat .env;echo ok', 'cat .env|head', 'cat ~/.npmrc', 'cat server.key', 'cat id_ecdsa']) {
     const res = evaluateDet02SecretBoundary({ toolName: 'Bash', command: cmd });

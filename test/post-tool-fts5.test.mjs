@@ -5,9 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   buildReplacementToolOutput,
+  didToolExecutionFail,
   isHostTruncatedShellOutput,
+  enforceArtifactDirCap,
+  runOpportunisticPostToolGc,
   runPostToolUseHook
 } from '../src/guards/post-tool-engine.mjs';
+import { getBurnoffCacheDir, getBurnoffLedgerDir } from '../src/config/paths.mjs';
 import {
   pruneExpiredFts5LogsSync,
   searchToolLogsFts5
@@ -76,20 +80,37 @@ test('PostToolUse FTS5 compression preserves 100% critical errors and indexes se
     );
 
     assert.equal(res.exitCode, 0);
-    assert.ok(res.stdout, 'Expected structured hookSpecificOutput stdout');
-    const parsed = JSON.parse(res.stdout);
-    // In default auto mode, built-in Bash emits additionalContext (never unsupported updatedToolOutput)
-    assert.equal(parsed.hookSpecificOutput?.updatedToolOutput, undefined);
-    const contextText = parsed.hookSpecificOutput?.additionalContext;
-    assert.equal(typeof contextText, 'string');
-    assert.ok(contextText.length < rawStdout.length, 'Compressed summary must be shorter than raw');
-    assert.match(contextText, new RegExp(`npx burnoff search ${turnId}`));
-    assert.ok(contextText.includes(errLine1), 'Critical FAILED line must survive verbatim');
-    assert.ok(contextText.includes(errLine2), 'Critical AssertionError line must survive verbatim');
+    // In default auto mode, built-in Bash archives silently to FTS5 and emits empty stdout
+    assert.equal(res.stdout, '');
+    assert.equal(res.hookSpecificOutput?.updatedToolOutput, undefined);
+    assert.equal(res.sanitized?.sanitized, true);
+    assert.equal(res.sanitized?.turnId, turnId);
 
     const prevMode = process.env.BURNOFF_POST_OUTPUT_MODE;
-    process.env.BURNOFF_POST_OUTPUT_MODE = 'updatedToolOutput';
+    process.env.BURNOFF_POST_OUTPUT_MODE = 'additionalContext';
     try {
+      const ctxRes = runPostToolUseHook(
+        {
+          session_id: 'fts5-sess',
+          cwd: tmpDir,
+          tool_name: 'Bash',
+          tool_use_id: `${turnId}-ctx`,
+          exit_code: 1,
+          tool_input: { command: 'pytest -v tests/' },
+          tool_response: { stdout: rawStdout, stderr: '', exit_code: 1 }
+        },
+        { persistState: true, recordLedger: false, homeDir: tmpDir }
+      );
+      const ctxParsed = JSON.parse(ctxRes.stdout);
+      assert.equal(ctxParsed.hookSpecificOutput?.updatedToolOutput, undefined);
+      const contextText = ctxParsed.hookSpecificOutput?.additionalContext;
+      assert.equal(typeof contextText, 'string');
+      assert.ok(contextText.length < rawStdout.length, 'Compressed summary must be shorter than raw');
+      assert.match(contextText, new RegExp(`npx burnoff search ${turnId}-ctx`));
+      assert.ok(contextText.includes(errLine1), 'Critical FAILED line must survive verbatim');
+      assert.ok(contextText.includes(errLine2), 'Critical AssertionError line must survive verbatim');
+
+      process.env.BURNOFF_POST_OUTPUT_MODE = 'updatedToolOutput';
       const replaceRes = runPostToolUseHook(
         {
           session_id: 'fts5-sess',
@@ -100,7 +121,7 @@ test('PostToolUse FTS5 compression preserves 100% critical errors and indexes se
           tool_input: { command: 'pytest -v tests/' },
           tool_response: { stdout: rawStdout, stderr: '', exit_code: 1 }
         },
-        { persistState: true, recordLedger: false }
+        { persistState: true, recordLedger: false, homeDir: tmpDir }
       );
       const replaceParsed = JSON.parse(replaceRes.stdout);
       assert.equal(typeof replaceParsed.hookSpecificOutput?.updatedToolOutput?.stdout, 'string');
@@ -229,4 +250,114 @@ test('isHostTruncatedShellOutput passes through 30k-char host-truncated Bash out
   assert.equal(res.exitCode, 0);
   assert.equal(res.hostTruncated, true);
   assert.equal(res.stdout, '');
+});
+
+test('BUG-12: opportunistic GC runs <=1x/24h, enforces artifact cap, and rotates prior-month ledger', () => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-bug12-home-'));
+  const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-bug12-ws-'));
+  try {
+    const nowMs = Date.UTC(2026, 10, 27, 17, 0, 0);
+    const cacheDir = getBurnoffCacheDir(homeDir);
+    const artifactsDir = path.join(wsDir, '.claude', 'cache', 'artifacts');
+    const ledgerDir = getBurnoffLedgerDir(homeDir);
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.mkdirSync(artifactsDir, { recursive: true });
+    fs.mkdirSync(ledgerDir, { recursive: true });
+
+    const staleCacheFile = path.join(cacheDir, 'stale_item.json');
+    fs.writeFileSync(staleCacheFile, '{"stale":true}\n', 'utf8');
+    const oldTime = new Date(nowMs - 45 * 86_400_000);
+    fs.utimesSync(staleCacheFile, oldTime, oldTime);
+
+    for (let i = 0; i < 5; i += 1) {
+      const af = path.join(artifactsDir, `burnoff_${i}.txt`);
+      fs.writeFileSync(af, `artifact ${i}\n`, 'utf8');
+      const t = new Date(nowMs - (10 - i) * 1000);
+      fs.utimesSync(af, t, t);
+    }
+
+    const ledgerFile = path.join(ledgerDir, 'burnoff_ledger.jsonl');
+    fs.writeFileSync(
+      ledgerFile,
+      JSON.stringify({
+        timestamp: Date.UTC(2026, 9, 15, 12, 0, 0),
+        sessionId: 'old-sess',
+        savedTokens: 100,
+        savedUSD: 0.001
+      }) + '\n',
+      'utf8'
+    );
+
+    const first = runOpportunisticPostToolGc({
+      baseCwd: wsDir,
+      homeDir,
+      nowMs,
+      maxCacheAgeDays: 14,
+      artifactMaxFiles: 3
+    });
+    assert.equal(first.skipped, false);
+    assert.equal(fs.existsSync(staleCacheFile), false);
+    assert.equal(first.cappedArtifacts.removedFiles, 2);
+    assert.equal(fs.readdirSync(artifactsDir).length, 3);
+    assert.equal(first.ledgerRotation.rotatedCount, 1);
+    assert.equal(fs.existsSync(path.join(ledgerDir, 'burnoff_ledger.2026-10.jsonl')), true);
+
+    const within24h = runOpportunisticPostToolGc({
+      baseCwd: wsDir,
+      homeDir,
+      nowMs: nowMs + 60 * 60 * 1000,
+      artifactMaxFiles: 1
+    });
+    assert.equal(within24h.skipped, true);
+    assert.equal(within24h.reason, 'throttled_24h');
+    assert.equal(fs.readdirSync(artifactsDir).length, 3);
+
+    const after24h = runOpportunisticPostToolGc({
+      baseCwd: wsDir,
+      homeDir,
+      nowMs: nowMs + 25 * 60 * 60 * 1000,
+      artifactMaxFiles: 1
+    });
+    assert.equal(after24h.skipped, false);
+    assert.equal(after24h.cappedArtifacts.removedFiles, 2);
+    assert.equal(fs.readdirSync(artifactsDir).length, 1);
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('didToolExecutionFail detects secondary shell exit-code markers without false-positiving Read/exit 0 (BUG-04)', () => {
+  assert.equal(
+    didToolExecutionFail({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Bash',
+      tool_response: 'FAIL src/app.test.mjs\nExit code: 1\n'
+    }),
+    true
+  );
+  assert.equal(
+    didToolExecutionFail({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'PowerShell',
+      tool_response: { stdout: 'Done', stderr: 'Command exited with status 2' }
+    }),
+    true
+  );
+  assert.equal(
+    didToolExecutionFail({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Bash',
+      tool_response: 'All checks green\nExit code: 0\n'
+    }),
+    false
+  );
+  assert.equal(
+    didToolExecutionFail({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Read',
+      tool_response: 'Documentation note:\nExit code: 1 means failure.\n'
+    }),
+    false
+  );
 });

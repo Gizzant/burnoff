@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildClaudeHooksConfig } from '../src/cli/init.mjs';
+import { recordSavingsReceipt } from '../src/storage/ledger.mjs';
+import { renderBurnoffStatusLine } from '../scripts/burnoff-statusline.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -39,10 +42,15 @@ test('zero legacy brand strings across shipped files', () => {
     }
   };
 
-  for (const sub of ['bin', 'hooks', 'src', '.github', 'test']) {
+  for (const sub of ['bin', 'hooks', 'src', '.github', 'test', '.claude-plugin', 'commands', 'scripts']) {
     walk(path.join(REPO_ROOT, sub));
   }
-  for (const rootFile of ['package.json', 'README.md']) {
+  for (const rootFile of [
+    'package.json',
+    'README.md',
+    'docs/CLAUDE_CODE_PLUGIN.md',
+    'docs/DESIGN_PARTNER_INTAKE.md'
+  ]) {
     const p = path.join(REPO_ROOT, rootFile);
     if (fs.existsSync(p) && legacyRegex.test(fs.readFileSync(p, 'utf8'))) {
       hits.push(rootFile);
@@ -59,11 +67,25 @@ test('package.json has 0 runtime dependencies and clean ESM surface', () => {
   assert.equal(pkg.license, 'MIT');
   assert.deepEqual(pkg.dependencies || {}, {});
   assert.equal(pkg.bin?.burnoff, './bin/burnoff.mjs');
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes('hooks/*.mjs'));
+  assert.ok(pkg.files.includes('.claude-plugin/'));
+  assert.ok(pkg.files.includes('commands/'));
+  assert.ok(pkg.files.includes('scripts/'));
+  assert.ok(pkg.files.includes('.github/workflows/burnoff-startup-lint.yml'));
+  assert.ok(pkg.files.includes('docs/CLAUDE_CODE_PLUGIN.md'));
+  assert.ok(pkg.files.includes('docs/DESIGN_PARTNER_INTAKE.md'));
+  assert.equal(pkg.files.includes('hooks/'), false);
+  assert.equal(pkg.files.includes('hooks/hooks.json'), false);
 });
 
-test('hook wiring is limited to PreToolUse, PostToolUse, and PostToolUseFailure', () => {
+test('hook wiring covers PreToolUse, PostToolUse, PostToolUseFailure, SessionStart, and PreCompact', () => {
   const generated = buildClaudeHooksConfig();
-  assert.deepEqual(Object.keys(generated).sort(), ['PostToolUse', 'PostToolUseFailure', 'PreToolUse']);
+  assert.deepEqual(
+    Object.keys(generated).sort(),
+    ['PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreToolUse', 'SessionStart']
+  );
+  const postMatcher = generated.PostToolUse?.[0]?.matcher || '';
+  assert.equal(/\bGrep\b|\bGlob\b/.test(postMatcher), false, 'POST_TOOL_MATCHER should exclude Grep|Glob');
 
   const hooksJsonPath = path.join(REPO_ROOT, 'hooks', 'hooks.json');
   if (fs.existsSync(hooksJsonPath)) {
@@ -92,4 +114,64 @@ test('README leads with guardrails and CI spend gates rather than token-compress
   const first300 = readme.slice(0, 300);
   assert.match(first300, /Deterministic circuit breakers/i);
   assert.equal(/token compressor/i.test(first300), false);
+});
+
+test('Phase 4: Turn-0 CI lint workflow, Claude plugin manifest, statusline, and intake docs stay clean', () => {
+  const lintWf = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'burnoff-startup-lint.yml'), 'utf8');
+  assert.match(lintWf, /^permissions:\s*\r?\n\s+contents:\s+read/m);
+  assert.match(lintWf, /audit --startup --ci --github-annotations/);
+  for (const ref of [...lintWf.matchAll(/uses:\s*([^\s#]+)/g)].map((m) => m[1])) {
+    assert.match(ref, /@[0-9a-f]{40}$/i, `Action must be pinned to 40-char SHA: ${ref}`);
+  }
+
+  const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, '.claude-plugin', 'plugin.json'), 'utf8'));
+  assert.equal(pluginJson.name, 'burnoff');
+  assert.equal(pluginJson.version, '1.2.0');
+  assert.equal(pluginJson.license, 'MIT');
+
+  const cmdDoc = fs.readFileSync(path.join(REPO_ROOT, 'commands', 'burnoff.md'), 'utf8');
+  assert.match(cmdDoc, /allow-once/);
+  assert.match(cmdDoc, /audit --startup --ci/);
+
+  const pluginDoc = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'CLAUDE_CODE_PLUGIN.md'), 'utf8');
+  assert.match(pluginDoc, /burnoff-statusline\.mjs/);
+  const intakeDoc = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'DESIGN_PARTNER_INTAKE.md'), 'utf8');
+  assert.match(intakeDoc, /Intake Questionnaire/);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-statusline-'));
+  try {
+    const emptyLine = renderBurnoffStatusLine({}, { cwd: tmpDir, homeDir: tmpDir });
+    assert.match(emptyLine, /^burnoff \| saved: 0 tok \(\$0\.00\) \| guards: 0$/);
+
+    recordSavingsReceipt(
+      {
+        sessionId: 'sl-sess',
+        cwd: tmpDir,
+        category: 'BOUNDED_READ_ENFORCED',
+        savedTokens: 14200,
+        savedUSD: 0.042
+      },
+      { cwd: tmpDir, homeDir: tmpDir }
+    );
+    recordSavingsReceipt(
+      {
+        sessionId: 'sl-sess',
+        cwd: tmpDir,
+        category: 'RING0_VIOLATION_BLOCKED',
+        savedTokens: 0,
+        savedUSD: 0
+      },
+      { cwd: tmpDir, homeDir: tmpDir }
+    );
+    const activeLine = renderBurnoffStatusLine(
+      { context_window: { used_percentage: 38 }, cost: { total_cost_usd: 0.12 } },
+      { cwd: tmpDir, homeDir: tmpDir }
+    );
+    assert.match(activeLine, /saved: 14\.2k tok \(\$0\.04\)/);
+    assert.match(activeLine, /guards: 2/);
+    assert.match(activeLine, /ctx: 38%/);
+    assert.match(activeLine, /sess: \$0\.12/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

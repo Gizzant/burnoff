@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { initBurnoff, uninstallBurnoff } from '../src/cli/init.mjs';
 import { runDoctor, formatDoctorReport } from '../src/cli/doctor.mjs';
-import { hasNativeNodeSqlite } from '../src/config/paths.mjs';
+import { getBurnoffHomeDir, hasNativeNodeSqlite } from '../src/config/paths.mjs';
 import { buildPrCostAttribution, formatPrAttributionMarkdown } from '../src/ci/pr-cost.mjs';
 import { evaluateCiBudgetGate } from '../src/ci/ci-gate.mjs';
 import { buildTeamDigest, formatTeamDigest } from '../src/ci/team-digest.mjs';
@@ -144,6 +144,7 @@ test('doctor --gc prunes expired FTS5 rows, reaps stale cache files, and rotates
     });
 
     assert.equal(report.ok, true);
+    assert.equal(report.hooks.postToolFailureHook, true);
     assert.equal(report.gc.performed, true);
     assert.equal(report.gc.reapedCacheFiles >= 1, true);
     assert.equal(fs.existsSync(staleCacheFile), false);
@@ -153,7 +154,24 @@ test('doctor --gc prunes expired FTS5 rows, reaps stale cache files, and rotates
     const formatted = formatDoctorReport(report);
     const expectedDoctorStatus = hasNativeNodeSqlite(process.versions.node) ? 'OK' : 'WARN';
     assert.match(formatted, new RegExp(`Burnoff Doctor: ${expectedDoctorStatus}`));
+    assert.match(formatted, /PostToolUseFailure=ok/);
     assert.match(formatted, /pruned=1 FTS5 rows/);
+
+    // Removing PostToolUseFailure must downgrade doctor status to WARN (BUG-04)
+    const settingsPath = path.join(wsDir, '.claude', 'settings.local.json');
+    const settingsDoc = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+    delete settingsDoc.hooks.PostToolUseFailure;
+    fs.writeFileSync(settingsPath, JSON.stringify(settingsDoc, null, 2), 'utf8');
+    const degradedReport = await runDoctor({
+      cwd: wsDir,
+      homeDir,
+      nowMs,
+      gc: false,
+      skipDaemonCheck: true
+    });
+    assert.equal(degradedReport.hooks.postToolFailureHook, false);
+    assert.equal(degradedReport.status, 'WARN');
+    assert.match(formatDoctorReport(degradedReport), /PostToolUseFailure=missing/);
   } finally {
     if (prevBurnoffHome !== undefined) process.env.BURNOFF_HOME = prevBurnoffHome;
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -287,5 +305,160 @@ test('team-digest formats strictly 5 lines and burnoff search CLI awaits FTS5 re
     assert.match(out.read(), /\[turn-cli-99:L2\] Error: needle_found_here/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('BUG-01: burnoff export --since produces clean attribution JSON for ci-gate and CI fails closed on missing transcripts', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-export-ci-'));
+  const homeDir = path.join(tmpDir, 'home');
+  const repoDir = path.join(tmpDir, 'repo');
+  const prevCi = process.env.CI;
+  const prevGhActions = process.env.GITHUB_ACTIONS;
+  try {
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.mkdirSync(repoDir, { recursive: true });
+    execFileSync('git', ['init'], { cwd: repoDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(repoDir, 'index.mjs'), 'export const v = 1;\n', 'utf8');
+    execFileSync('git', ['add', 'index.mjs'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync(
+      'git',
+      ['-c', 'user.name=Burnoff Test', '-c', 'user.email=test@burnoff.local', 'commit', '-m', 'base'],
+      { cwd: repoDir, stdio: 'ignore' }
+    );
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
+
+    fs.writeFileSync(path.join(repoDir, 'index.mjs'), 'export const v = 2;\n', 'utf8');
+    execFileSync('git', ['add', 'index.mjs'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync(
+      'git',
+      ['-c', 'user.name=Burnoff Test', '-c', 'user.email=test@burnoff.local', 'commit', '-m', 'feat: bump'],
+      { cwd: repoDir, stdio: 'ignore' }
+    );
+
+    const exportOutPath = path.join(repoDir, '.burnoff-ci', 'usage.json');
+    const out = makeCaptureStream();
+    const err = makeCaptureStream();
+    const exportCode = await runCli(
+      ['export', '--since', baseSha, '--cwd', repoDir, '--home', homeDir, '--out', exportOutPath],
+      { stdout: out.stream, stderr: err.stream }
+    );
+    assert.equal(exportCode, 0);
+    assert.equal(fs.existsSync(exportOutPath), true);
+
+    const exportedRaw = fs.readFileSync(exportOutPath, 'utf8');
+    const exported = JSON.parse(exportedRaw);
+    assert.equal(exported.ok, true);
+    assert.equal(exported.format, 'burnoff-pr-attribution/v1');
+    assert.equal(exported.commits.length, 1);
+    const realHomeNorm = os.homedir().replace(/\\/g, '/').replace(/\/+$/, '');
+    if (realHomeNorm) {
+      assert.equal(exportedRaw.replace(/\\/g, '/').includes(realHomeNorm), false);
+    }
+
+    process.env.CI = 'true';
+    delete process.env.GITHUB_ACTIONS;
+    const gateOut = makeCaptureStream();
+    const gateErr = makeCaptureStream();
+    const gateCode = await runCli(
+      ['ci-gate', '--cwd', repoDir, '--home', homeDir, '--input', exportOutPath, '--json'],
+      { stdout: gateOut.stream, stderr: gateErr.stream }
+    );
+    assert.equal(gateCode, 1);
+    const gateReport = JSON.parse(gateOut.read());
+    assert.equal(gateReport.verdict, 'FAIL');
+    assert.ok(gateReport.violations.some((v) => v.ruleId === 'MISSING_TRANSCRIPTS'));
+  } finally {
+    if (prevCi !== undefined) process.env.CI = prevCi;
+    else delete process.env.CI;
+    if (prevGhActions !== undefined) process.env.GITHUB_ACTIONS = prevGhActions;
+    else delete process.env.GITHUB_ACTIONS;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('BUG-19: explicit --home beats BURNOFF_HOME while omitted --home honors BURNOFF_HOME', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-bug19-'));
+  const envBurnoffHome = path.join(tmpDir, 'env-burnoff-home');
+  const explicitHome = path.join(tmpDir, 'explicit-home');
+  const repoDir = path.join(tmpDir, 'repo');
+  fs.mkdirSync(envBurnoffHome, { recursive: true });
+  fs.mkdirSync(explicitHome, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+
+  const prevBurnoffHome = process.env.BURNOFF_HOME;
+  process.env.BURNOFF_HOME = envBurnoffHome;
+  try {
+    assert.equal(getBurnoffHomeDir(), path.resolve(envBurnoffHome));
+    assert.equal(
+      getBurnoffHomeDir(explicitHome),
+      path.join(path.resolve(explicitHome), '.burnoff')
+    );
+
+    const outEnv = makeCaptureStream();
+    const errEnv = makeCaptureStream();
+    const codeEnv = await runCli(
+      ['doctor', '--json', '--skip-daemon', '--cwd', repoDir],
+      { stdout: outEnv.stream, stderr: errEnv.stream }
+    );
+    assert.equal(codeEnv, 0);
+    const reportEnv = JSON.parse(outEnv.read());
+    assert.equal(reportEnv.burnoffHome, path.resolve(envBurnoffHome));
+
+    const outExplicit = makeCaptureStream();
+    const errExplicit = makeCaptureStream();
+    const codeExplicit = await runCli(
+      ['doctor', '--json', '--skip-daemon', '--cwd', repoDir, '--home', explicitHome],
+      { stdout: outExplicit.stream, stderr: errExplicit.stream }
+    );
+    assert.equal(codeExplicit, 0);
+    const reportExplicit = JSON.parse(outExplicit.read());
+    assert.equal(reportExplicit.burnoffHome, path.join(path.resolve(explicitHome), '.burnoff'));
+  } finally {
+    if (prevBurnoffHome !== undefined) process.env.BURNOFF_HOME = prevBurnoffHome;
+    else delete process.env.BURNOFF_HOME;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Phase 4: CLI allow-once and snooze subcommands manage grants cleanly', async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-cli-snooze-'));
+  try {
+    const grantOut = makeCaptureStream();
+    const grantCode = await runCli(
+      ['allow-once', 'DET-03', '--scope', 'deploy.yml', '--cwd', ws, '--json'],
+      { stdout: grantOut.stream, stderr: makeCaptureStream().stream }
+    );
+    assert.equal(grantCode, 0);
+    const granted = JSON.parse(grantOut.read());
+    assert.equal(granted.ok, true);
+    assert.equal(granted.grant.detectorId, 'DET-03');
+    assert.equal(granted.grant.remaining, 1);
+
+    const listOut = makeCaptureStream();
+    const listCode = await runCli(
+      ['allow-once', '--list', '--cwd', ws, '--json'],
+      { stdout: listOut.stream, stderr: makeCaptureStream().stream }
+    );
+    assert.equal(listCode, 0);
+    assert.equal(JSON.parse(listOut.read()).count, 1);
+
+    const badOut = makeCaptureStream();
+    const badErr = makeCaptureStream();
+    const badCode = await runCli(
+      ['allow-once', 'DET-20', '--cwd', ws],
+      { stdout: badOut.stream, stderr: badErr.stream }
+    );
+    assert.equal(badCode, 1);
+    assert.match(badErr.read(), /Invalid detector ID/);
+
+    const clearOut = makeCaptureStream();
+    const clearCode = await runCli(
+      ['allow-once', '--clear', '--cwd', ws, '--json'],
+      { stdout: clearOut.stream, stderr: makeCaptureStream().stream }
+    );
+    assert.equal(clearCode, 0);
+    assert.equal(JSON.parse(clearOut.read()).clearedCount, 1);
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
   }
 });

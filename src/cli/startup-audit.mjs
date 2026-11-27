@@ -760,11 +760,10 @@ function scanClaudeTelemetrySummary({
  * Strictly read-only scan of `~/.claude/agents/*.md` and `<cwd>/.claude/agents/*.md`
  * to count custom subagent definitions and narrow frontmatter `tools:` allowlists.
  */
-export function scanClaudeCustomAgentSpecs({ homeDir = getHomeDir(), cwd = process.cwd() } = {}) {
-  const dirs = [
-    path.join(homeDir, '.claude', 'agents'),
-    path.join(cwd, '.claude', 'agents')
-  ];
+export function scanClaudeCustomAgentSpecs({ homeDir = getHomeDir(), cwd = process.cwd(), repoOnly = false } = {}) {
+  const dirs = repoOnly
+    ? [path.join(cwd, '.claude', 'agents')]
+    : [path.join(homeDir, '.claude', 'agents'), path.join(cwd, '.claude', 'agents')];
   const seen = new Set();
   const agents = [];
   let narrowToolsAgents = 0;
@@ -1010,7 +1009,8 @@ export function scanMcpToolNameLengthViolations({
   workspacePath = process.cwd(),
   observedToolNames = [],
   manifestDirs = [],
-  maxLength = 64
+  maxLength = 64,
+  repoOnly = false
 } = {}) {
   const disabledServers = new Set();
   const violationsByFullName = new Map();
@@ -1059,7 +1059,9 @@ export function scanMcpToolNameLengthViolations({
     inspectServerMap(projMcp.parsed.mcpServers || projMcp.parsed.servers || projMcp.parsed, projMcp.path.replace(/\\/g, '/'));
   }
 
-  const claudeJson = parseJsoncReadOnly(path.join(homeDir, '.claude.json'));
+  const claudeJson = repoOnly
+    ? { parseOk: false, parsed: null }
+    : parseJsoncReadOnly(path.join(homeDir, '.claude.json'));
   if (claudeJson.parseOk && claudeJson.parsed && typeof claudeJson.parsed === 'object') {
     inspectServerMap(claudeJson.parsed.mcpServers, '~/.claude.json');
     const projects = claudeJson.parsed.projects;
@@ -1158,7 +1160,7 @@ function collectDisabledClaudeMcpServers({ homeDir = getHomeDir(), workspacePath
     trackServerMap(projMcp.parsed.mcpServers || projMcp.parsed.servers || projMcp.parsed);
   }
 
-  const claudeJson = parseJsoncReadOnly(path.join(homeDir, '.claude.json'));
+  const claudeJson = homeDir ? parseJsoncReadOnly(path.join(homeDir, '.claude.json')) : { parseOk: false, parsed: null };
   if (claudeJson.parseOk && claudeJson.parsed && typeof claudeJson.parsed === 'object') {
     trackServerMap(claudeJson.parsed.mcpServers);
     const projects = claudeJson.parsed.projects;
@@ -1197,9 +1199,10 @@ export function scanMcpListChangedCapabilities({
   manifestDirs = [],
   runtimeListChangedServers = [],
   maxObservedCachedPrefixTokens = null,
-  cachedPrefixThreshold = LIST_CHANGED_PREFIX_THRESHOLD
+  cachedPrefixThreshold = LIST_CHANGED_PREFIX_THRESHOLD,
+  repoOnly = false
 } = {}) {
-  const disabledServers = collectDisabledClaudeMcpServers({ homeDir, workspacePath });
+  const disabledServers = collectDisabledClaudeMcpServers({ homeDir: repoOnly ? null : homeDir, workspacePath });
   const flaggedByServer = new Map();
 
   const recordFlagged = (serverName, reason, source) => {
@@ -1228,7 +1231,9 @@ export function scanMcpListChangedCapabilities({
     inspectConfigMap(projMcp.parsed.mcpServers || projMcp.parsed.servers || projMcp.parsed, projMcp.path);
   }
 
-  const claudeJson = parseJsoncReadOnly(path.join(homeDir, '.claude.json'));
+  const claudeJson = repoOnly
+    ? { parseOk: false, parsed: null }
+    : parseJsoncReadOnly(path.join(homeDir, '.claude.json'));
   if (claudeJson.parseOk && claudeJson.parsed && typeof claudeJson.parsed === 'object') {
     inspectConfigMap(claudeJson.parsed.mcpServers, '~/.claude.json');
     const projects = claudeJson.parsed.projects;
@@ -1882,6 +1887,196 @@ export function auditIdleCompactionConfig({
   };
 }
 
+const VOLATILE_NEGATION_RE =
+  /\b(?:never|do\s+not|don't|avoid|forbid|forbidden|prohibit|anti-pattern|breaks?\s+(?:the\s+)?(?:kv\s+|prompt\s+)?cache|invalidat(?:e|es|ing)\s+(?:the\s+)?(?:kv\s+|prompt\s+)?cache)\b/i;
+const VOLATILE_TEMPLATE_RE =
+  /(\{\{\s*(?:timestamp|now|current_time|current_date|date|time|uuid|request_id|session_uuid)\s*\}\}|\$\{\s*(?:Date\.now\(\)|new\s+Date\(|crypto\.randomUUID\()|\$\(\s*(?:date\b|uuidgen\b))/i;
+const VOLATILE_INSTRUCTION_RE =
+  /\b(?:always|must|every\s+(?:turn|request|prompt)|prepend|inject|include|embed|insert|put)\b.{0,70}\b(?:current\s+(?:timestamp|time|date(?:\s+and\s+time)?)|live\s+timestamp|unix\s+timestamp|epoch\s+time|random\s+uuid|uuidv4|unique\s+request[_\s-]?id)\b/i;
+const SESSION_START_VOLATILE_CMD_RE =
+  /\b(?:date\s+(?:\+|-[uIr])|Get-Date\b|uuidgen\b|New-Guid\b|Date\.now\(\)|randomUUID\(\))/i;
+
+/**
+ * Scans markdown rule text (outside fenced code blocks) for volatile timestamp/UUID
+ * prompt-prefix patterns that invalidate KV prefix caches every turn.
+ */
+export function scanVolatilePromptPatterns(markdown = '') {
+  const lines = String(markdown || '').split(/\r?\n/);
+  const findings = [];
+  let inFence = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (VOLATILE_NEGATION_RE.test(trimmed)) continue;
+
+    if (VOLATILE_TEMPLATE_RE.test(trimmed)) {
+      findings.push({
+        lineNumber: i + 1,
+        patternKind: 'volatile_template',
+        snippet: trimmed.slice(0, 140)
+      });
+      continue;
+    }
+    if (VOLATILE_INSTRUCTION_RE.test(trimmed)) {
+      findings.push({
+        lineNumber: i + 1,
+        patternKind: 'volatile_instruction',
+        snippet: trimmed.slice(0, 140)
+      });
+    }
+  }
+
+  return {
+    matched: findings.length > 0,
+    findings
+  };
+}
+
+/**
+ * BO-CFG-11: Audits active always-on rules files and `SessionStart` hook commands
+ * for volatile timestamps, dates, or UUIDs that bust the token-0 prompt prefix.
+ */
+export function auditVolatilePromptPrefix({
+  ruleFilePaths = [],
+  settingsLayers = [],
+  harness = 'claude-code'
+} = {}) {
+  const seen = new Set();
+  const findings = [];
+  const lints = [];
+  const remediation =
+    'Remove dynamic timestamps/UUIDs from static rules or SessionStart hooks; append turn-specific metadata at the tail of user turns if needed.';
+
+  for (const fp of ruleFilePaths) {
+    if (!fp || !fs.existsSync(fp)) continue;
+    let dedupeKey = canonicalizePath(fp);
+    try {
+      dedupeKey = canonicalizePath(fs.realpathSync(fp));
+    } catch {
+      // ignore: fallback to canonicalized path when realpath fails
+    }
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    try {
+      const text = fs.readFileSync(fp, 'utf8');
+      if (harness === 'antigravity') {
+        const triggerMode = parseRuleTriggerMode(text);
+        if (triggerMode === 'model_decision' || triggerMode === 'manual') continue;
+      }
+      const scan = scanVolatilePromptPatterns(text);
+      if (scan.matched) {
+        const normFile = String(fp).replace(/\\/g, '/');
+        const first = scan.findings[0];
+        findings.push({
+          file: normFile,
+          sourceType: 'rules_file',
+          matches: scan.findings
+        });
+        lints.push({
+          ruleId: 'BO-CFG-11',
+          severity: 'warn',
+          harness,
+          file: normFile,
+          message: `Volatile Prompt Prefix Risk (BO-CFG-11): ${normFile}:${first.lineNumber} injects dynamic timestamp/UUID (${first.patternKind}), mutating the token-0 prefix each turn, collapsing KV cache reuse and triggering 1.25x cache-write surcharges.`,
+          remediation
+        });
+      }
+    } catch {
+      // ignore: unreadable rules markdown file
+    }
+  }
+
+  for (const layerEntry of settingsLayers) {
+    const doc = layerEntry?.doc?.parsed;
+    if (!doc || typeof doc !== 'object') continue;
+    const fileLabel = String(layerEntry?.label || layerEntry?.doc?.path || 'settings.json').replace(/\\/g, '/');
+    const sessionStartHooks = doc?.hooks?.SessionStart;
+    if (!Array.isArray(sessionStartHooks)) continue;
+    const matchedCmds = [];
+    for (const entry of sessionStartHooks) {
+      const hookList = Array.isArray(entry?.hooks) ? entry.hooks : [entry];
+      for (const h of hookList) {
+        const cmd = typeof h?.command === 'string' ? h.command.trim() : '';
+        if (cmd && SESSION_START_VOLATILE_CMD_RE.test(cmd)) {
+          matchedCmds.push(cmd.slice(0, 140));
+        }
+      }
+    }
+    if (matchedCmds.length > 0) {
+      findings.push({
+        file: fileLabel,
+        sourceType: 'session_start_hook',
+        commands: matchedCmds
+      });
+      lints.push({
+        ruleId: 'BO-CFG-11',
+        severity: 'warn',
+        harness,
+        file: fileLabel,
+        message: `Volatile Prompt Prefix Risk (BO-CFG-11): SessionStart hook in ${fileLabel} runs "${matchedCmds[0]}", mutating the token-0 prefix each turn, collapsing KV cache reuse and triggering 1.25x cache-write surcharges.`,
+        remediation
+      });
+    }
+  }
+
+  return {
+    status: lints.length > 0 ? 'warn' : 'pass',
+    findings,
+    lints
+  };
+}
+
+function makeMissingJsoncStub(filePath = '') {
+  return {
+    path: filePath,
+    exists: false,
+    parseOk: false,
+    parsed: null,
+    strictJsonValid: false,
+    strict_json_syntax_warning: null,
+    error: null
+  };
+}
+
+function filterFilesWithinCwd(filePaths = [], cwd = process.cwd()) {
+  const resolvedCwd = path.resolve(cwd);
+  return (Array.isArray(filePaths) ? filePaths : []).filter((fp) => {
+    if (!fp) return false;
+    const rel = path.relative(resolvedCwd, path.resolve(fp));
+    return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  });
+}
+
+function createEmptyClaudeTelemetryStub() {
+  return {
+    sessionsScanned: 0,
+    bytesScanned: 0,
+    scanTruncated: false,
+    browserToolCalls7d: 0,
+    artifactCalls7d: 0,
+    mcpToolCalls7d: {},
+    schemaTokensByServer: {},
+    observedMcpToolNames: [],
+    runtimeListChangedServers: [],
+    maxCachedPrefixTokens: 0,
+    subagentSpawns7d: 0,
+    sidechainTurns7d: 0,
+    observedMcpInstructionsDeltaChars: 0,
+    observedModels: [],
+    entrypoints: ['cli'],
+    sdkCliSessions7d: 0,
+    claudeCodeVersion: null
+  };
+}
+
 /**
  * Runs Turn-0 startup config, rules-count, and eager-only MCP audit for Claude Code.
  */
@@ -1895,16 +2090,21 @@ export function runClaudeStartupAudit({
   nowMs = Date.now(),
   manifestDirs = [],
   maxTelemetryFiles = DEFAULT_TELEMETRY_MAX_FILES,
-  maxTelemetryBytes = DEFAULT_TELEMETRY_MAX_BYTES
+  maxTelemetryBytes = DEFAULT_TELEMETRY_MAX_BYTES,
+  repoOnly = false,
+  ci = false
 } = {}) {
+  const isRepoOnly = Boolean(repoOnly || ci);
   const paths = resolveClaudeConfigPaths({ homeDir, cwd, platform: hostPlatform });
-  const telemetry = scanClaudeTelemetrySummary({
-    projectsDir: paths.projectsDir,
-    days,
-    nowMs,
-    maxFiles: maxTelemetryFiles,
-    maxTotalBytes: maxTelemetryBytes
-  });
+  const telemetry = isRepoOnly
+    ? createEmptyClaudeTelemetryStub()
+    : scanClaudeTelemetrySummary({
+        projectsDir: paths.projectsDir,
+        days,
+        nowMs,
+        maxFiles: maxTelemetryFiles,
+        maxTotalBytes: maxTelemetryBytes
+      });
 
   const detectedClaudeVersion = claudeCodeVersion || telemetry.claudeCodeVersion || null;
   const observedEntrypoint =
@@ -1912,24 +2112,32 @@ export function runClaudeStartupAudit({
       ? 'sdk-ts'
       : telemetry.entrypoints[0] || 'cli';
 
-  const claudeJson = parseJsoncReadOnly(paths.claudeJson);
-  const userSettings = parseJsoncReadOnly(paths.userSettings);
+  const claudeJson = isRepoOnly
+    ? makeMissingJsoncStub(paths.claudeJson)
+    : parseJsoncReadOnly(paths.claudeJson);
+  const userSettings = isRepoOnly
+    ? makeMissingJsoncStub(paths.userSettings)
+    : parseJsoncReadOnly(paths.userSettings);
   const projectSettings = parseJsoncReadOnly(paths.projectSettings);
   const projectLocalSettings = parseJsoncReadOnly(paths.projectLocalSettings);
   const projectMcp = parseJsoncReadOnly(paths.projectMcpJson);
-  const settingsLayers = [
-    { doc: userSettings, label: '~/.claude/settings.json' },
-    { doc: projectSettings, label: '.claude/settings.json' },
-    { doc: projectLocalSettings, label: '.claude/settings.local.json' }
-  ];
-  const layers = [userSettings.parsed, projectSettings.parsed, projectLocalSettings.parsed].filter(Boolean);
+  const settingsLayers = isRepoOnly
+    ? [
+        { doc: projectSettings, label: '.claude/settings.json' },
+        { doc: projectLocalSettings, label: '.claude/settings.local.json' }
+      ]
+    : [
+        { doc: userSettings, label: '~/.claude/settings.json' },
+        { doc: projectSettings, label: '.claude/settings.json' },
+        { doc: projectLocalSettings, label: '.claude/settings.local.json' }
+      ];
+  const layers = isRepoOnly
+    ? [projectSettings.parsed, projectLocalSettings.parsed].filter(Boolean)
+    : [userSettings.parsed, projectSettings.parsed, projectLocalSettings.parsed].filter(Boolean);
+  const scopedRulesFiles = isRepoOnly ? filterFilesWithinCwd(paths.rulesFiles, paths.cwd) : paths.rulesFiles;
 
   const chromeOnDemandCmd = buildClaudeCliCommand(['--chrome'], { platform: hostPlatform });
   const artifactDisallowedCmd = buildClaudeCliCommand(['--disallowedTools', 'Artifact'], { platform: hostPlatform });
-  const bundledSessionCmd = buildClaudeCliCommand(
-    ['--settings', { disableBundledSkills: true, disableWorkflows: true }],
-    { platform: hostPlatform }
-  );
 
   // Check 1: Chrome default enabled strictly in ~/.claude.json
   const chromeVal = claudeJson.parsed?.claudeInChromeDefaultEnabled === true;
@@ -1949,6 +2157,7 @@ export function runClaudeStartupAudit({
   };
 
   // Check 2: Artifact built-in tool & one-way global lock
+  // Only warn when explicitly configured with deprecated `disableArtifact: true` or backed by observed local telemetry.
   let enableArtifactValue = null;
   let deprecatedDisableArtifactPresent = false;
   for (const layer of layers) {
@@ -1957,13 +2166,14 @@ export function runClaudeStartupAudit({
   }
   const sdkTsDropsArtifact =
     observedEntrypoint === 'sdk-ts' && String(env?.CLAUDE_CODE_ARTIFACT || '').trim() !== '1';
+  const hasObservedTelemetry = telemetry.sessionsScanned > 0;
   let artifactStatus = 'pass';
   let artifactReclaimable = 0;
   if (deprecatedDisableArtifactPresent) {
     artifactStatus = 'warn';
     artifactReclaimable =
       enableArtifactValue === false ? 0 : CALIBRATION_MANIFEST.claudeCodeTurn0.artifactTool.tokens;
-  } else if (!sdkTsDropsArtifact && enableArtifactValue !== false && telemetry.artifactCalls7d === 0) {
+  } else if (hasObservedTelemetry && !sdkTsDropsArtifact && enableArtifactValue !== false && telemetry.artifactCalls7d === 0) {
     artifactStatus = 'warn';
     artifactReclaimable = CALIBRATION_MANIFEST.claudeCodeTurn0.artifactTool.tokens;
   }
@@ -1984,13 +2194,12 @@ export function runClaudeStartupAudit({
             ...(deprecatedDisableArtifactPresent
               ? { migrateDeprecated: 'Replace deprecated "disableArtifact": true with "enableArtifact": false in ~/.claude/settings.json.' }
               : {}),
-            neverUseArtifacts: 'Set "enableArtifact": false in ~/.claude/settings.json (permanent one-way global lock).',
             occasionalArtifacts: `Leave "enableArtifact" unset and run terminal coding with: ${artifactDisallowedCmd}`
           }
         : null
   };
 
-  // Check 3: Bundled skills & workflows
+  // Check 3: Repo-local Turn-0 focus (suppress speculative global findings & unverified global keys)
   let disableBundledSkills = false;
   let workflowsDisabled = false;
   for (const layer of layers) {
@@ -1998,22 +2207,16 @@ export function runClaudeStartupAudit({
     if (layer.disableWorkflows === true || layer.enableWorkflows === false) workflowsDisabled = true;
   }
   const repoMentionsAnthropicSdk = detectAnthropicSdkMarkers(paths.cwd);
-  const bundledReclaimable =
-    (disableBundledSkills ? 0 : CALIBRATION_MANIFEST.claudeCodeTurn0.bundledSkills.tokens) +
-    (workflowsDisabled ? 0 : CALIBRATION_MANIFEST.claudeCodeTurn0.workflows.tokens);
-  const bundledStatus = bundledReclaimable > 0 ? 'warn' : 'pass';
   const bundledSkillsAndWorkflows = {
-    status: bundledStatus,
+    status: 'pass',
     disableBundledSkills,
     workflowsDisabled,
     repoMentionsAnthropicSdk,
     priority: repoMentionsAnthropicSdk ? 'high' : 'normal',
-    reclaimableTokensPerTurn: bundledReclaimable,
+    reclaimableTokensPerTurn: 0,
     isEstimated: true,
-    fix:
-      bundledStatus === 'warn'
-        ? `Set "disableBundledSkills": true and "disableWorkflows": true in ~/.claude/settings.json (or pass per-session: ${bundledSessionCmd}).`
-        : null
+    unverifiedGlobalKeysRemoved: true,
+    fix: null
   };
 
   // Check 4: Eager-only MCP gate
@@ -2029,19 +2232,24 @@ export function runClaudeStartupAudit({
     schemaTokensByServer: telemetry.schemaTokensByServer
   });
 
-  const rulesBucket = auditRulesFiles(paths.rulesFiles);
-  const strictJsonSyntax = collectStrictJsonLints([
-    { res: claudeJson },
-    { res: userSettings },
-    { res: projectSettings },
-    { res: projectLocalSettings },
-    { res: projectMcp }
-  ]);
+  const rulesBucket = auditRulesFiles(scopedRulesFiles);
+  const strictJsonSyntax = collectStrictJsonLints(
+    isRepoOnly
+      ? [{ res: projectSettings }, { res: projectLocalSettings }, { res: projectMcp }]
+      : [
+          { res: claudeJson },
+          { res: userSettings },
+          { res: projectSettings },
+          { res: projectLocalSettings },
+          { res: projectMcp }
+        ]
+  );
   const localSettingsSecrets = auditLocalSettingsSecrets(projectLocalSettings, paths.cwd);
   const mcpToolViolations = scanMcpToolNameLengthViolations({
     homeDir: paths.homeDir,
     workspacePath: paths.cwd,
-    observedToolNames: telemetry.observedMcpToolNames || []
+    observedToolNames: telemetry.observedMcpToolNames || [],
+    repoOnly: isRepoOnly
   });
   const mcpToolNameLength = {
     status: mcpToolViolations.violations.length > 0 ? 'warn' : 'pass',
@@ -2053,11 +2261,13 @@ export function runClaudeStartupAudit({
     workspacePath: paths.cwd,
     manifestDirs,
     runtimeListChangedServers: telemetry.runtimeListChangedServers,
-    maxObservedCachedPrefixTokens: telemetry.maxCachedPrefixTokens
+    maxObservedCachedPrefixTokens: telemetry.maxCachedPrefixTokens,
+    repoOnly: isRepoOnly
   });
   const customAgents = scanClaudeCustomAgentSpecs({
     homeDir: paths.homeDir,
-    cwd: paths.cwd
+    cwd: paths.cwd,
+    repoOnly: isRepoOnly
   });
   const subagentCount =
     telemetry.subagentSpawns7d ||
@@ -2081,6 +2291,11 @@ export function runClaudeStartupAudit({
     observedModels: telemetry.observedModels || [],
     maxObservedPrefixTokens: telemetry.maxCachedPrefixTokens
   });
+  const volatilePrefix = auditVolatilePromptPrefix({
+    ruleFilePaths: scopedRulesFiles,
+    settingsLayers,
+    harness: 'claude-code'
+  });
   const sdkCliDetected = telemetry.entrypoints.includes('sdk-cli');
   const sdkCliSessionsCount = telemetry.sdkCliSessions7d || (sdkCliDetected ? 1 : 0);
   const sdkCliQuotaHeuristic = {
@@ -2098,7 +2313,8 @@ export function runClaudeStartupAudit({
     ...strictJsonSyntax.lints,
     ...misplacedChromeKey.lints,
     ...localSettingsSecrets.lints,
-    ...idleCompactionRoi.lints
+    ...idleCompactionRoi.lints,
+    ...volatilePrefix.lints
   ];
   if (mcpStartupTax.gateReasons.includes('ssh_forced_disable_experimental_betas')) {
     lints.push({
@@ -2223,6 +2439,7 @@ export function runClaudeStartupAudit({
         localSettingsSecrets,
         deprecatedModelsAndFlags,
         idleCompactionRoi,
+        volatilePrefix,
         sdkCliQuotaHeuristic
       }
     },
@@ -2276,19 +2493,23 @@ export function formatClaudeStartupAuditReport(report) {
       if (c.artifactTool.fixes?.migrateDeprecated) {
         lines.push(`    Fix (migrate): ${c.artifactTool.fixes.migrateDeprecated}`);
       }
-      lines.push(`    Fix (never use): ${c.artifactTool.fixes?.neverUseArtifacts}`);
-      lines.push(`    Fix (occasional): ${c.artifactTool.fixes?.occasionalArtifacts}`);
+      if (c.artifactTool.fixes?.neverUseArtifacts) {
+        lines.push(`    Fix (never use): ${c.artifactTool.fixes.neverUseArtifacts}`);
+      }
+      if (c.artifactTool.fixes?.occasionalArtifacts) {
+        lines.push(`    Fix (occasional): ${c.artifactTool.fixes.occasionalArtifacts}`);
+      }
     } else {
       lines.push(`  - [pass] Artifact tool (${c.artifactTool.entrypoint})`);
     }
-    if (c.bundledSkillsAndWorkflows.status === 'warn') {
+    if (c.bundledSkillsAndWorkflows.status === 'warn' && c.bundledSkillsAndWorkflows.fix) {
       const prio = c.bundledSkillsAndWorkflows.priority === 'high' ? ' [HIGH: Anthropic SDK markers detected]' : '';
       lines.push(
         `  - [warn] Bundled skills/workflows enabled${prio} (~${c.bundledSkillsAndWorkflows.reclaimableTokensPerTurn} tok/turn est.)`
       );
       lines.push(`    Fix: ${c.bundledSkillsAndWorkflows.fix}`);
     } else {
-      lines.push('  - [pass] Bundled skills & workflows disabled');
+      lines.push('  - [pass] Repo-local Turn-0 focus (no unverified global settings keys recommended)');
     }
     if (c.subagentMcpInstructionsTax?.triggered) {
       lines.push(
@@ -2418,26 +2639,49 @@ export function runAntigravityStartupAudit({
   homeDir = getHomeDir(),
   cwd = process.cwd(),
   hostPlatform = process.platform,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  repoOnly = false,
+  ci = false
 } = {}) {
+  const isRepoOnly = Boolean(repoOnly || ci);
   const paths = resolveAntigravityConfigPaths({ homeDir, cwd, platform: hostPlatform });
   const projectHooks = parseJsoncReadOnly(paths.projectHooksJson);
-  const userHooks = parseJsoncReadOnly(paths.userHooksJson);
+  const userHooks = isRepoOnly
+    ? makeMissingJsoncStub(paths.userHooksJson)
+    : parseJsoncReadOnly(paths.userHooksJson);
   const projectMcp = parseJsoncReadOnly(paths.projectMcpJson);
-  const userMcp = parseJsoncReadOnly(paths.userMcpJson);
+  const userMcp = isRepoOnly
+    ? makeMissingJsoncStub(paths.userMcpJson)
+    : parseJsoncReadOnly(paths.userMcpJson);
 
-  const ruleFiles = [
-    ...paths.rulesFiles,
-    ...listMarkdownFilesInDir(paths.projectRulesDir),
-    ...listMarkdownFilesInDir(paths.globalRulesDir)
-  ];
+  const ruleFiles = isRepoOnly
+    ? filterFilesWithinCwd([...paths.rulesFiles, ...listMarkdownFilesInDir(paths.projectRulesDir)], cwd)
+    : [
+        ...paths.rulesFiles,
+        ...listMarkdownFilesInDir(paths.projectRulesDir),
+        ...listMarkdownFilesInDir(paths.globalRulesDir)
+      ];
   const rulesBucket = auditAntigravityRulesFiles(ruleFiles);
-  const strictJsonSyntax = collectStrictJsonLints([
-    { res: projectHooks },
-    { res: userHooks },
-    { res: projectMcp },
-    { res: userMcp }
-  ]);
+  const strictJsonSyntax = collectStrictJsonLints(
+    isRepoOnly
+      ? [{ res: projectHooks }, { res: projectMcp }]
+      : [
+          { res: projectHooks },
+          { res: userHooks },
+          { res: projectMcp },
+          { res: userMcp }
+        ]
+  );
+  const volatilePrefix = auditVolatilePromptPrefix({
+    ruleFilePaths: ruleFiles,
+    settingsLayers: isRepoOnly
+      ? [{ label: paths.projectHooksJson, doc: projectHooks }]
+      : [
+          { label: paths.projectHooksJson, doc: projectHooks },
+          { label: paths.userHooksJson, doc: userHooks }
+        ],
+    harness: 'antigravity'
+  });
 
   const configuredServers = [];
   for (const src of [userMcp.parsed, projectMcp.parsed]) {
@@ -2460,7 +2704,7 @@ export function runAntigravityStartupAudit({
     summaryLine: `Antigravity MCP servers active: ${uniqueServers.length} (~${mcpTaxTokens} est. tok/turn)`
   };
 
-  const lints = [...strictJsonSyntax.lints];
+  const lints = [...strictJsonSyntax.lints, ...volatilePrefix.lints];
   let issueCount = lints.length;
   let estimatedTurn0ReclaimableTokens = 0;
   if (mcpStatus === 'warn') {
@@ -2485,7 +2729,8 @@ export function runAntigravityStartupAudit({
       },
       checks: {
         mcpCheck,
-        strictJsonSyntax
+        strictJsonSyntax,
+        volatilePrefix
       }
     },
     rulesAudit: {
@@ -2540,28 +2785,35 @@ export function formatAntigravityStartupAuditReport(report) {
 export function runStartupAudit(options = {}) {
   const cwd = path.resolve(options.cwd || process.cwd());
   const homeDir = options.homeDir || getHomeDir();
+  const isRepoOnly = Boolean(options.repoOnly || options.ci);
   const rawClient = String(options.client || 'auto').trim().toLowerCase();
 
   let target = rawClient;
   if (rawClient === 'auto') {
-    const hasAg =
-      fs.existsSync(path.join(cwd, '.agents')) ||
-      fs.existsSync(path.join(cwd, 'GEMINI.md')) ||
-      fs.existsSync(path.join(homeDir, '.gemini', 'config', 'hooks.json'));
-    const hasClaude =
-      fs.existsSync(path.join(cwd, '.claude')) ||
-      fs.existsSync(path.join(homeDir, '.claude'));
+    const hasAg = isRepoOnly
+      ? fs.existsSync(path.join(cwd, '.agents')) || fs.existsSync(path.join(cwd, 'GEMINI.md'))
+      : fs.existsSync(path.join(cwd, '.agents')) ||
+        fs.existsSync(path.join(cwd, 'GEMINI.md')) ||
+        fs.existsSync(path.join(homeDir, '.gemini', 'config', 'hooks.json'));
+    const hasClaude = isRepoOnly
+      ? fs.existsSync(path.join(cwd, '.claude')) ||
+        fs.existsSync(path.join(cwd, 'CLAUDE.md')) ||
+        fs.existsSync(path.join(cwd, '.mcp.json'))
+      : fs.existsSync(path.join(cwd, '.claude')) || fs.existsSync(path.join(homeDir, '.claude'));
     if (hasAg && hasClaude) target = 'both';
     else if (hasAg) target = 'antigravity';
     else target = 'claude';
   }
 
+  const forwardedOpts = { ...options, repoOnly: isRepoOnly };
   if (target === 'antigravity' || target === 'ag') {
-    return runAntigravityStartupAudit(options);
+    return runAntigravityStartupAudit(forwardedOpts);
   }
   if (target === 'both') {
-    const claudeReport = runClaudeStartupAudit(options);
-    const agReport = runAntigravityStartupAudit(options);
+    const claudeReport = runClaudeStartupAudit(forwardedOpts);
+    const agReport = runAntigravityStartupAudit(forwardedOpts);
+    const claudeLints = claudeReport.lints || [];
+    const agLints = agReport.lints || [];
     return {
       ...claudeReport,
       harnessesAudited: ['claude-code', 'antigravity'],
@@ -2573,7 +2825,15 @@ export function runStartupAudit(options = {}) {
           ...agReport.rulesAudit.byHarness
         }
       },
-      lints: [...(claudeReport.lints || []), ...(agReport.lints || [])],
+      lints: [...claudeLints, ...agLints],
+      lintsByHarness: {
+        'claude-code': claudeLints,
+        antigravity: agLints
+      },
+      summaryByHarness: {
+        'claude-code': claudeReport.summary,
+        antigravity: agReport.summary
+      },
       summary: {
         issueCount: (claudeReport.summary?.issueCount || 0) + (agReport.summary?.issueCount || 0),
         estimatedTurn0ReclaimableTokens:
@@ -2594,19 +2854,112 @@ export function formatStartupAuditReport(report) {
     return formatAntigravityStartupAuditReport(report);
   }
   if (report?.harnessesAudited?.includes('antigravity') && report?.claudeCode) {
+    const claudeSummary = report.summaryByHarness?.['claude-code'] || report.summary;
+    const agSummary = report.summaryByHarness?.antigravity || report.summary;
+    const claudeLints =
+      report.lintsByHarness?.['claude-code'] ||
+      (report.lints || []).filter((l) => !(l.file?.includes('.agents') || l.file?.includes('.gemini')));
+    const agLints =
+      report.lintsByHarness?.antigravity ||
+      (report.lints || []).filter((l) => l.file?.includes('.agents') || l.file?.includes('.gemini'));
     return (
-      formatClaudeStartupAuditReport(report) +
+      formatClaudeStartupAuditReport({
+        ...report,
+        lints: claudeLints,
+        summary: claudeSummary
+      }) +
       '\n' +
       formatAntigravityStartupAuditReport({
         ok: report.ok,
         antigravity: report.antigravity,
         rulesAudit: report.rulesAudit,
-        lints: (report.lints || []).filter((l) => l.file?.includes('.agents') || l.file?.includes('.gemini')),
-        summary: report.summary
+        lints: agLints,
+        summary: agSummary
       })
     );
   }
   return formatClaudeStartupAuditReport(report);
+}
+
+function escapeGhAnnotationValue(text = '') {
+  return String(text || '')
+    .replace(/%/g, '%25')
+    .replace(/\r/g, '%0D')
+    .replace(/\n/g, '%0A');
+}
+
+function toRepoRelativePath(filePath, cwd = process.cwd()) {
+  const raw = String(filePath || '').trim();
+  if (!raw) return '.';
+  if (!path.isAbsolute(raw)) return raw.replace(/\\/g, '/');
+  const resolvedCwd = path.resolve(cwd);
+  const rel = path.relative(resolvedCwd, path.resolve(raw));
+  if (rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
+    return rel.replace(/\\/g, '/');
+  }
+  return raw.replace(/\\/g, '/');
+}
+
+/**
+ * Evaluates a `runStartupAudit({ ci: true })` report for CI pass/warn/fail exit codes
+ * and formats GitHub Actions `::error` / `::warning` workflow annotations.
+ */
+export function evaluateStartupAuditCi(report = {}, { strict = false, cwd = process.cwd() } = {}) {
+  const lints = Array.isArray(report?.lints) ? report.lints : [];
+  let errorCount = 0;
+  let warnCount = 0;
+  let infoCount = 0;
+  const annotations = [];
+
+  for (const l of lints) {
+    const sev = String(l?.severity || 'warn').toLowerCase();
+    const rel = toRepoRelativePath(l?.file || '.', cwd);
+    const ruleId = String(l?.ruleId || 'BO-CFG');
+    const msg = escapeGhAnnotationValue(l?.message || ruleId);
+    if (sev === 'error') {
+      errorCount += 1;
+      annotations.push(`::error file=${rel},title=${ruleId}::${msg}`);
+    } else if (sev === 'info') {
+      infoCount += 1;
+    } else {
+      warnCount += 1;
+      annotations.push(`::warning file=${rel},title=${ruleId}::${msg}`);
+    }
+  }
+
+  for (const harnessKey of ['claudeCode', 'antigravity']) {
+    const bucket = report?.rulesAudit?.byHarness?.[harnessKey];
+    if (bucket && bucket.status === 'warn') {
+      warnCount += 1;
+      const firstFile = bucket.files?.[0]?.path || '.';
+      const rel = toRepoRelativePath(firstFile, cwd);
+      const adv = (bucket.advisories || []).join('; ') || 'Static Turn-0 rule threshold exceeded.';
+      annotations.push(`::warning file=${rel},title=BO-RULE-01::${escapeGhAnnotationValue(adv)}`);
+    }
+  }
+
+  const issueCount = Number(report?.summary?.issueCount || 0);
+  let verdict = 'PASS';
+  let exitCode = 0;
+  if (errorCount > 0 || (Boolean(strict) && (warnCount > 0 || issueCount > 0))) {
+    verdict = 'FAIL';
+    exitCode = 1;
+  } else if (warnCount > 0 || issueCount > 0) {
+    verdict = 'WARN';
+    exitCode = 0;
+  }
+
+  return {
+    verdict,
+    exitCode,
+    strict: Boolean(strict),
+    repoOnly: true,
+    errorCount,
+    warnCount,
+    infoCount,
+    issueCount,
+    annotations
+  };
 }
 
 export default {
@@ -2633,10 +2986,13 @@ export default {
   scanMcpListChangedCapabilities,
   estimateSubagentMcpInstructionsTax,
   auditIdleCompactionConfig,
+  scanVolatilePromptPatterns,
+  auditVolatilePromptPrefix,
   runClaudeStartupAudit,
   formatClaudeStartupAuditReport,
   runAntigravityStartupAudit,
   formatAntigravityStartupAuditReport,
   runStartupAudit,
-  formatStartupAuditReport
+  formatStartupAuditReport,
+  evaluateStartupAuditCi
 };

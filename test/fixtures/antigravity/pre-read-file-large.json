@@ -1,0 +1,12 @@
+{
+  "conversationId": "conv-fixture-read-large",
+  "workspacePaths": ["__CWD__"],
+  "modelName": "gemini-4-carbon-medium",
+  "toolCall": {
+    "id": "tc-read-large-1",
+    "name": "read_file",
+    "args": {
+      "Path": "__LARGE_FILE__"
+    }
+  }
+}

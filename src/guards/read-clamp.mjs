@@ -33,6 +33,7 @@ export const MEASURED_REREAD_P_CODE = 0.73; // 0.27 realization factor (1 - 0.73
 export const MEASURED_REREAD_P_DOC = 0.15;
 export const MEASURED_SOLO_TURN_P_GIVEN_REREAD = 0.19;
 export const ASSUMED_MIN_PROMPT_TOKENS = 20_000;
+export const DEFAULT_READ_INTERVAL_TTL_MS = 30 * 60 * 1000;
 
 const BURNOFF_CACHE_ARTIFACT_PATH_RE =
   /(?:^|\/)(?:\.claude\/cache\/artifacts|\.burnoff\/cache)(?:\/|$)/i;
@@ -40,6 +41,7 @@ const GENERATED_OR_MINIFIED_CODE_RE =
   /(?:\.min|\.bundle|\.chunk)\.(?:m?js|cjs|css)$|(?:^|\/)(?:node_modules|dist|build|vendor|\.next|coverage)(?:\/|$)/i;
 const ACTIVE_SOURCE_CODE_EXT_RE =
   /\.(?:mjs|cjs|js|jsx|ts|tsx|py|go|rs|java|kt|kts|cs|cpp|cc|cxx|c|h|hpp|rb|php|swift|scala|vue|svelte|sql|sh|bash|zsh|ps1)$/i;
+export const STRUCTURED_DATA_EXT_RE = /\.(?:json|yaml|yml|toml|xml|csv)$/i;
 
 export function isBurnoffArtifactPath(filePath = '') {
   const norm = String(filePath || '').replace(/\\/g, '/').trim();
@@ -55,6 +57,25 @@ export function isActiveSourceCodePath(filePath = '') {
   const raw = String(filePath || '').trim();
   if (!raw || isGeneratedOrMinifiedCodePath(raw)) return false;
   return ACTIVE_SOURCE_CODE_EXT_RE.test(raw);
+}
+
+export function isStructuredDataPath(filePath = '') {
+  const raw = String(filePath || '').trim();
+  if (!raw || isGeneratedOrMinifiedCodePath(raw)) return false;
+  return STRUCTURED_DATA_EXT_RE.test(raw);
+}
+
+export function matchesNeverClampExt(filePath = '', neverClampExt = []) {
+  if (!Array.isArray(neverClampExt) || neverClampExt.length === 0) return false;
+  const ext = path.extname(String(filePath || '').trim()).toLowerCase();
+  if (!ext) return false;
+  for (const item of neverClampExt) {
+    const norm = String(item || '').trim().toLowerCase();
+    if (!norm) continue;
+    const dotted = norm.startsWith('.') ? norm : `.${norm}`;
+    if (dotted === ext) return true;
+  }
+  return false;
 }
 
 export function computeByteBoundedSliceWindow(
@@ -210,6 +231,9 @@ export function evaluateShieldReadGuard({
     shieldConfig?.neverClampCodeOffCliff !== undefined
       ? Boolean(shieldConfig.neverClampCodeOffCliff)
       : rc.neverClampCodeOffCliff !== false;
+  const neverClampExt = Array.isArray(shieldConfig?.neverClampExt)
+    ? shieldConfig.neverClampExt
+    : (Array.isArray(rc.neverClampExt) ? rc.neverClampExt : []);
   const codeCeilingBytes = Math.max(
     16_384,
     Number(shieldConfig?.codeNeverClampCeilingBytes ?? NEVER_TRIM_CODE_HARD_CEILING_BYTES)
@@ -396,6 +420,32 @@ export function evaluateShieldReadGuard({
     return { action: 'allow' };
   }
 
+  if (!nearCliff && matchesNeverClampExt(absFile, neverClampExt)) {
+    return {
+      action: 'allow',
+      neverClampExtBypassed: true,
+      neverTrimReason: 'policy_never_clamp_ext',
+      fileBytes: stat.size,
+      sliceBytes: targetBytes
+    };
+  }
+
+  if (
+    !nearCliff &&
+    isStructuredDataPath(absFile) &&
+    stat.size < NEVER_TRIM_CODE_HARD_CEILING_BYTES &&
+    targetBytes < NEVER_TRIM_CODE_HARD_CEILING_BYTES
+  ) {
+    return {
+      action: 'allow',
+      structuredDataNeverClampBypassed: true,
+      neverTrimReason: 'structured_data_under_128kb',
+      fileBytes: stat.size,
+      sliceBytes: targetBytes,
+      ceilingBytes: NEVER_TRIM_CODE_HARD_CEILING_BYTES
+    };
+  }
+
   if (
     neverClampCodeOffCliff &&
     !nearCliff &&
@@ -523,7 +573,10 @@ export function evaluateShieldReadGuard({
 
 export function getReadSnapFilePath(baseCwd, sessionId = 'default', options = {}) {
   if (!baseCwd) return '';
-  const safeSid = String(sessionId || 'default').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64) || 'default';
+  const safeSid =
+    typeof sessionId === 'string' && sessionId.trim()
+      ? sessionId.trim().replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64) || 'default'
+      : 'default';
   if (options?.client === 'antigravity') {
     return path.join(getWorkspaceStateDir(baseCwd, options.homeDir), `read_snapshots_${safeSid}.json`);
   }
@@ -621,7 +674,7 @@ export function trimRequestedRangeAgainstIntervals(reqStart, reqEnd, rawInterval
   return { status: 'none' };
 }
 
-export function recordReadIntervalEntry(store, normKey, statObj, startLine, endLine) {
+export function recordReadIntervalEntry(store, normKey, statObj, startLine, endLine, nowMs = Date.now()) {
   if (!store || !normKey || !statObj || endLine < startLine) return;
   if (!store.__readIntervals || typeof store.__readIntervals !== 'object') {
     store.__readIntervals = {};
@@ -632,9 +685,11 @@ export function recordReadIntervalEntry(store, normKey, statObj, startLine, endL
     Number(prev.mtimeMs) === Number(statObj.mtimeMs) &&
     Number(prev.size) === Number(statObj.size);
   const existing = sameStat && Array.isArray(prev.intervals) ? prev.intervals : [];
+  const recordedAt = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   store.__readIntervals[normKey] = {
     mtimeMs: Number(statObj.mtimeMs),
     size: Number(statObj.size),
+    recordedAt,
     intervals: mergeLineIntervals([...existing, [startLine, endLine]])
   };
 }
@@ -666,13 +721,18 @@ function writeReadSnapStoreUnlocked(
         Number(prev.mtimeMs) === Number(v.mtimeMs) &&
         Number(prev.size) === Number(v.size)
       ) {
+        const recordedAt =
+          Math.max(Number(prev.recordedAt || 0), Number(v.recordedAt || 0)) || Date.now();
         nextIntervals[k] = {
           mtimeMs: Number(v.mtimeMs),
           size: Number(v.size),
+          recordedAt,
           intervals: mergeLineIntervals([...(prev.intervals || []), ...(v.intervals || [])])
         };
       } else {
-        nextIntervals[k] = v;
+        nextIntervals[k] = v && typeof v === 'object' && !v.recordedAt
+          ? { ...v, recordedAt: Date.now() }
+          : v;
       }
     }
     for (const delKey of clearIntervalKeys) {
@@ -723,9 +783,13 @@ export default {
   HUGE_FILE_HEAD_PROBE_BYTES,
   MEASURED_REREAD_P_CODE,
   MEASURED_REREAD_P_DOC,
+  DEFAULT_READ_INTERVAL_TTL_MS,
+  STRUCTURED_DATA_EXT_RE,
   isBurnoffArtifactPath,
   isGeneratedOrMinifiedCodePath,
   isActiveSourceCodePath,
+  isStructuredDataPath,
+  matchesNeverClampExt,
   computeByteBoundedSliceWindow,
   buildCompactClampLandmarks,
   evaluateClampExpectedValue,

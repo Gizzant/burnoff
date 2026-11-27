@@ -1,15 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { detectClient, normalizeHookEvent } from '../src/clients/detect.mjs';
 import { runPreToolUseHook } from '../src/guards/pre-tool-engine.mjs';
 import { runPostToolUseHook } from '../src/guards/post-tool-engine.mjs';
+import { grantAskSnoozeAtomicSync } from '../src/guards/snooze.mjs';
 import { canFastAllowBoundedRead } from '../hooks/hook-io.mjs';
 import { BurnoffDaemon } from '../src/ipc/daemon.mjs';
 import { tryFastDaemonRpc } from '../src/ipc/fast-client.mjs';
 import { getWorkspaceStateDir } from '../src/config/paths.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..');
+const FIXTURES_DIR = path.join(__dirname, 'fixtures', 'antigravity');
 
 test('client detection distinguishes Antigravity, Claude Code, and BURNOFF_CLIENT override', () => {
   assert.equal(
@@ -262,7 +269,24 @@ test('Antigravity PostToolUse drives DET-04 breaker via error field, writes stat
     );
     assert.equal(tripped?.fullVerdict, true);
     assert.equal(tripped?.exitCode, 0);
-    assert.equal(JSON.parse(tripped.stdout).decision, 'deny');
+    assert.equal(JSON.parse(tripped.stdout).decision, 'ask');
+
+    const trippedStrict = await tryFastDaemonRpc(
+      'hook.preToolUse',
+      {
+        client: 'antigravity',
+        event: {
+          conversationId: convId,
+          workspacePaths: [tmpDir],
+          toolCall: { id: 'fail-4-strict', name: 'run_command', args: { CommandLine: 'npm test' } }
+        },
+        options: { homeDir: tmpHome, mode: 'strict' }
+      },
+      { ipcPath }
+    );
+    assert.equal(trippedStrict?.fullVerdict, true);
+    assert.equal(trippedStrict?.exitCode, 0);
+    assert.equal(JSON.parse(trippedStrict.stdout).decision, 'deny');
 
     // Successful PostToolUse resets breaker
     const resetRes = runPostToolUseHook(
@@ -287,6 +311,95 @@ test('Antigravity PostToolUse drives DET-04 breaker via error field, writes stat
     assert.equal(JSON.parse(afterReset.stdout).decision, 'allow');
   } finally {
     await daemon.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('Phase 4: Antigravity stdin/stdout fixtures satisfy live hook subprocess contract', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-ag-fixtures-ws-'));
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-ag-fixtures-home-'));
+  const preHookPath = path.join(REPO_ROOT, 'hooks', 'pre-tool-use.mjs');
+  const postHookPath = path.join(REPO_ROOT, 'hooks', 'post-tool-use.mjs');
+  try {
+    const largeFile = path.join(tmpDir, 'LARGE_GUIDE.md');
+    fs.writeFileSync(
+      largeFile,
+      Array.from({ length: 650 }, (_, i) => `Line ${i + 1}: Antigravity fixture documentation content`).join('\n'),
+      'utf8'
+    );
+    const smallFile = path.join(tmpDir, 'ok.mjs');
+    fs.writeFileSync(smallFile, 'export const ok = true;\n', 'utf8');
+
+    const loadFixture = (name) => {
+      const raw = fs.readFileSync(path.join(FIXTURES_DIR, name), 'utf8');
+      return raw
+        .replaceAll('__CWD__', tmpDir.replace(/\\/g, '/'))
+        .replaceAll('__LARGE_FILE__', largeFile.replace(/\\/g, '/'))
+        .replaceAll('__SMALL_FILE__', smallFile.replace(/\\/g, '/'));
+    };
+
+    const runHookSubprocess = (hookPath, fixtureName) => {
+      const res = spawnSync(process.execPath, [hookPath], {
+        input: loadFixture(fixtureName),
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          USERPROFILE: tmpHome
+        }
+      });
+      assert.equal(res.status, 0, `${fixtureName} exited with ${res.status}: ${res.stderr}`);
+      assert.equal(res.stderr, '', `${fixtureName} wrote unexpected stderr`);
+      return JSON.parse(res.stdout);
+    };
+
+    const preLarge = runHookSubprocess(preHookPath, 'pre-read-file-large.json');
+    assert.equal(preLarge.decision, 'allow');
+    assert.equal(preLarge.hookSpecificOutput, undefined);
+    assert.equal(preLarge.overwrite?.StartLine, 1);
+    assert.ok(preLarge.overwrite?.EndLine >= 15 && preLarge.overwrite?.EndLine <= 250);
+
+    const preIdeView = runHookSubprocess(preHookPath, 'pre-view-file-ide-v1.json');
+    assert.equal(preIdeView.decision, 'allow');
+    assert.equal(preIdeView.overwrite?.StartLine, 1);
+    assert.ok(preIdeView.overwrite?.EndLine <= 250);
+
+    const preDet01 = runHookSubprocess(preHookPath, 'pre-run-command-det01-deny.json');
+    assert.equal(preDet01.decision, 'deny');
+    assert.match(preDet01.reason, /DET-01/);
+
+    const preDet02 = runHookSubprocess(preHookPath, 'pre-read-file-det02-secret-deny.json');
+    assert.equal(preDet02.decision, 'deny');
+    assert.match(preDet02.reason, /DET-02/);
+
+    const preDet03 = runHookSubprocess(preHookPath, 'pre-edit-file-det03-workflow-ask.json');
+    assert.equal(preDet03.decision, 'ask');
+    assert.match(preDet03.reason, /DET-03/);
+
+    // Antigravity allow-once snooze turns DET-03 ask fixture into allow
+    grantAskSnoozeAtomicSync(
+      { sessionId: 'conv-fixture-det03', detectorId: 'DET-03', scope: 'deploy.yml', count: 1 },
+      { cwd: tmpDir, homeDir: tmpHome, client: 'antigravity' }
+    );
+    const preDet03Snoozed = runHookSubprocess(preHookPath, 'pre-edit-file-det03-workflow-ask.json');
+    assert.equal(preDet03Snoozed.decision, 'allow');
+    assert.match(preDet03Snoozed.reason || '', /Snoozed DET-03/);
+
+    const preMcpAllow = runHookSubprocess(preHookPath, 'pre-call-mcp-tool-allow.json');
+    assert.equal(preMcpAllow.decision, 'allow');
+
+    const postFail = runHookSubprocess(postHookPath, 'post-run-command-failure.json');
+    assert.deepEqual(postFail, {});
+    const breakerFile = path.join(
+      getWorkspaceStateDir(tmpDir, tmpHome),
+      'burnoff_breaker_state_conv-fixture-post-fail.json'
+    );
+    assert.equal(JSON.parse(fs.readFileSync(breakerFile, 'utf8')).consecutiveFailures, 1);
+
+    const postOk = runHookSubprocess(postHookPath, 'post-read-file-ok.json');
+    assert.deepEqual(postOk, {});
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }

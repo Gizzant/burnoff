@@ -18,20 +18,31 @@ import {
   evaluateDet03ProtectedFilesAskGate
 } from './shell-guard.mjs';
 import {
+  SUBAGENT_TOOL_REGEX,
+  acquireScopeLock,
   evaluateDet04ConsecutiveFailures,
+  evaluateDet05SubagentFanout,
   evaluateScopeAndQuotaBrake,
-  readBreakerStateSnapshot
+  readBreakerStateSnapshot,
+  recordSubagentSpawnAtomicSync,
+  updateBreakerStateAtomicSync
 } from './loop-breaker.mjs';
 import {
+  DEFAULT_READ_INTERVAL_TTL_MS,
   evaluateShieldReadGuard,
   loadReadSnapStore,
   trimRequestedRangeAgainstIntervals,
   recordReadIntervalEntry,
   updateReadSnapStoreAtomicSync
 } from './read-clamp.mjs';
+import {
+  consumeMatchingAskSnoozeAtomicSync,
+  matchesSnoozeEntry
+} from './snooze.mjs';
 
 const READ_TOOL_REGEX = /^(?:Read|read_file|view_file)$/i;
 const EDIT_WRITE_OR_READ_REGEX = /^(?:Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|read_file|view_file|grep_search)$/i;
+const EDIT_WRITE_SCOPE_LOCK_REGEX = /^(?:Edit|Write|MultiEdit|NotebookEdit)$/i;
 
 function isTier1ActiveFastPath(toolName, event, options) {
   const tier1Active = Boolean(
@@ -79,6 +90,32 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     ? readBreakerStateSnapshot(sessionId, cwdOptions)
     : null;
 
+  if (policy?.exists && policy?.parseError && !priorSnap?.policyParseErrorWarned) {
+    const writeStderr =
+      options.stderrWrite || ((msg) => globalThis.process?.stderr?.write?.(msg));
+    const errDetail = policy.parseErrorMessage ? `: ${policy.parseErrorMessage}` : '';
+    writeStderr(
+      `[Burnoff Policy Warning] Failed to parse ${path.basename(policy.sourcePath || '.burnoff.yaml')}${errDetail}; falling back to safe defaults.\n`
+    );
+    if (shouldPersistState) {
+      try {
+        updateBreakerStateAtomicSync(
+          sessionId,
+          (prior) => ({
+            ...(prior && typeof prior === 'object' ? prior : {}),
+            schemaVersion: '1.0.0',
+            sessionId,
+            policyParseErrorWarned: true,
+            updatedAt: options.nowMs ?? Date.now()
+          }),
+          cwdOptions
+        );
+      } catch (warnErr) {
+        void warnErr; // ignore: best-effort parseError warning state persistence
+      }
+    }
+  }
+
   const tIn = canonical.toolInput || {};
   const command = String(tIn.command || tIn.CommandLine || tIn.cmd || event.command || '');
   const rawPath = String(
@@ -86,6 +123,75 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
   ).trim();
   const modelId = canonical.model || 'claude-sonnet-5-5';
   const lastUserInput = canonical.lastUserInput || '';
+  const guardMode = event.mode ?? options.mode ?? guardsCfg.mode ?? 'guard';
+  const flightMode = event.flightMode ?? options.flightMode;
+  const ownerId = String(
+    canonical.agentId || event.ownerId || event.agentId || event.subagentId || sessionId
+  );
+
+  // Resolves interactive `ask` verdicts against active session/workspace snoozes.
+  // Security invariant: NEVER invoke for `deny` / `exitCode: 2` verdicts.
+  const evaluateAskWithSnooze = (verdict, targetText = '') => {
+    const evalNowMs = options.nowMs ?? Date.now();
+    let match = null;
+    if (Array.isArray(options.snoozes)) {
+      const memHit = options.snoozes.find((entry) =>
+        matchesSnoozeEntry(entry, { detectorId: verdict.detectorId, target: targetText, nowMs: evalNowMs })
+      );
+      if (memHit) {
+        if (memHit.remaining !== null && memHit.remaining !== undefined) {
+          memHit.remaining = Math.max(0, Number(memHit.remaining) - 1);
+        }
+        match = { matched: true, source: 'memory', grant: memHit };
+      }
+    } else if (shouldPersistState) {
+      match = consumeMatchingAskSnoozeAtomicSync(
+        {
+          sessionId,
+          detectorId: verdict.detectorId,
+          target: targetText,
+          nowMs: evalNowMs
+        },
+        cwdOptions
+      );
+    }
+
+    if (match?.matched) {
+      return {
+        snoozed: true,
+        response: finalize({
+          exitCode: 0,
+          stdout: '',
+          stderr: '',
+          snoozed: true,
+          verdict: {
+            ...verdict,
+            decision: 'allow',
+            snoozed: true,
+            snoozeGrantId: match.grant?.id || null,
+            reason: `[Burnoff Snoozed ${verdict.detectorId}] Allowed via active ${match.source || 'session'} grant.`
+          }
+        })
+      };
+    }
+
+    const askOut = {
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'ask',
+        permissionDecisionReason: verdict.reason
+      }
+    };
+    return {
+      snoozed: false,
+      response: finalize({
+        exitCode: 0,
+        stdout: JSON.stringify(askOut),
+        stderr: '',
+        verdict
+      })
+    };
+  };
 
   let advisoryNotice = null;
 
@@ -97,7 +203,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
         targetFilePath: EDIT_WRITE_OR_READ_REGEX.test(toolName) ? rawPath : '',
         isRead: isReadOp,
         toolName,
-        ownerId: event.ownerId || event.agentId || event.subagentId || sessionId,
+        ownerId,
         rateLimits: event.rateLimits || options.rateLimits || {}
       },
       cwdOptions
@@ -131,19 +237,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     });
     if (det01.triggered) {
       if (det01.decision === 'ask') {
-        const askOut = {
-          hookSpecificOutput: {
-            hookEventName: 'PreToolUse',
-            permissionDecision: 'ask',
-            permissionDecisionReason: det01.reason
-          }
-        };
-        return finalize({
-          exitCode: 0,
-          stdout: JSON.stringify(askOut),
-          stderr: '',
-          verdict: det01
-        });
+        return evaluateAskWithSnooze(det01, command).response;
       }
       if (canRecordLedger) {
         recordSavingsReceipt(
@@ -176,9 +270,15 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       toolName,
       filePath: rawPath,
       path: rawPath,
-      command
+      command,
+      mode: guardMode,
+      flightMode,
+      secretAllow: options.secretAllow ?? guardsCfg.secretAllow ?? []
     });
     if (det02.triggered) {
+      if (det02.decision === 'ask') {
+        return evaluateAskWithSnooze(det02, rawPath || command).response;
+      }
       if (canRecordLedger) {
         recordSavingsReceipt(
           {
@@ -211,19 +311,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       filePath: rawPath
     });
     if (det03.triggered && det03.decision === 'ask') {
-      const askOut = {
-        hookSpecificOutput: {
-          hookEventName: 'PreToolUse',
-          permissionDecision: 'ask',
-          permissionDecisionReason: det03.reason
-        }
-      };
-      return finalize({
-        exitCode: 0,
-        stdout: JSON.stringify(askOut),
-        stderr: '',
-        verdict: det03
-      });
+      return evaluateAskWithSnooze(det03, rawPath).response;
     }
   }
 
@@ -238,10 +326,35 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       toolName,
       command,
       filePath: rawPath,
+      mode: guardMode,
+      flightMode,
       maxConsecutiveFailures:
         options.maxConsecutiveFailures ?? guardsCfg.det04Threshold ?? 3
     });
-    if (det04.triggered && det04.decision === 'deny') {
+    if (det04.triggered) {
+      if (det04.decision === 'ask') {
+        const evaluated = evaluateAskWithSnooze(det04, rawPath || command);
+        if (evaluated.snoozed) {
+          return evaluated.response;
+        }
+        if (canRecordLedger) {
+          recordSavingsReceipt(
+            {
+              sessionId,
+              cwd: baseCwd,
+              category: 'LOOP_TURN_PREVENTED',
+              detectorId: det04.detectorId,
+              ring0Violation: false,
+              modelId,
+              savedTokens: 0,
+              savedUSD: 0,
+              detail: det04.reason
+            },
+            cwdOptions
+          );
+        }
+        return evaluated.response;
+      }
       if (canRecordLedger) {
         recordSavingsReceipt(
           {
@@ -267,7 +380,106 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     }
   }
 
+  // 5b. DET-05: Subagent Fan-Out & Prompt-Bloat Guard
+  if (guardsCfg.subagentFanoutEnabled !== false && SUBAGENT_TOOL_REGEX.test(toolName)) {
+    const subagentPromptText = String(
+      tIn.prompt || tIn.Prompt || tIn.instructions || tIn.description || ''
+    );
+    const burstWindowSec = Number(
+      options.subagentBurstWindowSec ?? guardsCfg.subagentBurstWindowSec ?? 60
+    );
+    const nowSubagentMs = options.nowMs ?? Date.now();
+    const det05 = evaluateDet05SubagentFanout({
+      toolName,
+      promptText: subagentPromptText,
+      recentSpawnTimestampsMs:
+        event.recentSpawnTimestampsMs ??
+        options.recentSpawnTimestampsMs ??
+        priorSnap?.subagentSpawnTimestampsMs ??
+        [],
+      maxBurstCount:
+        options.subagentMaxBurstCount ?? guardsCfg.subagentMaxBurstCount ?? 4,
+      burstWindowSec,
+      maxPromptChars:
+        options.subagentMaxPromptChars ?? guardsCfg.subagentMaxPromptChars ?? 8000,
+      action:
+        options.subagentFanoutAction ?? guardsCfg.subagentFanoutAction ?? 'advisory',
+      nowMs: nowSubagentMs
+    });
+
+    if (det05.triggered && det05.decision === 'deny') {
+      if (canRecordLedger) {
+        recordSavingsReceipt(
+          {
+            sessionId,
+            cwd: baseCwd,
+            category: 'SUBAGENT_FANOUT_BLOCKED',
+            detectorId: det05.detectorId,
+            ring0Violation: false,
+            modelId,
+            savedTokens: 0,
+            savedUSD: 0,
+            detail: det05.reason
+          },
+          cwdOptions
+        );
+      }
+      return finalize({
+        exitCode: 2,
+        stdout: '',
+        stderr: det05.reason,
+        verdict: det05
+      });
+    }
+
+    if (shouldPersistState) {
+      recordSubagentSpawnAtomicSync(
+        sessionId,
+        { nowMs: nowSubagentMs, burstWindowSec },
+        cwdOptions
+      );
+    }
+
+    if (det05.triggered) {
+      if (advisoryNotice) {
+        advisoryNotice = {
+          ...advisoryNotice,
+          additionalContext: [
+            advisoryNotice.additionalContext || advisoryNotice.reason,
+            det05.additionalContext || det05.reason
+          ]
+            .filter(Boolean)
+            .join('\n'),
+          reason: [advisoryNotice.reason, det05.reason].filter(Boolean).join('\n')
+        };
+      } else {
+        advisoryNotice = det05;
+      }
+    }
+  }
+
   // 6. Bounded Read Guard & Per-File Read-Interval Cache (`updatedInput`)
+  const isSubagent = Boolean(
+    canonical.isSidechain ||
+      canonical.agentId ||
+      canonical.parentToolUseId ||
+      event.isSidechain ||
+      event.is_sidechain ||
+      event.agent_id ||
+      event.agentId ||
+      event.parent_tool_use_id ||
+      event.parentToolUseId
+  );
+  const nowSnapMs = options.nowMs ?? Date.now();
+  const readIntervalTtlMs = Math.max(
+    1000,
+    Number(
+      options.readIntervalTtlMs ??
+        policy.readClamp?.intervalTtlMs ??
+        guardsCfg.readIntervalTtlMs ??
+        DEFAULT_READ_INTERVAL_TTL_MS
+    )
+  );
   const isReadTool = READ_TOOL_REGEX.test(toolName);
   if (isReadTool && rawPath && !/\.(?:ipynb|pdf)$/i.test(rawPath)) {
     const rawStartBound = tIn.offset ?? tIn.StartLine ?? tIn.start_line;
@@ -293,7 +505,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       : null;
 
     let trimmedByInterval = null;
-    if (hasExplicitLineSlice && shouldPersistState && rawCwd) {
+    if (!isSubagent && hasExplicitLineSlice && shouldPersistState && rawCwd) {
       try {
         const absIntPath = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseCwd, rawPath);
         if (fs.existsSync(absIntPath)) {
@@ -302,8 +514,11 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
             const normIntKey = absIntPath.replace(/\\/g, '/').toLowerCase();
             const { store: intStore } = loadReadSnapStore(baseCwd, sessionId, cwdOptions);
             const entry = intStore.__readIntervals?.[normIntKey];
+            const recordedAt = Number(entry?.recordedAt || 0);
+            const entryFresh = recordedAt > 0 && nowSnapMs - recordedAt <= readIntervalTtlMs;
             const entryValid =
               entry &&
+              entryFresh &&
               Number(entry.mtimeMs) === Number(stInt.mtimeMs) &&
               Number(entry.size) === Number(stInt.size) &&
               Array.isArray(entry.intervals) &&
@@ -365,7 +580,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     });
 
     if (shieldVerdict.action === 'clamp') {
-      if (shouldPersistState && rawCwd && !shieldVerdict.hugeFileFastClamp) {
+      if (!isSubagent && shouldPersistState && rawCwd && !shieldVerdict.hugeFileFastClamp) {
         try {
           const absClampPath = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseCwd, rawPath);
           if (fs.existsSync(absClampPath) && fs.statSync(absClampPath).isFile()) {
@@ -381,7 +596,8 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
                   absClampPath.replace(/\\/g, '/').toLowerCase(),
                   stClamp,
                   clampStart,
-                  clampEnd
+                  clampEnd,
+                  nowSnapMs
                 );
                 return store;
               },
@@ -466,7 +682,8 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
             trimmedByInterval.normKey,
             trimmedByInterval.statObj,
             trimmedByInterval.offset,
-            trimmedByInterval.offset + trimmedByInterval.limit - 1
+            trimmedByInterval.offset + trimmedByInterval.limit - 1,
+            nowSnapMs
           );
           return store;
         },
@@ -520,7 +737,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     }
 
     // Record clean explicit or small full Read interval into read_snapshots_<sid>.json
-    if (shouldPersistState && rawCwd) {
+    if (!isSubagent && shouldPersistState && rawCwd) {
       try {
         const absRecPath = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseCwd, rawPath);
         if (fs.existsSync(absRecPath) && fs.statSync(absRecPath).isFile()) {
@@ -542,7 +759,8 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
                   absRecPath.replace(/\\/g, '/').toLowerCase(),
                   stRec,
                   recStart,
-                  recEnd
+                  recEnd,
+                  nowSnapMs
                 );
                 return store;
               },
@@ -553,6 +771,44 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       } catch (recErr) {
         void recErr; // ignore: non-fatal read snapshot record
       }
+    }
+  }
+
+  // Acquire DET-20 concurrent scope lock when allowing Edit/Write/MultiEdit/NotebookEdit
+  if (
+    EDIT_WRITE_SCOPE_LOCK_REGEX.test(toolName) &&
+    rawPath &&
+    shouldPersistState &&
+    guardsCfg.scopeLockEnabled !== false
+  ) {
+    const scopeLockRes = acquireScopeLock(
+      {
+        ownerId,
+        scopes: [rawPath],
+        ttlMs: Number(options.scopeLockTtlMs ?? guardsCfg.scopeLockTtlMs ?? 120_000),
+        mergeOwnerScopes: true
+      },
+      { ...cwdOptions, nowMs: options.nowMs ?? Date.now() }
+    );
+    if (scopeLockRes && scopeLockRes.acquired === false && scopeLockRes.conflict) {
+      const conflictVerdict = {
+        detectorId: 'DET-20',
+        triggered: true,
+        decision: 'deny',
+        subType: 'SCOPE_LOCK_CONFLICT',
+        conflictingOwner: scopeLockRes.conflict.ownerId,
+        conflictingScope: scopeLockRes.conflict.conflictingScope,
+        targetFilePath: rawPath,
+        reason:
+          `[Burnoff DET-20 Concurrent Scope Lock] File "${rawPath}" is locked by active worker "${scopeLockRes.conflict.ownerId}" ` +
+          `(scope "${scopeLockRes.conflict.conflictingScope}"). Wait for lock release before editing.`
+      };
+      return finalize({
+        exitCode: 2,
+        stdout: '',
+        stderr: conflictVerdict.reason,
+        verdict: conflictVerdict
+      });
     }
   }
 

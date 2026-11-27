@@ -20,6 +20,7 @@ export const LOCK_ORDER_DOC = Object.freeze([
 
 const DEFAULT_MAX_WAIT_MS = 2500;
 const DEFAULT_STALE_MS = 5000;
+const MIN_STALE_MS = 5000;
 
 function isPidAlive(pid) {
   const num = Number(pid);
@@ -90,8 +91,12 @@ export function withFileLockSync(targetPath, fn, options = {}) {
 
   const fsMod = options.fsModule || fs;
   const maxWaitMs = Math.max(50, Number(options.maxWaitMs ?? DEFAULT_MAX_WAIT_MS));
-  const staleMs = Math.max(250, Number(options.staleMs ?? DEFAULT_STALE_MS));
-  const onTimeout = options.onTimeout === 'throw' ? 'throw' : 'fail-open';
+  const rawStaleMs = Number(options.staleMs ?? options.staleLockAgeMs ?? DEFAULT_STALE_MS);
+  const staleMs = Math.max(MIN_STALE_MS, Number.isFinite(rawStaleMs) ? rawStaleMs : DEFAULT_STALE_MS);
+  const onTimeout =
+    options.onTimeout === 'throw' || options.onTimeout === 'fail-open'
+      ? options.onTimeout
+      : 'skip';
 
   const resolvedTarget = path.resolve(targetPath);
   const lockPath = `${resolvedTarget}.lock`;
@@ -127,7 +132,8 @@ export function withFileLockSync(targetPath, fn, options = {}) {
           (err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES'));
       if (!isContentionErr) {
         if (onTimeout === 'throw') throw err;
-        return fn();
+        if (onTimeout === 'fail-open') return fn();
+        return options.fallbackValue !== undefined ? options.fallbackValue : null;
       }
 
       const info = inspectLockFile(lockPath, staleMs, fsMod);
@@ -150,7 +156,10 @@ export function withFileLockSync(targetPath, fn, options = {}) {
     if (onTimeout === 'throw') {
       throw new Error(`Timed out waiting for file lock: ${lockPath} (${maxWaitMs}ms)`);
     }
-    return fn();
+    if (onTimeout === 'fail-open') {
+      return fn();
+    }
+    return options.fallbackValue !== undefined ? options.fallbackValue : null;
   }
 
   try {

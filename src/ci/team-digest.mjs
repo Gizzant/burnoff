@@ -15,19 +15,21 @@ import { loadCiBudgetPolicy } from './ci-gate.mjs';
  */
 export function buildTeamDigest(options = {}) {
   const cwd = path.resolve(options.cwd || process.cwd());
-  const homeDir = options.homeDir || getHomeDir();
+  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim()
+    ? options.homeDir.trim()
+    : null;
   const days = Math.max(1, Number(options.days ?? 7));
   const nowMs = Number(options.nowMs || Date.now());
   const cutoffMs = nowMs - days * 24 * 60 * 60 * 1000;
 
   let sessions = Array.isArray(options.sessions) ? options.sessions : null;
   if (!sessions) {
-    const audited = auditClaudeSessions({ cwd, homeDir, limit: options.limit ?? 50 });
+    const audited = auditClaudeSessions({ cwd, homeDir: explicitHomeDir, limit: options.limit ?? 50 });
     sessions = audited.sessions.filter((s) => !s.mtimeMs || s.mtimeMs >= cutoffMs);
   }
 
   const prReports = Array.isArray(options.prReports) ? options.prReports : [];
-  const ledgerSummary = options.ledgerSummary || getSavedQuotaReceiptSummary({ homeDir, nowMs });
+  const ledgerSummary = options.ledgerSummary || getSavedQuotaReceiptSummary({ homeDir: explicitHomeDir, nowMs });
   const policy = loadCiBudgetPolicy(cwd, options.policyOverrides || {});
 
   let totalSpendUsd = 0;

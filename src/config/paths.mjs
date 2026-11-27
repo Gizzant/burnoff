@@ -90,14 +90,17 @@ export function getHomeDir() {
 
 /**
  * Resolves `~/.burnoff/` (or `BURNOFF_HOME` override) dynamically on every call.
+ * Explicit `homeDirOverride` takes precedence over `process.env.BURNOFF_HOME`.
  */
 export function getBurnoffHomeDir(homeDirOverride = null) {
+  if (typeof homeDirOverride === 'string' && homeDirOverride.trim()) {
+    return path.join(path.resolve(homeDirOverride.trim()), '.burnoff');
+  }
   const envOverride = typeof process !== 'undefined' && process.env?.BURNOFF_HOME
     ? String(process.env.BURNOFF_HOME).trim()
     : '';
   if (envOverride) return path.resolve(envOverride);
-  const home = homeDirOverride || getHomeDir();
-  return path.join(home, '.burnoff');
+  return path.join(getHomeDir(), '.burnoff');
 }
 
 export function getBurnoffCacheDir(homeDirOverride = null) {

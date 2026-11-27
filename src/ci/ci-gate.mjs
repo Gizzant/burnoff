@@ -78,10 +78,23 @@ export function loadCiBudgetPolicy(cwd, overrides = {}) {
     }
   };
 
+  const hasFileFailOnMissing =
+    loaded.exists &&
+    !loaded.parseError &&
+    typeof filePolicy?.failOnMissingTranscripts === 'boolean';
+  const hasOverrideFailOnMissing = typeof overrides?.failOnMissingTranscripts === 'boolean';
+  const isCiEnv = Boolean(
+    overrides?.isCi ?? (globalThis.process?.env?.CI || globalThis.process?.env?.GITHUB_ACTIONS)
+  );
+
   if (loaded.exists) {
     applyLayer(filePolicy);
   }
   applyLayer(overrides);
+
+  if (!hasFileFailOnMissing && !hasOverrideFailOnMissing) {
+    merged.failOnMissingTranscripts = isCiEnv;
+  }
 
   if (overrides?.strict === true) {
     merged.mode = 'enforce';
@@ -97,6 +110,15 @@ export function loadCiBudgetPolicy(cwd, overrides = {}) {
  */
 export function evaluateCiBudgetGate(options = {}) {
   const cwd = path.resolve(options.cwd || process.cwd());
+  const loadedPolicy = loadBurnoffPolicy(cwd);
+  if (loadedPolicy.exists && loadedPolicy.parseError) {
+    return {
+      ok: false,
+      verdict: 'ERROR',
+      exitCode: 1,
+      error: `Failed to parse ${path.basename(loadedPolicy.sourcePath || '.burnoff.yaml')}: ${loadedPolicy.parseErrorMessage || 'Invalid YAML syntax'}`
+    };
+  }
   const policyOverrides = {
     ...(options.policyOverrides || options),
     ...(options.strict ? { strict: true, mode: 'enforce' } : {})

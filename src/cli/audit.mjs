@@ -28,6 +28,7 @@ function summarizeParsedSession(meta, parsed, options = {}) {
   let cacheReadTokens = 0;
   let outputTokens = 0;
   let thinkingTokens = 0;
+  let billedOutputTokens = 0;
   let estimatedCostUsd = 0;
   let cliffTurns = 0;
   let unknownModelTurns = 0;
@@ -93,6 +94,7 @@ function summarizeParsedSession(meta, parsed, options = {}) {
     cacheReadTokens += crTok;
     outputTokens += outTok;
     thinkingTokens += thinkTok;
+    billedOutputTokens += Number(costRes?.tokens?.totalOutput ?? outTok);
 
     if (costRes.unknownModel) {
       unknownModelTurns += 1;
@@ -102,7 +104,7 @@ function summarizeParsedSession(meta, parsed, options = {}) {
     }
   }
 
-  const totalTokens = inputTokens + cacheWriteTokens + cacheReadTokens + outputTokens + thinkingTokens;
+  const totalTokens = inputTokens + cacheWriteTokens + cacheReadTokens + billedOutputTokens;
   const cacheDenom = inputTokens + cacheWriteTokens + cacheReadTokens;
   const cacheHitPct = cacheDenom > 0 ? Math.round((cacheReadTokens / cacheDenom) * 100) : 0;
 
@@ -141,7 +143,10 @@ function summarizeParsedSession(meta, parsed, options = {}) {
  * Audits local Claude Code and/or Google Antigravity JSONL transcripts (or a single `--session <path>` file).
  */
 export function auditClaudeSessions(options = {}) {
-  const homeDir = options.homeDir || getHomeDir();
+  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim()
+    ? options.homeDir.trim()
+    : null;
+  const homeDir = explicitHomeDir || getHomeDir();
   const limit = Math.max(1, Number(options.limit ?? 20));
   let candidates;
   if (options.sessionPath) {
@@ -174,7 +179,7 @@ export function auditClaudeSessions(options = {}) {
     const parsed = useAg
       ? parseAntigravityTranscript(meta.filePath, { sessionId: meta.sessionId })
       : parseTranscriptIncremental(meta.filePath, {
-          homeDir,
+          homeDir: explicitHomeDir,
           tailBytes: options.tailBytes
         });
     sessions.push(summarizeParsedSession(meta, parsed, options));
@@ -213,7 +218,7 @@ export function auditClaudeSessions(options = {}) {
   const denom = totals.inputTokens + totals.cacheWriteTokens + totals.cacheReadTokens;
   totals.cacheHitPct = denom > 0 ? Math.round((totals.cacheReadTokens / denom) * 100) : 0;
 
-  const ledger = getSavedQuotaReceiptSummary({ homeDir });
+  const ledger = getSavedQuotaReceiptSummary({ homeDir: explicitHomeDir });
   const allAttributionCalls = sessions.flatMap((s) => s.attributionCalls || []);
   const valuation = valuateBatch(allAttributionCalls, {
     nowMs: options.nowMs ?? Date.now(),
@@ -268,6 +273,64 @@ export function formatAuditReport(report = {}) {
     lines.push(
       `  Provider Quirk : Claude 5.5 /compact warm-cache miss (#99624): ${claude55Miss.calls} calls, ${claude55Miss.tokens.toLocaleString('en-US')} uncached tok`
     );
+  }
+  const buckets = report.uncachedAttribution?.buckets || {};
+  const thrash = buckets.model_or_effort_switch?.orchestratorThrash;
+  if (thrash && thrash.calls > 0) {
+    lines.push(
+      `  Provider Quirk : Orchestrator/model ping-pong thrash (${thrash.issueRef || '#1638'}): ${thrash.calls} calls, ${thrash.tokens.toLocaleString('en-US')} uncached tok — ${thrash.guidance}`
+    );
+  }
+  if (Number(report.uncachedAttribution?.totalUncachedTokens || 0) > 0) {
+    const driverLines = [];
+    const idleMiss = buckets.idle_ttl_miss;
+    if (idleMiss && idleMiss.tokens > 0) {
+      driverLines.push(
+        `    - idle_ttl_miss: ${idleMiss.calls} calls, ${idleMiss.tokens.toLocaleString('en-US')} tok (${idleMiss.sharePct}%, ~$${Number(idleMiss.estimatedUsd || 0).toFixed(2)}) — consider 1h cache TTL for >5m review pauses`
+      );
+    }
+    const modelSwitch = buckets.model_or_effort_switch;
+    if (modelSwitch && modelSwitch.tokens > 0) {
+      driverLines.push(
+        `    - model_or_effort_switch: ${modelSwitch.calls} calls, ${modelSwitch.tokens.toLocaleString('en-US')} tok (${modelSwitch.sharePct}%, ~$${Number(modelSwitch.estimatedUsd || 0).toFixed(2)})`
+      );
+    }
+    const unexplained = buckets.unexplained_prefix_reset;
+    if (unexplained && unexplained.tokens > 0) {
+      const act = unexplained.subBuckets?.actionable_prefix_reset;
+      const up = unexplained.subBuckets?.upstream_provider_eviction;
+      let emittedSub = false;
+      if (act && act.tokens > 0) {
+        const likelyHint = Array.isArray(unexplained.likelyCauses) && unexplained.likelyCauses.length > 0
+          ? ` (e.g., ${unexplained.likelyCauses[0]})`
+          : '';
+        driverLines.push(
+          `    - unexplained_prefix_reset (actionable): ${act.calls} calls, ${act.tokens.toLocaleString('en-US')} tok (${act.shareOfBucketPct ?? unexplained.sharePct}%, ~$${Number(act.estimatedUsd || 0).toFixed(2)})${likelyHint}`
+        );
+        emittedSub = true;
+      }
+      if (up && up.tokens > 0) {
+        const adviceHint = up.advice ? ` — ${up.advice}` : '';
+        driverLines.push(
+          `    - unexplained_prefix_reset (upstream eviction): ${up.calls} calls, ${up.tokens.toLocaleString('en-US')} tok (${up.shareOfBucketPct ?? unexplained.sharePct}%, ~$${Number(up.estimatedUsd || 0).toFixed(2)})${adviceHint}`
+        );
+        emittedSub = true;
+      }
+      if (!emittedSub) {
+        driverLines.push(
+          `    - unexplained_prefix_reset: ${unexplained.calls} calls, ${unexplained.tokens.toLocaleString('en-US')} tok (${unexplained.sharePct}%, ~$${Number(unexplained.estimatedUsd || 0).toFixed(2)})`
+        );
+      }
+    }
+    const compaction = buckets.compaction_rebuild;
+    if (compaction && compaction.tokens > 0) {
+      driverLines.push(
+        `    - compaction_rebuild: ${compaction.calls} calls, ${compaction.tokens.toLocaleString('en-US')} tok (${compaction.sharePct}%, ~$${Number(compaction.estimatedUsd || 0).toFixed(2)})`
+      );
+    }
+    if (driverLines.length > 0) {
+      lines.push('', '  Uncached Drivers:', ...driverLines);
+    }
   }
   if (Array.isArray(report.sessions) && report.sessions.length > 0) {
     lines.push('', '  Recent Sessions:');

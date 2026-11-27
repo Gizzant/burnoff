@@ -129,8 +129,10 @@ export function getLedgerFilePath(options = {}) {
   if (typeof options.ledgerPath === 'string' && options.ledgerPath.trim()) {
     return options.ledgerPath.trim();
   }
-  const homeDir = options.homeDir || getHomeDir(options);
-  return path.join(getBurnoffLedgerDir(homeDir), 'burnoff_ledger.jsonl');
+  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim()
+    ? options.homeDir.trim()
+    : null;
+  return path.join(getBurnoffLedgerDir(explicitHomeDir), 'burnoff_ledger.jsonl');
 }
 
 export function getLedgerMonthKey(tsMs = Date.now()) {
@@ -580,7 +582,12 @@ export function recordInterventionSavings(params = {}, options = {}) {
     return { recorded: res.ok, deduplicated: false, receipt: res.entry };
   };
 
-  return dedupeShortKey ? withFileLockSync(dedupeIndexPath, writeUnderLock, options) : writeUnderLock();
+  return dedupeShortKey
+    ? withFileLockSync(dedupeIndexPath, writeUnderLock, {
+        ...options,
+        fallbackValue: { recorded: false, deduplicated: false, skippedByLockTimeout: true, receipt: null }
+      })
+    : writeUnderLock();
 }
 
 export function computeExPostRealizedSavings(params = {}) {

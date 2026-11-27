@@ -20,7 +20,7 @@ export const FTS5_COMPRESSOR_CONSTANTS = Object.freeze({
     /(?:(?:^|[\s;|&])@['"]|\b(?:pytest|jest|vitest|cargo\s+(?:test|clippy|check|build)|tsc|go\s+test|eslint|biome|ruff|next\s+build|vite\s+build|(?:mvn|mvnw(?:\.cmd)?|gradle|gradlew(?:\.bat)?|kotlinc)\b|dotnet\s+(?:test|build)\b|make\b|ctest\b|bazel\s+(?:test|build)\b|(?:(?:npx|pnpm(?:\s+exec)?)\s+)?playwright\s+test\b|(?:bundle\s+exec\s+)?rspec\b|phpunit\b|deno\s+test\b|docker\s+(?:build|logs)|kubectl\s+(?:logs|get|describe)|gh\s+(?:pr|run|api|issue|release|workflow)|git\s+(?:diff|log|show|status|grep|ls-files|blame|branch|tag|stash|reflog|cherry-pick)|(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+(?:test|lint|build|typecheck)|install|ci|add|update|audit|outdated|pack|publish)|(?:pip3?|uv|poetry)\s+(?:install|sync|audit|list|show)|node(?:\.exe)?|python3?(?:\.exe)?|select-string|get-childitem|gci|get-content|write-output|powershell|pwsh|rg|ripgrep|grep|find|fd|tree|curl|wget|aws|gcloud|terraform)\b)/i
 });
 
-export function getDefaultToolLogsDbPath(homeDir = getHomeDir()) {
+export function getDefaultToolLogsDbPath(homeDir = null) {
   return path.join(getBurnoffCacheDir(homeDir), 'tool_logs_fts5.db');
 }
 
@@ -598,7 +598,7 @@ export async function searchToolLogsFts5(dbPath, {
   turnId = '',
   keyword = '',
   limit = 10,
-  homeDir = getHomeDir(),
+  homeDir = null,
   DatabaseSync = null
 } = {}) {
   const resolvedDbPath = dbPath || getDefaultToolLogsDbPath(homeDir);
@@ -678,11 +678,11 @@ export async function searchToolLogsFts5(dbPath, {
 }
 
 export async function searchFts5Logs(options = {}) {
-  const { turnId = '', keyword = '', limit = 10, dbPath = null, homeDir = getHomeDir(), DatabaseSync = null } = options;
+  const { turnId = '', keyword = '', limit = 10, dbPath = null, homeDir = null, DatabaseSync = null } = options;
   return searchToolLogsFts5(dbPath, { turnId, keyword, limit, homeDir, DatabaseSync });
 }
 
-export function getFts5CompressionStats(dbPath = null, { DatabaseSync = null, homeDir = getHomeDir() } = {}) {
+export function getFts5CompressionStats(dbPath = null, { DatabaseSync = null, homeDir = null } = {}) {
   const resolvedDbPath = dbPath || getDefaultToolLogsDbPath(homeDir);
   if (!fs.existsSync(resolvedDbPath) && !fs.existsSync(resolveFallbackDbPath(resolvedDbPath))) {
     return { active: true, logCount: 0, savedTokens: 0, formattedSavedK: '0.0k' };

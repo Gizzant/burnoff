@@ -7,6 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import {
   MIN_NODE_VERSION,
   NATIVE_SQLITE_NODE_VERSION,
@@ -27,18 +28,104 @@ import { getSavedQuotaReceiptSummary, rotateMonthlyLedger } from '../storage/led
 import { openBurnoffDb, resolveFallbackDbPath } from '../storage/sqlite-client.mjs';
 import { sendDaemonRpc, resolveFastIpcPipePath } from '../ipc/fast-client.mjs';
 
-function inspectAntigravityHookWiring(cwd, homeDir = getHomeDir()) {
+function extractFirstCommand(groups) {
+  if (!Array.isArray(groups)) return null;
+  for (const g of groups) {
+    if (Array.isArray(g?.hooks)) {
+      for (const h of g.hooks) {
+        if (typeof h?.command === 'string' && h.command.trim()) {
+          return h.command.trim();
+        }
+      }
+    } else if (typeof g?.command === 'string' && g.command.trim()) {
+      return g.command.trim();
+    }
+  }
+  return null;
+}
+
+function probeAntigravityHookCommand(command, probeCwd, projectCwd) {
+  if (!command) {
+    return { checked: false, ok: false, command: null, decision: null, exitCode: null, error: 'missing command' };
+  }
+  const probePayload = JSON.stringify({
+    conversationId: 'burnoff-doctor-probe',
+    cwd: projectCwd,
+    hookEventName: 'PreToolUse',
+    toolCall: {
+      id: 'doctor-probe',
+      name: 'read_file',
+      args: {
+        AbsolutePath: path.join(projectCwd, 'package.json'),
+        StartLine: 1,
+        EndLine: 5
+      }
+    }
+  });
+  const run = spawnSync(command, {
+    shell: true,
+    cwd: probeCwd,
+    input: probePayload,
+    encoding: 'utf8',
+    timeout: 4000,
+    windowsHide: true
+  });
+  if (run.error) {
+    return {
+      checked: true,
+      ok: false,
+      command,
+      decision: null,
+      exitCode: run.status ?? null,
+      error: run.error.message || String(run.error)
+    };
+  }
+  const stdout = String(run.stdout || '').trim();
+  if (run.status !== 0) {
+    return {
+      checked: true,
+      ok: false,
+      command,
+      decision: null,
+      exitCode: run.status,
+      error: String(run.stderr || stdout || `Exited with status ${run.status}`).trim()
+    };
+  }
+  try {
+    const parsed = JSON.parse(stdout);
+    const ok = Boolean(parsed && typeof parsed === 'object' && typeof parsed.decision === 'string');
+    return {
+      checked: true,
+      ok,
+      command,
+      decision: parsed?.decision || null,
+      exitCode: run.status,
+      error: ok ? null : 'Missing JSON decision field in stdout'
+    };
+  } catch (parseErr) {
+    return {
+      checked: true,
+      ok: false,
+      command,
+      decision: null,
+      exitCode: run.status,
+      error: `Invalid JSON stdout: ${parseErr?.message || String(parseErr)}`
+    };
+  }
+}
+
+function inspectAntigravityHookWiring(cwd, homeDir = getHomeDir(), options = {}) {
   const projectHooksPath = path.join(cwd, '.agents', 'hooks.json');
   const globalHooksPath = path.join(homeDir, '.gemini', 'config', 'hooks.json');
   const inspectFile = (filePath) => {
     if (!filePath || !fs.existsSync(filePath)) {
-      return { path: filePath, installed: false, preToolHook: false, postToolHook: false, enabled: false };
+      return { path: filePath, installed: false, preToolHook: false, postToolHook: false, enabled: false, preCommand: null };
     }
     try {
       const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
       const entry = parsed?.burnoff;
       if (!entry || typeof entry !== 'object') {
-        return { path: filePath, installed: false, preToolHook: false, postToolHook: false, enabled: false };
+        return { path: filePath, installed: false, preToolHook: false, postToolHook: false, enabled: false, preCommand: null };
       }
       const enabled = entry.enabled !== false;
       const containsHook = (groups, targetName, shimToken) =>
@@ -52,25 +139,38 @@ function inspectAntigravityHookWiring(cwd, homeDir = getHomeDir()) {
         });
       const preToolHook = containsHook(entry.PreToolUse, 'pre-tool-use.mjs', ' pre');
       const postToolHook = containsHook(entry.PostToolUse, 'post-tool-use.mjs', ' post');
+      const preCommand = extractFirstCommand(entry.PreToolUse);
       return {
         path: filePath,
         installed: enabled && preToolHook && postToolHook,
         enabled,
         preToolHook,
-        postToolHook
+        postToolHook,
+        preCommand
       };
     } catch (err) {
       void err; // ignore: malformed hooks.json reported as unwired
-      return { path: filePath, installed: false, preToolHook: false, postToolHook: false, enabled: false };
+      return { path: filePath, installed: false, preToolHook: false, postToolHook: false, enabled: false, preCommand: null };
     }
   };
 
   const project = inspectFile(projectHooksPath);
   const global = inspectFile(globalHooksPath);
+  const installed = project.installed || global.installed;
+
+  let healthCheck = { checked: false, ok: false, command: null, decision: null, exitCode: null, error: null };
+  if (installed && !options.skipAntigravityProbe) {
+    const active = project.installed ? project : global;
+    const agentsDir = path.join(cwd, '.agents');
+    const probeCwd = fs.existsSync(agentsDir) ? agentsDir : cwd;
+    healthCheck = probeAntigravityHookCommand(active.preCommand, probeCwd, cwd);
+  }
+
   return {
-    installed: project.installed || global.installed,
+    installed,
     project,
-    global
+    global,
+    healthCheck
   };
 }
 
@@ -78,6 +178,9 @@ function inspectHookWiring(cwd) {
   const settingsLocalPath = path.join(cwd, '.claude', 'settings.local.json');
   let preToolHook = false;
   let postToolHook = false;
+  let postToolFailureHook = false;
+  let sessionStartHook = false;
+  let preCompactHook = false;
 
   if (fs.existsSync(settingsLocalPath)) {
     try {
@@ -94,6 +197,9 @@ function inspectHookWiring(cwd) {
         });
       preToolHook = containsHook(hooks.PreToolUse, 'pre-tool-use.mjs', ' pre');
       postToolHook = containsHook(hooks.PostToolUse, 'post-tool-use.mjs', ' post');
+      postToolFailureHook = containsHook(hooks.PostToolUseFailure, 'post-tool-use.mjs', ' post');
+      sessionStartHook = containsHook(hooks.SessionStart, 'session-lifecycle.mjs', ' session');
+      preCompactHook = containsHook(hooks.PreCompact, 'session-lifecycle.mjs', ' session');
     } catch (err) {
       void err; // ignore: malformed settings.local.json reported as unwired
     }
@@ -129,6 +235,9 @@ function inspectHookWiring(cwd) {
     installed: preToolHook && postToolHook,
     preToolHook,
     postToolHook,
+    postToolFailureHook,
+    sessionStartHook,
+    preCompactHook,
     excludePath,
     gitExcludeProtected
   };
@@ -176,7 +285,10 @@ function reapStaleCacheFiles(dirPath, cutoffMs, skipNames = new Set()) {
  */
 export async function runDoctor(options = {}) {
   const cwd = path.resolve(options.cwd || process.cwd());
-  const homeDir = options.homeDir || getHomeDir();
+  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim()
+    ? options.homeDir.trim()
+    : null;
+  const homeDir = explicitHomeDir || getHomeDir();
   const nodeVersion = options.nodeVersion || process.versions.node;
   const nowMs = Number(options.nowMs || Date.now());
   const maxCacheAgeDays = Math.max(1, Number(options.maxCacheAgeDays ?? 14));
@@ -185,19 +297,19 @@ export async function runDoctor(options = {}) {
   const nativeSqlite = hasNativeNodeSqlite(nodeVersion);
   const policy = loadBurnoffPolicy(cwd);
   const hooks = inspectHookWiring(cwd);
-  const antigravityHooks = inspectAntigravityHookWiring(cwd, homeDir);
-  const fts5DbPath = getDefaultToolLogsDbPath(homeDir);
-  const fts5Stats = getFts5CompressionStats(fts5DbPath, { homeDir });
-  const ledgerSummary = getSavedQuotaReceiptSummary({ homeDir, nowMs });
+  const antigravityHooks = inspectAntigravityHookWiring(cwd, homeDir, options);
+  const fts5DbPath = getDefaultToolLogsDbPath(explicitHomeDir);
+  const fts5Stats = getFts5CompressionStats(fts5DbPath, { homeDir: explicitHomeDir });
+  const ledgerSummary = getSavedQuotaReceiptSummary({ homeDir: explicitHomeDir, nowMs });
   const atomicIo = getAtomicIoMetrics();
 
   let daemonPing = null;
-  const ipcPath = resolveFastIpcPipePath({ cwd, homeDir, ipcPath: options.ipcPath });
+  const ipcPath = resolveFastIpcPipePath({ cwd, homeDir: explicitHomeDir, ipcPath: options.ipcPath });
   if (!options.skipDaemonCheck) {
     daemonPing = await sendDaemonRpc(
       'daemon.ping',
       {},
-      { cwd, homeDir, ipcPath: options.ipcPath, requestTimeoutMs: 80 }
+      { cwd, homeDir: explicitHomeDir, ipcPath: options.ipcPath, requestTimeoutMs: 80 }
     );
   }
 
@@ -217,10 +329,10 @@ export async function runDoctor(options = {}) {
       }
     }
     const cutoffMs = nowMs - maxCacheAgeDays * 24 * 60 * 60 * 1000;
-    const homeCacheReaped = reapStaleCacheFiles(getBurnoffCacheDir(homeDir), cutoffMs);
+    const homeCacheReaped = reapStaleCacheFiles(getBurnoffCacheDir(explicitHomeDir), cutoffMs);
     const wsCacheReaped = reapStaleCacheFiles(path.join(cwd, '.claude', 'cache'), cutoffMs);
     const wsArtifactsReaped = reapStaleCacheFiles(path.join(cwd, '.claude', 'cache', 'artifacts'), cutoffMs);
-    const stateRootDir = path.join(getBurnoffHomeDir(homeDir), 'state');
+    const stateRootDir = path.join(getBurnoffHomeDir(explicitHomeDir), 'state');
     let agStateRemoved = 0;
     let agStateBytes = 0;
     if (fs.existsSync(stateRootDir)) {
@@ -236,7 +348,7 @@ export async function runDoctor(options = {}) {
         void err; // ignore: unreadable state root during gc
       }
     }
-    const ledgerRotation = rotateMonthlyLedger({ homeDir, nowMs });
+    const ledgerRotation = rotateMonthlyLedger({ homeDir: explicitHomeDir, nowMs });
     gcResult = {
       performed: true,
       maxCacheAgeDays,
@@ -250,15 +362,18 @@ export async function runDoctor(options = {}) {
   }
 
   const anyHooksInstalled = hooks.installed || antigravityHooks.installed;
+  const hooksDegraded =
+    (hooks.installed && !hooks.postToolFailureHook) ||
+    (antigravityHooks.installed && antigravityHooks.healthCheck?.checked && !antigravityHooks.healthCheck.ok);
   const status = !nodeSupported
     ? 'ERROR'
-    : (!nativeSqlite || policy.parseError || !anyHooksInstalled ? 'WARN' : 'OK');
+    : (!nativeSqlite || policy.parseError || !anyHooksInstalled || hooksDegraded ? 'WARN' : 'OK');
 
   return {
     ok: nodeSupported,
     status,
     cwd,
-    burnoffHome: getBurnoffHomeDir(homeDir),
+    burnoffHome: getBurnoffHomeDir(explicitHomeDir),
     node: {
       version: nodeVersion,
       supported: nodeSupported,
@@ -307,14 +422,27 @@ export async function runDoctor(options = {}) {
  * Formats a `runDoctor()` report for terminal output.
  */
 export function formatDoctorReport(report = {}) {
+  const claudeLine = report.hooks?.installed
+    ? `installed (.claude/settings.local.json) [PostToolUseFailure=${report.hooks.postToolFailureHook ? 'ok' : 'missing'}]`
+    : 'not installed';
+  const agBase = report.antigravityHooks?.project?.installed
+    ? 'installed (.agents/hooks.json)'
+    : report.antigravityHooks?.global?.installed
+      ? 'installed (~/.gemini/config/hooks.json)'
+      : 'not installed';
+  const agProbe = report.antigravityHooks?.healthCheck?.checked
+    ? (report.antigravityHooks.healthCheck.ok
+        ? ' [probe=ok]'
+        : ` [probe=failed: ${report.antigravityHooks.healthCheck.error || 'error'}]`)
+    : '';
   const lines = [
     `Burnoff Doctor: ${report.status || 'UNKNOWN'}`,
     `  Node.js       : v${report.node?.version || 'unknown'} (${report.node?.supported ? 'supported' : `requires >=${report.node?.minVersion}`})`,
     `  SQLite FTS5   : ${report.sqlite?.mode || 'unknown'}`,
     `  Burnoff Home  : ${report.burnoffHome || ''}`,
     `  Policy        : ${report.policy?.exists ? report.policy.sourcePath : 'defaults (no .burnoff.yaml)'} [mode=${report.policy?.guardMode || 'guard'}]`,
-    `  Claude Hooks  : ${report.hooks?.installed ? 'installed (.claude/settings.local.json)' : 'not installed'} | git exclude=${report.hooks?.gitExcludeProtected ? 'yes' : 'no'}`,
-    `  Antigravity   : ${report.antigravityHooks?.project?.installed ? 'installed (.agents/hooks.json)' : report.antigravityHooks?.global?.installed ? 'installed (~/.gemini/config/hooks.json)' : 'not installed'}`,
+    `  Claude Hooks  : ${claudeLine} | git exclude=${report.hooks?.gitExcludeProtected ? 'yes' : 'no'}`,
+    `  Antigravity   : ${agBase}${agProbe}`,
     `  Warm Daemon   : ${report.daemon?.running ? `running (pid=${report.daemon.pid})` : 'stopped (cold fallback active)'}`,
     `  FTS5 Archive  : ${report.fts5?.logCount ?? 0} logs (~${report.fts5?.formattedSavedK || '0.0k'} tok compressed)`,
     `  Ledger        : $${Number(report.ledger?.avoidedWriteUSD || 0).toFixed(4)} avoided | $${Number(report.ledger?.platformCacheUSD || 0).toFixed(4)} cache discount (${report.ledger?.entryCount ?? 0} receipts)`,

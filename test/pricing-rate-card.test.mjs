@@ -13,8 +13,11 @@ import {
 } from '../src/config/pricing.mjs';
 import {
   resolveEffectiveRates,
+  calculateTurnCostUSD,
   isKnownCatalogModel
 } from '../src/config/loader.mjs';
+import { auditClaudeSessions } from '../src/cli/audit.mjs';
+import { parseClaudeCodeJsonl } from '../src/storage/jsonl-parser.mjs';
 import { buildPrCostAttribution } from '../src/ci/pr-cost.mjs';
 
 test('burnoff pricing engine enforces 0.05x weights, Dec 1 / Jan 1 step-ups, and unmapped fallback', () => {
@@ -111,6 +114,112 @@ test('pr-cost uses 0.05x cached fallback when unmodeled and exact pricing when m
     });
     // 1M * $4.00 + 1M * $0.20 = $4.20
     assert.equal(opusReport.summary.estimatedCostUsd, 4.2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('BUG-10: outputIncludesThinking: true prevents double-counting thinking tokens across pricing, audit, parser, and pr-cost', () => {
+  const valIncluded = valuateCall({
+    model: 'claude-sonnet-4-6',
+    uncachedTokens: 0,
+    outputTokens: 1000,
+    thinkingTokens: 400
+  });
+  assert.equal(valIncluded.outputIncludesThinking, true);
+  assert.equal(valIncluded.outputTokens, 1000);
+  assert.equal(valIncluded.thinkingTokens, 400);
+  // 1000 output tokens at $15/1M = $0.015 (NOT 1400 * $15/1M = $0.021)
+  assert.ok(Math.abs(valIncluded.outputUsd - 0.015) < 1e-9);
+
+  const valSeparate = valuateCall({
+    model: 'claude-sonnet-4-6',
+    uncachedTokens: 0,
+    outputTokens: 1000,
+    thinkingTokens: 400,
+    outputIncludesThinking: false
+  });
+  assert.equal(valSeparate.outputIncludesThinking, false);
+  assert.equal(valSeparate.outputTokens, 1400);
+  assert.ok(Math.abs(valSeparate.outputUsd - 0.021) < 1e-9);
+
+  const turnCost = calculateTurnCostUSD({
+    model: 'claude-sonnet-4-6',
+    inputTokens: 0,
+    outputTokens: 1000,
+    thinkingTokens: 400
+  });
+  assert.equal(turnCost.tokens.output, 1000);
+  assert.equal(turnCost.tokens.thinking, 400);
+  assert.equal(turnCost.tokens.totalOutput, 1000);
+  assert.ok(Math.abs(turnCost.costsUSD.output - 0.015) < 1e-9);
+
+  const jsonl = JSON.stringify({
+    type: 'assistant',
+    timestamp: '2026-11-27T12:00:00Z',
+    message: {
+      id: 'msg_1',
+      model: 'claude-sonnet-4-6',
+      usage: {
+        input_tokens: 1000,
+        output_tokens: 1000,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 0
+      },
+      content: [
+        { type: 'thinking', thinking: 'a'.repeat(1600) },
+        { type: 'text', text: 'Done.' }
+      ]
+    }
+  });
+  const parsed = parseClaudeCodeJsonl(jsonl);
+  assert.equal(parsed.steps.length, 1);
+  assert.equal(parsed.steps[0].thinkingTokens, 400);
+  assert.equal(parsed.steps[0].thinkingTokensEstimated, true);
+  assert.equal(parsed.steps[0].outputIncludesThinking, true);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-bug10-'));
+  try {
+    const sessPath = path.join(tmpDir, 'sess.jsonl');
+    fs.writeFileSync(sessPath, `${jsonl}\n`, 'utf8');
+    const audit = auditClaudeSessions({ sessionPath: sessPath, homeDir: tmpDir });
+    assert.equal(audit.totals.inputTokens, 1000);
+    assert.equal(audit.totals.outputTokens, 1000);
+    assert.equal(audit.totals.thinkingTokens, 400);
+    // Total tokens = 1000 input + 1000 output (not 2400)
+    assert.equal(audit.totals.totalTokens, 2000);
+    // Spend: 1000 in ($0.003) + 1000 out ($0.015) = $0.0180
+    assert.ok(Math.abs(audit.totals.estimatedCostUsd - 0.018) < 1e-6);
+
+    const prReport = buildPrCostAttribution({
+      cwd: tmpDir,
+      homeDir: tmpDir,
+      readSessions: false,
+      readLedger: false,
+      commits: [
+        {
+          sha: '1234567890abcdef',
+          shortSha: '1234567',
+          timestampIso: '2026-11-27T12:00:00Z',
+          timestampMs: Date.parse('2026-11-27T12:00:00Z'),
+          author: 'Dev',
+          subject: 'feat: bug10 check',
+          files: [{ filePath: 'src/a.mjs', additions: 1, deletions: 0 }]
+        }
+      ],
+      steps: [
+        {
+          model: 'claude-sonnet-4-6',
+          timestampMs: Date.parse('2026-11-27T11:55:00Z'),
+          inputTokens: 1000,
+          outputTokens: 1000,
+          thinkingTokens: 400
+        }
+      ]
+    });
+    assert.equal(prReport.commits[0].outputTokens, 1000);
+    assert.equal(prReport.summary.totalTokens, 2000);
+    assert.ok(Math.abs(prReport.summary.estimatedCostUsd - 0.018) < 1e-6);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

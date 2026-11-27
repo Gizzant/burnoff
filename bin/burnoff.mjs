@@ -10,8 +10,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   suppressSqliteExperimentalWarning,
-  ensureSupportedNodeVersion,
-  getHomeDir
+  ensureSupportedNodeVersion
 } from '../src/config/paths.mjs';
 import { isCliEntrypoint } from '../hooks/hook-io.mjs';
 import { atomicWriteFileSync } from '../src/storage/atomic-io.mjs';
@@ -39,6 +38,9 @@ const BOOLEAN_FLAGS = new Set([
   'github-annotations',
   'markdown',
   'startup',
+  'ci',
+  'list',
+  'clear',
   'foreground',
   'skip-daemon',
   'global',
@@ -102,8 +104,11 @@ function formatHelp() {
     '  init [--client claude|antigravity|both|auto] [--global] [--dry-run] [--cwd <dir>]  Install Burnoff hooks',
     '  uninstall [--client claude|antigravity|both|auto] [--global] [--dry-run] [--cwd <dir>]  Remove Burnoff hooks',
     '  doctor [--gc] [--json]                    Run Node/SQLite/hooks/daemon/FTS5/ledger diagnostics',
-    '  audit [--startup] [--client auto|claude|antigravity] [--session <file>] [--json] Audit transcripts or Turn-0 config',
+    '  audit [--startup [--ci] [--strict] [--github-annotations]] [--client auto|claude|antigravity|both] [--session <file>] [--json]  Audit transcripts or Turn-0 config',
+    '  allow-once [DET-01..DET-04|*] [--scope <substr>] [--minutes <N>] [--session <id>] [--list|--clear]  Temporary ask-gate override',
+    '  snooze [DET-01..DET-04|*] [--minutes 15] [--scope <substr>] [--session <id>] [--list|--clear]  Timed ask-gate snooze',
     '  pr-cost [--base main] [--client auto|claude|antigravity|both] [--json|--markdown] Attribute branch commits to AI cost',
+    '  export [--since <sha>] [--out <file>]     Export PR attribution JSON for CI budget gate',
     '  ci-gate [--strict] [--github-annotations] Enforce .burnoff.yaml ciBudgetGate thresholds',
     '  team-digest [--days 7] [--json]           Generate 5-line Engineering Manager spend & savings digest',
     '  search <turnId> [keyword]                 Query archived FTS5 tool outputs',
@@ -120,7 +125,7 @@ async function handleInit(flags, io) {
   const { initBurnoff } = await import('../src/cli/init.mjs');
   const res = initBurnoff({
     cwd: flags.cwd || process.cwd(),
-    homeDir: flags.home || getHomeDir(),
+    homeDir: flags.home || undefined,
     client: typeof flags.client === 'string' ? flags.client : 'claude',
     global: Boolean(flags.global),
     dryRun: Boolean(flags['dry-run'])
@@ -148,7 +153,7 @@ async function handleUninstall(flags, io) {
   const { uninstallBurnoff } = await import('../src/cli/init.mjs');
   const res = uninstallBurnoff({
     cwd: flags.cwd || process.cwd(),
-    homeDir: flags.home || getHomeDir(),
+    homeDir: flags.home || undefined,
     client: typeof flags.client === 'string' ? flags.client : undefined,
     global: Boolean(flags.global),
     dryRun: Boolean(flags['dry-run'])
@@ -172,7 +177,7 @@ async function handleDoctor(flags, io) {
   const { runDoctor, formatDoctorReport } = await import('../src/cli/doctor.mjs');
   const report = await runDoctor({
     cwd: flags.cwd || process.cwd(),
-    homeDir: flags.home || getHomeDir(),
+    homeDir: flags.home || undefined,
     gc: Boolean(flags.gc),
     skipDaemonCheck: Boolean(flags['skip-daemon'])
   });
@@ -184,13 +189,36 @@ async function handleDoctor(flags, io) {
 async function handleAudit(flags, io) {
   const clientOpt = typeof flags.client === 'string' ? flags.client : 'auto';
   if (flags.startup) {
-    const { runStartupAudit, formatStartupAuditReport } = await import('../src/cli/startup-audit.mjs');
+    const { runStartupAudit, formatStartupAuditReport, evaluateStartupAuditCi } = await import(
+      '../src/cli/startup-audit.mjs'
+    );
+    const cwd = flags.cwd || process.cwd();
+    const isCi = Boolean(flags.ci);
     const report = runStartupAudit({
-      cwd: flags.cwd || process.cwd(),
-      homeDir: flags.home || getHomeDir(),
+      cwd,
+      homeDir: flags.home || undefined,
       days: flags.days ? Number(flags.days) : 7,
-      client: clientOpt
+      client: clientOpt,
+      ci: isCi,
+      repoOnly: isCi
     });
+    if (isCi) {
+      const ciResult = evaluateStartupAuditCi(report, {
+        strict: Boolean(flags.strict),
+        cwd
+      });
+      report.ci = ciResult;
+      if (flags['github-annotations'] && Array.isArray(ciResult.annotations)) {
+        for (const line of ciResult.annotations) {
+          io.stdout.write(`${line}\n`);
+        }
+      }
+      const text = flags.json
+        ? JSON.stringify(report, null, 2) + '\n'
+        : `${formatStartupAuditReport(report)}CI Verdict: ${ciResult.verdict} (errors=${ciResult.errorCount}, warnings=${ciResult.warnCount}, strict=${ciResult.strict})\n`;
+      writeOut(text, flags.out, io.stdout);
+      return ciResult.exitCode;
+    }
     const text = flags.json ? JSON.stringify(report, null, 2) + '\n' : formatStartupAuditReport(report);
     writeOut(text, flags.out, io.stdout);
     return 0;
@@ -198,7 +226,7 @@ async function handleAudit(flags, io) {
   const { auditClaudeSessions, formatAuditReport } = await import('../src/cli/audit.mjs');
   const report = auditClaudeSessions({
     cwd: flags.cwd || process.cwd(),
-    homeDir: flags.home || getHomeDir(),
+    homeDir: flags.home || undefined,
     client: clientOpt,
     sessionPath: typeof flags.session === 'string' ? flags.session : undefined,
     limit: flags.limit ? Number(flags.limit) : undefined
@@ -212,7 +240,7 @@ async function handlePrCost(flags, io) {
   const { buildPrCostAttribution, formatPrAttributionMarkdown } = await import('../src/ci/pr-cost.mjs');
   const report = buildPrCostAttribution({
     cwd: flags.cwd || process.cwd(),
-    homeDir: flags.home || getHomeDir(),
+    homeDir: flags.home || undefined,
     client: typeof flags.client === 'string' ? flags.client : 'auto',
     base: typeof flags.base === 'string' ? flags.base : 'main',
     head: typeof flags.head === 'string' ? flags.head : 'HEAD',
@@ -229,11 +257,30 @@ async function handlePrCost(flags, io) {
   return 0;
 }
 
+async function handleExport(flags, io) {
+  const { buildPrCostAttribution } = await import('../src/ci/pr-cost.mjs');
+  const report = buildPrCostAttribution({
+    cwd: flags.cwd || process.cwd(),
+    homeDir: flags.home || undefined,
+    client: typeof flags.client === 'string' ? flags.client : 'auto',
+    base: typeof flags.since === 'string' ? flags.since : typeof flags.base === 'string' ? flags.base : 'main',
+    head: typeof flags.head === 'string' ? flags.head : 'HEAD',
+    providerUsagePath: typeof flags['provider-usage'] === 'string' ? flags['provider-usage'] : undefined
+  });
+  if (!report.ok) {
+    io.stderr.write(`Burnoff export error: ${report.error || 'failed'}\n`);
+    return 1;
+  }
+  const text = JSON.stringify(report, null, 2) + '\n';
+  writeOut(text, flags.out, io.stdout);
+  return 0;
+}
+
 async function handleCiGate(flags, io) {
   const { evaluateCiBudgetGate, formatCiGateMarkdown } = await import('../src/ci/ci-gate.mjs');
   const result = evaluateCiBudgetGate({
     cwd: flags.cwd || process.cwd(),
-    homeDir: flags.home || getHomeDir(),
+    homeDir: flags.home || undefined,
     base: typeof flags.base === 'string' ? flags.base : 'main',
     head: typeof flags.head === 'string' ? flags.head : 'HEAD',
     inputPath: typeof flags.input === 'string' ? flags.input : undefined,
@@ -260,7 +307,7 @@ async function handleTeamDigest(flags, io) {
   const { buildTeamDigest, formatTeamDigest } = await import('../src/ci/team-digest.mjs');
   const { buildPrCostAttribution } = await import('../src/ci/pr-cost.mjs');
   const cwd = flags.cwd || process.cwd();
-  const homeDir = flags.home || getHomeDir();
+  const homeDir = flags.home || undefined;
   const prReports = [];
   try {
     const prReport = buildPrCostAttribution({
@@ -303,7 +350,7 @@ async function handleSearch(positionals, flags, io) {
     turnId,
     keyword,
     limit: flags.limit ? Number(flags.limit) : 10,
-    homeDir: flags.home || getHomeDir()
+    homeDir: flags.home || undefined
   };
   let res;
   if (typeof flags.db === 'string' && flags.db) {
@@ -337,7 +384,7 @@ async function handleSearch(positionals, flags, io) {
 async function handleDaemon(positionals, flags, io) {
   const sub = String(positionals[1] || 'status').toLowerCase();
   const cwd = path.resolve(flags.cwd || process.cwd());
-  const homeDir = flags.home || getHomeDir();
+  const homeDir = typeof flags.home === 'string' && flags.home.trim() ? flags.home.trim() : undefined;
   const { sendDaemonRpc, resolveFastIpcPipePath } = await import('../src/ipc/fast-client.mjs');
   const ipcPath = resolveFastIpcPipePath({ cwd, homeDir, ipcPath: flags.ipc });
 
@@ -389,9 +436,11 @@ async function handleDaemon(positionals, flags, io) {
     }
 
     const cliEntry = path.join(PACKAGE_ROOT, 'bin', 'burnoff.mjs');
+    const spawnArgs = [cliEntry, 'daemon', 'start', '--foreground', '--cwd', cwd, '--ipc', ipcPath];
+    if (homeDir) spawnArgs.push('--home', homeDir);
     const child = spawn(
       process.execPath,
-      [cliEntry, 'daemon', 'start', '--foreground', '--cwd', cwd, '--home', homeDir, '--ipc', ipcPath],
+      spawnArgs,
       {
         cwd,
         detached: true,
@@ -414,6 +463,92 @@ async function handleDaemon(positionals, flags, io) {
 
   io.stderr.write(`Unknown daemon subcommand: ${sub}\n`);
   return 1;
+}
+
+async function handleAllowOnce(cmd, positionals, flags, io) {
+  const {
+    normalizeSnoozeDetectorId,
+    grantAskSnoozeAtomicSync,
+    listActiveSnoozes,
+    clearAskSnoozesAtomicSync,
+    DEFAULT_ALLOW_ONCE_TTL_MS,
+    DEFAULT_SNOOZE_TTL_MS
+  } = await import('../src/guards/snooze.mjs');
+
+  const cwd = path.resolve(flags.cwd || process.cwd());
+  const homeDir = flags.home || undefined;
+  const sessionId = typeof flags.session === 'string' && flags.session.trim() ? flags.session.trim() : null;
+  const rawClient = typeof flags.client === 'string' ? flags.client.trim().toLowerCase() : 'claude';
+  const client = rawClient === 'antigravity' || rawClient === 'ag' ? 'antigravity' : 'claude-code';
+  const storeOpts = { cwd, homeDir, client };
+
+  const rawDetArg = positionals[1];
+  const detectorId = normalizeSnoozeDetectorId(rawDetArg === undefined ? '*' : rawDetArg);
+  if (!detectorId) {
+    io.stderr.write(`Invalid detector ID "${rawDetArg}". Expected DET-01..DET-04, all, or *.\n`);
+    return 1;
+  }
+
+  if (flags.list) {
+    const entries = listActiveSnoozes({ sessionId }, storeOpts);
+    if (flags.json) {
+      io.stdout.write(JSON.stringify({ ok: true, count: entries.length, snoozes: entries }, null, 2) + '\n');
+    } else if (entries.length === 0) {
+      io.stdout.write('No active Burnoff ask-gate snoozes.\n');
+    } else {
+      for (const e of entries) {
+        const remLabel = e.remaining === null ? 'timed' : `uses=${e.remaining}`;
+        io.stdout.write(
+          `[${e.source}] id=${e.id} detector=${e.detectorId} scope=${e.scope} ${remLabel} expires=${new Date(e.expiresAtMs).toISOString()}\n`
+        );
+      }
+    }
+    return 0;
+  }
+
+  if (flags.clear) {
+    const res = clearAskSnoozesAtomicSync(
+      { sessionId, detectorId: rawDetArg !== undefined ? detectorId : null },
+      storeOpts
+    );
+    if (flags.json) {
+      io.stdout.write(JSON.stringify(res, null, 2) + '\n');
+    } else {
+      io.stdout.write(`Cleared ${res.clearedCount} active Burnoff ask-gate snooze(s).\n`);
+    }
+    return 0;
+  }
+
+  const defaultTtlMin = cmd === 'snooze' ? DEFAULT_SNOOZE_TTL_MS / 60000 : DEFAULT_ALLOW_ONCE_TTL_MS / 60000;
+  const parsedMinutes = flags.minutes !== undefined ? Number(flags.minutes) : defaultTtlMin;
+  const ttlMs =
+    Number.isFinite(parsedMinutes) && parsedMinutes > 0
+      ? Math.round(parsedMinutes * 60 * 1000)
+      : cmd === 'snooze'
+        ? DEFAULT_SNOOZE_TTL_MS
+        : DEFAULT_ALLOW_ONCE_TTL_MS;
+  const count =
+    flags.count !== undefined
+      ? Math.max(1, Math.floor(Number(flags.count) || 1))
+      : cmd === 'snooze'
+        ? null
+        : 1;
+  const scope = typeof flags.scope === 'string' && flags.scope.trim() ? flags.scope.trim() : '*';
+  const reason = typeof flags.reason === 'string' ? flags.reason : '';
+
+  const res = grantAskSnoozeAtomicSync(
+    { sessionId, detectorId, scope, count, ttlMs, reason },
+    storeOpts
+  );
+  if (flags.json) {
+    io.stdout.write(JSON.stringify(res, null, 2) + '\n');
+  } else {
+    const modeLabel = res.grant.remaining === null ? 'timed snooze' : `allow-once (uses=${res.grant.remaining})`;
+    io.stdout.write(
+      `Granted ${modeLabel} for ${res.grant.detectorId} (scope=${res.grant.scope}, target=${res.target}, expires=${new Date(res.grant.expiresAtMs).toISOString()})\n`
+    );
+  }
+  return 0;
 }
 
 /**
@@ -450,8 +585,13 @@ export async function runCli(argv = process.argv.slice(2), io = { stdout: proces
       return handleDoctor(flags, io);
     case 'audit':
       return handleAudit(flags, io);
+    case 'allow-once':
+    case 'snooze':
+      return handleAllowOnce(cmd, positionals, flags, io);
     case 'pr-cost':
       return handlePrCost(flags, io);
+    case 'export':
+      return handleExport(flags, io);
     case 'ci-gate':
       return handleCiGate(flags, io);
     case 'team-digest':

@@ -17,11 +17,13 @@ import {
 } from './protocol.mjs';
 import { runPreToolUseHook } from '../guards/pre-tool-engine.mjs';
 import { runPostToolUseHook } from '../guards/post-tool-engine.mjs';
+import { resolveFastDaemonMarkerPath } from './fast-client.mjs';
 
 export class BurnoffDaemon {
   constructor(options = {}) {
     this.options = options;
     this.ipcPath = resolveIpcPath(options);
+    this.markerPath = null;
     this.server = null;
     this.methods = new Map();
     this.activeSockets = new Set();
@@ -229,6 +231,23 @@ export class BurnoffDaemon {
       this.server.once('error', (err) => reject(err));
       this.server.listen(this.ipcPath, () => {
         this.startedAt = Date.now();
+        if (process.platform === 'win32' && !this.options.ipcPath && !process.env.BURNOFF_IPC_PATH) {
+          try {
+            const markerPath = resolveFastDaemonMarkerPath({
+              cwd: this.options.cwd,
+              homeDir: this.options.homeDir
+            });
+            fs.mkdirSync(path.dirname(markerPath), { recursive: true });
+            fs.writeFileSync(
+              markerPath,
+              JSON.stringify({ pid: process.pid, ipcPath: this.ipcPath, startedAt: this.startedAt }),
+              'utf8'
+            );
+            this.markerPath = markerPath;
+          } catch (err) {
+            void err; // ignore: non-fatal Windows daemon marker write
+          }
+        }
         if (process.platform !== 'win32') {
           try {
             fs.chmodSync(this.ipcPath, 0o600);
@@ -259,6 +278,16 @@ export class BurnoffDaemon {
       const srv = this.server;
       this.server = null;
       srv.close(() => {
+        if (this.markerPath) {
+          try {
+            if (fs.existsSync(this.markerPath)) {
+              fs.unlinkSync(this.markerPath);
+            }
+          } catch (err) {
+            void err; // ignore: best-effort Windows daemon marker unlink on shutdown
+          }
+          this.markerPath = null;
+        }
         if (process.platform !== 'win32') {
           try {
             if (fs.existsSync(this.ipcPath)) {

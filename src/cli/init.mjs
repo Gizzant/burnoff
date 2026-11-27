@@ -17,7 +17,8 @@ export const PACKAGE_ROOT = path.resolve(__dirname, '../..');
 export const PRE_TOOL_MATCHER =
   'Bash|PowerShell|Edit|MultiEdit|Write|NotebookEdit|Read|Grep|Glob|Task|Agent|WebFetch|mcp__.*';
 export const POST_TOOL_MATCHER =
-  'Bash|PowerShell|Grep|Glob|Task|Agent|WebFetch|mcp__.*';
+  'Bash|PowerShell|Edit|MultiEdit|Write|NotebookEdit|Task|Agent|WebFetch|mcp__.*';
+export const SESSION_START_MATCHER = 'startup|resume|clear|compact';
 export const ANTIGRAVITY_PRE_TOOL_MATCHER =
   'run_command|read_file|view_file|write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content|grep_search|find_by_name|list_dir|invoke_subagent|read_url_content|call_mcp_tool|mcp_.*';
 export const ANTIGRAVITY_POST_TOOL_MATCHER =
@@ -30,12 +31,10 @@ const CLAUDE_EXCLUDE_PATTERNS = Object.freeze([
   '.claude/burnoff-hook-shim.mjs',
   '.claude/cache/',
   '.claude/locks/',
-  '.burnoff/',
-  '.burnoff-ci/'
+  '.burnoff/'
 ]);
 const ANTIGRAVITY_EXCLUDE_PATTERNS = Object.freeze([
-  '.burnoff/',
-  '.burnoff-ci/'
+  '.burnoff/'
 ]);
 
 export function isEphemeralNpxPath(pkgRoot = PACKAGE_ROOT) {
@@ -52,7 +51,7 @@ function isBurnoffCommand(command = '') {
   if (!cmd) return false;
   if (/\.claude\/burnoff-hook-shim\.mjs/i.test(cmd)) return true;
   return (
-    /(?:^|[/"'\s])hooks\/(?:pre|post)-tool-use\.mjs(?:["'\s]|$)/i.test(cmd) &&
+    /(?:^|[/"'\s])hooks\/(?:(?:pre|post)-tool-use|session-lifecycle)\.mjs(?:["'\s]|$)/i.test(cmd) &&
     (/burnoff/i.test(cmd) ||
       cmd.includes(normalizeCommandPath(path.join(PACKAGE_ROOT, 'hooks'))))
   );
@@ -140,7 +139,12 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const hookArg = process.argv[2] === 'post' ? 'post-tool-use.mjs' : 'pre-tool-use.mjs';
+const hookArgMap = {
+  post: 'post-tool-use.mjs',
+  session: 'session-lifecycle.mjs',
+  pre: 'pre-tool-use.mjs'
+};
+const hookArg = hookArgMap[process.argv[2]] || 'pre-tool-use.mjs';
 const cwd = process.cwd();
 const parentDir = path.dirname(cwd);
 const shimDir = path.dirname(fileURLToPath(import.meta.url));
@@ -182,7 +186,8 @@ await import(pathToFileURL(resolved).href);
 }
 
 /**
- * Builds Claude Code `PreToolUse` and `PostToolUse` hook definitions pointing to Burnoff's fast-shell hooks.
+ * Builds Claude Code `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `SessionStart`,
+ * and `PreCompact` hook definitions pointing to Burnoff's fast-shell hooks.
  */
 export function buildClaudeHooksConfig(options = {}) {
   const root = path.resolve(options.packageRoot || PACKAGE_ROOT);
@@ -192,6 +197,9 @@ export function buildClaudeHooksConfig(options = {}) {
   const postCmd = options.shimPath
     ? `node "${normalizeCommandPath(options.shimPath)}" post`
     : `node "${normalizeCommandPath(path.join(root, 'hooks', 'post-tool-use.mjs'))}"`;
+  const sessionCmd = options.shimPath
+    ? `node "${normalizeCommandPath(options.shimPath)}" session`
+    : `node "${normalizeCommandPath(path.join(root, 'hooks', 'session-lifecycle.mjs'))}"`;
   const timeout = Number.isFinite(Number(options.timeout)) ? Number(options.timeout) : 5;
 
   return {
@@ -230,30 +238,39 @@ export function buildClaudeHooksConfig(options = {}) {
           }
         ]
       }
+    ],
+    SessionStart: [
+      {
+        matcher: options.sessionStartMatcher || SESSION_START_MATCHER,
+        hooks: [
+          {
+            type: 'command',
+            command: sessionCmd,
+            timeout
+          }
+        ]
+      }
+    ],
+    PreCompact: [
+      {
+        hooks: [
+          {
+            type: 'command',
+            command: sessionCmd,
+            timeout
+          }
+        ]
+      }
     ]
   };
 }
 
 function resolveAntigravityHookCommand(hookFileName, shimArg, options = {}) {
-  const cwd = path.resolve(options.cwd || process.cwd());
   const root = path.resolve(options.packageRoot || PACKAGE_ROOT);
-  const isGlobal = Boolean(options.global);
 
   if (options.shimPath) {
     const shimAbs = path.resolve(options.shimPath);
-    if (!isGlobal) {
-      const hooksDir = path.join(cwd, '.agents');
-      const rel = path.relative(hooksDir, shimAbs).replace(/\\/g, '/');
-      return `node "${rel}" ${shimArg}`;
-    }
     return `node "${normalizeCommandPath(shimAbs)}" ${shimArg}`;
-  }
-
-  if (!isGlobal) {
-    const localNodeModulesRoot = path.resolve(cwd, 'node_modules', 'burnoff');
-    if (normalizeCommandPath(root).toLowerCase() === normalizeCommandPath(localNodeModulesRoot).toLowerCase()) {
-      return `node "../node_modules/burnoff/hooks/${hookFileName}"`;
-    }
   }
 
   return `node "${normalizeCommandPath(path.join(root, 'hooks', hookFileName))}"`;
@@ -361,6 +378,8 @@ export function initBurnoff(options = {}) {
     const prevPre = filterOutBurnoffMatcherGroups(existingHooks.PreToolUse);
     const prevPost = filterOutBurnoffMatcherGroups(existingHooks.PostToolUse);
     const prevPostFail = filterOutBurnoffMatcherGroups(existingHooks.PostToolUseFailure);
+    const prevSessionStart = filterOutBurnoffMatcherGroups(existingHooks.SessionStart);
+    const prevPreCompact = filterOutBurnoffMatcherGroups(existingHooks.PreCompact);
 
     const nextSettings = {
       ...current,
@@ -368,7 +387,9 @@ export function initBurnoff(options = {}) {
         ...existingHooks,
         PreToolUse: [...prevPre, ...hooks.PreToolUse],
         PostToolUse: [...prevPost, ...hooks.PostToolUse],
-        PostToolUseFailure: [...prevPostFail, ...hooks.PostToolUseFailure]
+        PostToolUseFailure: [...prevPostFail, ...hooks.PostToolUseFailure],
+        SessionStart: [...prevSessionStart, ...hooks.SessionStart],
+        PreCompact: [...prevPreCompact, ...hooks.PreCompact]
       }
     };
 
@@ -492,6 +513,16 @@ export function uninstallBurnoff(options = {}) {
         if (keptPostFail.length > 0) nextHooks.PostToolUseFailure = keptPostFail;
         else delete nextHooks.PostToolUseFailure;
       }
+      if (nextHooks.SessionStart) {
+        const keptSessionStart = filterOutBurnoffMatcherGroups(nextHooks.SessionStart);
+        if (keptSessionStart.length > 0) nextHooks.SessionStart = keptSessionStart;
+        else delete nextHooks.SessionStart;
+      }
+      if (nextHooks.PreCompact) {
+        const keptPreCompact = filterOutBurnoffMatcherGroups(nextHooks.PreCompact);
+        if (keptPreCompact.length > 0) nextHooks.PreCompact = keptPreCompact;
+        else delete nextHooks.PreCompact;
+      }
 
       const nextSettings = { ...current };
       if (Object.keys(nextHooks).length > 0) {
@@ -604,6 +635,7 @@ export default {
   PACKAGE_ROOT,
   PRE_TOOL_MATCHER,
   POST_TOOL_MATCHER,
+  SESSION_START_MATCHER,
   ANTIGRAVITY_PRE_TOOL_MATCHER,
   ANTIGRAVITY_POST_TOOL_MATCHER,
   buildClaudeHooksConfig,

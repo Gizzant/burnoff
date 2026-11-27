@@ -1,0 +1,15 @@
+{
+  "conversationId": "conv-fixture-mcp-allow",
+  "workspacePaths": ["__CWD__"],
+  "toolCall": {
+    "id": "tc-mcp-allow-1",
+    "name": "call_mcp_tool",
+    "args": {
+      "ServerName": "docs",
+      "ToolName": "search",
+      "Arguments": {
+        "query": "burnoff guardrails"
+      }
+    }
+  }
+}

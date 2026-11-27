@@ -1,0 +1,12 @@
+{
+  "conversationId": "conv-fixture-post-fail",
+  "workspacePaths": ["__CWD__"],
+  "toolCall": {
+    "id": "tc-cmd-fail-1",
+    "name": "run_command",
+    "args": {
+      "CommandLine": "npm test"
+    }
+  },
+  "error": "Command exited with code 1"
+}

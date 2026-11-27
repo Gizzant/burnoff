@@ -1,0 +1,15 @@
+{
+  "conversationId": "conv-fixture-post-ok",
+  "workspacePaths": ["__CWD__"],
+  "toolCall": {
+    "id": "tc-read-ok-1",
+    "name": "read_file",
+    "args": {
+      "Path": "__SMALL_FILE__",
+      "StartLine": 1,
+      "EndLine": 15
+    }
+  },
+  "result": "export const ok = true;\n",
+  "isError": false
+}

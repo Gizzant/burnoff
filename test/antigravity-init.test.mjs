@@ -13,7 +13,7 @@ import { hasNativeNodeSqlite } from '../src/config/paths.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 
-test('initBurnoff --client antigravity merges .agents/hooks.json safely, preserves .agents/ from git exclude, and executes from .agents cwd', () => {
+test('initBurnoff --client antigravity merges .agents/hooks.json safely, preserves .agents/ from git exclude, and executes from .agents cwd', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-ag-init-'));
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-ag-init-home-'));
   try {
@@ -48,6 +48,12 @@ test('initBurnoff --client antigravity merges .agents/hooks.json safely, preserv
 
     // Execute the exact PreToolUse hook command from `<repo>/.agents/` cwd (matching Antigravity runtime)
     const preCmd = written.burnoff.PreToolUse[0].hooks[0].command;
+    const postCmd = written.burnoff.PostToolUse[0].hooks[0].command;
+    assert.equal(preCmd.includes('..\\') || preCmd.includes('../'), false, 'Antigravity hook command must be absolute');
+    assert.equal(postCmd.includes('..\\') || postCmd.includes('../'), false, 'Antigravity hook command must be absolute');
+    assert.equal(preCmd.includes('\\'), false, 'Antigravity hook command must use forward slashes');
+    assert.equal(postCmd.includes('\\'), false, 'Antigravity hook command must use forward slashes');
+
     const run = spawnSync(preCmd, {
       shell: true,
       cwd: path.join(tmpDir, '.agents'),
@@ -62,6 +68,30 @@ test('initBurnoff --client antigravity merges .agents/hooks.json safely, preserv
     assert.equal(run.status, 0, `Hook exited non-zero: stderr=${run.stderr}`);
     const out = JSON.parse(run.stdout.trim());
     assert.equal(out.decision, 'deny');
+
+    // Verify AbsolutePath mapping for Antigravity read_file and live doctor spawn probe (BUG-15)
+    const readRun = spawnSync(preCmd, {
+      shell: true,
+      cwd: path.join(tmpDir, '.agents'),
+      input: JSON.stringify({
+        conversationId: 'init-smoke-read',
+        cwd: tmpDir,
+        toolCall: {
+          id: 't2',
+          name: 'read_file',
+          args: { AbsolutePath: path.join(tmpDir, '.env'), StartLine: 1, EndLine: 5 }
+        }
+      }),
+      encoding: 'utf8',
+      windowsHide: true
+    });
+    assert.equal(readRun.status, 0);
+    const readOut = JSON.parse(readRun.stdout.trim());
+    assert.equal(readOut.decision, 'deny');
+
+    const projDoctor = await runDoctor({ cwd: tmpDir, homeDir: tmpHome, skipDaemonCheck: true });
+    assert.equal(projDoctor.antigravityHooks?.healthCheck?.checked, true);
+    assert.equal(projDoctor.antigravityHooks?.healthCheck?.ok, true);
 
     // Uninstall removes only burnoff key and keeps sibling hook intact
     const un = uninstallBurnoff({ cwd: tmpDir, homeDir: tmpHome, client: 'antigravity' });
@@ -105,8 +135,20 @@ test('initBurnoff --client antigravity --global writes ~/.gemini/config/hooks.js
 
     const doc = await runDoctor({ cwd: tmpDir, homeDir: tmpHome, skipDaemonCheck: true });
     assert.equal(doc.antigravityHooks?.global?.installed, true);
+    assert.equal(doc.antigravityHooks?.healthCheck?.checked, true);
+    assert.equal(doc.antigravityHooks?.healthCheck?.ok, true);
     assert.equal(doc.status, hasNativeNodeSqlite(process.versions.node) ? 'OK' : 'WARN');
-    assert.match(formatDoctorReport(doc), /Antigravity\s*: installed/);
+    assert.match(formatDoctorReport(doc), /Antigravity\s*: installed.*\[probe=ok\]/);
+
+    // Broken Antigravity hook command must fail spawn JSON probe and downgrade doctor status to WARN (BUG-15)
+    const brokenConfig = JSON.parse(fs.readFileSync(expectedGlobal, 'utf8'));
+    brokenConfig.burnoff.PreToolUse[0].hooks[0].command = 'node "/nonexistent-burnoff-dir/hooks/pre-tool-use.mjs"';
+    fs.writeFileSync(expectedGlobal, JSON.stringify(brokenConfig, null, 2), 'utf8');
+    const brokenDoc = await runDoctor({ cwd: tmpDir, homeDir: tmpHome, skipDaemonCheck: true });
+    assert.equal(brokenDoc.antigravityHooks?.healthCheck?.checked, true);
+    assert.equal(brokenDoc.antigravityHooks?.healthCheck?.ok, false);
+    assert.equal(brokenDoc.status, 'WARN');
+    assert.match(formatDoctorReport(brokenDoc), /Antigravity\s*: installed.*\[probe=failed:/);
 
     const startup = runStartupAudit({ cwd: tmpDir, homeDir: tmpHome, client: 'antigravity' });
     assert.equal(startup.ok, true);

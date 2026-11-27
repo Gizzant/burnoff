@@ -63,10 +63,39 @@ export function resolveFastIpcPipePath(options = {}) {
     return `\\\\.\\pipe\\burnoff-${cleanUser}-${wsHash}`;
   }
 
-  const burnoffHome = process.env.BURNOFF_HOME
-    ? path.resolve(process.env.BURNOFF_HOME)
-    : path.join(options.homeDir || process.env.HOME || os.homedir() || '/tmp', '.burnoff');
+  const burnoffHome = options.homeDir
+    ? path.join(path.resolve(options.homeDir), '.burnoff')
+    : process.env.BURNOFF_HOME
+      ? path.resolve(process.env.BURNOFF_HOME)
+      : path.join(process.env.HOME || os.homedir() || '/tmp', '.burnoff');
   return path.join(burnoffHome, 'run', `daemon-${wsHash}.sock`);
+}
+
+function isPidAliveFast(pid) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 0) return false;
+  try {
+    process.kill(num, 0);
+    return true;
+  } catch (err) {
+    if (err?.code === 'EPERM') return true;
+    return false;
+  }
+}
+
+/**
+ * Resolves the workspace-scoped Windows daemon readiness marker (`<BURNOFF_HOME>/run/daemon-<wsHash>.pid`)
+ * so cold hook invocations can verify daemon absence synchronously in <1ms without named-pipe connect timeouts.
+ */
+export function resolveFastDaemonMarkerPath(options = {}) {
+  const wsTarget = path.resolve(options.cwd || process.cwd());
+  const wsHash = crypto.createHash('sha1').update(wsTarget.toLowerCase()).digest('hex').slice(0, 10);
+  const burnoffHome = options.homeDir
+    ? path.join(path.resolve(options.homeDir), '.burnoff')
+    : process.env.BURNOFF_HOME
+      ? path.resolve(process.env.BURNOFF_HOME)
+      : path.join(process.env.USERPROFILE || process.env.HOME || os.homedir() || '/tmp', '.burnoff');
+  return path.join(burnoffHome, 'run', `daemon-${wsHash}.pid`);
 }
 
 function sendRawDaemonRpc(method, params = {}, options = {}) {
@@ -74,8 +103,35 @@ function sendRawDaemonRpc(method, params = {}, options = {}) {
     return Promise.resolve(null);
   }
   const derivedCwd = options.cwd || params?.event?.cwd || params?.input?.cwd || params?.cwd;
-  const pipePath = resolveFastIpcPipePath({ ...options, ...(derivedCwd ? { cwd: derivedCwd } : {}) });
-  if (!pipePath || (process.platform !== 'win32' && !fs.existsSync(pipePath))) {
+  const effectiveOptions = derivedCwd ? { ...options, cwd: derivedCwd } : options;
+  const pipePath = resolveFastIpcPipePath(effectiveOptions);
+  if (!pipePath) {
+    return Promise.resolve(null);
+  }
+  if (process.platform === 'win32') {
+    if (!options.ipcPath && !process.env.BURNOFF_IPC_PATH) {
+      const markerPath = resolveFastDaemonMarkerPath(effectiveOptions);
+      if (!markerPath || !fs.existsSync(markerPath)) {
+        return Promise.resolve(null);
+      }
+      let alive = false;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+        alive = isPidAliveFast(parsed?.pid);
+      } catch (err) {
+        void err; // ignore: unreadable daemon marker treated as stale
+        alive = false;
+      }
+      if (!alive) {
+        try {
+          fs.unlinkSync(markerPath);
+        } catch (unlinkErr) {
+          void unlinkErr; // ignore: best-effort stale daemon marker cleanup
+        }
+        return Promise.resolve(null);
+      }
+    }
+  } else if (!fs.existsSync(pipePath)) {
     return Promise.resolve(null);
   }
 
@@ -193,6 +249,7 @@ export async function tryFastDaemonRpc(method, params = {}, options = {}) {
 export default {
   isRealHostHomeEnv,
   resolveFastIpcPipePath,
+  resolveFastDaemonMarkerPath,
   sendDaemonRpc,
   tryFastDaemonRpc
 };

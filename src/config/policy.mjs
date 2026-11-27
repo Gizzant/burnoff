@@ -9,14 +9,21 @@ export const DEFAULT_POLICY = Object.freeze({
     det03Enabled: true,
     det04Enabled: true,
     det04Threshold: 3,
+    secretAllow: Object.freeze([]),
     strictTestIntegrity: false,
-    scopeLockEnabled: true
+    scopeLockEnabled: true,
+    subagentFanoutEnabled: true,
+    subagentFanoutAction: 'advisory',
+    subagentMaxBurstCount: 4,
+    subagentBurstWindowSec: 60,
+    subagentMaxPromptChars: 8000
   }),
   readClamp: Object.freeze({
     enabled: true,
     maxLines: 250,
     maxBytes: 16384,
     neverClampCodeOffCliff: true,
+    neverClampExt: Object.freeze([]),
     headProbeMaxBytes: 8388608,
     codeRealizationDiscount: 0.27
   }),
@@ -39,8 +46,14 @@ export const DEFAULT_POLICY = Object.freeze({
 
 function cloneDefaultPolicy() {
   return {
-    guards: { ...DEFAULT_POLICY.guards },
-    readClamp: { ...DEFAULT_POLICY.readClamp },
+    guards: {
+      ...DEFAULT_POLICY.guards,
+      secretAllow: [...DEFAULT_POLICY.guards.secretAllow]
+    },
+    readClamp: {
+      ...DEFAULT_POLICY.readClamp,
+      neverClampExt: [...DEFAULT_POLICY.readClamp.neverClampExt]
+    },
     postTool: { ...DEFAULT_POLICY.postTool },
     ciBudgetGate: { ...DEFAULT_POLICY.ciBudgetGate }
   };
@@ -168,6 +181,21 @@ function mergePolicy(base, override) {
       result[section] = { ...result[section], ...override[section] };
     }
   }
+  if (Array.isArray(result.guards.secretAllow)) {
+    result.guards.secretAllow = result.guards.secretAllow
+      .map((item) => String(item || '').trim())
+      .filter(Boolean);
+  } else {
+    result.guards.secretAllow = [];
+  }
+  if (Array.isArray(result.readClamp.neverClampExt)) {
+    result.readClamp.neverClampExt = result.readClamp.neverClampExt
+      .map((item) => String(item || '').trim().toLowerCase())
+      .filter(Boolean)
+      .map((ext) => (ext.startsWith('.') ? ext : `.${ext}`));
+  } else {
+    result.readClamp.neverClampExt = [];
+  }
   for (const [k, v] of Object.entries(override)) {
     if (!(k in result)) {
       result[k] = v;
@@ -233,13 +261,14 @@ export function loadBurnoffPolicy(cwd = process.cwd()) {
       if (POLICY_CACHE.size > 64) POLICY_CACHE.clear();
       POLICY_CACHE.set(baseDir, { ts: nowMs, mtimeMs, value });
       return value;
-    } catch {
+    } catch (err) {
       const value = {
         ...cloneDefaultPolicy(),
         rawCiBudgetGate: {},
         sourcePath: candidate,
         exists: true,
-        parseError: true
+        parseError: true,
+        parseErrorMessage: err?.message || 'Invalid YAML syntax'
       };
       if (POLICY_CACHE.size > 64) POLICY_CACHE.clear();
       POLICY_CACHE.set(baseDir, { ts: nowMs, mtimeMs, value });

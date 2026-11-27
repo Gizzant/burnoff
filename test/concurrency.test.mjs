@@ -49,7 +49,7 @@ test('8 parallel Bash failure PostToolUse hooks yield consecutiveFailures === 8'
         session_id: sessionId,
         cwd: tmpDir,
         tool_name: 'Bash',
-        tool_input: { command: `npm test -- --shard=${idx}` },
+        tool_input: { command: 'npm test -- --shard=0' },
         is_error: true,
         exit_code: 1,
         tool_response: { stdout: '', stderr: `Error: failure ${idx}` }
@@ -90,6 +90,38 @@ test('withFileLockSync reaps stale dead-PID lockfiles cleanly', () => {
     assert.equal(entered, true);
     assert.equal(fs.existsSync(lockFile), false);
     assert.equal(JSON.parse(fs.readFileSync(targetFile, 'utf8')).ok, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('withFileLockSync enforces >=5000ms stale threshold and skips mutator on live lock timeout (BUG-11)', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-lock-timeout-'));
+  try {
+    const targetFile = path.join(tmpDir, 'state.json');
+    const lockFile = `${targetFile}.lock`;
+    fs.writeFileSync(targetFile, '{"count":1}', 'utf8');
+    fs.writeFileSync(
+      lockFile,
+      JSON.stringify({ pid: process.pid, nonce: 'live-holder', createdAtMs: Date.now() }),
+      'utf8'
+    );
+
+    let mutated = false;
+    const res = withFileLockSync(
+      targetFile,
+      () => {
+        mutated = true;
+        fs.writeFileSync(targetFile, '{"count":2}', 'utf8');
+        return { ok: true };
+      },
+      { staleMs: 50, maxWaitMs: 60 }
+    );
+
+    assert.equal(mutated, false);
+    assert.equal(res, null);
+    assert.equal(fs.existsSync(lockFile), true);
+    assert.equal(fs.readFileSync(targetFile, 'utf8'), '{"count":1}');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

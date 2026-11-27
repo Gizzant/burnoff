@@ -53,7 +53,7 @@ export function resolveIpcPath(options = {}) {
     return `\\\\.\\pipe\\burnoff-${cleanUser}-${wsHash}`;
   }
 
-  const runDir = getBurnoffRunDir(options.homeDir || getHomeDir());
+  const runDir = getBurnoffRunDir(options.homeDir || null);
   return path.join(runDir, `daemon-${wsHash}.sock`);
 }
 

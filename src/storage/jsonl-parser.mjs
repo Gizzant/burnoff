@@ -488,6 +488,10 @@ export function parseClaudeCodeJsonl(rawContent = '') {
       ? flatCacheCreationTokens
       : (cacheCreationEphemeral5mInputTokens + cacheCreationEphemeral1hInputTokens);
     const totalPromptTokens = inputTokens + cacheReadTokens + cacheCreationTokens;
+    const hasExplicitThinkingTokens =
+      node.thinking_tokens != null ||
+      node.thinkingTokens != null ||
+      usage.thinking_tokens != null;
     const thinkingTokens = Math.max(0, Number(
       node.thinking_tokens ??
       node.thinkingTokens ??
@@ -553,6 +557,8 @@ export function parseClaudeCodeJsonl(rawContent = '') {
       totalPromptTokens,
       totalPromptEnvelopeTokens: totalPromptTokens,
       thinkingTokens,
+      thinkingTokensEstimated: !hasExplicitThinkingTokens && thinkingTokens > 0,
+      outputIncludesThinking: true,
       untruncatedLength: content.length,
       isTruncated: false,
       isCompactSummary: Boolean(node.isCompactSummary),
@@ -706,7 +712,7 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
     };
   }
 
-  const actualCacheDir = actualCacheDirArg || getBurnoffCacheDir(actualOpts.homeDir || getHomeDir(actualOpts));
+  const actualCacheDir = actualCacheDirArg || getBurnoffCacheDir(actualOpts.homeDir || null);
   const stat = fs.statSync(filePath);
   const currentPrefixSha256 = computeFilePrefixSha256(filePath, stat.size);
   const pathHash = crypto.createHash('sha1').update(path.resolve(filePath)).digest('hex').slice(0, 10);
