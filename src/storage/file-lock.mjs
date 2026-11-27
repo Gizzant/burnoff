@@ -18,7 +18,7 @@ export const LOCK_ORDER_DOC = Object.freeze([
   'ledger_dedupe'
 ]);
 
-const DEFAULT_MAX_WAIT_MS = 1500;
+const DEFAULT_MAX_WAIT_MS = 2500;
 const DEFAULT_STALE_MS = 5000;
 
 function isPidAlive(pid) {
@@ -37,7 +37,7 @@ function inspectLockFile(lockPath, staleMs, fsMod) {
   try {
     const raw = fsMod.readFileSync(lockPath, 'utf8');
     const parsed = JSON.parse(raw);
-    const createdAtMs = Number(parsed?.createdAtMs || 0);
+    const createdAtMs = Number(parsed?.createdAtMs ?? parsed?.createdAt ?? 0);
     const pid = Number(parsed?.pid || 0);
     const ageMs = createdAtMs > 0 ? Date.now() - createdAtMs : Infinity;
     const staleByAge = ageMs > staleMs;
@@ -157,22 +157,66 @@ export function withFileLockSync(targetPath, fn, options = {}) {
     return fn();
   } finally {
     try {
-      const currentRaw = fsMod.readFileSync(lockPath, 'utf8');
-      const current = JSON.parse(currentRaw);
+      let currentRaw = null;
+      for (let rAttempt = 0; rAttempt < 8; rAttempt += 1) {
+        try {
+          currentRaw = fsMod.readFileSync(lockPath, 'utf8');
+          break;
+        } catch (readErr) {
+          if (
+            rAttempt < 7 &&
+            (readErr?.code === 'EPERM' || readErr?.code === 'EBUSY' || readErr?.code === 'EACCES')
+          ) {
+            sleepSync(5);
+            continue;
+          }
+          break;
+        }
+      }
+      const current = currentRaw ? JSON.parse(currentRaw) : null;
       if (current?.nonce === nonce) {
-        for (let uAttempt = 0; uAttempt < 4; uAttempt += 1) {
+        const relPath = `${lockPath}.rel.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+        let released = false;
+        for (let rAttempt = 0; rAttempt < 10; rAttempt += 1) {
           try {
-            fsMod.unlinkSync(lockPath);
+            fsMod.renameSync(lockPath, relPath);
+            released = true;
+            try {
+              fsMod.unlinkSync(relPath);
+            } catch {
+              // ignore: renamed release tombstone cleanup best-effort
+            }
             break;
-          } catch (unlinkErr) {
+          } catch (relErr) {
+            if (relErr?.code === 'ENOENT') {
+              released = true;
+              break;
+            }
             if (
-              uAttempt < 3 &&
-              (unlinkErr?.code === 'EPERM' || unlinkErr?.code === 'EBUSY' || unlinkErr?.code === 'EACCES')
+              rAttempt < 9 &&
+              (relErr?.code === 'EPERM' || relErr?.code === 'EBUSY' || relErr?.code === 'EACCES')
             ) {
               sleepSync(5);
               continue;
             }
             break;
+          }
+        }
+        if (!released) {
+          for (let uAttempt = 0; uAttempt < 8; uAttempt += 1) {
+            try {
+              fsMod.unlinkSync(lockPath);
+              break;
+            } catch (unlinkErr) {
+              if (
+                uAttempt < 7 &&
+                (unlinkErr?.code === 'EPERM' || unlinkErr?.code === 'EBUSY' || unlinkErr?.code === 'EACCES')
+              ) {
+                sleepSync(5);
+                continue;
+              }
+              break;
+            }
           }
         }
       }

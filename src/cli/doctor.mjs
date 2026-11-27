@@ -24,7 +24,7 @@ import {
   pruneExpiredFts5LogsSync
 } from '../storage/fts5-archive.mjs';
 import { getSavedQuotaReceiptSummary, rotateMonthlyLedger } from '../storage/ledger.mjs';
-import { openBurnoffDb } from '../storage/sqlite-client.mjs';
+import { openBurnoffDb, resolveFallbackDbPath } from '../storage/sqlite-client.mjs';
 import { sendDaemonRpc, resolveFastIpcPipePath } from '../ipc/fast-client.mjs';
 
 function inspectHookWiring(cwd) {
@@ -36,15 +36,17 @@ function inspectHookWiring(cwd) {
     try {
       const parsed = JSON.parse(fs.readFileSync(settingsLocalPath, 'utf8'));
       const hooks = parsed?.hooks || {};
-      const containsHook = (groups, targetName) =>
+      const containsHook = (groups, targetName, shimToken) =>
         Array.isArray(groups) &&
-        groups.some((g) =>
-          Array.isArray(g?.hooks)
-            ? g.hooks.some((h) => String(h?.command || '').includes(targetName))
-            : String(g?.command || '').includes(targetName)
-        );
-      preToolHook = containsHook(hooks.PreToolUse, 'pre-tool-use.mjs');
-      postToolHook = containsHook(hooks.PostToolUse, 'post-tool-use.mjs');
+        groups.some((g) => {
+          const checkCmd = (c) => {
+            const s = String(c || '');
+            return s.includes(targetName) || (s.includes('burnoff-hook-shim.mjs') && s.includes(shimToken));
+          };
+          return Array.isArray(g?.hooks) ? g.hooks.some((h) => checkCmd(h?.command)) : checkCmd(g?.command);
+        });
+      preToolHook = containsHook(hooks.PreToolUse, 'pre-tool-use.mjs', ' pre');
+      postToolHook = containsHook(hooks.PostToolUse, 'post-tool-use.mjs', ' post');
     } catch (err) {
       void err; // ignore: malformed settings.local.json reported as unwired
     }
@@ -100,7 +102,13 @@ function reapStaleCacheFiles(dirPath, cutoffMs, skipNames = new Set()) {
   }
   for (const entry of entries) {
     if (!entry.isFile()) continue;
-    if (skipNames.has(entry.name) || entry.name.startsWith('tool_logs_fts5.db')) continue;
+    if (
+      skipNames.has(entry.name) ||
+      entry.name.startsWith('tool_logs_fts5.db') ||
+      entry.name.startsWith('tool_logs_fallback.json')
+    ) {
+      continue;
+    }
     const full = path.join(dirPath, entry.name);
     try {
       const st = fs.statSync(full);
@@ -149,7 +157,7 @@ export async function runDoctor(options = {}) {
   if (options.gc) {
     const retentionDays = Number(policy?.postTool?.retentionDays ?? 30);
     let fts5Pruned = { skipped: true, deletedRows: 0, vacuumed: false };
-    if (fs.existsSync(fts5DbPath)) {
+    if (fs.existsSync(fts5DbPath) || fs.existsSync(resolveFallbackDbPath(fts5DbPath))) {
       let db = null;
       try {
         db = openBurnoffDb(fts5DbPath, { readOnly: false });
@@ -177,7 +185,9 @@ export async function runDoctor(options = {}) {
     };
   }
 
-  const status = !nodeSupported ? 'ERROR' : (!nativeSqlite || policy.parseError ? 'WARN' : 'OK');
+  const status = !nodeSupported
+    ? 'ERROR'
+    : (!nativeSqlite || policy.parseError || !hooks.installed ? 'WARN' : 'OK');
 
   return {
     ok: nodeSupported,

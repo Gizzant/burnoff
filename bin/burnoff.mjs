@@ -28,8 +28,22 @@ function getPackageVersion() {
   } catch (err) {
     void err; // ignore: package.json read fallback
   }
-  return '1.0.0';
+  return '1.1.0';
 }
+
+const BOOLEAN_FLAGS = new Set([
+  'json',
+  'dry-run',
+  'gc',
+  'strict',
+  'github-annotations',
+  'markdown',
+  'startup',
+  'foreground',
+  'skip-daemon',
+  'help',
+  'version'
+]);
 
 function parseCliArgs(argv = []) {
   const positionals = [];
@@ -55,7 +69,7 @@ function parseCliArgs(argv = []) {
       } else {
         const key = arg.slice(2);
         const next = argv[i + 1];
-        if (next !== undefined && !String(next).startsWith('-')) {
+        if (!BOOLEAN_FLAGS.has(key) && next !== undefined && !String(next).startsWith('-')) {
           flags[key] = next;
           i += 1;
         } else {
@@ -112,7 +126,10 @@ async function handleInit(flags, io) {
   } else {
     io.stdout.write(
       `Burnoff hooks ${res.dryRun ? '[DRY RUN] ' : ''}installed in ${res.settingsPath}\n` +
-        (res.excludePath ? `  git exclude: ${res.excludePath}\n` : '')
+        (res.excludePath ? `  git exclude: ${res.excludePath}\n` : '') +
+        (Array.isArray(res.warnings) && res.warnings.length > 0
+          ? res.warnings.map((w) => `  warning: ${w}\n`).join('')
+          : '')
     );
   }
   return 0;
@@ -220,10 +237,29 @@ async function handleCiGate(flags, io) {
 
 async function handleTeamDigest(flags, io) {
   const { buildTeamDigest, formatTeamDigest } = await import('../src/ci/team-digest.mjs');
+  const { buildPrCostAttribution } = await import('../src/ci/pr-cost.mjs');
+  const cwd = flags.cwd || process.cwd();
+  const homeDir = flags.home || getHomeDir();
+  const prReports = [];
+  try {
+    const prReport = buildPrCostAttribution({
+      cwd,
+      homeDir,
+      base: typeof flags.base === 'string' ? flags.base : 'main',
+      head: typeof flags.head === 'string' ? flags.head : 'HEAD',
+      fallbackToRecent: true
+    });
+    if (prReport?.ok) {
+      prReports.push(prReport);
+    }
+  } catch {
+    // ignore: non-git workspace or unavailable git history falls back to session telemetry
+  }
   const digest = buildTeamDigest({
-    cwd: flags.cwd || process.cwd(),
-    homeDir: flags.home || getHomeDir(),
-    days: flags.days ? Number(flags.days) : 7
+    cwd,
+    homeDir,
+    days: flags.days ? Number(flags.days) : 7,
+    prReports
   });
   const text = flags.json ? JSON.stringify(digest, null, 2) + '\n' : formatTeamDigest(digest);
   writeOut(text, flags.out, io.stdout);
@@ -252,14 +288,14 @@ async function handleSearch(positionals, flags, io) {
   if (typeof flags.db === 'string' && flags.db) {
     res = await searchToolLogsFts5(path.resolve(flags.db), searchOpts);
   } else {
-    const wsDbPath = path.join(path.resolve(flags.cwd || process.cwd()), '.claude', 'cache', 'tool_logs_fts5.db');
-    if (fs.existsSync(wsDbPath)) {
-      res = await searchToolLogsFts5(wsDbPath, searchOpts);
-    }
+    res = await searchToolLogsFts5(null, searchOpts);
     if (!res || !res.matchedLines || res.matchedLines.length === 0) {
-      const homeRes = await searchToolLogsFts5(null, searchOpts);
-      if (!res || (homeRes.matchedLines && homeRes.matchedLines.length > 0)) {
-        res = homeRes;
+      const wsDbPath = path.join(path.resolve(flags.cwd || process.cwd()), '.claude', 'cache', 'tool_logs_fts5.db');
+      if (fs.existsSync(wsDbPath)) {
+        const wsRes = await searchToolLogsFts5(wsDbPath, searchOpts);
+        if (wsRes.matchedLines && wsRes.matchedLines.length > 0) {
+          res = wsRes;
+        }
       }
     }
   }
@@ -334,7 +370,7 @@ async function handleDaemon(positionals, flags, io) {
     const cliEntry = path.join(PACKAGE_ROOT, 'bin', 'burnoff.mjs');
     const child = spawn(
       process.execPath,
-      [cliEntry, 'daemon', 'start', '--foreground', '--cwd', cwd, '--ipc', ipcPath],
+      [cliEntry, 'daemon', 'start', '--foreground', '--cwd', cwd, '--home', homeDir, '--ipc', ipcPath],
       {
         cwd,
         detached: true,
@@ -343,7 +379,15 @@ async function handleDaemon(positionals, flags, io) {
       }
     );
     child.unref();
-    io.stdout.write(`Burnoff daemon started (pid=${child.pid}, ipc=${ipcPath})\n`);
+    let readyPing = null;
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      readyPing = await sendDaemonRpc('daemon.ping', {}, { cwd, homeDir, ipcPath, requestTimeoutMs: 100 });
+      if (readyPing?.pong) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    io.stdout.write(
+      `Burnoff daemon started (pid=${readyPing?.pid || child.pid}, ipc=${ipcPath}, ready=${Boolean(readyPing?.pong)})\n`
+    );
     return 0;
   }
 

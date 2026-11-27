@@ -511,10 +511,6 @@ function resolveCanonicalModelId(model, label) {
   const normModel = cleanModelString(model);
   const normLabel = cleanModelString(label);
 
-  if (normModel === 'gemini-flash-worker-agy') {
-    if (normLabel.includes('hydrogen')) return 'gemini-4-hydrogen';
-    return 'gemini-3.8-flash';
-  }
   if (normModel === 'orchestrator') {
     const labelMatch = detectFamilyFromText(normLabel);
     return labelMatch || null;
@@ -571,6 +567,8 @@ export function resolveModelRateCard({
       outputPer1M: null,
       baseInputPer1M: null,
       baseCachedReadPer1M: null,
+      baseWrite5mPer1M: null,
+      baseWrite1hPer1M: null,
       baseOutputPer1M: null,
       hasLongContextCliff: false,
       cliffThresholdTokens: null,
@@ -616,6 +614,8 @@ export function resolveModelRateCard({
     outputPer1M: activeRates.outputPer1M,
     baseInputPer1M: baseRates.inputPer1M,
     baseCachedReadPer1M: baseRates.cachedReadPer1M,
+    baseWrite5mPer1M: baseRates.write5mPer1M,
+    baseWrite1hPer1M: baseRates.write1hPer1M,
     baseOutputPer1M: baseRates.outputPer1M,
     hasLongContextCliff: Boolean(entry.cliffThresholdTokens),
     cliffThresholdTokens: entry.cliffThresholdTokens,
@@ -663,7 +663,7 @@ export function resolveSubscriptionQuotaWeight({
   thinkingEffort = '',
   entrypoint = null,
   acpCustomAgent = false,
-  agyVersion = null
+  clientVersion = null
 } = {}) {
   const canonicalId = resolveCanonicalModelId(model, label) || String(model || label || 'unknown').trim() || 'unknown';
   const effortTier = inferEffortTier({ effort, thinkingEffort, label, model });
@@ -681,7 +681,7 @@ export function resolveSubscriptionQuotaWeight({
   const invocationTags = [];
   let isHeuristic = false;
 
-  const trimmedVer = agyVersion ? String(agyVersion).trim() : '';
+  const trimmedVer = clientVersion ? String(clientVersion).trim() : '';
   const acpVersionAffected =
     !trimmedVer || trimmedVer === SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_AFFECTED_VERSION || trimmedVer.startsWith(SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_AFFECTED_VERSION);
   if (acpCustomAgent === true && acpVersionAffected) {
@@ -743,7 +743,7 @@ export function valuateCall(call = {}) {
     thinkingEffort: call.thinkingEffort || '',
     entrypoint: call.entrypoint || null,
     acpCustomAgent: Boolean(call.acpCustomAgent || call.acpAgent),
-    agyVersion: call.agyVersion || null
+    clientVersion: call.clientVersion || null
   });
 
   const baseUncachedUnits = uncachedTokens;
@@ -796,6 +796,8 @@ export function valuateCall(call = {}) {
     const baseTotal =
       (uncachedTokens / 1_000_000) * card.baseInputPer1M +
       (cachedTokens / 1_000_000) * card.baseCachedReadPer1M +
+      (effWrite5m / 1_000_000) * card.baseWrite5mPer1M +
+      (effWrite1h / 1_000_000) * card.baseWrite1hPer1M +
       (outputTokens / 1_000_000) * card.baseOutputPer1M;
     cliffSurchargeUsd = Math.max(0, totalEstimatedUsd - baseTotal);
   }
@@ -826,7 +828,7 @@ export function valuateCall(call = {}) {
 /**
  * Aggregates valuation, model breakdown, quota-weighted burn, unmapped counts, and upcoming 14-day rate step-up alerts across a batch of calls.
  */
-export function valuateBatch(calls = [], { nowMs = Date.now(), days = 7, entrypoint = null, acpCustomAgent = false, agyVersion = null } = {}) {
+export function valuateBatch(calls = [], { nowMs = Date.now(), days = 7, entrypoint = null, acpCustomAgent = false, clientVersion = null } = {}) {
   const byModelMap = new Map();
   const unmappedModels = new Set();
   const futureDeltaMap = new Map();
@@ -850,7 +852,7 @@ export function valuateBatch(calls = [], { nowMs = Date.now(), days = 7, entrypo
           ...rawCall,
           ...(rawCall.entrypoint === undefined && entrypoint !== null ? { entrypoint } : {}),
           ...(rawCall.acpCustomAgent === undefined && rawCall.acpAgent === undefined && acpCustomAgent ? { acpCustomAgent: true } : {}),
-          ...(rawCall.agyVersion === undefined && agyVersion !== null ? { agyVersion } : {})
+          ...(rawCall.clientVersion === undefined && clientVersion !== null ? { clientVersion } : {})
         }
       : {};
     const val = valuateCall(hydratedCall);

@@ -6,6 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { getHomeDir, canonicalizePath, resolveClaudeConfigPaths } from '../config/paths.mjs';
 import { resolveModelRateCard } from '../config/pricing.mjs';
 
@@ -530,9 +531,73 @@ function collectJsonlFiles(rootDir, cutoffMs) {
   return out;
 }
 
-function scanClaudeTelemetrySummary({ projectsDir, days = 7, nowMs = Date.now() } = {}) {
+export const DEFAULT_TELEMETRY_MAX_FILES = 50;
+export const DEFAULT_TELEMETRY_MAX_BYTES = 16 * 1024 * 1024;
+const TELEMETRY_READ_CHUNK_BYTES = 64 * 1024;
+
+function scanJsonlFileChunked(filePath, { maxBytesRemaining = Infinity, onLine } = {}) {
+  let fd = null;
+  let bytesRead = 0;
+  let truncated = false;
+  const decoder = new StringDecoder('utf8');
+  let carry = '';
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.allocUnsafe(TELEMETRY_READ_CHUNK_BYTES);
+    while (bytesRead < maxBytesRemaining) {
+      const toRead = Math.min(TELEMETRY_READ_CHUNK_BYTES, Math.max(0, maxBytesRemaining - bytesRead));
+      if (toRead <= 0) {
+        truncated = true;
+        break;
+      }
+      const n = fs.readSync(fd, buf, 0, toRead, null);
+      if (n <= 0) break;
+      bytesRead += n;
+      const chunkText = carry + decoder.write(buf.subarray(0, n));
+      const parts = chunkText.split(/\r?\n/);
+      carry = parts.pop() || '';
+      for (const line of parts) {
+        if (line.trim()) onLine(line);
+      }
+      if (bytesRead >= maxBytesRemaining) {
+        truncated = true;
+        break;
+      }
+    }
+    if (!truncated) {
+      const tail = carry + decoder.end();
+      if (tail.trim()) onLine(tail);
+    }
+  } catch {
+    // ignore: unreadable JSONL transcript
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore: fd close cleanup
+      }
+    }
+  }
+  return { bytesRead, truncated };
+}
+
+function scanClaudeTelemetrySummary({
+  projectsDir,
+  days = 7,
+  nowMs = Date.now(),
+  maxFiles = DEFAULT_TELEMETRY_MAX_FILES,
+  maxTotalBytes = DEFAULT_TELEMETRY_MAX_BYTES
+} = {}) {
   const cutoffMs = days > 0 ? nowMs - days * 86_400_000 : 0;
   const files = collectJsonlFiles(projectsDir, cutoffMs);
+  const fileCap = Math.max(1, Number(maxFiles) || DEFAULT_TELEMETRY_MAX_FILES);
+  const byteCap = Math.max(1024, Number(maxTotalBytes) || DEFAULT_TELEMETRY_MAX_BYTES);
+  const filesToScan = files.slice(0, fileCap);
+  let scanTruncated = files.length > filesToScan.length;
+  let bytesScanned = 0;
+  let sessionsScanned = 0;
+
   let latestVersion = null;
   let latestVersionMtime = -1;
   const entrypoints = new Set();
@@ -549,121 +614,126 @@ function scanClaudeTelemetrySummary({ projectsDir, days = 7, nowMs = Date.now() 
   const observedModels = new Set();
   let sdkCliSessions7d = 0;
 
-  for (const fileInfo of files) {
-    let raw = '';
-    try {
-      raw = fs.readFileSync(fileInfo.path, 'utf8');
-    } catch {
-      continue; // ignore: unreadable JSONL transcript
+  for (const fileInfo of filesToScan) {
+    if (bytesScanned >= byteCap) {
+      scanTruncated = true;
+      break;
     }
     let fileHasSdkCli = false;
-    for (const line of raw.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      let row;
-      try {
-        row = JSON.parse(line);
-      } catch {
-        continue; // ignore: partial trailing JSONL line
-      }
-      if (row.version && fileInfo.mtimeMs >= latestVersionMtime) {
-        latestVersion = String(row.version).trim();
-        latestVersionMtime = fileInfo.mtimeMs;
-      }
-      if (row.entrypoint) {
-        const ep = String(row.entrypoint).trim();
-        entrypoints.add(ep);
-        if (ep === 'sdk-cli') fileHasSdkCli = true;
-      }
-      if (row.isSidechain === true) {
-        sidechainTurns7d += 1;
-      }
-      if (row.type === 'assistant') {
-        if (row.message?.model) {
-          observedModels.add(String(row.message.model).trim());
+    const res = scanJsonlFileChunked(fileInfo.path, {
+      maxBytesRemaining: byteCap - bytesScanned,
+      onLine: (line) => {
+        let row;
+        try {
+          row = JSON.parse(line);
+        } catch {
+          return; // ignore: partial trailing JSONL line
         }
-        const u = row.message?.usage;
+        if (row.version && fileInfo.mtimeMs >= latestVersionMtime) {
+          latestVersion = String(row.version).trim();
+          latestVersionMtime = fileInfo.mtimeMs;
+        }
+        if (row.entrypoint) {
+          const ep = String(row.entrypoint).trim();
+          entrypoints.add(ep);
+          if (ep === 'sdk-cli') fileHasSdkCli = true;
+        }
+        if (row.isSidechain === true) {
+          sidechainTurns7d += 1;
+        }
+        if (row.type === 'assistant') {
+          if (row.message?.model) {
+            observedModels.add(String(row.message.model).trim());
+          }
+          const u = row.message?.usage;
+          if (
+            u &&
+            typeof u === 'object' &&
+            (u.cache_read_input_tokens !== undefined || u.cache_creation_input_tokens !== undefined)
+          ) {
+            const prefixTok = Number(u.cache_read_input_tokens || 0) + Number(u.cache_creation_input_tokens || 0);
+            if (Number.isFinite(prefixTok) && prefixTok >= 0) {
+              maxCachedPrefixTokens = maxCachedPrefixTokens === null ? prefixTok : Math.max(maxCachedPrefixTokens, prefixTok);
+            }
+          }
+          if (Array.isArray(row.message?.content)) {
+            for (const blk of row.message.content) {
+              if (blk?.type !== 'tool_use' || !blk.name) continue;
+              const toolName = String(blk.name);
+              if (toolName === 'Artifact') artifactCalls7d += 1;
+              if (toolName === 'Agent' || toolName === 'Task' || toolName === 'invoke_subagent') {
+                subagentSpawns7d += 1;
+              }
+              if (/^mcp__claude-in-chrome__/i.test(toolName) || /(?:^|__)chrome(?:__|$)/i.test(toolName)) {
+                browserToolCalls7d += 1;
+              }
+              if (toolName.startsWith('mcp__')) {
+                observedMcpToolNames.add(toolName);
+              }
+              const mcpMatch = toolName.match(/^mcp__([^_]+)__/);
+              if (mcpMatch) {
+                const srv = mcpMatch[1];
+                mcpToolCalls7d[srv] = (mcpToolCalls7d[srv] || 0) + 1;
+              }
+            }
+          }
+        }
+        const sysText =
+          typeof row.text === 'string'
+            ? row.text
+            : typeof row.content === 'string'
+              ? row.content
+              : typeof row.attachment?.text === 'string'
+                ? row.attachment.text
+                : typeof row.attachment?.content === 'string'
+                  ? row.attachment.content
+                  : '';
         if (
-          u &&
-          typeof u === 'object' &&
-          (u.cache_read_input_tokens !== undefined || u.cache_creation_input_tokens !== undefined)
+          row.method === 'notifications/tools/list_changed' ||
+          row.subtype === 'mcp_tools_list_changed' ||
+          ((row.type === 'system' || row.type === 'attachment') && sysText.includes('notifications/tools/list_changed'))
         ) {
-          const prefixTok = Number(u.cache_read_input_tokens || 0) + Number(u.cache_creation_input_tokens || 0);
-          if (Number.isFinite(prefixTok) && prefixTok >= 0) {
-            maxCachedPrefixTokens = maxCachedPrefixTokens === null ? prefixTok : Math.max(maxCachedPrefixTokens, prefixTok);
+          const srvName = String(row.server || row.serverName || row.params?.server || 'unknown').trim() || 'unknown';
+          runtimeListChangedServers.add(srvName);
+        }
+        if (
+          (row.type === 'attachment' && row.attachment?.type === 'mcp_instructions_delta') ||
+          row.subtype === 'mcp_instructions_delta'
+        ) {
+          const payload = row.attachment?.content ?? row.attachment?.text ?? row.content ?? row.text ?? row.attachment ?? row;
+          const charLen = typeof payload === 'string' ? payload.length : JSON.stringify(payload || '').length;
+          if (charLen > observedMcpInstructionsDeltaChars) {
+            observedMcpInstructionsDeltaChars = charLen;
           }
         }
-        if (Array.isArray(row.message?.content)) {
-          for (const blk of row.message.content) {
-            if (blk?.type !== 'tool_use' || !blk.name) continue;
-            const toolName = String(blk.name);
-            if (toolName === 'Artifact') artifactCalls7d += 1;
-            if (toolName === 'Agent' || toolName === 'Task' || toolName === 'invoke_subagent') {
-              subagentSpawns7d += 1;
-            }
-            if (/^mcp__claude-in-chrome__/i.test(toolName) || /(?:^|__)chrome(?:__|$)/i.test(toolName)) {
-              browserToolCalls7d += 1;
-            }
-            if (toolName.startsWith('mcp__')) {
-              observedMcpToolNames.add(toolName);
-            }
-            const mcpMatch = toolName.match(/^mcp__([^_]+)__/);
-            if (mcpMatch) {
-              const srv = mcpMatch[1];
-              mcpToolCalls7d[srv] = (mcpToolCalls7d[srv] || 0) + 1;
+        if (row.type === 'tools-used') {
+          if (Array.isArray(row.tools)) {
+            for (const t of row.tools) {
+              const name = typeof t === 'string' ? t : t && typeof t === 'object' ? t.name : null;
+              if (typeof name === 'string' && name.startsWith('mcp__')) {
+                observedMcpToolNames.add(name);
+              }
             }
           }
-        }
-      }
-      const sysText =
-        typeof row.text === 'string'
-          ? row.text
-          : typeof row.content === 'string'
-            ? row.content
-            : typeof row.attachment?.text === 'string'
-              ? row.attachment.text
-              : typeof row.attachment?.content === 'string'
-                ? row.attachment.content
-                : '';
-      if (
-        row.method === 'notifications/tools/list_changed' ||
-        row.subtype === 'mcp_tools_list_changed' ||
-        ((row.type === 'system' || row.type === 'attachment') && sysText.includes('notifications/tools/list_changed'))
-      ) {
-        const srvName = String(row.server || row.serverName || row.params?.server || 'unknown').trim() || 'unknown';
-        runtimeListChangedServers.add(srvName);
-      }
-      if (
-        (row.type === 'attachment' && row.attachment?.type === 'mcp_instructions_delta') ||
-        row.subtype === 'mcp_instructions_delta'
-      ) {
-        const payload = row.attachment?.content ?? row.attachment?.text ?? row.content ?? row.text ?? row.attachment ?? row;
-        const charLen = typeof payload === 'string' ? payload.length : JSON.stringify(payload || '').length;
-        if (charLen > observedMcpInstructionsDeltaChars) {
-          observedMcpInstructionsDeltaChars = charLen;
-        }
-      }
-      if (row.type === 'tools-used') {
-        if (Array.isArray(row.tools)) {
-          for (const t of row.tools) {
-            const name = typeof t === 'string' ? t : t && typeof t === 'object' ? t.name : null;
-            if (typeof name === 'string' && name.startsWith('mcp__')) {
-              observedMcpToolNames.add(name);
+          if (row.serverSchemas && typeof row.serverSchemas === 'object') {
+            for (const [srv, tok] of Object.entries(row.serverSchemas)) {
+              const n = Number(tok);
+              if (Number.isFinite(n) && n > 0) schemaTokensByServer[srv] = n;
             }
           }
         }
-        if (row.serverSchemas && typeof row.serverSchemas === 'object') {
-          for (const [srv, tok] of Object.entries(row.serverSchemas)) {
-            const n = Number(tok);
-            if (Number.isFinite(n) && n > 0) schemaTokensByServer[srv] = n;
-          }
-        }
       }
-    }
+    });
+    sessionsScanned += 1;
+    bytesScanned += res.bytesRead;
+    if (res.truncated) scanTruncated = true;
     if (fileHasSdkCli) sdkCliSessions7d += 1;
   }
 
   return {
-    sessionsScanned: files.length,
+    sessionsScanned,
+    bytesScanned,
+    scanTruncated,
     claudeCodeVersion: latestVersion,
     entrypoints: Array.from(entrypoints),
     browserToolCalls7d,
@@ -927,7 +997,7 @@ function evaluateClaudeEagerMcpGate({
 }
 
 /**
- * HB-MCP-05 (#97616): Scans configured MCP tool definitions and observed Claude Code
+ * BO-MCP-05 (#97616): Scans configured MCP tool definitions and observed Claude Code
  * MCP tool names for `mcp__<server>__<tool>` identifiers exceeding 64 characters.
  */
 export function scanMcpToolNameLengthViolations({
@@ -1112,7 +1182,7 @@ function hasListChangedFlag(doc) {
 }
 
 /**
- * HB-MCP-06 (#2812, #1923): Scans Claude Code MCP configs, optional manifest dirs,
+ * BO-MCP-06 (#2812, #1923): Scans Claude Code MCP configs, optional manifest dirs,
  * and runtime notifications for `tools.listChanged: true` / `notifications/tools/list_changed`,
  * guarding suppression when observed prefix <= 20k tokens.
  */
@@ -1227,7 +1297,7 @@ export function scanMcpListChangedCapabilities({
 }
 
 /**
- * HB-MCP-09 (#104791, #98438): Estimates per-subagent `mcp_instructions_delta` tax
+ * BO-MCP-09 (#104791, #98438): Estimates per-subagent `mcp_instructions_delta` tax
  * when > 5 connected MCP servers coexist with spawned or defined subagents.
  */
 export function estimateSubagentMcpInstructionsTax({
@@ -1337,7 +1407,7 @@ function collectStrictJsonLints(entries = []) {
     const file = String(res.path || '').replace(/\\/g, '/');
     warnings.push({ file, warning: res.strict_json_syntax_warning });
     lints.push({
-      ruleId: 'HB-CFG-01',
+      ruleId: 'BO-CFG-01',
       severity: 'warn',
       harness: 'claude-code',
       file,
@@ -1363,7 +1433,7 @@ function auditMisplacedChromeKey(settingsEntries = []) {
     const label = entry.label || file;
     misplaced.push({ file, label });
     lints.push({
-      ruleId: 'HB-CFG-02',
+      ruleId: 'BO-CFG-02',
       severity: 'warn',
       harness: 'claude-code',
       file,
@@ -1378,14 +1448,33 @@ function auditMisplacedChromeKey(settingsEntries = []) {
   };
 }
 
-function isSettingsLocalGitignored(cwd) {
-  const gitignorePath = path.join(cwd, '.gitignore');
-  if (!fs.existsSync(gitignorePath)) return false;
+function resolveGitDir(cwd) {
+  const repoDir = path.resolve(cwd || process.cwd());
+  const dotGit = path.join(repoDir, '.git');
+  if (!fs.existsSync(dotGit)) return null;
+  try {
+    const st = fs.statSync(dotGit);
+    if (st.isDirectory()) return dotGit;
+    if (st.isFile()) {
+      const m = fs.readFileSync(dotGit, 'utf8').match(/^gitdir:\s*(.+)$/im);
+      if (m && m[1]) {
+        const target = m[1].trim();
+        return path.isAbsolute(target) ? target : path.resolve(repoDir, target);
+      }
+    }
+  } catch {
+    // ignore: unreadable .git pointer falls back to .gitignore check only
+  }
+  return null;
+}
+
+function hasSettingsLocalIgnoreEntry(ignoreFilePath) {
+  if (!ignoreFilePath || !fs.existsSync(ignoreFilePath)) return false;
   let raw = '';
   try {
-    raw = fs.readFileSync(gitignorePath, 'utf8');
+    raw = fs.readFileSync(ignoreFilePath, 'utf8');
   } catch {
-    return false; // ignore: unreadable .gitignore file
+    return false; // ignore: unreadable ignore file
   }
   for (const rawLine of raw.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -1403,6 +1492,15 @@ function isSettingsLocalGitignored(cwd) {
     ) {
       return true;
     }
+  }
+  return false;
+}
+
+function isSettingsLocalGitignored(cwd) {
+  if (hasSettingsLocalIgnoreEntry(path.join(cwd, '.gitignore'))) return true;
+  const gitDir = resolveGitDir(cwd);
+  if (gitDir && hasSettingsLocalIgnoreEntry(path.join(gitDir, 'info', 'exclude'))) {
+    return true;
   }
   return false;
 }
@@ -1436,14 +1534,20 @@ function auditLocalSettingsSecrets(projectLocalSettings, cwd) {
 
   const lints = [];
   if (status === 'warn') {
-    const message = `Credential Leak Risk in settings.local.json: Literal command allow-rules contain ${matches.length} credential pattern(s) [redacted]${!gitignored ? ' and file is missing from .gitignore' : ''}. Replace inline secrets with env vars.`;
+    const message =
+      matches.length > 0
+        ? `Credential Leak Risk in settings.local.json: Literal command allow-rules contain ${matches.length} credential pattern(s) [redacted]${!gitignored ? ' and file is missing from .gitignore or .git/info/exclude' : ''}. Replace inline secrets with env vars.`
+        : `Unignored settings.local.json: .claude/settings.local.json defines ${allowRules.length} permissions.allow rule(s) and is missing from .gitignore and .git/info/exclude. Add it so local approvals are never committed.`;
     lints.push({
-      ruleId: 'HB-SEC-08',
+      ruleId: 'BO-SEC-08',
       severity: 'warn',
       harness: 'claude-code',
       file,
       message,
-      remediation: 'Remove inline secrets from .claude/settings.local.json permissions.allow, use env vars, and add .claude/settings.local.json to .gitignore.'
+      remediation:
+        matches.length > 0
+          ? 'Remove inline secrets from .claude/settings.local.json permissions.allow, use env vars, and exclude .claude/settings.local.json in .gitignore or .git/info/exclude.'
+          : 'Run `burnoff init` or add .claude/settings.local.json to .gitignore or .git/info/exclude.'
     });
   }
 
@@ -1504,7 +1608,7 @@ function auditRetiredModelsAndDeprecatedFlags({
       source
     });
     lints.push({
-      ruleId: 'HB-CFG-09',
+      ruleId: 'BO-CFG-09',
       severity,
       harness: 'claude-code',
       file: source,
@@ -1546,7 +1650,7 @@ function auditRetiredModelsAndDeprecatedFlags({
           source
         });
         lints.push({
-          ruleId: 'HB-CFG-09',
+          ruleId: 'BO-CFG-09',
           severity: 'warn',
           harness: 'claude-code',
           file: source,
@@ -1583,7 +1687,7 @@ function auditRetiredModelsAndDeprecatedFlags({
             source
           });
           lints.push({
-            ruleId: 'HB-CFG-09',
+            ruleId: 'BO-CFG-09',
             severity: 'warn',
             harness: 'claude-code',
             file: source,
@@ -1677,7 +1781,7 @@ export function auditIdleCompactionConfig({
       fix: { autoCompactEnabled: true, idleCompaction: false },
       lints: [
         {
-          ruleId: 'HB-CFG-10',
+          ruleId: 'BO-CFG-10',
           severity: 'warn',
           harness: 'claude-code',
           file,
@@ -1746,7 +1850,7 @@ export function auditIdleCompactionConfig({
       fix: { idleCompaction: false, autoCompactEnabled: true },
       lints: [
         {
-          ruleId: 'HB-CFG-10',
+          ruleId: 'BO-CFG-10',
           severity: 'warn',
           harness: 'claude-code',
           file,
@@ -1784,10 +1888,18 @@ export function runClaudeStartupAudit({
   env = process.env,
   claudeCodeVersion = null,
   nowMs = Date.now(),
-  manifestDirs = []
+  manifestDirs = [],
+  maxTelemetryFiles = DEFAULT_TELEMETRY_MAX_FILES,
+  maxTelemetryBytes = DEFAULT_TELEMETRY_MAX_BYTES
 } = {}) {
   const paths = resolveClaudeConfigPaths({ homeDir, cwd, platform: hostPlatform });
-  const telemetry = scanClaudeTelemetrySummary({ projectsDir: paths.projectsDir, days, nowMs });
+  const telemetry = scanClaudeTelemetrySummary({
+    projectsDir: paths.projectsDir,
+    days,
+    nowMs,
+    maxFiles: maxTelemetryFiles,
+    maxTotalBytes: maxTelemetryBytes
+  });
 
   const detectedClaudeVersion = claudeCodeVersion || telemetry.claudeCodeVersion || null;
   const observedEntrypoint =
@@ -1985,7 +2097,7 @@ export function runClaudeStartupAudit({
   ];
   if (mcpStartupTax.gateReasons.includes('ssh_forced_disable_experimental_betas')) {
     lints.push({
-      ruleId: 'HB-CFG-03',
+      ruleId: 'BO-CFG-03',
       severity: 'warn',
       harness: 'claude-code',
       file: 'env',
@@ -1999,7 +2111,7 @@ export function runClaudeStartupAudit({
     mcpStartupTax.gateReasons.includes('custom_gateway_claude_code_lt_2.1.304')
   ) {
     lints.push({
-      ruleId: 'HB-CFG-04',
+      ruleId: 'BO-CFG-04',
       severity: 'warn',
       harness: 'claude-code',
       file: 'env',
@@ -2010,7 +2122,7 @@ export function runClaudeStartupAudit({
   }
   for (const v of mcpToolViolations.violations) {
     lints.push({
-      ruleId: 'HB-MCP-05',
+      ruleId: 'BO-MCP-05',
       severity: 'warn',
       harness: 'claude-code',
       file: v.source,
@@ -2021,7 +2133,7 @@ export function runClaudeStartupAudit({
   if (mcpListChanged.status === 'warn') {
     for (const fsrv of mcpListChanged.flaggedServers) {
       lints.push({
-        ruleId: 'HB-MCP-06',
+        ruleId: 'BO-MCP-06',
         severity: 'warn',
         harness: 'claude-code',
         file: fsrv.source,
@@ -2036,7 +2148,7 @@ export function runClaudeStartupAudit({
         ? ` (${customAgents.narrowToolsAgents} custom agent(s) use narrow tools: allowlists that do not filter MCP instructions)`
         : '';
     lints.push({
-      ruleId: 'HB-MCP-09',
+      ruleId: 'BO-MCP-09',
       severity: 'warn',
       harness: 'claude-code',
       file: paths.projectMcpJson.replace(/\\/g, '/'),
@@ -2066,8 +2178,8 @@ export function runClaudeStartupAudit({
     issueCount += 1;
   }
   for (const l of lints) {
-    if ((l.ruleId === 'HB-CFG-03' || l.ruleId === 'HB-CFG-04') && mcpTaxCounted) continue;
-    if (l.ruleId === 'HB-CFG-09' && disableArtifactAlreadyCounted && l.message.includes('"disableArtifact"')) continue;
+    if ((l.ruleId === 'BO-CFG-03' || l.ruleId === 'BO-CFG-04') && mcpTaxCounted) continue;
+    if (l.ruleId === 'BO-CFG-09' && disableArtifactAlreadyCounted && l.message.includes('"disableArtifact"')) continue;
     issueCount += 1;
   }
 
@@ -2079,7 +2191,10 @@ export function runClaudeStartupAudit({
     calibration: {
       claudeCodeVersion: detectedClaudeVersion,
       entrypointObserved: observedEntrypoint,
-      valuesAreEstimated: true
+      valuesAreEstimated: true,
+      telemetrySessionsScanned: telemetry.sessionsScanned,
+      telemetryBytesScanned: telemetry.bytesScanned,
+      telemetryScanTruncated: telemetry.scanTruncated
     },
     claudeCode: {
       configFiles: {
@@ -2207,6 +2322,8 @@ export function formatClaudeStartupAuditReport(report) {
 export default {
   CALIBRATION_MANIFEST,
   RULES_THRESHOLDS,
+  DEFAULT_TELEMETRY_MAX_FILES,
+  DEFAULT_TELEMETRY_MAX_BYTES,
   LIST_CHANGED_PREFIX_THRESHOLD,
   SUBAGENT_MCP_MIN_SERVERS,
   DEFAULT_MCP_INSTRUCTIONS_TOKENS_PER_SERVER,

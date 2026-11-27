@@ -22,10 +22,17 @@ const EXCLUDE_START_MARKER = '# burnoff-managed:start';
 const EXCLUDE_END_MARKER = '# burnoff-managed:end';
 const EXCLUDE_PATTERNS = Object.freeze([
   '.claude/settings.local.json',
+  '.claude/burnoff-hook-shim.mjs',
   '.claude/cache/',
   '.claude/locks/',
+  '.burnoff/',
   '.burnoff-ci/'
 ]);
+
+export function isEphemeralNpxPath(pkgRoot = PACKAGE_ROOT) {
+  const norm = String(pkgRoot || '').replace(/\\/g, '/');
+  return /(?:^|\/)_npx(?:\/|$)|(?:^|\/)npm-cache\/_npx(?:\/|$)/i.test(norm);
+}
 
 function normalizeCommandPath(filePath) {
   return path.resolve(filePath).replace(/\\/g, '/');
@@ -34,6 +41,7 @@ function normalizeCommandPath(filePath) {
 function isBurnoffCommand(command = '') {
   const cmd = String(command || '').replace(/\\/g, '/');
   if (!cmd) return false;
+  if (/\.claude\/burnoff-hook-shim\.mjs/i.test(cmd)) return true;
   return (
     /(?:^|[/"'\s])hooks\/(?:pre|post)-tool-use\.mjs(?:["'\s]|$)/i.test(cmd) &&
     (/burnoff/i.test(cmd) ||
@@ -116,13 +124,59 @@ function readJsonObjectSafe(filePath) {
   return {};
 }
 
+function buildHookShimSource(fallbackPackageRoot) {
+  const fallback = normalizeCommandPath(fallbackPackageRoot);
+  return `import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+
+const hookArg = process.argv[2] === 'post' ? 'post-tool-use.mjs' : 'pre-tool-use.mjs';
+const cwd = process.cwd();
+const candidates = [
+  path.join(cwd, 'node_modules', 'burnoff', 'hooks', hookArg)
+];
+
+try {
+  const req = createRequire(path.join(cwd, 'package.json'));
+  const pkgPath = req.resolve('burnoff/package.json');
+  candidates.push(path.join(path.dirname(pkgPath), 'hooks', hookArg));
+} catch {
+  // ignore: local/global resolution miss falls back to bundled path
+}
+
+candidates.push(path.join(${JSON.stringify(fallback)}, 'hooks', hookArg));
+
+const resolved = candidates.find((p) => {
+  try {
+    return fs.existsSync(p);
+  } catch {
+    return false;
+  }
+});
+
+if (!resolved) {
+  process.stderr.write(
+    '[burnoff] Hook target missing (ephemeral npx cache cleared). Install persistently: npm i -D burnoff or npm i -g burnoff.\\n'
+  );
+  process.exit(0);
+}
+
+await import(pathToFileURL(resolved).href);
+`;
+}
+
 /**
  * Builds Claude Code `PreToolUse` and `PostToolUse` hook definitions pointing to Burnoff's fast-shell hooks.
  */
 export function buildClaudeHooksConfig(options = {}) {
   const root = path.resolve(options.packageRoot || PACKAGE_ROOT);
-  const prePath = normalizeCommandPath(path.join(root, 'hooks', 'pre-tool-use.mjs'));
-  const postPath = normalizeCommandPath(path.join(root, 'hooks', 'post-tool-use.mjs'));
+  const preCmd = options.shimPath
+    ? `node "${normalizeCommandPath(options.shimPath)}" pre`
+    : `node "${normalizeCommandPath(path.join(root, 'hooks', 'pre-tool-use.mjs'))}"`;
+  const postCmd = options.shimPath
+    ? `node "${normalizeCommandPath(options.shimPath)}" post`
+    : `node "${normalizeCommandPath(path.join(root, 'hooks', 'post-tool-use.mjs'))}"`;
   const timeout = Number.isFinite(Number(options.timeout)) ? Number(options.timeout) : 5;
 
   return {
@@ -132,7 +186,7 @@ export function buildClaudeHooksConfig(options = {}) {
         hooks: [
           {
             type: 'command',
-            command: `node "${prePath}"`,
+            command: preCmd,
             timeout
           }
         ]
@@ -144,7 +198,7 @@ export function buildClaudeHooksConfig(options = {}) {
         hooks: [
           {
             type: 'command',
-            command: `node "${postPath}"`,
+            command: postCmd,
             timeout
           }
         ]
@@ -160,8 +214,22 @@ export function buildClaudeHooksConfig(options = {}) {
 export function initBurnoff(options = {}) {
   const cwd = path.resolve(options.cwd || process.cwd());
   const dryRun = Boolean(options.dryRun);
+  const pkgRoot = path.resolve(options.packageRoot || PACKAGE_ROOT);
+  const ephemeralNpx = isEphemeralNpxPath(pkgRoot);
+  const useShim = Boolean(options.useShim || ephemeralNpx);
+  const shimPath = useShim ? path.join(cwd, '.claude', 'burnoff-hook-shim.mjs') : null;
+  const warnings = [];
+  if (ephemeralNpx) {
+    warnings.push(
+      'Ephemeral npx cache path detected; wrote .claude/burnoff-hook-shim.mjs. Install persistently with "npm i -D burnoff" or "npm i -g burnoff".'
+    );
+  }
   const settingsPath = path.join(cwd, '.claude', 'settings.local.json');
-  const hooks = buildClaudeHooksConfig(options);
+  const hooks = buildClaudeHooksConfig({
+    ...options,
+    packageRoot: pkgRoot,
+    ...(shimPath ? { shimPath } : {})
+  });
 
   const current = readJsonObjectSafe(settingsPath);
   const existingHooks =
@@ -182,6 +250,9 @@ export function initBurnoff(options = {}) {
   };
 
   if (!dryRun) {
+    if (shimPath) {
+      atomicWriteFileSync(shimPath, buildHookShimSource(pkgRoot), { encoding: 'utf8' });
+    }
     atomicWriteJsonSync(settingsPath, nextSettings);
   }
 
@@ -205,6 +276,9 @@ export function initBurnoff(options = {}) {
     dryRun,
     cwd,
     settingsPath,
+    shimPath,
+    ephemeralNpx,
+    warnings,
     excludePath,
     excludeUpdated,
     hooks
@@ -220,6 +294,19 @@ export function uninstallBurnoff(options = {}) {
   const settingsPath = path.join(cwd, '.claude', 'settings.local.json');
   let removedSettings = false;
   let updatedSettings = false;
+
+  const shimPath = path.join(cwd, '.claude', 'burnoff-hook-shim.mjs');
+  let removedShim = false;
+  if (fs.existsSync(shimPath)) {
+    removedShim = true;
+    if (!dryRun) {
+      try {
+        fs.unlinkSync(shimPath);
+      } catch (err) {
+        void err; // ignore: shim unlink best-effort
+      }
+    }
+  }
 
   if (fs.existsSync(settingsPath)) {
     const current = readJsonObjectSafe(settingsPath);

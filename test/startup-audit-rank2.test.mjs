@@ -25,7 +25,7 @@ function writeJson(fp, doc) {
   writeText(fp, JSON.stringify(doc, null, 2) + '\n');
 }
 
-test('HB-MCP-06 (#2812): scans capabilities.tools.listChanged & runtime notifications with 20k prefix guard and disabled exclusion', () => {
+test('BO-MCP-06 (#2812): scans capabilities.tools.listChanged & runtime notifications with 20k prefix guard and disabled exclusion', () => {
   const home = makeTmp('burnoff-r2-mcp06-home-');
   const ws = makeTmp('burnoff-r2-mcp06-ws-');
   const manifestRoot = makeTmp('burnoff-r2-mcp06-manifests-');
@@ -70,7 +70,7 @@ test('HB-MCP-06 (#2812): scans capabilities.tools.listChanged & runtime notifica
     assert.equal(suppressed.claudeCode.checks.mcpListChanged.status, 'info');
     assert.equal(suppressed.claudeCode.checks.mcpListChanged.suppressedByPrefixGuard, true);
     assert.equal(suppressed.claudeCode.checks.mcpListChanged.cachedPrefixThreshold, LIST_CHANGED_PREFIX_THRESHOLD);
-    assert.equal(suppressed.lints.filter((l) => l.ruleId === 'HB-MCP-06').length, 0);
+    assert.equal(suppressed.lints.filter((l) => l.ruleId === 'BO-MCP-06').length, 0);
 
     // Observed cached prefix > 20k + runtime notification -> warn
     writeText(
@@ -96,7 +96,7 @@ test('HB-MCP-06 (#2812): scans capabilities.tools.listChanged & runtime notifica
       cwd: ws,
       manifestDirs: [manifestRoot]
     });
-    const mcp06 = warned.lints.filter((l) => l.ruleId === 'HB-MCP-06');
+    const mcp06 = warned.lints.filter((l) => l.ruleId === 'BO-MCP-06');
     assert.equal(mcp06.length, 3);
     assert.ok(mcp06.some((l) => l.message.includes('dynSrv')));
     assert.ok(mcp06.some((l) => l.message.includes('dynManifest')));
@@ -109,7 +109,7 @@ test('HB-MCP-06 (#2812): scans capabilities.tools.listChanged & runtime notifica
   }
 });
 
-test('HB-MCP-09 (#104791): enforces >5 servers + subagent guard, custom agent narrow tools:, and exact mcp_instructions_delta sizing', () => {
+test('BO-MCP-09 (#104791): enforces >5 servers + subagent guard, custom agent narrow tools:, and exact mcp_instructions_delta sizing', () => {
   const home = makeTmp('burnoff-r2-mcp09-home-');
   const ws = makeTmp('burnoff-r2-mcp09-ws-');
   try {
@@ -129,7 +129,7 @@ test('HB-MCP-09 (#104791): enforces >5 servers + subagent guard, custom agent na
     writeJson(path.join(ws, '.mcp.json'), { mcpServers });
     const noSub = runClaudeStartupAudit({ homeDir: home, cwd: ws });
     assert.equal(noSub.claudeCode.checks.subagentMcpInstructionsTax.triggered, false);
-    assert.equal(noSub.lints.filter((l) => l.ruleId === 'HB-MCP-09').length, 0);
+    assert.equal(noSub.lints.filter((l) => l.ruleId === 'BO-MCP-09').length, 0);
 
     // Custom agent with narrow `tools:` allowlist still triggers #104791
     writeText(
@@ -140,7 +140,7 @@ test('HB-MCP-09 (#104791): enforces >5 servers + subagent guard, custom agent na
     assert.equal(withCustomAgent.claudeCode.checks.subagentMcpInstructionsTax.triggered, true);
     assert.equal(withCustomAgent.claudeCode.checks.subagentMcpInstructionsTax.perSubagentTokensEst, 3600);
     assert.equal(withCustomAgent.claudeCode.checks.customAgents.narrowToolsAgents, 1);
-    const mcp09Custom = withCustomAgent.lints.filter((l) => l.ruleId === 'HB-MCP-09');
+    const mcp09Custom = withCustomAgent.lints.filter((l) => l.ruleId === 'BO-MCP-09');
     assert.equal(mcp09Custom.length, 1);
     assert.match(mcp09Custom[0].message, /narrow tools: allowlists/);
 
@@ -177,7 +177,7 @@ test('HB-MCP-09 (#104791): enforces >5 servers + subagent guard, custom agent na
 
     const formatted = formatClaudeStartupAuditReport(exactRes);
     assert.match(formatted, /Subagent mcp_instructions_delta tax \(#104791\)/);
-    assert.match(formatted, /HB-MCP-09/);
+    assert.match(formatted, /BO-MCP-09/);
     assert.equal(formatted.includes('\u2014'), false);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });

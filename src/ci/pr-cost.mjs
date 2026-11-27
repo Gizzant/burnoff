@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { getHomeDir } from '../config/paths.mjs';
 import { DEFAULT_UNMAPPED_CACHED_WEIGHT, valuateCall } from '../config/pricing.mjs';
+import { attributeUncachedTokens } from '../config/uncached-attribution.mjs';
 import { readLedgerEntries } from '../storage/ledger.mjs';
 import {
   discoverClaudeCodeSessions,
@@ -200,15 +201,46 @@ export function collectGitBranchCommits(
 
 function extractStepFields(step = {}, cwd = '') {
   const usage = step.tokenUsage || {};
-  const inTok =
-    Number(step.inputTokens ?? step.input_tokens ?? usage.freshInputTokens ?? usage.inputTokens ?? 0) +
-    Number(step.cacheCreationTokens ?? step.cache_creation_input_tokens ?? usage.cacheCreationTokens ?? 0);
+  const inTok = Number(
+    step.uncachedTokens ??
+      step.uncachedInputTokens ??
+      step.freshInputTokens ??
+      step.inputTokens ??
+      step.input_tokens ??
+      usage.freshInputTokens ??
+      usage.inputTokens ??
+      0
+  );
+  const cacheWrite5mTok = Number(
+    step.cacheWrite5mTokens ??
+      step.write5mTokens ??
+      step.cache_write_5m_tokens ??
+      step.cacheCreationEphemeral5mInputTokens ??
+      usage.cacheWrite5mTokens ??
+      usage.cacheCreationEphemeral5mInputTokens ??
+      0
+  );
+  const cacheWrite1hTok = Number(
+    step.cacheWrite1hTokens ??
+      step.write1hTokens ??
+      step.cache_write_1h_tokens ??
+      step.cacheCreationEphemeral1hInputTokens ??
+      usage.cacheWrite1hTokens ??
+      usage.cacheCreationEphemeral1hInputTokens ??
+      0
+  );
+  const cacheCreationTok = Number(
+    step.cacheCreationTokens ?? step.cache_creation_input_tokens ?? usage.cacheCreationTokens ?? 0
+  );
+  const cacheWriteTok = Math.max(cacheCreationTok, cacheWrite5mTok + cacheWrite1hTok);
   const cacheReadTok = Number(
     step.cacheReadTokens ?? step.cache_read_input_tokens ?? usage.cacheReadTokens ?? 0
   );
   const outTok =
     Number(step.outputTokens ?? step.output_tokens ?? usage.outputTokens ?? 0) +
     Number(step.thinkingTokens ?? step.thinking_tokens ?? usage.thinkingTokens ?? 0);
+  const hasExplicitWaste =
+    step.wasteTokens !== undefined || step.wastedTokens !== undefined;
   const wasteTok = Number(step.wasteTokens ?? step.wastedTokens ?? 0);
   const rawTs = step.timestampMs ?? step.createdAt ?? step.created_at ?? step.timestamp ?? null;
   const tsMs = typeof rawTs === 'number' ? rawTs : rawTs ? Date.parse(String(rawTs)) : NaN;
@@ -242,19 +274,36 @@ function extractStepFields(step = {}, cwd = '') {
   return {
     model: step.model || step.modelId || usage.model || null,
     label: step.label || null,
+    sessionId: step.sessionId || step.conv || 'default',
+    stepIndex: step.stepIndex ?? null,
     inTok,
+    cacheWrite5mTok,
+    cacheWrite1hTok,
+    cacheCreationTok,
+    cacheWriteTok,
     cacheReadTok,
     outTok,
     wasteTok,
-    totalTok: inTok + cacheReadTok + outTok,
+    hasExplicitWaste,
+    totalTok: inTok + cacheWriteTok + cacheReadTok + outTok,
     tsMs: Number.isFinite(tsMs) ? tsMs : null,
+    hadCompactionBefore: Boolean(step.hadCompactionBefore),
+    isCompactSummary: Boolean(step.isCompactSummary),
+    isCompactionBoundary: Boolean(step.isCompactionBoundary),
+    isSidechain: Boolean(step.isSidechain),
+    entrypoint: step.entrypoint || null,
+    shapeHash: step.shapeHash || null,
+    cacheTtlTier: step.cacheTtlTier || (cacheWrite1hTok > 0 ? '1h' : '5m'),
     filesTouched: Array.from(filesTouched),
     isRing0
   };
 }
 
-function computeStepCostUsd(inTok, cacheReadTok, outTok, pricePerMillionUsd = 3.0) {
-  return ((inTok * 1.0 + cacheReadTok * DEFAULT_UNMAPPED_CACHED_WEIGHT + outTok * 5.0) / 1_000_000) * pricePerMillionUsd;
+function computeStepCostUsd(inTok, cacheReadTok, outTok, pricePerMillionUsd = 3.0, cacheWriteTok = 0) {
+  return (
+    (inTok * 1.0 + cacheWriteTok * 1.25 + cacheReadTok * DEFAULT_UNMAPPED_CACHED_WEIGHT + outTok * 5.0) /
+    1_000_000
+  ) * pricePerMillionUsd;
 }
 
 function computeStepUsdWithModel(st, pricePerMillionUsd, hasExplicitPriceOverride) {
@@ -265,11 +314,14 @@ function computeStepUsdWithModel(st, pricePerMillionUsd, hasExplicitPriceOverrid
       timestampMs: st.tsMs,
       uncachedTokens: st.inTok,
       cachedTokens: st.cacheReadTok,
+      cacheWrite5mTokens: st.cacheWrite5mTok,
+      cacheWrite1hTokens: st.cacheWrite1hTok,
+      cacheCreationTokens: st.cacheCreationTok,
       outputTokens: st.outTok
     });
     if (val.totalEstimatedUsd !== null) return val.totalEstimatedUsd;
   }
-  return computeStepCostUsd(st.inTok, st.cacheReadTok, st.outTok, pricePerMillionUsd);
+  return computeStepCostUsd(st.inTok, st.cacheReadTok, st.outTok, pricePerMillionUsd, st.cacheWriteTok);
 }
 
 /**
@@ -299,10 +351,13 @@ export function buildPrCostAttribution(options = {}) {
   }
 
   const rawSteps = [];
+  let sessionCount = 0;
   if (Array.isArray(options.steps)) {
     rawSteps.push(...options.steps);
+    sessionCount = Math.max(sessionCount, options.steps.length > 0 ? 1 : 0);
   }
   if (Array.isArray(options.sessions)) {
+    sessionCount = Math.max(sessionCount, options.sessions.length);
     for (const sess of options.sessions) {
       if (Array.isArray(sess?.steps)) rawSteps.push(...sess.steps);
     }
@@ -310,10 +365,16 @@ export function buildPrCostAttribution(options = {}) {
   if (!Array.isArray(options.steps) && !Array.isArray(options.sessions) && options.readSessions !== false) {
     const maxSessions = Math.max(1, Number(options.maxSessions ?? 20));
     const discovered = discoverClaudeCodeSessions(homeDir, { cwd }).slice(0, maxSessions);
+    sessionCount = discovered.length;
     for (const meta of discovered) {
       const parsed = parseTranscriptIncremental(meta.filePath, { homeDir });
       if (Array.isArray(parsed?.steps)) {
-        rawSteps.push(...parsed.steps);
+        rawSteps.push(
+          ...parsed.steps.map((st) => ({
+            ...st,
+            sessionId: st.sessionId || meta.sessionId || 'default'
+          }))
+        );
       }
     }
   }
@@ -352,6 +413,7 @@ export function buildPrCostAttribution(options = {}) {
   }
 
   const matchingLedger = rawLedger.filter((entry) => {
+    if (entry?.cwd && path.resolve(String(entry.cwd)) !== cwd) return false;
     const rawTs = entry.timestamp ?? entry.ts ?? null;
     const tsMs = typeof rawTs === 'number' ? rawTs : rawTs ? Date.parse(String(rawTs)) : NaN;
     if (!Number.isFinite(tsMs) || !validTimestamps.length) return true;
@@ -359,16 +421,24 @@ export function buildPrCostAttribution(options = {}) {
   });
 
   const ledgerSavedUsd = matchingLedger.reduce((s, e) => s + Number(e.savedUSD ?? e.savedUsd ?? 0), 0);
+  const ledgerRing0Count = matchingLedger.filter(
+    (e) =>
+      Boolean(e?.ring0Violation) ||
+      RING0_DETECTORS.has(String(e?.detectorId || e?.detector || '').toUpperCase()) ||
+      String(e?.category || '').toUpperCase() === 'RING0_VIOLATION_BLOCKED'
+  ).length;
 
   const commitBuckets = new Map(sortedCommits.map((_, idx) => [idx, []]));
   const totalBranchLoc = sortedCommits.reduce((s, c) => s + Math.max(1, c.totalLoc || 0), 0);
 
   let unmatchedIn = 0;
+  let unmatchedWrite = 0;
   let unmatchedCache = 0;
   let unmatchedOut = 0;
   let unmatchedUsd = 0;
   let unmatchedWaste = 0;
   let unmatchedRing0 = 0;
+  const matchedAttrSteps = [];
 
   for (const st of normalizedSteps) {
     let assignedIdx = -1;
@@ -400,35 +470,69 @@ export function buildPrCostAttribution(options = {}) {
 
     if (assignedIdx >= 0) {
       commitBuckets.get(assignedIdx).push(st);
+      if (!st.hasExplicitWaste) matchedAttrSteps.push(st);
     } else if (sortedCommits.length > 0 && st.tsMs === null) {
       unmatchedIn += st.inTok;
+      unmatchedWrite += st.cacheWriteTok;
       unmatchedCache += st.cacheReadTok;
       unmatchedOut += st.outTok;
       unmatchedUsd += computeStepUsdWithModel(st, pricePerMillionUsd, hasExplicitPriceOverride);
       unmatchedWaste += st.wasteTok;
       if (st.isRing0) unmatchedRing0 += 1;
+      if (!st.hasExplicitWaste) matchedAttrSteps.push(st);
     }
+  }
+
+  let inferredPreventableWaste = 0;
+  if (matchedAttrSteps.length >= 2) {
+    const attrCalls = matchedAttrSteps.map((st, idx) => ({
+      conv: st.sessionId || 'default',
+      idx: st.stepIndex ?? idx,
+      model: st.model || 'claude-sonnet-5-5',
+      freshInputTokens: st.inTok,
+      cacheCreationTokens: st.cacheWriteTok,
+      cacheCreationEphemeral5mInputTokens: st.cacheWrite5mTok,
+      cacheCreationEphemeral1hInputTokens: st.cacheWrite1hTok,
+      cacheReadTokens: st.cacheReadTok,
+      outputTokens: st.outTok,
+      createdAt: st.tsMs,
+      hadCompactionBefore: st.hadCompactionBefore,
+      isCompactSummary: st.isCompactSummary,
+      isCompactionBoundary: st.isCompactionBoundary,
+      isSidechain: st.isSidechain,
+      entrypoint: st.entrypoint,
+      shapeHash: st.shapeHash,
+      cacheTtlTier: st.cacheTtlTier
+    }));
+    const wasteAttr = attributeUncachedTokens(attrCalls);
+    inferredPreventableWaste =
+      Number(wasteAttr?.buckets?.idle_ttl_miss?.tokens || 0) +
+      Number(wasteAttr?.buckets?.model_or_effort_switch?.tokens || 0) +
+      Number(wasteAttr?.buckets?.unexplained_prefix_reset?.subBuckets?.actionable_prefix_reset?.tokens || 0) +
+      Number(wasteAttr?.buckets?.compaction_rebuild?.claude55CompactCacheMiss?.tokens || 0);
   }
 
   const fileAggMap = new Map();
   let sumIn = 0;
+  let sumWrite = 0;
   let sumCache = 0;
   let sumOut = 0;
   let sumCostUsd = 0;
   let sumWaste = 0;
-  let sumRing0 = unmatchedRing0;
+  let sumRing0 = unmatchedRing0 + ledgerRing0Count;
 
   const commitRows = sortedCommits.map((c, idx) => {
     const bucket = commitBuckets.get(idx) || [];
     const locShare = totalBranchLoc > 0 ? Math.max(1, c.totalLoc || 0) / totalBranchLoc : 0;
 
     const cIn = bucket.reduce((s, st) => s + st.inTok, 0) + Math.round(unmatchedIn * locShare);
+    const cWrite = bucket.reduce((s, st) => s + st.cacheWriteTok, 0) + Math.round(unmatchedWrite * locShare);
     const cCache = bucket.reduce((s, st) => s + st.cacheReadTok, 0) + Math.round(unmatchedCache * locShare);
     const cOut = bucket.reduce((s, st) => s + st.outTok, 0) + Math.round(unmatchedOut * locShare);
     const cWaste = bucket.reduce((s, st) => s + st.wasteTok, 0) + Math.round(unmatchedWaste * locShare);
     const cRing0 = bucket.filter((st) => st.isRing0).length;
-    const cTotal = cIn + cCache + cOut;
-    const cDenom = cIn + cCache;
+    const cTotal = cIn + cWrite + cCache + cOut;
+    const cDenom = cIn + cWrite + cCache;
     const cHitPct = cDenom > 0 ? Math.round((cCache / cDenom) * 100) : 0;
     const rawBucketUsd =
       bucket.reduce((s, st) => s + computeStepUsdWithModel(st, pricePerMillionUsd, hasExplicitPriceOverride), 0) +
@@ -436,6 +540,7 @@ export function buildPrCostAttribution(options = {}) {
     const cCostUsd = Number(rawBucketUsd.toFixed(4));
 
     sumIn += cIn;
+    sumWrite += cWrite;
     sumCache += cCache;
     sumOut += cOut;
     sumCostUsd += rawBucketUsd;
@@ -472,6 +577,7 @@ export function buildPrCostAttribution(options = {}) {
       deletions: c.totalDeletions,
       attributedTokens: cTotal,
       inputTokens: cIn,
+      cacheWriteTokens: cWrite,
       cacheReadTokens: cCache,
       outputTokens: cOut,
       wasteTokens: cWaste,
@@ -481,8 +587,27 @@ export function buildPrCostAttribution(options = {}) {
     };
   });
 
-  const totalTokens = sumIn + sumCache + sumOut;
-  const cacheDenom = sumIn + sumCache;
+  if (inferredPreventableWaste > 0 && commitRows.length > 0) {
+    const totalInputForShare = commitRows.reduce((s, r) => s + Math.max(1, r.inputTokens + r.cacheWriteTokens), 0);
+    let distributed = 0;
+    for (let i = 0; i < commitRows.length; i++) {
+      const shareTok =
+        i === commitRows.length - 1
+          ? Math.max(0, inferredPreventableWaste - distributed)
+          : Math.round(
+              (inferredPreventableWaste * Math.max(1, commitRows[i].inputTokens + commitRows[i].cacheWriteTokens)) /
+                totalInputForShare
+            );
+      commitRows[i].wasteTokens += shareTok;
+      distributed += shareTok;
+    }
+    sumWaste += inferredPreventableWaste;
+  } else if (inferredPreventableWaste > 0) {
+    sumWaste += inferredPreventableWaste;
+  }
+
+  const totalTokens = sumIn + sumWrite + sumCache + sumOut;
+  const cacheDenom = sumIn + sumWrite + sumCache;
   const cacheHitPct = cacheDenom > 0 ? Math.round((sumCache / cacheDenom) * 100) : 0;
   const estimatedCostUsd = Number(sumCostUsd.toFixed(4));
   const wasteRatioPct = totalTokens > 0 ? Math.round((sumWaste / totalTokens) * 100) : 0;
@@ -527,12 +652,14 @@ export function buildPrCostAttribution(options = {}) {
     head,
     fallbackUsed,
     summary: {
+      sessionCount,
       totalCommits: commitRows.length,
       totalFilesChanged: uniqueFiles.size,
       totalAdditions,
       totalDeletions,
       totalLoc,
       totalInputTokens: sumIn,
+      totalCacheWriteTokens: sumWrite,
       totalCacheReadTokens: sumCache,
       totalOutputTokens: sumOut,
       totalTokens,

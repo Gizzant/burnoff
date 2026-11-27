@@ -123,20 +123,14 @@ function safeAppendJsonl(filePath, entry) {
 }
 
 /**
- * Resolves the Burnoff ledger file path (`options.ledgerPath`, or
- * `<cwd>/.burnoff/ledger/burnoff_ledger.jsonl`, or `~/.burnoff/ledger/burnoff_ledger.jsonl`).
+ * Resolves the Burnoff ledger file path (`options.ledgerPath`, or `~/.burnoff/ledger/burnoff_ledger.jsonl`).
  */
 export function getLedgerFilePath(options = {}) {
   if (typeof options.ledgerPath === 'string' && options.ledgerPath.trim()) {
     return options.ledgerPath.trim();
   }
-  if (options.homeDir) {
-    return path.join(getBurnoffLedgerDir(options.homeDir), 'burnoff_ledger.jsonl');
-  }
-  if (options.cwd) {
-    return path.join(options.cwd, '.burnoff', 'ledger', 'burnoff_ledger.jsonl');
-  }
-  return path.join(getBurnoffLedgerDir(getHomeDir(options)), 'burnoff_ledger.jsonl');
+  const homeDir = options.homeDir || getHomeDir(options);
+  return path.join(getBurnoffLedgerDir(homeDir), 'burnoff_ledger.jsonl');
 }
 
 export function getLedgerMonthKey(tsMs = Date.now()) {
@@ -471,6 +465,7 @@ export function recordSavingsReceipt(receipt = {}, options = {}) {
     savedTokens,
     savedUSD,
     detail: String(receipt.detail || ''),
+    ...((receipt.cwd || options.cwd) ? { cwd: String(receipt.cwd || options.cwd) } : {}),
     ...(wallClock.seconds > 0
       ? {
           savedWallClockSeconds: wallClock.seconds,
@@ -481,6 +476,8 @@ export function recordSavingsReceipt(receipt = {}, options = {}) {
     ...(receipt.exPost && typeof receipt.exPost === 'object' ? { exPost: receipt.exPost } : {}),
     ...(receipt.rawClampedTokens !== undefined ? { rawClampedTokens: receipt.rawClampedTokens } : {}),
     ...(receipt.rereadDiscountApplied !== undefined ? { rereadDiscountApplied: receipt.rereadDiscountApplied } : {}),
+    ...(receipt.detectorId ? { detectorId: String(receipt.detectorId) } : {}),
+    ...(receipt.ring0Violation ? { ring0Violation: true } : {}),
     ...(receipt.turnId ? { turnId: String(receipt.turnId) } : {})
   };
 
@@ -556,6 +553,7 @@ export function recordInterventionSavings(params = {}, options = {}) {
       {
         sessionId,
         turnId: dedupeToken || undefined,
+        ...(params.cwd || options.cwd ? { cwd: String(params.cwd || options.cwd) } : {}),
         category,
         ledgerBucket: LEDGER_BUCKETS.AVOIDED_WRITE,
         modelId,

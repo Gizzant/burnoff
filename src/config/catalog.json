@@ -1,7 +1,7 @@
 {
   "schemaVersion": "2026.11.15",
   "catalogVersion": "2026-11-15",
-  "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models, 2026-11-15) & Claude Code 2.1.325 bakedCatalog",
+  "source": "OpenRouter /api/v1/models (2026-11-15) & Claude Code 2.1.325 bakedCatalog",
   "dateRead": "2026-11-15",
   "defaultModel": "claude-sonnet-5-5",
   "cacheWriteMultipliers": {
@@ -36,7 +36,7 @@
         "write1h": 2,
         "read": 0.025
       },
-      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "source": "OpenRouter /api/v1/models",
       "sourceUrl": "https://openrouter.ai/api/v1/models",
       "verifiedAt": "2026-11-15",
       "dateRead": "2026-11-15",
@@ -62,7 +62,7 @@
         "write1h": 2,
         "read": 0.025
       },
-      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "source": "OpenRouter /api/v1/models",
       "sourceUrl": "https://openrouter.ai/api/v1/models",
       "verifiedAt": "2026-11-15",
       "dateRead": "2026-11-15",
@@ -88,7 +88,7 @@
         "write1h": 2,
         "read": 0.1
       },
-      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models) & Claude Code 2.1.325 bakedCatalog (tier_10_50)",
+      "source": "OpenRouter /api/v1/models & Claude Code 2.1.325 bakedCatalog (tier_10_50)",
       "dateRead": "2026-11-15",
       "pricingCliff": null
     },
@@ -112,7 +112,7 @@
         "write1h": 2,
         "read": 0.05
       },
-      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "source": "OpenRouter /api/v1/models",
       "sourceUrl": "https://openrouter.ai/api/v1/models",
       "verifiedAt": "2026-11-15",
       "dateRead": "2026-11-15",
@@ -138,7 +138,7 @@
         "write1h": 2,
         "read": 0.05
       },
-      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "source": "OpenRouter /api/v1/models",
       "sourceUrl": "https://openrouter.ai/api/v1/models",
       "verifiedAt": "2026-11-15",
       "dateRead": "2026-11-15",
@@ -164,7 +164,7 @@
         "write1h": 2,
         "read": 0.1
       },
-      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models) & Claude Code 2.1.325 bakedCatalog (haiku_55)",
+      "source": "OpenRouter /api/v1/models & Claude Code 2.1.325 bakedCatalog (haiku_55)",
       "dateRead": "2026-11-15",
       "pricingCliff": {
         "thresholdTokens": 100000,
@@ -521,7 +521,7 @@
         "write1h": 2,
         "read": 0.1
       },
-      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
       "pricingCliff": null
     },
@@ -545,7 +545,7 @@
         "write1h": 2,
         "read": 0.1
       },
-      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
       "pricingCliff": null
     },
@@ -569,7 +569,7 @@
         "write1h": 2,
         "read": 0.1
       },
-      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
       "pricingCliff": {
         "thresholdTokens": 200000,
@@ -606,7 +606,7 @@
         "write1h": 2,
         "read": 0.1
       },
-      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
       "pricingCliff": {
         "thresholdTokens": 200000,
@@ -643,9 +643,22 @@
         "write1h": 2,
         "read": 0.1
       },
-      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
-      "pricingCliff": null
+      "pricingCliff": {
+        "thresholdTokens": 200000,
+        "preCliffWarningTokens": 180000,
+        "multiplier": 2,
+        "cachedReadMultiplier": 2,
+        "outputMultiplier": 1.5,
+        "ratesPer1MAboveCliff": {
+          "input": 10,
+          "output": 37.5,
+          "write5m": 12.5,
+          "write1h": 20,
+          "read": 1
+        }
+      }
     },
     "claude-opus-4-5": {
       "id": "claude-opus-4-5",
@@ -667,7 +680,7 @@
         "write1h": 2,
         "read": 0.1
       },
-      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
       "pricingCliff": null
     },
@@ -691,7 +704,7 @@
         "write1h": 2,
         "read": 0.1
       },
-      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
       "pricingCliff": null
     },
@@ -739,9 +752,22 @@
         "write1h": 2,
         "read": 0.1
       },
-      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
-      "pricingCliff": null
+      "pricingCliff": {
+        "thresholdTokens": 200000,
+        "preCliffWarningTokens": 180000,
+        "multiplier": 2,
+        "cachedReadMultiplier": 2,
+        "outputMultiplier": 1.5,
+        "ratesPer1MAboveCliff": {
+          "input": 6,
+          "output": 22.5,
+          "write5m": 7.5,
+          "write1h": 12,
+          "read": 0.6
+        }
+      }
     },
     "claude-sonnet-4-5": {
       "id": "claude-sonnet-4-5",
@@ -763,7 +789,7 @@
         "write1h": 2,
         "read": 0.1
       },
-      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
       "pricingCliff": null
     },
@@ -811,7 +837,7 @@
         "write1h": 2,
         "read": 0.1
       },
-      "source": "phase0_capabilities_and_cost_gate.md (OpenRouter /api/v1/models)",
+      "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
       "pricingCliff": null
     },

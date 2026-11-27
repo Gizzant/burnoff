@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const BOUNDED_READ_TOOL_RE = /^(?:default_api:)?(?:Read|read_file|view_file)$/i;
+const BOUNDED_READ_TOOL_RE = /^(?:Read|read_file|view_file)$/i;
 const SENSITIVE_SEGMENT_RE =
   /(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.git|\.ssh|\.aws|\.gnupg|\.npmrc|\.pypirc|\.netrc|id_rsa(?:\..*)?|id_dsa(?:\..*)?|id_ecdsa(?:\..*)?|id_ed25519(?:\..*)?|oauth_creds\.json|credentials\.json|[^\\/]*(?:secret|credential|token)[^\\/]*|CLAUDE\.md|AGENTS\.md)(?:[\\/]|$)/i;
 const BINARY_OR_MULTIMODAL_EXT_RE =
@@ -391,21 +391,18 @@ export function canFastAllowBoundedRead(payload = {}, { cwd = '' } = {}) {
   const tIn = payload.tool_input || payload.toolInput || payload.args || payload.toolArgs || payload.toolCall?.args || {};
   if (!tIn || typeof tIn !== 'object') return false;
 
-  const hasBounds =
-    (tIn.StartLine !== undefined && tIn.StartLine !== null) ||
-    (tIn.start_line !== undefined && tIn.start_line !== null) ||
-    (tIn.EndLine !== undefined && tIn.EndLine !== null) ||
-    (tIn.end_line !== undefined && tIn.end_line !== null) ||
-    (tIn.offset !== undefined && tIn.offset !== null) ||
-    (tIn.limit !== undefined && tIn.limit !== null);
-  if (!hasBounds) return false;
+  const hasUpperLimit =
+    (tIn.limit !== undefined && tIn.limit !== null) ||
+    ((tIn.StartLine !== undefined || tIn.start_line !== undefined) &&
+      (tIn.EndLine !== undefined || tIn.end_line !== undefined));
+  if (!hasUpperLimit) return false;
 
   const limitNum = Number(tIn.limit);
   const startNum = Number(tIn.StartLine ?? tIn.start_line);
   const endNum = Number(tIn.EndLine ?? tIn.end_line);
   if (
-    (Number.isFinite(limitNum) && limitNum > 150) ||
-    (Number.isFinite(startNum) && Number.isFinite(endNum) && endNum - startNum + 1 > 150)
+    (tIn.limit !== undefined && tIn.limit !== null && (!Number.isFinite(limitNum) || limitNum <= 0 || limitNum > 150)) ||
+    (Number.isFinite(startNum) && Number.isFinite(endNum) && (endNum < startNum || endNum - startNum + 1 > 150))
   ) {
     return false;
   }

@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { suppressSqliteExperimentalWarning } from '../config/paths.mjs';
+import { atomicWriteFileSync } from './atomic-io.mjs';
+import { withFileLockSync } from './file-lock.mjs';
 
 const BURNOFF_OWNED_DB_DIR_RE = /(?:^|[\\/])(?:\.burnoff|\.claude)(?:[\\/]|$)/i;
 
@@ -300,6 +302,21 @@ export function enforceOwnerOnlyDbPermissions(filePath = '') {
   }
 }
 
+export function resolveFallbackDbPath(dbPath = '') {
+  if (!dbPath || dbPath === ':memory:' || String(dbPath).startsWith('file:')) {
+    return dbPath;
+  }
+  const resolved = path.resolve(dbPath);
+  const base = path.basename(resolved);
+  if (base.toLowerCase() === 'tool_logs_fts5.db') {
+    return path.join(path.dirname(resolved), 'tool_logs_fallback.json');
+  }
+  if (/\.(?:db|sqlite3?)$/i.test(base)) {
+    return path.join(path.dirname(resolved), base.replace(/\.(?:db|sqlite3?)$/i, '_fallback.json'));
+  }
+  return resolved;
+}
+
 /**
  * Pure-JS JSON fallback database adapter for Node 20 LTS runtimes (where built-in `node:sqlite`
  * is absent) or when `BURNOFF_FORCE_NO_SQLITE=1` is set.
@@ -309,14 +326,19 @@ export class JsonlFallbackDatabaseSync {
     this.dbPath = dbPath;
     this.readOnly = Boolean(options.readOnly || options.readonly);
     this.isMemory = !dbPath || dbPath === ':memory:' || String(dbPath).startsWith('file:');
+    this.storagePath = this.isMemory ? dbPath : resolveFallbackDbPath(dbPath);
     this.tables = {};
     this._load();
   }
 
   _load() {
-    if (this.isMemory || !fs.existsSync(this.dbPath)) return;
+    if (this.isMemory) return;
+    const candidatePath = fs.existsSync(this.storagePath)
+      ? this.storagePath
+      : (this.dbPath !== this.storagePath && fs.existsSync(this.dbPath) ? this.dbPath : null);
+    if (!candidatePath) return;
     try {
-      const raw = fs.readFileSync(this.dbPath, 'utf8').trim();
+      const raw = fs.readFileSync(candidatePath, 'utf8').trim();
       if (raw.startsWith('{')) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed.tables === 'object') {
@@ -331,13 +353,12 @@ export class JsonlFallbackDatabaseSync {
   _flush() {
     if (this.isMemory || this.readOnly) return;
     try {
-      fs.mkdirSync(path.dirname(this.dbPath), { recursive: true, mode: 0o700 });
-      fs.writeFileSync(
-        this.dbPath,
-        JSON.stringify({ fallbackFormat: 'json-v1', tables: this.tables }),
-        { encoding: 'utf8', mode: 0o600 }
-      );
-      enforceOwnerOnlyDbPermissions(this.dbPath);
+      fs.mkdirSync(path.dirname(this.storagePath), { recursive: true, mode: 0o700 });
+      const payload = JSON.stringify({ fallbackFormat: 'json-v1', tables: this.tables });
+      withFileLockSync(this.storagePath, () => {
+        atomicWriteFileSync(this.storagePath, payload, { encoding: 'utf8', mode: 0o600 });
+        enforceOwnerOnlyDbPermissions(this.storagePath);
+      });
     } catch {
       // ignore: best-effort persistence in fallback mode
     }
@@ -559,6 +580,7 @@ export function openBurnoffDb(dbPath, { readOnly = false, readonly = false, busy
 export default {
   probeSqliteBuiltin,
   getDatabaseSyncClass,
+  resolveFallbackDbPath,
   JsonlFallbackDatabaseSync,
   resolveDatabaseSync,
   enforceOwnerOnlyDbPermissions,

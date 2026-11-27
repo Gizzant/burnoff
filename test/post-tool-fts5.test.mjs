@@ -72,21 +72,46 @@ test('PostToolUse FTS5 compression preserves 100% critical errors and indexes se
         tool_input: { command: 'pytest -v tests/' },
         tool_response: { stdout: rawStdout, stderr: '', exit_code: 1 }
       },
-      { persistState: true, recordLedger: true }
+      { persistState: true, recordLedger: true, homeDir: tmpDir }
     );
 
     assert.equal(res.exitCode, 0);
     assert.ok(res.stdout, 'Expected structured hookSpecificOutput stdout');
     const parsed = JSON.parse(res.stdout);
-    const replacedStdout = parsed.hookSpecificOutput?.updatedToolOutput?.stdout;
-    assert.equal(typeof replacedStdout, 'string');
-    assert.ok(replacedStdout.length < rawStdout.length, 'Compressed output must be shorter than raw');
-    assert.match(replacedStdout, new RegExp(`npx burnoff search ${turnId}`));
-    assert.ok(replacedStdout.includes(errLine1), 'Critical FAILED line must survive verbatim');
-    assert.ok(replacedStdout.includes(errLine2), 'Critical AssertionError line must survive verbatim');
+    // In default auto mode, built-in Bash emits additionalContext (never unsupported updatedToolOutput)
+    assert.equal(parsed.hookSpecificOutput?.updatedToolOutput, undefined);
+    const contextText = parsed.hookSpecificOutput?.additionalContext;
+    assert.equal(typeof contextText, 'string');
+    assert.ok(contextText.length < rawStdout.length, 'Compressed summary must be shorter than raw');
+    assert.match(contextText, new RegExp(`npx burnoff search ${turnId}`));
+    assert.ok(contextText.includes(errLine1), 'Critical FAILED line must survive verbatim');
+    assert.ok(contextText.includes(errLine2), 'Critical AssertionError line must survive verbatim');
 
-    const dbPath = path.join(tmpDir, '.claude', 'cache', 'tool_logs_fts5.db');
+    const prevMode = process.env.BURNOFF_POST_OUTPUT_MODE;
+    process.env.BURNOFF_POST_OUTPUT_MODE = 'updatedToolOutput';
+    try {
+      const replaceRes = runPostToolUseHook(
+        {
+          session_id: 'fts5-sess',
+          cwd: tmpDir,
+          tool_name: 'Bash',
+          tool_use_id: `${turnId}-replace`,
+          exit_code: 1,
+          tool_input: { command: 'pytest -v tests/' },
+          tool_response: { stdout: rawStdout, stderr: '', exit_code: 1 }
+        },
+        { persistState: true, recordLedger: false }
+      );
+      const replaceParsed = JSON.parse(replaceRes.stdout);
+      assert.equal(typeof replaceParsed.hookSpecificOutput?.updatedToolOutput?.stdout, 'string');
+    } finally {
+      if (prevMode === undefined) delete process.env.BURNOFF_POST_OUTPUT_MODE;
+      else process.env.BURNOFF_POST_OUTPUT_MODE = prevMode;
+    }
+
+    const dbPath = path.join(tmpDir, '.burnoff', 'cache', 'tool_logs_fts5.db');
     assert.equal(fs.existsSync(dbPath), true);
+    assert.equal(fs.existsSync(path.join(tmpDir, '.claude', 'cache', 'tool_logs_fts5.db')), false);
     const searchRes = await searchToolLogsFts5(dbPath, {
       turnId,
       keyword: 'test_token_rotation'

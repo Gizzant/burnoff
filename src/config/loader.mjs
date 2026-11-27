@@ -4,18 +4,23 @@ import { getHomeDir } from './paths.mjs';
 
 const CATALOG_URL = new URL('./catalog.json', import.meta.url);
 let cachedBaseCatalog = null;
+const customCeilingsCache = new Map();
+const CUSTOM_CEILINGS_TTL_MS = 500;
 
 export const UNKNOWN_MODEL_ID = 'unknown';
 
 export function loadModelCatalog(options = {}) {
   if (!cachedBaseCatalog) {
     const raw = fs.readFileSync(CATALOG_URL, 'utf8');
-    cachedBaseCatalog = JSON.parse(raw);
+    cachedBaseCatalog = Object.freeze(JSON.parse(raw));
   }
-  const cloned = JSON.parse(JSON.stringify(cachedBaseCatalog));
   const customCeilings = options.customCeilings !== undefined
     ? options.customCeilings
     : loadCustomCeilings(options);
+  if (!customCeilings || typeof customCeilings !== 'object') {
+    return cachedBaseCatalog;
+  }
+  const cloned = JSON.parse(JSON.stringify(cachedBaseCatalog));
   return applyCeilingOverrides(cloned, customCeilings);
 }
 
@@ -102,35 +107,49 @@ export function loadCustomCeilings(options = {}) {
     return options.customCeilings;
   }
 
-  const candidatePaths = [];
-  if (typeof options.customCeilingsPath === 'string' && options.customCeilingsPath.trim()) {
-    candidatePaths.push(options.customCeilingsPath.trim());
+  const cwd = options.cwd || process.cwd();
+  const homeDir = options.homeDir || getHomeDir();
+  const explicitPath = typeof options.customCeilingsPath === 'string' ? options.customCeilingsPath.trim() : '';
+  const cacheKey = `${cwd}|${homeDir}|${explicitPath}`;
+  const nowMs = Date.now();
+  const cached = customCeilingsCache.get(cacheKey);
+  if (cached && nowMs - cached.ts < CUSTOM_CEILINGS_TTL_MS) {
+    return cached.value;
   }
 
-  const cwd = options.cwd || process.cwd();
+  const candidatePaths = [];
+  if (explicitPath) {
+    candidatePaths.push(explicitPath);
+  }
+
   if (cwd && cwd !== '.') {
     candidatePaths.push(path.join(cwd, '.claude', 'burnoff', 'customCeilings.json'));
     candidatePaths.push(path.join(cwd, 'customCeilings.json'));
     candidatePaths.push(path.join(cwd, '.claude', 'customCeilings.json'));
   }
 
-  const homeDir = options.homeDir || getHomeDir();
   if (homeDir) {
     candidatePaths.push(path.join(homeDir, '.burnoff', 'customCeilings.json'));
     candidatePaths.push(path.join(homeDir, '.claude', 'customCeilings.json'));
   }
 
+  let resolved = null;
   for (const candidate of candidatePaths) {
     try {
       if (fs.existsSync(candidate)) {
         const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'));
-        if (parsed && typeof parsed === 'object') return parsed;
+        if (parsed && typeof parsed === 'object') {
+          resolved = parsed;
+          break;
+        }
       }
     } catch {
       // ignore: invalid customCeilings override falls back cleanly
     }
   }
-  return null;
+  if (customCeilingsCache.size > 64) customCeilingsCache.clear();
+  customCeilingsCache.set(cacheKey, { ts: nowMs, value: resolved });
+  return resolved;
 }
 
 export function isKnownCatalogModel(rawModelId = '', options = {}) {

@@ -26,13 +26,17 @@ jobs:
       - name: Compute PR Cost Attribution
         run: |
           mkdir -p .burnoff-ci
-          npx burnoff pr-cost --base "origin/${{ github.base_ref }}" --json --out .burnoff-ci/pr-cost.json
-          npx burnoff pr-cost --base "origin/${{ github.base_ref }}" --markdown --out .burnoff-ci/pr-cost.md
+          USAGE_FLAG=""
+          if [ -s .burnoff-ci/provider-usage.json ]; then
+            USAGE_FLAG="--provider-usage .burnoff-ci/provider-usage.json"
+          fi
+          npx -y burnoff@1.1.0 pr-cost --base "origin/${{ github.base_ref }}" $USAGE_FLAG --json --out .burnoff-ci/pr-cost.json
+          npx -y burnoff@1.1.0 pr-cost --base "origin/${{ github.base_ref }}" $USAGE_FLAG --markdown --out .burnoff-ci/pr-cost.md
 
       - name: Enforce CI Token-Budget Gate
         id: gate
         run: |
-          npx burnoff ci-gate --base "origin/${{ github.base_ref }}" --strict --github-annotations --out .burnoff-ci/ci-gate.md
+          npx -y burnoff@1.1.0 ci-gate --input .burnoff-ci/pr-cost.json --strict --github-annotations --out .burnoff-ci/ci-gate.md
           cat .burnoff-ci/pr-cost.md >> "$GITHUB_STEP_SUMMARY"
           cat .burnoff-ci/ci-gate.md >> "$GITHUB_STEP_SUMMARY"
           echo "summary_path=.burnoff-ci/pr-cost.md" >> "$GITHUB_OUTPUT"

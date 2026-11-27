@@ -27,11 +27,12 @@ export const DEFAULT_POLICY = Object.freeze({
     outputMode: 'auto'
   }),
   ciBudgetGate: Object.freeze({
-    maxPrCostUsd: 25,
-    maxSessionCostUsd: 15,
-    maxCostPerCommitUsd: 10,
-    maxCacheMissRatio: 0.65,
+    maxPrCostUsd: 15,
+    maxPrTokens: 1_500_000,
+    maxCacheMissRatio: 0.50,
     maxWasteRatio: 0.35,
+    maxRing0Violations: 0,
+    mode: 'enforce',
     failOnMissingTranscripts: false
   })
 });
@@ -102,6 +103,9 @@ export function parseSimpleYaml(text = '') {
   for (let idx = 0; idx < lines.length; idx++) {
     const rawLine = stripInlineComment(lines[idx]);
     if (!rawLine.trim()) continue;
+    if (/^\t|^ *\t/.test(rawLine)) {
+      throw new SyntaxError(`Invalid YAML tab indentation at line ${idx + 1}`);
+    }
     const indent = rawLine.match(/^ */)[0].length;
     const content = rawLine.trim();
 
@@ -110,21 +114,25 @@ export function parseSimpleYaml(text = '') {
     }
     const top = stack[stack.length - 1];
 
-    if (content.startsWith('- ')) {
+    if (content === '-' || content.startsWith('- ')) {
       const itemText = content.slice(2).trim();
       if (!Array.isArray(top.container)) {
-        continue;
+        throw new SyntaxError(`Unexpected YAML list item at line ${idx + 1}`);
       }
       top.container.push(parseScalar(itemText));
       continue;
     }
 
     const colonIdx = content.indexOf(':');
-    if (colonIdx === -1) continue;
+    if (colonIdx === -1) {
+      throw new SyntaxError(`Invalid YAML syntax (missing ':') at line ${idx + 1}`);
+    }
 
     const key = content.slice(0, colonIdx).trim().replace(/^['"]|['"]$/g, '');
     const rest = content.slice(colonIdx + 1).trim();
-    if (!key) continue;
+    if (!key) {
+      throw new SyntaxError(`Invalid YAML empty key at line ${idx + 1}`);
+    }
 
     if (rest === '') {
       // Peek next non-empty line to determine object vs array
@@ -168,41 +176,90 @@ function mergePolicy(base, override) {
   return result;
 }
 
+const POLICY_CACHE = new Map();
+const POLICY_CACHE_TTL_MS = 500;
+
+export function clearBurnoffPolicyCache() {
+  POLICY_CACHE.clear();
+}
+
 /**
  * Loads `.burnoff.yaml` (or `.burnoff.yml`) from `cwd` and merges with `DEFAULT_POLICY`.
  */
 export function loadBurnoffPolicy(cwd = process.cwd()) {
   const baseDir = path.resolve(cwd || process.cwd());
+  const nowMs = Date.now();
+  const cached = POLICY_CACHE.get(baseDir);
+  if (cached && nowMs - cached.ts < POLICY_CACHE_TTL_MS) {
+    try {
+      if (cached.value.sourcePath) {
+        const st = fs.statSync(cached.value.sourcePath);
+        if (st.mtimeMs === cached.mtimeMs) {
+          return cached.value;
+        }
+      } else if (
+        !fs.existsSync(path.join(baseDir, '.burnoff.yaml')) &&
+        !fs.existsSync(path.join(baseDir, '.burnoff.yml'))
+      ) {
+        return cached.value;
+      }
+    } catch {
+      // ignore: stat/exists check failure invalidates cache entry cleanly
+    }
+  }
+
   for (const name of ['.burnoff.yaml', '.burnoff.yml']) {
     const candidate = path.join(baseDir, name);
     if (!fs.existsSync(candidate)) continue;
+    let mtimeMs = 0;
+    try {
+      mtimeMs = fs.statSync(candidate).mtimeMs;
+    } catch {
+      // ignore: fallback mtimeMs = 0
+    }
     try {
       const raw = fs.readFileSync(candidate, 'utf8');
       const parsed = parseSimpleYaml(raw);
-      return {
+      const rawCiBudgetGate =
+        parsed?.ciBudgetGate && typeof parsed.ciBudgetGate === 'object' && !Array.isArray(parsed.ciBudgetGate)
+          ? { ...parsed.ciBudgetGate }
+          : {};
+      const value = {
         ...mergePolicy(DEFAULT_POLICY, parsed),
+        rawCiBudgetGate,
         sourcePath: candidate,
         exists: true
       };
+      if (POLICY_CACHE.size > 64) POLICY_CACHE.clear();
+      POLICY_CACHE.set(baseDir, { ts: nowMs, mtimeMs, value });
+      return value;
     } catch {
-      return {
+      const value = {
         ...cloneDefaultPolicy(),
+        rawCiBudgetGate: {},
         sourcePath: candidate,
         exists: true,
         parseError: true
       };
+      if (POLICY_CACHE.size > 64) POLICY_CACHE.clear();
+      POLICY_CACHE.set(baseDir, { ts: nowMs, mtimeMs, value });
+      return value;
     }
   }
 
-  return {
+  const value = {
     ...cloneDefaultPolicy(),
     sourcePath: null,
     exists: false
   };
+  if (POLICY_CACHE.size > 64) POLICY_CACHE.clear();
+  POLICY_CACHE.set(baseDir, { ts: nowMs, mtimeMs: 0, value });
+  return value;
 }
 
 export default {
   DEFAULT_POLICY,
   parseSimpleYaml,
-  loadBurnoffPolicy
+  loadBurnoffPolicy,
+  clearBurnoffPolicyCache
 };

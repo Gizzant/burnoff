@@ -25,7 +25,7 @@ function writeJson(fp, doc) {
   writeText(fp, JSON.stringify(doc, null, 2) + '\n');
 }
 
-test('burnoff HB-CFG-01 & HB-CFG-02: strict JSON lint and misplaced Chrome key warning', () => {
+test('burnoff BO-CFG-01 & BO-CFG-02: strict JSON lint and misplaced Chrome key warning', () => {
   const home = makeTmp('burnoff-r1-0102-home-');
   const ws = makeTmp('burnoff-r1-0102-ws-');
   try {
@@ -48,15 +48,15 @@ test('burnoff HB-CFG-01 & HB-CFG-02: strict JSON lint and misplaced Chrome key w
 
     const res = runClaudeStartupAudit({ homeDir: home, cwd: ws, env: {} });
     assert.equal(res.claudeCode.checks.chromeDefaultEnabled.status, 'pass');
-    assert.equal(res.lints.filter((l) => l.ruleId === 'HB-CFG-01').length, 1);
-    assert.equal(res.lints.filter((l) => l.ruleId === 'HB-CFG-02').length, 1);
+    assert.equal(res.lints.filter((l) => l.ruleId === 'BO-CFG-01').length, 1);
+    assert.equal(res.lints.filter((l) => l.ruleId === 'BO-CFG-02').length, 1);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(ws, { recursive: true, force: true });
   }
 });
 
-test('burnoff HB-CFG-03 & HB-CFG-04: SSH override and custom gateway fallback across versions', () => {
+test('burnoff BO-CFG-03 & BO-CFG-04: SSH override and custom gateway fallback across versions', () => {
   const home = makeTmp('burnoff-r1-0304-home-');
   const ws = makeTmp('burnoff-r1-0304-ws-');
   try {
@@ -78,8 +78,8 @@ test('burnoff HB-CFG-03 & HB-CFG-04: SSH override and custom gateway fallback ac
     assert.equal(active.claudeCode.checks.mcpStartupTax.eagerGateActive, true);
     assert.ok(active.claudeCode.checks.mcpStartupTax.gateReasons.includes('ssh_forced_disable_experimental_betas'));
     assert.ok(active.claudeCode.checks.mcpStartupTax.gateReasons.includes('custom_gateway_toolsearch_fallback'));
-    assert.equal(active.lints.filter((l) => l.ruleId === 'HB-CFG-03').length, 1);
-    assert.equal(active.lints.filter((l) => l.ruleId === 'HB-CFG-04').length, 1);
+    assert.equal(active.lints.filter((l) => l.ruleId === 'BO-CFG-03').length, 1);
+    assert.equal(active.lints.filter((l) => l.ruleId === 'BO-CFG-04').length, 1);
 
     const verified = runClaudeStartupAudit({
       homeDir: home,
@@ -91,14 +91,14 @@ test('burnoff HB-CFG-03 & HB-CFG-04: SSH override and custom gateway fallback ac
       claudeCodeVersion: '2.1.325'
     });
     assert.equal(verified.claudeCode.checks.mcpStartupTax.eagerGateActive, false);
-    assert.equal(verified.lints.filter((l) => l.ruleId === 'HB-CFG-04').length, 0);
+    assert.equal(verified.lints.filter((l) => l.ruleId === 'BO-CFG-04').length, 0);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(ws, { recursive: true, force: true });
   }
 });
 
-test('burnoff HB-MCP-05, HB-SEC-08 & HB-CFG-09: 64-char MCP tool guard, redacted secrets, and retired model pins', () => {
+test('burnoff BO-MCP-05, BO-SEC-08 & BO-CFG-09: 64-char MCP tool guard, redacted secrets, and retired model pins', () => {
   const home = makeTmp('burnoff-r1-sec-home-');
   const ws = makeTmp('burnoff-r1-sec-ws-');
   const rawSecrets = [
@@ -151,10 +151,10 @@ test('burnoff HB-MCP-05, HB-SEC-08 & HB-CFG-09: 64-char MCP tool guard, redacted
       env: { GEMINI_MODEL: 'gemini-4-argon' },
       nowMs: Date.parse('2026-11-27T12:00:00Z')
     });
-    assert.equal(preNov30.lints.filter((l) => l.ruleId === 'HB-MCP-05').length, 1);
-    assert.equal(preNov30.lints.filter((l) => l.ruleId === 'HB-SEC-08').length, 1);
+    assert.equal(preNov30.lints.filter((l) => l.ruleId === 'BO-MCP-05').length, 1);
+    assert.equal(preNov30.lints.filter((l) => l.ruleId === 'BO-SEC-08').length, 1);
 
-    const cfg09Pre = preNov30.lints.filter((l) => l.ruleId === 'HB-CFG-09');
+    const cfg09Pre = preNov30.lints.filter((l) => l.ruleId === 'BO-CFG-09');
     assert.ok(cfg09Pre.some((l) => l.severity === 'error' && l.message.includes('claude-opus-4-6')));
     assert.ok(cfg09Pre.some((l) => l.severity === 'warn' && l.message.includes('gemini-3.8-flash-high')));
     assert.ok(cfg09Pre.some((l) => l.severity === 'warn' && l.message.includes('gemini-4-argon')));
@@ -166,7 +166,7 @@ test('burnoff HB-MCP-05, HB-SEC-08 & HB-CFG-09: 64-char MCP tool guard, redacted
       env: { GEMINI_MODEL: 'gemini-4-argon' },
       nowMs: Date.parse('2026-12-01T00:00:00Z')
     });
-    const cfg09Post = postNov30.lints.filter((l) => l.ruleId === 'HB-CFG-09');
+    const cfg09Post = postNov30.lints.filter((l) => l.ruleId === 'BO-CFG-09');
     assert.ok(cfg09Post.some((l) => l.severity === 'error' && l.message.includes('gemini-3.8-flash-high')));
     assert.ok(cfg09Post.some((l) => l.severity === 'error' && l.message.includes('gemini-4-argon')));
 

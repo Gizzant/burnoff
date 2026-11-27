@@ -10,9 +10,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
+import { getHomeDir } from '../config/paths.mjs';
 import { computeTotalPromptTokens, resolveEffectiveRates } from '../config/loader.mjs';
 import { atomicWriteFileSync } from '../storage/atomic-io.mjs';
-import { compressCliOutputFts5Sync, classifyShellPostToolPolicy } from '../storage/fts5-archive.mjs';
+import {
+  compressCliOutputFts5Sync,
+  classifyShellPostToolPolicy,
+  getDefaultToolLogsDbPath
+} from '../storage/fts5-archive.mjs';
 import { recordSavingsReceipt, LEDGER_BUCKETS } from '../storage/ledger.mjs';
 import { recordToolOutcomeAtomicSync } from './loop-breaker.mjs';
 
@@ -179,10 +184,13 @@ export function didToolExecutionFail(event = {}) {
 
 function resolvePostOutputMode(policyPost = {}) {
   const envRaw = String(globalThis.process?.env?.BURNOFF_POST_OUTPUT_MODE || '').trim().toLowerCase();
-  if (envRaw === 'context') return 'context';
-  if (envRaw === 'replace') return 'replace';
+  if (envRaw === 'context' || envRaw === 'additionalcontext') return 'context';
+  if (envRaw === 'replace' || envRaw === 'updatedtooloutput') return 'replace';
+  if (envRaw === 'auto') return 'auto';
   const cfgMode = String(policyPost.outputMode || 'auto').trim().toLowerCase();
-  return cfgMode === 'context' ? 'context' : 'replace';
+  if (cfgMode === 'context' || cfgMode === 'additionalcontext') return 'context';
+  if (cfgMode === 'replace' || cfgMode === 'updatedtooloutput') return 'replace';
+  return 'auto';
 }
 
 function offloadOversizedOutput(toolName, cleanText, filteredLines, criticalErrorLines, baseCwd) {
@@ -338,6 +346,9 @@ export function runPostToolUseHook(event = {}, options = {}) {
   const postCfg = policy.postTool || {};
 
   const toolInput = event.tool_input || event.toolInput || {};
+  const filePath = String(
+    toolInput.file_path || toolInput.notebook_path || toolInput.filePath || toolInput.path || toolInput.Path || toolInput.TargetFile || event.filePath || ''
+  ).trim();
   const cmdStr = String(
     toolInput.command || toolInput.CommandLine || toolInput.cmd || event.command || ''
   );
@@ -358,6 +369,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
       {
         toolName,
         command: cmdStr,
+        filePath,
         failed,
         nowMs: options.nowMs ?? Date.now()
       },
@@ -375,7 +387,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
     };
   }
 
-  const unprefixed = toolName.replace(/^(?:default_api:|mcp__[a-zA-Z0-9_-]+__)/i, '');
+  const unprefixed = toolName.replace(/^mcp__[a-zA-Z0-9_-]+__/i, '');
   if (PROTECTED_WORKSPACE_TOOL_RE.test(unprefixed) || !ELIGIBLE_POST_TOOL_RE.test(toolName)) {
     return {
       exitCode: 0,
@@ -416,7 +428,9 @@ export function runPostToolUseHook(event = {}, options = {}) {
       const ansiCleanShell = stripAnsiAndSpinners(rawOutput);
       const criticalLines = extractCriticalErrorLines(ansiCleanShell);
       const ftsDbPath =
-        options.dbPath || path.join(baseCwd, '.claude', 'cache', 'tool_logs_fts5.db');
+        options.dbPath ||
+        options.ftsDbPath ||
+        getDefaultToolLogsDbPath(options.homeDir || getHomeDir());
       const turnId = String(event.tool_use_id || event.turn_id || event.turnId || `turn-${Date.now()}`);
       const ftsComp = compressCliOutputFts5Sync({
         sessionId,
@@ -425,6 +439,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
         exitCode: typeof rawExit === 'number' ? rawExit : (failed ? 1 : 0),
         rawOutput: ansiCleanShell,
         dbPath: ftsDbPath,
+        homeDir: options.homeDir || getHomeDir(),
         recordLedger: false,
         minBytes: minFtsBytes,
         minTokensSaved: Number(options.minTokensSaved ?? 500),
@@ -480,9 +495,14 @@ export function runPostToolUseHook(event = {}, options = {}) {
       : { ok: false };
   const wouldInflate = !isMcpTool && replacement.ok && finalOutput.length >= rawOutput.length;
   const effectiveReplacementOk = replacement.ok && !wouldInflate;
-  const allowContextFallback = !isMcpTool && !effectiveReplacementOk && postOutputMode === 'context';
+  const hasActionablePointer = Boolean(sanitized.offloaded || ftsSavedTokens > 0);
+  const emitContext =
+    !isMcpTool &&
+    !effectiveReplacementOk &&
+    wasModified &&
+    (postOutputMode === 'context' || (postOutputMode === 'auto' && hasActionablePointer));
 
-  if (!wasModified || (!isMcpTool && !effectiveReplacementOk && !allowContextFallback)) {
+  if (!wasModified || (!isMcpTool && !effectiveReplacementOk && !emitContext)) {
     return {
       exitCode: 0,
       stdout: '',
@@ -491,8 +511,8 @@ export function runPostToolUseHook(event = {}, options = {}) {
     };
   }
 
-  const outputReplaced = isMcpTool ? wasModified : effectiveReplacementOk;
-  const totalSavedTokens = outputReplaced
+  const outputAcceptedByHost = isMcpTool ? wasModified : effectiveReplacementOk;
+  const totalSavedTokens = outputAcceptedByHost
     ? (ftsSavedTokens > 0 ? ftsSavedTokens : sanitized.savedTokens)
     : 0;
 
@@ -501,7 +521,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
       typeof event.model === 'string'
         ? event.model
         : event.model?.id || event.model?.model_id || event.modelId || event.model_id;
-    const modelId = rawEventModel || 'claude-sonnet-4-6';
+    const modelId = rawEventModel || 'claude-sonnet-5-5';
     const usageSource = event.usage || event.context_window?.current_usage || {};
     const totalPromptTokens = computeTotalPromptTokens(usageSource);
     const rates = resolveEffectiveRates(modelId, totalPromptTokens, cwdOptions);
@@ -519,6 +539,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
     recordSavingsReceipt(
       {
         sessionId,
+        cwd: baseCwd,
         modelId: rates.unknownModel ? (rates.rawModelId || modelId) : rates.modelId,
         ledgerBucket: LEDGER_BUCKETS.AVOIDED_WRITE,
         category: sanitized.offloaded

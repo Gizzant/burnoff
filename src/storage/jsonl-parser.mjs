@@ -10,7 +10,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { atomicWriteFileSync } from './atomic-io.mjs';
-import { getHomeDir, getBurnoffCacheDir, getClaudeProjectsDir } from '../config/paths.mjs';
+import { getHomeDir, getBurnoffCacheDir, getClaudeProjectsDir, canonicalizePath } from '../config/paths.mjs';
 
 export const SCHEMA_REV = 4;
 export const ATTRIBUTION_SCHEMA_REV = 1;
@@ -116,16 +116,21 @@ export function stitchClaudeCodeDag(jsonlLinesOrContent = []) {
     let count = 0;
     let tokens = 0;
     let tip = startUuid;
+    const subVisited = new Set();
     const stack = [startUuid];
     while (stack.length > 0) {
       const u = stack.pop();
+      if (!u || subVisited.has(u)) continue;
+      subVisited.add(u);
       const n = nodeMap.get(u);
       if (!n) continue;
       count++;
       tip = u;
       tokens += Number(n.output_tokens ?? n.message?.usage?.output_tokens ?? Math.ceil(String(n.content || '').length / 4));
       for (const ch of (childrenMap.get(u) || [])) {
-        stack.push(ch);
+        if (!subVisited.has(ch)) {
+          stack.push(ch);
+        }
       }
     }
     return { count, tokens, tip };
@@ -252,12 +257,65 @@ export function stitchClaudeCodeDag(jsonlLinesOrContent = []) {
   };
 }
 
+function peekSessionWorkspacePath(fullPath) {
+  let fd = null;
+  try {
+    fd = fs.openSync(fullPath, 'r');
+    const buf = Buffer.allocUnsafe(4096);
+    const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+    if (bytesRead <= 0) return '';
+    const head = buf.toString('utf8', 0, bytesRead);
+    for (const line of head.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      if (!line.includes('"cwd"') && !line.includes('"workspacePath"')) continue;
+      try {
+        const parsed = JSON.parse(line);
+        const ws = parsed?.cwd || parsed?.workspacePath || '';
+        if (typeof ws === 'string' && ws.trim()) return ws.trim();
+      } catch {
+        // ignore: partial trailing line in 4 KB head peek
+      }
+    }
+  } catch {
+    // ignore: unreadable session file head returns empty string
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore: close cleanup failure
+      }
+    }
+  }
+  return '';
+}
+
+function normalizeProjectSlugForMatch(slug = '') {
+  return String(slug || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function doesSessionMatchCwd(fullPath, projectSlug, targetCanon, expectedSlug) {
+  const headerCwd = peekSessionWorkspacePath(fullPath);
+  if (headerCwd) {
+    const canonHeader = canonicalizePath(path.resolve(headerCwd));
+    return canonHeader === targetCanon || canonHeader.startsWith(`${targetCanon}/`);
+  }
+  if (!projectSlug) return false;
+  return normalizeProjectSlugForMatch(projectSlug) === expectedSlug;
+}
+
 /**
  * Discovers Claude Code `.jsonl` session transcripts under `~/.claude/projects/<project>/<sid>.jsonl`.
  */
 export function discoverClaudeCodeSessions(homeDir = getHomeDir(), options = {}) {
   const projectsDir = getClaudeProjectsDir(homeDir, options);
   if (!projectsDir || !fs.existsSync(projectsDir)) return [];
+  const hasCwdFilter = Boolean(options?.cwd && typeof options.cwd === 'string' && options.cwd.trim());
+  const targetCanon = hasCwdFilter ? canonicalizePath(path.resolve(options.cwd.trim())) : '';
+  const expectedSlug = hasCwdFilter ? normalizeProjectSlugForMatch(targetCanon) : '';
   const sessions = [];
 
   const inspectJsonlFile = (fullPath, projectSlug = '') => {
@@ -266,6 +324,9 @@ export function discoverClaudeCodeSessions(homeDir = getHomeDir(), options = {})
       if (!stat.isFile() || stat.size === 0) return;
       const base = path.basename(fullPath);
       if (!base.endsWith('.jsonl') || base.startsWith('.')) return;
+      if (hasCwdFilter && !doesSessionMatchCwd(fullPath, projectSlug, targetCanon, expectedSlug)) {
+        return;
+      }
       const sessionId = base.replace(/\.jsonl$/i, '');
       sessions.push({
         storeName: 'claude-code',
@@ -723,8 +784,15 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
   }
 
   if (cacheHit && cached.lastByteOffset < stat.size) {
-    const newContent = readSliceUtf8FromFd(filePath, cached.lastByteOffset, stat.size);
-    if (!/"leafUuid"/.test(newContent)) {
+    const rawNewContent = readSliceUtf8FromFd(filePath, cached.lastByteOffset, stat.size);
+    const lastNewlineIdx = rawNewContent.lastIndexOf('\n');
+    const newContent = lastNewlineIdx === -1
+      ? ''
+      : rawNewContent.slice(0, lastNewlineIdx + 1);
+    const nextByteOffset = newContent.length > 0
+      ? cached.lastByteOffset + Buffer.byteLength(newContent, 'utf8')
+      : cached.lastByteOffset;
+    if (newContent && !/"leafUuid"/.test(newContent)) {
       const parsedAppend = parseClaudeCodeJsonl(newContent);
       const baseIdx = Array.isArray(cached.steps) ? cached.steps.length : 0;
       const appendedSteps = parsedAppend.steps.map((s, idx) => ({ ...s, stepIndex: baseIdx + idx }));
@@ -754,7 +822,7 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
         attributionSchemaRev: ATTRIBUTION_SCHEMA_REV,
         filePath,
         prefixSha256: currentPrefixSha256,
-        lastByteOffset: stat.size,
+        lastByteOffset: nextByteOffset,
         mtimeMs: stat.mtimeMs,
         steps: allSteps,
         rewindDetected,
@@ -777,7 +845,7 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
         attributionSchemaRev: ATTRIBUTION_SCHEMA_REV,
         steps: allSteps,
         filePath,
-        lastByteOffset: stat.size,
+        lastByteOffset: nextByteOffset,
         prefixSha256: currentPrefixSha256,
         rewindDetected,
         claudeDag: cached.claudeDag || null,
@@ -786,6 +854,23 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
         workspacePath: mergedWorkspace,
         entrypoint: mergedEntrypoint,
         toolsUsed: mergedToolsUsed
+      };
+    }
+    if (!newContent) {
+      return {
+        schemaRev: SCHEMA_REV,
+        attributionSchemaRev: ATTRIBUTION_SCHEMA_REV,
+        steps: cached.steps,
+        filePath,
+        lastByteOffset: cached.lastByteOffset,
+        prefixSha256: currentPrefixSha256,
+        rewindDetected: false,
+        claudeDag: cached.claudeDag || null,
+        genMetadata: cached.genMetadata || null,
+        sessionTitle: cached.sessionTitle || '',
+        workspacePath: cached.workspacePath || '',
+        entrypoint: cached.entrypoint || null,
+        toolsUsed: Array.isArray(cached.toolsUsed) ? cached.toolsUsed : []
       };
     }
   }

@@ -53,7 +53,7 @@ test('burnoff Rank 4: decouples quota burn weights (Argon/Carbon 3.0x, sdk-cli ~
   assert.equal(sdkW.isHeuristic, true);
   assert.equal(sdkW.combinedQuotaMultiplier, 1.8);
 
-  const acpW = resolveSubscriptionQuotaWeight({ model: 'gemini-4-hydrogen', acpCustomAgent: true, agyVersion: '1.5.17' });
+  const acpW = resolveSubscriptionQuotaWeight({ model: 'gemini-4-hydrogen', acpCustomAgent: true, clientVersion: '1.5.17' });
   assert.equal(acpW.combinedQuotaMultiplier, 4.0);
 
   const sessions = [
@@ -149,7 +149,7 @@ test('burnoff Rank 4: idleCompaction ROI coaching gates strictly below 2.1.290, 
     claudeCodeVersion: IDLE_COMPACTION_MIN_VERSION
   });
   assert.equal(flagged.status, 'warn');
-  assert.equal(flagged.lints[0].ruleId, 'HB-CFG-10');
+  assert.equal(flagged.lints[0].ruleId, 'BO-CFG-10');
 
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-rank4-sa-'));
   const tmpCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-rank4-sa-cwd-'));
@@ -175,7 +175,7 @@ test('burnoff Rank 4: idleCompaction ROI coaching gates strictly below 2.1.290, 
     assert.equal(report.claudeCode.checks.idleCompactionRoi.coachingMode, 'restore_auto_compact_use_surgical_idle_disable');
     assert.equal(report.claudeCode.checks.sdkCliQuotaHeuristic.detected, true);
     assert.equal(report.claudeCode.checks.sdkCliQuotaHeuristic.multiplier, SDK_CLI_QUOTA_MULTIPLIER_HEURISTIC);
-    assert.ok(report.lints.some((l) => l.ruleId === 'HB-CFG-10'));
+    assert.ok(report.lints.some((l) => l.ruleId === 'BO-CFG-10'));
 
     const text = formatClaudeStartupAuditReport(report);
     assert.match(text, /autoCompactEnabled: false/);

@@ -123,6 +123,17 @@ test('doctor --gc prunes expired FTS5 rows, reaps stale cache files, and rotates
       { ledgerPath }
     );
 
+    const unwiredReport = await runDoctor({
+      cwd: wsDir,
+      homeDir,
+      nowMs,
+      gc: false,
+      skipDaemonCheck: true
+    });
+    assert.equal(unwiredReport.status, 'WARN');
+
+    initBurnoff({ cwd: wsDir });
+
     const report = await runDoctor({
       cwd: wsDir,
       homeDir,

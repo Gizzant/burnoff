@@ -17,7 +17,11 @@ test('zero legacy brand strings across shipped files', () => {
       'ga-visual' + 'izer-v2',
       'anti' + 'gravity',
       'pro_' + 'license',
-      'ah-status' + 'line'
+      'ah-status' + 'line',
+      '\\bHB' + '-(?:CFG|MCP|SEC)-',
+      '\\ba' + 'gy',
+      'default' + '_api:',
+      'phase0' + '_'
     ].join('|'),
     'i'
   );
@@ -74,8 +78,8 @@ test('GitHub workflow uses SHA-pinned actions and least-privilege permissions', 
   const yml = fs.readFileSync(wfPath, 'utf8');
   assert.match(yml, /^permissions:\s*\r?\n\s+contents:\s+read/m);
   assert.match(yml, /\.burnoff-ci\//);
-  assert.match(yml, /npx burnoff pr-cost/);
-  assert.match(yml, /npx burnoff ci-gate --base/);
+  assert.match(yml, /npx -y burnoff@1\.1\.0 pr-cost/);
+  assert.match(yml, /npx -y burnoff@1\.1\.0 ci-gate --input \.burnoff-ci\/pr-cost\.json/);
 
   const usesMatches = [...yml.matchAll(/uses:\s*([^\s#]+)/g)].map((m) => m[1]);
   assert.ok(usesMatches.length >= 4, 'Expected SHA-pinned workflow actions');

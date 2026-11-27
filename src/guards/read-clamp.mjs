@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { resolveEffectiveRates, getModelPricingCliff } from '../config/loader.mjs';
+import { resolveEffectiveRates } from '../config/loader.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { withFileLockSync } from '../storage/file-lock.mjs';
 import { atomicWriteFileSync } from '../storage/atomic-io.mjs';
@@ -169,12 +169,14 @@ export function evaluateClampExpectedValue({
 export function evaluateShieldReadGuard({
   sessionId = 'default',
   cwd = process.cwd(),
+  homeDir,
   filePath = '',
   hasSliceBounds = false,
   sliceOffset = null,
   sliceLimit = null,
   currentPromptTokens = 0,
-  modelId = 'claude-sonnet-4-6',
+  modelId = 'claude-sonnet-5-5',
+  policy: providedPolicy = null,
   shieldConfig = null,
   forceActive = false,
   recordLedger = true,
@@ -196,7 +198,7 @@ export function evaluateShieldReadGuard({
     return { action: 'allow' };
   }
 
-  const policy = loadBurnoffPolicy(baseCwd);
+  const policy = providedPolicy || loadBurnoffPolicy(baseCwd);
   const rc = policy.readClamp || {};
   const enabled = forceActive || (shieldConfig?.enabled !== undefined ? Boolean(shieldConfig.enabled) : rc.enabled !== false);
   const headProbeMaxBytes = Math.max(
@@ -221,9 +223,11 @@ export function evaluateShieldReadGuard({
   const cfgSliceLines = Number(shieldConfig?.maxSliceLines ?? DEFAULT_MAX_SLICE_LINES);
   const cfgSliceBytes = Number(shieldConfig?.maxSliceBytes ?? DEFAULT_MAX_SLICE_BYTES);
 
-  const cliffObj = getModelPricingCliff(modelId, { cwd: baseCwd });
-  const cliffTokens = cliffObj ? Number(cliffObj.thresholdTokens || 0) : 0;
   const promptTok = Math.max(0, Number(currentPromptTokens) || 0);
+  const baseRates = promptTok > 0
+    ? resolveEffectiveRates(modelId, promptTok, { cwd: baseCwd, homeDir })
+    : null;
+  const cliffTokens = baseRates?.cliffThresholdTokens ? Number(baseRates.cliffThresholdTokens) : 0;
   const nearCliff = cliffTokens > 0 && promptTok >= Math.floor(cliffTokens * 0.9);
 
   if (!enabled && !nearCliff) {
@@ -310,7 +314,9 @@ export function evaluateShieldReadGuard({
     const isCode = isActiveSourceCodePath(absFile);
     const realizedFactor = isCode ? codeRealizationFactor : 1 - MEASURED_REREAD_P_DOC;
     const realizedClampSavedTokens = Math.max(0, Math.round(clampSavedTokens * realizedFactor));
-    const rates = resolveEffectiveRates(modelId, promptTok, { cwd: baseCwd });
+    const rates = recordLedger
+      ? (baseRates || resolveEffectiveRates(modelId, promptTok, { cwd: baseCwd, homeDir }))
+      : null;
     const clampSavedUSD = rates && !rates.unknownModel && Number.isFinite(rates.inputPer1M)
       ? Number(((realizedClampSavedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
       : 0;
@@ -328,6 +334,7 @@ export function evaluateShieldReadGuard({
       recordInterventionSavings(
         {
           sessionId,
+          cwd: baseCwd,
           category: 'BOUNDED_READ_ENFORCED',
           modelId,
           savedTokens: realizedClampSavedTokens,
@@ -337,7 +344,7 @@ export function evaluateShieldReadGuard({
           dedupeId: `huge_clamp:${dedupeHash}`,
           detail: `Fast-clamped huge file ${displayFile} (${(stat.size / (1024 * 1024)).toFixed(1)} MB)`
         },
-        { cwd: baseCwd, ...(ledgerPath ? { ledgerPath } : {}) }
+        { cwd: baseCwd, skipFsync: true, ...(homeDir ? { homeDir } : {}), ...(ledgerPath ? { ledgerPath } : {}) }
       );
     }
 
@@ -478,6 +485,7 @@ export function evaluateShieldReadGuard({
     recordInterventionSavings(
       {
         sessionId,
+        cwd: baseCwd,
         category: 'BOUNDED_READ_ENFORCED',
         modelId,
         savedTokens: realizedClampSavedTokens,
@@ -487,7 +495,7 @@ export function evaluateShieldReadGuard({
         dedupeId: `clamp:${clampDedupeHash}`,
         detail: `Clamped read of ${displayFile} (${reqOffset}..${clampEnd} of ${totalLines} lines)`
       },
-      { cwd: baseCwd, ...(ledgerPath ? { ledgerPath } : {}) }
+      { cwd: baseCwd, skipFsync: true, ...(homeDir ? { homeDir } : {}), ...(ledgerPath ? { ledgerPath } : {}) }
     );
   }
 
@@ -514,7 +522,7 @@ export function evaluateShieldReadGuard({
 
 export function getReadSnapFilePath(baseCwd, sessionId = 'default') {
   if (!baseCwd) return '';
-  const safeSid = String(sessionId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'default';
+  const safeSid = String(sessionId || 'default').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64) || 'default';
   return path.join(path.resolve(String(baseCwd)), '.claude', 'cache', `read_snapshots_${safeSid}.json`);
 }
 
@@ -635,56 +643,63 @@ export function recordReadIntervalEntry(store, normKey, statObj, startLine, endL
   };
 }
 
-export function saveReadSnapStore(snapFilePath, store, { clearIntervalKeys = [], clearAllIntervals = false } = {}) {
+function writeReadSnapStoreUnlocked(
+  snapFilePath,
+  store,
+  { clearIntervalKeys = [], clearAllIntervals = false } = {}
+) {
+  let diskStore = {};
+  if (fs.existsSync(snapFilePath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(snapFilePath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) diskStore = parsed;
+    } catch (err) {
+      void err; // ignore: corrupt snapshot overwritten cleanly
+    }
+  }
+  const mergedStore = { ...diskStore, ...store };
+  if (clearAllIntervals) {
+    mergedStore.__readIntervals = {};
+  } else if (diskStore.__readIntervals || store.__readIntervals) {
+    const nextIntervals = { ...(diskStore.__readIntervals || {}) };
+    for (const [k, v] of Object.entries(store.__readIntervals || {})) {
+      const prev = nextIntervals[k];
+      if (
+        prev &&
+        v &&
+        Number(prev.mtimeMs) === Number(v.mtimeMs) &&
+        Number(prev.size) === Number(v.size)
+      ) {
+        nextIntervals[k] = {
+          mtimeMs: Number(v.mtimeMs),
+          size: Number(v.size),
+          intervals: mergeLineIntervals([...(prev.intervals || []), ...(v.intervals || [])])
+        };
+      } else {
+        nextIntervals[k] = v;
+      }
+    }
+    for (const delKey of clearIntervalKeys) {
+      delete nextIntervals[delKey];
+    }
+    mergedStore.__readIntervals = nextIntervals;
+  }
+
+  if (mergedStore.__readIntervals && typeof mergedStore.__readIntervals === 'object') {
+    const intervalKeys = Object.keys(mergedStore.__readIntervals);
+    while (intervalKeys.length > 24) {
+      const oldestInterval = intervalKeys.shift();
+      delete mergedStore.__readIntervals[oldestInterval];
+    }
+  }
+  atomicWriteFileSync(snapFilePath, JSON.stringify(mergedStore), { encoding: 'utf8' });
+  return mergedStore;
+}
+
+export function saveReadSnapStore(snapFilePath, store, options = {}) {
   if (!snapFilePath) return;
   try {
-    withFileLockSync(snapFilePath, () => {
-      let diskStore = {};
-      if (fs.existsSync(snapFilePath)) {
-        try {
-          const parsed = JSON.parse(fs.readFileSync(snapFilePath, 'utf8'));
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) diskStore = parsed;
-        } catch (err) {
-          void err; // ignore: corrupt snapshot overwritten cleanly
-        }
-      }
-      const mergedStore = { ...diskStore, ...store };
-      if (clearAllIntervals) {
-        mergedStore.__readIntervals = {};
-      } else if (diskStore.__readIntervals || store.__readIntervals) {
-        const nextIntervals = { ...(diskStore.__readIntervals || {}) };
-        for (const [k, v] of Object.entries(store.__readIntervals || {})) {
-          const prev = nextIntervals[k];
-          if (
-            prev &&
-            v &&
-            Number(prev.mtimeMs) === Number(v.mtimeMs) &&
-            Number(prev.size) === Number(v.size)
-          ) {
-            nextIntervals[k] = {
-              mtimeMs: Number(v.mtimeMs),
-              size: Number(v.size),
-              intervals: mergeLineIntervals([...(prev.intervals || []), ...(v.intervals || [])])
-            };
-          } else {
-            nextIntervals[k] = v;
-          }
-        }
-        for (const delKey of clearIntervalKeys) {
-          delete nextIntervals[delKey];
-        }
-        mergedStore.__readIntervals = nextIntervals;
-      }
-
-      if (mergedStore.__readIntervals && typeof mergedStore.__readIntervals === 'object') {
-        const intervalKeys = Object.keys(mergedStore.__readIntervals);
-        while (intervalKeys.length > 24) {
-          const oldestInterval = intervalKeys.shift();
-          delete mergedStore.__readIntervals[oldestInterval];
-        }
-      }
-      atomicWriteFileSync(snapFilePath, JSON.stringify(mergedStore), { encoding: 'utf8' });
-    });
+    withFileLockSync(snapFilePath, () => writeReadSnapStoreUnlocked(snapFilePath, store, options));
   } catch (writeErr) {
     void writeErr; // ignore: non-fatal read snapshot persistence
   }
@@ -696,8 +711,7 @@ export function updateReadSnapStoreAtomicSync(baseCwd, sessionId, mutatorFn) {
   return withFileLockSync(snapFilePath, () => {
     const { store } = loadReadSnapStore(baseCwd, sessionId);
     const updated = mutatorFn(store) || store;
-    saveReadSnapStore(snapFilePath, updated);
-    return updated;
+    return writeReadSnapStoreUnlocked(snapFilePath, updated);
   });
 }
 

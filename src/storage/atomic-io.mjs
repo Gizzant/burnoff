@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
-const MAX_RENAME_ATTEMPTS = 5;
+const MAX_RENAME_ATTEMPTS = 8;
 
 const atomicIoMetrics = {
   renameRetries: 0,
@@ -85,7 +85,7 @@ export function atomicWriteFileSync(targetPath, content, options = {}) {
       offset += written;
     }
 
-    if (typeof fsMod.fsyncSync === 'function') {
+    if (!opts.skipFsync && typeof fsMod.fsyncSync === 'function') {
       fsMod.fsyncSync(fd);
     }
     fsMod.closeSync(fd);

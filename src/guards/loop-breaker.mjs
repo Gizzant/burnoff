@@ -7,31 +7,83 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { withFileLockSync } from '../storage/file-lock.mjs';
-import { atomicWriteJsonSync } from '../storage/atomic-io.mjs';
+import { atomicWriteJsonSync, sleepSync } from '../storage/atomic-io.mjs';
 import { getBurnoffRuntimeDir, getHomeDir } from '../config/paths.mjs';
 
 export const DEFAULT_MAX_CONSECUTIVE_FAILURES = 3;
 export const DEFAULT_SCOPE_LOCK_TTL_MS = 15 * 60 * 1000;
+const DET04_EXEMPT_READ_TOOLS = /^(?:Read|Grep|Glob)$/i;
 
 function readJsonSafe(filePath, fallback = null) {
-  try {
-    if (!filePath || !fs.existsSync(filePath)) return fallback;
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch (err) {
-    void err; // ignore: unreadable or corrupt state JSON falls back safely
-    return fallback;
+  if (!filePath) return fallback;
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    try {
+      if (!fs.existsSync(filePath)) return fallback;
+      return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    } catch (err) {
+      if (
+        attempt < 11 &&
+        (err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES')
+      ) {
+        sleepSync(5);
+        continue;
+      }
+      return fallback;
+    }
   }
+  return fallback;
 }
 
 function getEffectiveCwd(options = {}) {
   return options?.cwd ? path.resolve(String(options.cwd)) : process.cwd();
 }
 
+export function computeToolFailureKey({ toolName = '', command = '', filePath = '' } = {}) {
+  const normTool = String(toolName || '').trim() || 'unknown';
+  const rawCmd = String(command || '').trim();
+  if (rawCmd) {
+    const cmdPrefix = rawCmd.split(/\s+/).slice(0, 2).join(' ');
+    return `${normTool}:${cmdPrefix}`;
+  }
+  const rawFile = String(filePath || '').trim();
+  if (rawFile) {
+    return `${normTool}:${rawFile.replace(/\\/g, '/')}`;
+  }
+  return normTool;
+}
+
 /**
  * DET-04: Consecutive Tool Failure Breaker (`>= maxConsecutiveFailures` -> block next attempt).
  */
 export function evaluateDet04ConsecutiveFailures(params = {}) {
-  const count = Math.max(0, Number(params.consecutiveFailures || 0));
+  const toolName = String(params.toolName || '');
+  const command = String(params.command || '');
+  if (DET04_EXEMPT_READ_TOOLS.test(toolName) || /\bgit\s+stash\b/i.test(command)) {
+    return {
+      detectorId: 'DET-04',
+      triggered: false,
+      decision: 'allow',
+      consecutiveFailures: 0,
+      lastFailedToolKey: params.lastFailedToolKey || null,
+      reason: null
+    };
+  }
+
+  const hasIncomingIdentity = Boolean(
+    params.toolKey || params.toolName || params.command || params.filePath
+  );
+  const incomingKey =
+    params.toolKey ||
+    computeToolFailureKey({
+      toolName,
+      command,
+      filePath: params.filePath
+    });
+  const sameTool =
+    !params.lastFailedToolKey ||
+    !hasIncomingIdentity ||
+    incomingKey === params.lastFailedToolKey;
+  const count = sameTool ? Math.max(0, Number(params.consecutiveFailures || 0)) : 0;
   const threshold = Math.max(1, Number(params.maxConsecutiveFailures ?? params.threshold ?? DEFAULT_MAX_CONSECUTIVE_FAILURES));
   const toolSuffix = params.toolName ? ` on ${params.toolName}` : '';
 
@@ -41,8 +93,8 @@ export function evaluateDet04ConsecutiveFailures(params = {}) {
       triggered: true,
       decision: 'deny',
       consecutiveFailures: count,
-      lastFailedToolKey: params.lastFailedToolKey || null,
-      reason: `[Burnoff DET-04 Consecutive Failure Breaker] ${count} consecutive tool failures detected${toolSuffix}. Halting next attempt to prevent retry churn; re-verify assumptions before retrying.`
+      lastFailedToolKey: params.lastFailedToolKey || incomingKey || null,
+      reason: `[Burnoff DET-04 Consecutive Failure Breaker] ${count} consecutive identical tool failures detected${toolSuffix}. Halting next attempt to prevent retry churn; re-verify assumptions before retrying.`
     };
   }
 
@@ -104,7 +156,10 @@ export function updateBreakerStateAtomicSync(sessionId = 'default', mutatorFn, o
       const prior = readJsonSafe(filePath, null);
       const next = mutatorFn(prior);
       if (next && typeof next === 'object') {
-        atomicWriteJsonSync(filePath, next, options);
+        atomicWriteJsonSync(filePath, next, {
+          ...options,
+          maxRetries: Math.max(10, Number(options?.maxRetries || 10))
+        });
       }
       return next;
     },
@@ -117,7 +172,7 @@ export function updateBreakerStateAtomicSync(sessionId = 'default', mutatorFn, o
  */
 export function recordToolOutcomeAtomicSync(
   sessionId = 'default',
-  { toolName = '', command = '', failed = false, nowMs = Date.now() } = {},
+  { toolName = '', command = '', filePath = '', failed = false, nowMs = Date.now() } = {},
   options = {}
 ) {
   const isStashPush =
@@ -125,19 +180,21 @@ export function recordToolOutcomeAtomicSync(
     Boolean(command) &&
     /\bgit\s+stash\b/i.test(String(command)) &&
     !/\bgit\s+stash\s+(?:pop|drop|clear|apply|list|show)\b/i.test(String(command));
+  const toolKey = computeToolFailureKey({ toolName, command, filePath });
 
   return updateBreakerStateAtomicSync(
     sessionId,
     (prior) => {
       const base = prior && typeof prior === 'object' ? { ...prior } : {};
       const prevFailures = Math.max(0, Number(base.consecutiveFailures || 0));
-      const nextFailures = failed ? prevFailures + 1 : 0;
+      const sameTool = !base.lastFailedToolKey || base.lastFailedToolKey === toolKey;
+      const nextFailures = failed ? (sameTool ? prevFailures + 1 : 1) : 0;
       const next = {
         ...base,
         schemaVersion: '1.0.0',
         sessionId: String(sessionId || 'default'),
         consecutiveFailures: nextFailures,
-        lastFailedToolKey: failed ? (String(toolName || base.lastFailedToolKey || 'unknown')) : null,
+        lastFailedToolKey: failed ? toolKey : null,
         updatedAt: nowMs
       };
       if (isStashPush) {
@@ -482,6 +539,7 @@ export function evaluateScopeAndQuotaBrake(params = {}, options = {}) {
 export default {
   DEFAULT_MAX_CONSECUTIVE_FAILURES,
   DEFAULT_SCOPE_LOCK_TTL_MS,
+  computeToolFailureKey,
   evaluateDet04ConsecutiveFailures,
   sanitizeBreakerSessionId,
   getBreakerStateFilePath,

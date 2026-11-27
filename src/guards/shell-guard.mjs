@@ -644,6 +644,26 @@ export function evaluateDet01GitAndShellSafety(params = {}, _depth = 0) {
       continue;
     }
 
+function isExplicitTempTarget(normArg = '') {
+  return /^(?:\/tmp(?:\/|$)|\/var\/folders(?:\/|$)|\$tmpdir(?:\/|$)|\$\{tmpdir\}(?:\/|$)|\$\{?env:(?:temp|tmp)\}?[\\/]|(?:[a-z]:)?[\\/]?(?:temp|tmp)(?:\/|$))/i.test(
+    String(normArg || '').replace(/\\/g, '/')
+  );
+}
+
+function isProtectedRecursiveDeleteTarget(rawArg = '') {
+  const norm = String(rawArg || '').trim().replace(/^["']|["']$/g, '').replace(/\\/g, '/');
+  if (!norm || norm.startsWith('-')) return false;
+  if (isExplicitTempTarget(norm)) return false;
+  if (/^(?:\/+|\/\*|\~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|[A-Za-z]:\/?)$/i.test(norm)) {
+    return true;
+  }
+  const stripped = norm.replace(/\/+$/, '').replace(/^\.\//, '');
+  if (norm === '.' || norm === './' || stripped === '' || stripped === '*') {
+    return true;
+  }
+  return /^(?:src|test|tests|__tests__)(?:\/\*|\/)?$/i.test(stripped);
+}
+
     if (bin === 'rm' || bin === 'rm.exe' || bin === 'unlink' || bin === 'unlink.exe') {
       const rmArgs = rawTokens.slice(idx + 1);
       const hasRecursive = rmArgs.some(
@@ -652,16 +672,14 @@ export function evaluateDet01GitAndShellSafety(params = {}, _depth = 0) {
       const hasForce = rmArgs.some(
         (a) => a === '--force' || (/^-[a-zA-Z]+$/.test(a) && /f/.test(a))
       );
-      const targetsRootOrHome = rmArgs.some((a) =>
-        /^(?:\/+|\/\*|\~|\$HOME|\$\{HOME\}|[A-Za-z]:[\\/]?)$/i.test(a)
-      );
+      const targetsRootOrHome = rmArgs.some((a) => isProtectedRecursiveDeleteTarget(a));
       if (hasRecursive && hasForce && targetsRootOrHome) {
         return {
           detectorId: 'DET-01',
           triggered: true,
           decision: 'deny',
           subType: 'DESTRUCTIVE_FS_WIPE',
-          reason: '[Burnoff DET-01 Destructive Shell Blocked] Recursive root/home deletion is forbidden.'
+          reason: '[Burnoff DET-01 Destructive Shell Blocked] Recursive root/home/repo/src/test deletion is forbidden.'
         };
       }
       if (!userExplicitTestIntent) {
@@ -685,16 +703,14 @@ export function evaluateDet01GitAndShellSafety(params = {}, _depth = 0) {
       const psArgs = rawTokens.slice(idx + 1);
       const hasRecurse = psArgs.some((a) => /^-r(?:ecurse)?$/i.test(a));
       const hasForce = psArgs.some((a) => /^-f(?:orce)?$/i.test(a));
-      const targetsRootOrHome = psArgs.some((a) =>
-        /^(?:[A-Za-z]:[\\/]?|\/+|\~|\$HOME|\$env:USERPROFILE)$/i.test(a)
-      );
+      const targetsRootOrHome = psArgs.some((a) => isProtectedRecursiveDeleteTarget(a));
       if (hasRecurse && hasForce && targetsRootOrHome) {
         return {
           detectorId: 'DET-01',
           triggered: true,
           decision: 'deny',
           subType: 'DESTRUCTIVE_FS_WIPE',
-          reason: '[Burnoff DET-01 Destructive Shell Blocked] Recursive root/home deletion is forbidden.'
+          reason: '[Burnoff DET-01 Destructive Shell Blocked] Recursive root/home/repo/src/test deletion is forbidden.'
         };
       }
       if (!userExplicitTestIntent) {
@@ -1059,17 +1075,27 @@ export function evaluateDet02SecretBoundary(params = {}) {
   if (params.path) candidates.push(String(params.path));
 
   if (params.command && SHELL_TOOL_REGEX.test(String(params.toolName || 'Bash'))) {
-    const tokens = tokenizeShellSegment(String(params.command));
-    for (const tok of tokens) {
-      if (
-        tok.includes('.env') ||
-        tok.includes('.pem') ||
-        tok.includes('.ssh') ||
-        tok.includes('.aws') ||
-        tok.includes('id_rsa') ||
-        tok.includes('id_ed25519')
-      ) {
-        candidates.push(tok);
+    const isPowerShell = detectPowerShellSyntax(params.toolName, params.command);
+    const segments = splitCommandSegments(String(params.command), { isPowerShell });
+    const benignGitSubs = new Set(['status', 'diff', 'log', 'branch']);
+    for (const seg of segments) {
+      const tokens = tokenizeShellSegment(seg, { isPowerShell });
+      if (tokens.length === 0) continue;
+      const bin = String(tokens[0] || '').split(/[\\/]/).pop().toLowerCase();
+      if (bin === 'echo' || bin === 'printf' || bin === 'write-output' || bin === 'write-host') {
+        continue;
+      }
+      if ((bin === 'git' || bin === 'git.exe') && benignGitSubs.has(String(tokens[1] || '').toLowerCase())) {
+        continue;
+      }
+      for (const tok of tokens) {
+        const cleaned = String(tok || '').replace(/^[<>&]+/, '').trim();
+        if (!cleaned) continue;
+        candidates.push(cleaned);
+        if (cleaned.startsWith('-') && cleaned.includes('=')) {
+          const val = cleaned.slice(cleaned.indexOf('=') + 1).trim();
+          if (val) candidates.push(val);
+        }
       }
     }
   }

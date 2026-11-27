@@ -11,6 +11,7 @@ import {
   trimRequestedRangeAgainstIntervals
 } from '../src/guards/read-clamp.mjs';
 import { runPreToolUseHook } from '../src/guards/pre-tool-engine.mjs';
+import { loadBurnoffPolicy } from '../src/config/policy.mjs';
 
 test('1.5 GB sparse file triggers OOM head-probe fast-clamp in <50 ms', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-sparse-'));
@@ -26,10 +27,12 @@ test('1.5 GB sparse file triggers OOM head-probe fast-clamp in <50 ms', () => {
     }
 
     // Warm up one-time policy/catalog lookup outside the head-probe timer
+    const warmupPolicy = loadBurnoffPolicy(tmpDir);
     evaluateShieldReadGuard({
-      filePath: '',
+      filePath: hugeLog,
       cwd: tmpDir,
       sessionId: 'sparse-warmup',
+      policy: warmupPolicy,
       recordLedger: false
     });
 
@@ -39,6 +42,7 @@ test('1.5 GB sparse file triggers OOM head-probe fast-clamp in <50 ms', () => {
       cwd: tmpDir,
       sessionId: 'sparse-oom',
       hasSliceBounds: false,
+      policy: warmupPolicy,
       recordLedger: false
     });
     const elapsedMs = performance.now() - t0;

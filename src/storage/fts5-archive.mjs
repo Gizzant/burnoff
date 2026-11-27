@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getHomeDir, getBurnoffCacheDir } from '../config/paths.mjs';
-import { openBurnoffDb } from './sqlite-client.mjs';
+import { openBurnoffDb, resolveFallbackDbPath } from './sqlite-client.mjs';
 import { recordInterventionSavings } from './ledger.mjs';
 
 export const FTS5_COMPRESSOR_CONSTANTS = Object.freeze({
@@ -380,7 +380,8 @@ export function compressCliOutputFts5Sync({
   recordLedger = true,
   ledgerPath = null,
   minBytes = 0,
-  minTokensSaved = 0
+  minTokensSaved = 0,
+  retentionDays = 30
 } = {}) {
   const rawStr = String(rawOutput || '');
   const rawLines = rawStr.split(/\r?\n/);
@@ -441,7 +442,7 @@ export function compressCliOutputFts5Sync({
     );
 
     try {
-      pruneExpiredFts5LogsSync(db);
+      pruneExpiredFts5LogsSync(db, Date.now(), Number(retentionDays ?? 30));
     } catch (pruneErr) {
       void pruneErr; // ignore: non-fatal background retention prune
     }
@@ -601,7 +602,7 @@ export async function searchToolLogsFts5(dbPath, {
   DatabaseSync = null
 } = {}) {
   const resolvedDbPath = dbPath || getDefaultToolLogsDbPath(homeDir);
-  if (!fs.existsSync(resolvedDbPath)) {
+  if (!fs.existsSync(resolvedDbPath) && !fs.existsSync(resolveFallbackDbPath(resolvedDbPath))) {
     return { hits: [], matchedLines: [] };
   }
 
@@ -609,26 +610,40 @@ export async function searchToolLogsFts5(dbPath, {
   try {
     db = openBurnoffDb(resolvedDbPath, { readOnly: true, DatabaseSync });
     const cleanKeyword = String(keyword || '').replace(/[^A-Za-z0-9_./:-]/g, ' ').trim();
+    const maxLimit = Math.max(1, Number(limit) || 10);
+    const cleanTurnId = turnId ? String(turnId) : '';
 
     let rows = [];
     if (cleanKeyword) {
       const ftsToken = cleanKeyword.split(/\s+/).filter(Boolean).map((t) => `"${t}"`).join(' AND ');
+      if (cleanTurnId) {
+        rows = db.prepare(`
+          SELECT session_id AS sessionId, turn_id AS turnId, command, exit_code AS exitCode, raw_output AS rawOutput, created_at AS createdAt
+          FROM tool_logs
+          WHERE turn_id = ? AND tool_logs MATCH ?
+          LIMIT ?
+        `).all(cleanTurnId, ftsToken, maxLimit);
+      } else {
+        rows = db.prepare(`
+          SELECT session_id AS sessionId, turn_id AS turnId, command, exit_code AS exitCode, raw_output AS rawOutput, created_at AS createdAt
+          FROM tool_logs
+          WHERE tool_logs MATCH ?
+          LIMIT ?
+        `).all(ftsToken, maxLimit);
+      }
+    } else if (cleanTurnId) {
       rows = db.prepare(`
         SELECT session_id AS sessionId, turn_id AS turnId, command, exit_code AS exitCode, raw_output AS rawOutput, created_at AS createdAt
         FROM tool_logs
-        WHERE tool_logs MATCH ?
+        WHERE turn_id = ?
         LIMIT ?
-      `).all(ftsToken, Math.max(1, limit));
+      `).all(cleanTurnId, maxLimit);
     } else {
       rows = db.prepare(`
         SELECT session_id AS sessionId, turn_id AS turnId, command, exit_code AS exitCode, raw_output AS rawOutput, created_at AS createdAt
         FROM tool_logs
         LIMIT ?
-      `).all(Math.max(1, limit));
-    }
-
-    if (turnId) {
-      rows = rows.filter((r) => String(r.turnId) === String(turnId));
+      `).all(maxLimit);
     }
 
     const matchedLines = [];
@@ -669,7 +684,7 @@ export async function searchFts5Logs(options = {}) {
 
 export function getFts5CompressionStats(dbPath = null, { DatabaseSync = null, homeDir = getHomeDir() } = {}) {
   const resolvedDbPath = dbPath || getDefaultToolLogsDbPath(homeDir);
-  if (!fs.existsSync(resolvedDbPath)) {
+  if (!fs.existsSync(resolvedDbPath) && !fs.existsSync(resolveFallbackDbPath(resolvedDbPath))) {
     return { active: true, logCount: 0, savedTokens: 0, formattedSavedK: '0.0k' };
   }
 

@@ -112,7 +112,7 @@ export function formatTeamDigest(digest = {}) {
     `2. Cache Efficiency: ${s.cacheHitPct ?? 0}% prompt cache hit rate (${((s.totalTokens || 0) / 1000).toFixed(1)}k total tokens).`,
     `3. Top Cost Driver: ${td.label} ($${Number(td.spendUsd || 0).toFixed(2)}, ${((td.tokens || 0) / 1000).toFixed(1)}k tok).`,
     `4. Guard Savings: $${Number(s.avoidedUsd || 0).toFixed(2)} avoided (${((s.avoidedTokens || 0) / 1000).toFixed(1)}k tok across ${s.interventions ?? 0} interventions).`,
-    `5. Policy Gate Status: ${s.ring0Violations ?? 0} Ring-0 violations | PR cap <= $${Number(s.maxPrCostUsd || 25).toFixed(2)}.`
+    `5. Policy Gate Status: ${s.ring0Violations ?? 0} Ring-0 violations | PR cap <= $${Number(s.maxPrCostUsd ?? 15).toFixed(2)}.`
   ];
   return lines.join('\n') + '\n';
 }

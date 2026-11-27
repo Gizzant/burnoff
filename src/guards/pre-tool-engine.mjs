@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { computeTotalPromptTokens } from '../config/loader.mjs';
-import { recordInterventionSavings } from '../storage/ledger.mjs';
+import { recordInterventionSavings, recordSavingsReceipt } from '../storage/ledger.mjs';
 import {
   SHELL_TOOL_REGEX,
   evaluateDet01GitAndShellSafety,
@@ -81,7 +81,7 @@ export function runPreToolUseHook(event = {}, options = {}) {
   ).trim();
   const modelId =
     (typeof event.model === 'string' ? event.model : event.model?.id || event.modelId || event.model_id) ||
-    'claude-sonnet-4-6';
+    'claude-sonnet-5-5';
 
   let advisoryNotice = null;
 
@@ -141,6 +141,22 @@ export function runPreToolUseHook(event = {}, options = {}) {
           verdict: det01
         };
       }
+      if (canRecordLedger) {
+        recordSavingsReceipt(
+          {
+            sessionId,
+            cwd: baseCwd,
+            category: 'RING0_VIOLATION_BLOCKED',
+            detectorId: det01.detectorId,
+            ring0Violation: true,
+            modelId,
+            savedTokens: 0,
+            savedUSD: 0,
+            detail: det01.reason
+          },
+          cwdOptions
+        );
+      }
       return {
         exitCode: 2,
         stdout: '',
@@ -159,6 +175,22 @@ export function runPreToolUseHook(event = {}, options = {}) {
       command
     });
     if (det02.triggered) {
+      if (canRecordLedger) {
+        recordSavingsReceipt(
+          {
+            sessionId,
+            cwd: baseCwd,
+            category: 'RING0_VIOLATION_BLOCKED',
+            detectorId: det02.detectorId,
+            ring0Violation: true,
+            modelId,
+            savedTokens: 0,
+            savedUSD: 0,
+            detail: det02.reason
+          },
+          cwdOptions
+        );
+      }
       return {
         exitCode: 2,
         stdout: '',
@@ -200,10 +232,28 @@ export function runPreToolUseHook(event = {}, options = {}) {
       consecutiveFailures,
       lastFailedToolKey: priorSnap?.lastFailedToolKey || null,
       toolName,
+      command,
+      filePath: rawPath,
       maxConsecutiveFailures:
         options.maxConsecutiveFailures ?? guardsCfg.det04Threshold ?? 3
     });
     if (det04.triggered && det04.decision === 'deny') {
+      if (canRecordLedger) {
+        recordSavingsReceipt(
+          {
+            sessionId,
+            cwd: baseCwd,
+            category: 'RING0_VIOLATION_BLOCKED',
+            detectorId: det04.detectorId,
+            ring0Violation: true,
+            modelId,
+            savedTokens: 0,
+            savedUSD: 0,
+            detail: det04.reason
+          },
+          cwdOptions
+        );
+      }
       return {
         exitCode: 2,
         stdout: '',
@@ -346,12 +396,14 @@ export function runPreToolUseHook(event = {}, options = {}) {
     const shieldVerdict = evaluateShieldReadGuard({
       sessionId,
       cwd: baseCwd,
+      homeDir: options.homeDir,
       filePath: rawPath,
       hasSliceBounds: hasExplicitLineSlice || hasLineBounds,
       sliceOffset: effectiveSliceOffset,
       sliceLimit: effectiveSliceLimit,
       currentPromptTokens: promptTok,
       modelId,
+      policy,
       shieldConfig: options.shieldConfig,
       forceActive: Boolean(options.shieldForceActive),
       recordLedger: canRecordLedger,
