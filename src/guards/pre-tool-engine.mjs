@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getClientAdapter, normalizeHookEvent } from '../clients/detect.mjs';
+import { tryTier1PreToolFastPath } from '../../hooks/hook-io.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { computeTotalPromptTokens } from '../config/loader.mjs';
 import { recordInterventionSavings, recordSavingsReceipt } from '../storage/ledger.mjs';
@@ -50,15 +51,6 @@ const READ_TOOL_REGEX = /^(?:Read|read_file|view_file)$/i;
 const EDIT_WRITE_OR_READ_REGEX = /^(?:Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|read_file|view_file|grep_search)$/i;
 const EDIT_WRITE_SCOPE_LOCK_REGEX = /^(?:Edit|Write|MultiEdit|NotebookEdit)$/i;
 
-function isTier1ActiveFastPath(toolName, event, options) {
-  const tier1Active = Boolean(
-    options?.tier1Active ||
-      event?.tier1Active ||
-      globalThis.process?.env?.BURNOFF_TIER1_ACTIVE === '1'
-  );
-  return tier1Active && /^(?:Grep|Glob)$/i.test(toolName);
-}
-
 function evaluatePreToolUseCore(event = {}, options = {}) {
   const { client, adapter, canonical } =
     event && event.__canonical === true
@@ -68,14 +60,17 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
   const finalize = (res) => (client === 'antigravity' ? adapter.renderPre(res) : res);
 
   const toolName = String(canonical.toolName || '');
-  if (isTier1ActiveFastPath(toolName, event, options)) {
-    return finalize({
-      exitCode: 0,
-      stdout: '',
-      stderr: '',
-      fastPath: 'tier1_active',
-      verdict: { triggered: false, decision: 'allow', reason: 'Handled via Tier-1 fast path' }
-    });
+  const fastAllowRes = tryTier1PreToolFastPath(
+    {
+      ...event,
+      toolName,
+      toolInput: canonical.toolInput,
+      cwd: canonical.cwd || options.cwd || ''
+    },
+    options
+  );
+  if (fastAllowRes) {
+    return finalize(fastAllowRes);
   }
 
   const sessionId = String(canonical.sessionId || 'default');

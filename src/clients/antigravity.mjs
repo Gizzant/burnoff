@@ -74,7 +74,7 @@ function mapToolArgs(rawName, args = {}, payload = {}) {
   }
 
   if (lower === 'read_file' || lower === 'view_file') {
-    const targetPath = mapped.Path ?? mapped.AbsolutePath ?? mapped.path ?? mapped.file_path ?? '';
+    const targetPath = mapped.AbsolutePath ?? mapped.Path ?? mapped.path ?? mapped.file_path ?? '';
     if (targetPath && mapped.file_path === undefined) {
       mapped.file_path = String(targetPath);
     }
@@ -103,7 +103,7 @@ function mapToolArgs(rawName, args = {}, payload = {}) {
     lower === 'multi_replace_file_content'
   ) {
     const targetPath =
-      mapped.Path ?? mapped.AbsolutePath ?? mapped.TargetFile ?? mapped.path ?? mapped.file_path ?? '';
+      mapped.AbsolutePath ?? mapped.Path ?? mapped.TargetFile ?? mapped.path ?? mapped.file_path ?? '';
     if (targetPath && mapped.file_path === undefined) {
       mapped.file_path = String(targetPath);
     }

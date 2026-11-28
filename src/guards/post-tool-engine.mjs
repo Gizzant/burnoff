@@ -21,6 +21,7 @@ import {
 } from '../storage/fts5-archive.mjs';
 import { recordSavingsReceipt, rotateMonthlyLedger, LEDGER_BUCKETS } from '../storage/ledger.mjs';
 import { recordToolOutcomeAtomicSync, releaseScopeLock } from './loop-breaker.mjs';
+import { redactSecretsPure } from './credential-scrubber.mjs';
 
 export const OFFLOAD_TOKEN_THRESHOLD = 4000;
 export const CHARS_PER_TOKEN_ESTIMATE = 4;
@@ -210,15 +211,15 @@ export function didToolExecutionFail(event = {}, toolNameHint = '') {
   return false;
 }
 
-function resolvePostOutputMode(policyPost = {}) {
+export function resolvePostOutputMode(policyPost = {}) {
   const envRaw = String(globalThis.process?.env?.BURNOFF_POST_OUTPUT_MODE || '').trim().toLowerCase();
   if (envRaw === 'context' || envRaw === 'additionalcontext') return 'context';
   if (envRaw === 'replace' || envRaw === 'updatedtooloutput') return 'replace';
   if (envRaw === 'auto') return 'auto';
-  const cfgMode = String(policyPost.outputMode || 'auto').trim().toLowerCase();
+  const cfgMode = String(policyPost.outputMode || 'replace').trim().toLowerCase();
   if (cfgMode === 'context' || cfgMode === 'additionalcontext') return 'context';
-  if (cfgMode === 'replace' || cfgMode === 'updatedtooloutput') return 'replace';
-  return 'auto';
+  if (cfgMode === 'auto') return 'auto';
+  return 'replace';
 }
 
 export function enforceArtifactDirCap(
@@ -438,7 +439,9 @@ function offloadOversizedOutput(
 
 function sanitizePostOutputFallback(toolName, rawOutput, { baseCwd, allowOffload, offloadThresholdTokens }) {
   const originalTokens = Math.ceil(rawOutput.length / CHARS_PER_TOKEN_ESTIMATE);
-  let cleaned = stripAnsiAndSpinners(rawOutput);
+  const scrubbedInit = redactSecretsPure(stripAnsiAndSpinners(rawOutput));
+  let cleaned = scrubbedInit.sanitized;
+  let redactedSecrets = scrubbedInit.redactedCount;
   if (/^WebFetch$/i.test(toolName)) {
     cleaned = cleaned.replace(HTML_BOILERPLATE_BLOCK_REGEX, '');
   }
@@ -478,10 +481,17 @@ function sanitizePostOutputFallback(toolName, rawOutput, { baseCwd, allowOffload
   let finalOutput = sanitizedText;
 
   if (allowOffload && baseCwd && (originalTokens > offloadThresholdTokens || postFilterTokens > offloadThresholdTokens)) {
+    const cleanScrub = redactSecretsPure(cleaned);
+    cleaned = cleanScrub.sanitized;
+    redactedSecrets = Math.max(redactedSecrets, cleanScrub.redactedCount);
     const offRes = offloadOversizedOutput(toolName, cleaned, filteredLines, criticalErrorLines, baseCwd);
     offloaded = offRes.offloaded;
     artifactPath = offRes.artifactPath;
-    finalOutput = offRes.output;
+    finalOutput = redactSecretsPure(offRes.output).sanitized;
+  } else {
+    const finalScrub = redactSecretsPure(finalOutput);
+    finalOutput = finalScrub.sanitized;
+    redactedSecrets = Math.max(redactedSecrets, finalScrub.redactedCount);
   }
 
   const finalTokens = Math.ceil(finalOutput.length / CHARS_PER_TOKEN_ESTIMATE);
@@ -491,6 +501,7 @@ function sanitizePostOutputFallback(toolName, rawOutput, { baseCwd, allowOffload
     sanitized: finalOutput !== rawOutput,
     offloaded,
     artifactPath,
+    redactedSecrets,
     originalTokens,
     finalTokens,
     savedTokens: Math.max(0, originalTokens - finalTokens),
@@ -678,7 +689,8 @@ export function runPostToolUseHook(event = {}, options = {}) {
 
   if (ftsEnabled && hasExplicitCwd && isShellTool && cmdStr && shellPolicy.allowFts5 !== false) {
     try {
-      const ansiCleanShell = stripAnsiAndSpinners(rawOutput);
+      const ftsScrub = redactSecretsPure(stripAnsiAndSpinners(rawOutput));
+      const ansiCleanShell = ftsScrub.sanitized;
       const criticalLines = extractCriticalErrorLines(ansiCleanShell);
       const ftsDbPath =
         options.dbPath ||
@@ -700,7 +712,9 @@ export function runPostToolUseHook(event = {}, options = {}) {
       });
 
       if (ftsComp.compressed && ftsComp.tokensSaved > 0) {
-        const guaranteedOutput = appendMissingCriticalLines(ftsComp.output, criticalLines);
+        const guaranteedOutput = redactSecretsPure(
+          appendMissingCriticalLines(ftsComp.output, criticalLines)
+        ).sanitized;
         const guaranteedTokens = Math.ceil(guaranteedOutput.length / CHARS_PER_TOKEN_ESTIMATE);
         const rawTokens = Math.ceil(rawOutput.length / CHARS_PER_TOKEN_ESTIMATE);
         const netSavedTokens = Math.max(0, rawTokens - guaranteedTokens);
@@ -712,6 +726,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
             ...sanitized,
             sanitized: true,
             offloaded: false,
+            redactedSecrets: ftsScrub.redactedCount,
             finalTokens: guaranteedTokens,
             savedTokens: netSavedTokens,
             criticalErrorsPreserved: criticalLines.length,
@@ -745,11 +760,16 @@ export function runPostToolUseHook(event = {}, options = {}) {
     wasModified = sanitized.sanitized;
   }
 
+  const hadSecretRedaction = Number(sanitized.redactedSecrets || 0) > 0;
   const replacement =
     !isMcpTool && wasModified && postOutputMode === 'replace'
       ? buildReplacementToolOutput(event, finalOutput)
       : { ok: false };
-  const wouldInflate = !isMcpTool && replacement.ok && finalOutput.length >= rawOutput.length;
+  const wouldInflate =
+    !isMcpTool &&
+    !hadSecretRedaction &&
+    replacement.ok &&
+    finalOutput.length >= rawOutput.length;
   const effectiveReplacementOk = replacement.ok && !wouldInflate;
   const emitContext =
     !isMcpTool &&
@@ -847,6 +867,7 @@ export default {
   extractPostToolText,
   enforceArtifactDirCap,
   runOpportunisticPostToolGc,
+  resolvePostOutputMode,
   buildReplacementToolOutput,
   isHostTruncatedShellOutput,
   didToolExecutionFail,

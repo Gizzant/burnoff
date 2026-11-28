@@ -11,6 +11,7 @@ import path from 'node:path';
 import { getHomeDir, getBurnoffCacheDir } from '../config/paths.mjs';
 import { openBurnoffDb, resolveFallbackDbPath } from './sqlite-client.mjs';
 import { recordInterventionSavings } from './ledger.mjs';
+import { redactSecretsPure } from '../guards/credential-scrubber.mjs';
 
 export const FTS5_COMPRESSOR_CONSTANTS = Object.freeze({
   MIN_LINES_TO_COMPRESS: 40,
@@ -383,7 +384,7 @@ export function compressCliOutputFts5Sync({
   minTokensSaved = 0,
   retentionDays = 30
 } = {}) {
-  const rawStr = String(rawOutput || '');
+  const rawStr = redactSecretsPure(String(rawOutput || '')).sanitized;
   const rawLines = rawStr.split(/\r?\n/);
   const rawBytes = Buffer.byteLength(rawStr, 'utf8');
   const rawTokens = Math.ceil(rawStr.length / 4);

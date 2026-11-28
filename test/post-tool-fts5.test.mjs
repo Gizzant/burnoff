@@ -18,6 +18,7 @@ import {
 } from '../src/storage/fts5-archive.mjs';
 import { openBurnoffDb, resolveFallbackDbPath } from '../src/storage/sqlite-client.mjs';
 import { readLedgerEntries } from '../src/storage/ledger.mjs';
+import { runDoctor, formatDoctorReport } from '../src/cli/doctor.mjs';
 
 test('buildReplacementToolOutput preserves native shapes and rejects unknown object shapes', () => {
   const strRes = buildReplacementToolOutput({ tool_response: 'raw text' }, 'clean text');
@@ -52,10 +53,27 @@ test('buildReplacementToolOutput preserves native shapes and rejects unknown obj
     'compact'
   );
   assert.deepEqual(unknownRes, { ok: false });
+
+  const mcpTextRes = buildReplacementToolOutput(
+    { tool_response: { content: [{ type: 'text', text: 'long block 1' }, { type: 'text', text: 'long block 2' }] } },
+    'compact block'
+  );
+  assert.deepEqual(mcpTextRes, { ok: true, value: { content: [{ type: 'text', text: 'compact block' }] } });
+
+  const bashFullShapeRes = buildReplacementToolOutput(
+    { tool_response: { stdout: 'verbose stdout', stderr: 'noisy stderr', interrupted: false, isImage: false } },
+    'compact stdout'
+  );
+  assert.deepEqual(bashFullShapeRes, {
+    ok: true,
+    value: { stdout: 'compact stdout', stderr: '', interrupted: false, isImage: false }
+  });
 });
 
 test('PostToolUse FTS5 compression preserves 100% critical errors and indexes searchable logs', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-fts5-'));
+  const prevMode = process.env.BURNOFF_POST_OUTPUT_MODE;
+  delete process.env.BURNOFF_POST_OUTPUT_MODE;
   try {
     const turnId = 'turn-fts5-001';
     const fillerLines = Array.from(
@@ -74,19 +92,39 @@ test('PostToolUse FTS5 compression preserves 100% critical errors and indexes se
         tool_use_id: turnId,
         exit_code: 1,
         tool_input: { command: 'pytest -v tests/' },
-        tool_response: { stdout: rawStdout, stderr: '', exit_code: 1 }
+        tool_response: { stdout: rawStdout, stderr: '', interrupted: false, isImage: false, exit_code: 1 }
       },
       { persistState: true, recordLedger: true, homeDir: tmpDir }
     );
 
     assert.equal(res.exitCode, 0);
-    // In default auto mode, built-in Bash archives silently to FTS5 and emits empty stdout
-    assert.equal(res.stdout, '');
-    assert.equal(res.hookSpecificOutput?.updatedToolOutput, undefined);
+    // In default replace mode, built-in Bash replaces tool output in host shape with no additionalContext
+    const defaultParsed = JSON.parse(res.stdout);
+    assert.equal(typeof defaultParsed.hookSpecificOutput?.updatedToolOutput?.stdout, 'string');
+    assert.equal(defaultParsed.hookSpecificOutput.updatedToolOutput.interrupted, false);
+    assert.equal(defaultParsed.hookSpecificOutput.updatedToolOutput.isImage, false);
+    assert.equal(defaultParsed.hookSpecificOutput?.additionalContext, undefined);
     assert.equal(res.sanitized?.sanitized, true);
     assert.equal(res.sanitized?.turnId, turnId);
+    assert.ok(!defaultParsed.hookSpecificOutput.updatedToolOutput.stdout.includes('.claude/cache/artifacts'));
 
-    const prevMode = process.env.BURNOFF_POST_OUTPUT_MODE;
+    process.env.BURNOFF_POST_OUTPUT_MODE = 'auto';
+    const autoRes = runPostToolUseHook(
+      {
+        session_id: 'fts5-sess',
+        cwd: tmpDir,
+        tool_name: 'Bash',
+        tool_use_id: `${turnId}-auto`,
+        exit_code: 1,
+        tool_input: { command: 'pytest -v tests/' },
+        tool_response: { stdout: rawStdout, stderr: '', exit_code: 1 }
+      },
+      { persistState: true, recordLedger: true, homeDir: tmpDir }
+    );
+    assert.equal(autoRes.exitCode, 0);
+    assert.equal(autoRes.stdout, '');
+    assert.equal(autoRes.hookSpecificOutput?.updatedToolOutput, undefined);
+
     process.env.BURNOFF_POST_OUTPUT_MODE = 'additionalContext';
     try {
       const ctxRes = runPostToolUseHook(
@@ -144,6 +182,28 @@ test('PostToolUse FTS5 compression preserves 100% critical errors and indexes se
     assert.ok(searchRes.matchedLines.length >= 1, 'FTS5 search must find archived error line');
     assert.ok(searchRes.matchedLines.some((m) => m.text.includes('test_token_rotation')));
   } finally {
+    if (prevMode === undefined) delete process.env.BURNOFF_POST_OUTPUT_MODE;
+    else process.env.BURNOFF_POST_OUTPUT_MODE = prevMode;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('BUG-07: doctor reports active postOutputMode from policy or env', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-doc-mode-'));
+  const prevMode = process.env.BURNOFF_POST_OUTPUT_MODE;
+  delete process.env.BURNOFF_POST_OUTPUT_MODE;
+  try {
+    const docDefault = await runDoctor({ cwd: tmpDir, homeDir: tmpDir, skipDaemonCheck: true, skipHookHealth: true });
+    assert.equal(docDefault.policy.postOutputMode, 'replace');
+    assert.match(formatDoctorReport(docDefault), /postOutputMode=replace/);
+
+    process.env.BURNOFF_POST_OUTPUT_MODE = 'context';
+    const docCtx = await runDoctor({ cwd: tmpDir, homeDir: tmpDir, skipDaemonCheck: true, skipHookHealth: true });
+    assert.equal(docCtx.policy.postOutputMode, 'context');
+    assert.match(formatDoctorReport(docCtx), /postOutputMode=context/);
+  } finally {
+    if (prevMode === undefined) delete process.env.BURNOFF_POST_OUTPUT_MODE;
+    else process.env.BURNOFF_POST_OUTPUT_MODE = prevMode;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

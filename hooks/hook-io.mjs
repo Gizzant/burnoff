@@ -494,23 +494,113 @@ export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null
   return true;
 }
 
+const READ_ONLY_FAST_ALLOW_TOOL_RE = /^(?:Grep|Glob|WebFetch)$/i;
+const READ_ONLY_TOOL_ALIASES = Object.freeze({
+  grep_search: 'Grep',
+  find_by_name: 'Glob',
+  list_dir: 'Glob',
+  read_url_content: 'WebFetch'
+});
+const READ_ONLY_SENSITIVE_TARGET_RE =
+  /(?:\.env(?:\b|\.(?!example\b|sample\b|template\b|dist\b))|\.en(?:[?*[\]]|[a-z]*[?*])|id_rsa|id_ed25519|id_ecdsa|id_dsa|\.pem\b|\.key\b|credentials|\.aws|\.ssh|\.npmrc|\.pypirc|\.netrc|secret|private)/i;
+const READ_ONLY_TARGET_FIELDS = [
+  'file_path',
+  'path',
+  'glob',
+  'pattern',
+  'SearchPath',
+  'SearchDirectory',
+  'DirectoryPath',
+  'Query',
+  'Pattern',
+  'target_directory',
+  'directory'
+];
+
+function resolveFastToolName(event = {}) {
+  const raw = String(event?.tool_name || event?.toolName || event?.toolCall?.name || '').trim();
+  if (!raw) return '';
+  return READ_ONLY_TOOL_ALIASES[raw.toLowerCase()] || raw;
+}
+
+function resolveFastToolInput(event = {}) {
+  if (event?.tool_input && typeof event.tool_input === 'object') return event.tool_input;
+  if (event?.toolInput && typeof event.toolInput === 'object') return event.toolInput;
+  if (event?.toolCall?.args && typeof event.toolCall.args === 'object') return event.toolCall.args;
+  if (event?.args && typeof event.args === 'object') return event.args;
+  return {};
+}
+
+export function shouldInspectReadOnlyTools(event = {}, options = {}) {
+  if (options?.inspectReadOnlyTools === true) return true;
+  if (options?.policy?.guards?.inspectReadOnlyTools === true) return true;
+  if (globalThis.process?.env?.BURNOFF_INSPECT_READONLY_TOOLS === '1') return true;
+
+  const firstWs =
+    Array.isArray(event?.workspacePaths) && event.workspacePaths[0]
+      ? String(event.workspacePaths[0])
+      : '';
+  const rawCwd = String(event?.cwd || options?.cwd || event?.toolCall?.args?.Cwd || firstWs || '').trim();
+  if (!rawCwd) return false;
+
+  for (const name of ['.burnoff.yaml', '.burnoff.yml']) {
+    const candidate = path.join(rawCwd, name);
+    try {
+      if (!fs.existsSync(candidate)) continue;
+      const content = fs.readFileSync(candidate, 'utf8');
+      if (/^\s*inspectReadOnlyTools\s*:\s*true\b/m.test(content)) {
+        return true;
+      }
+      return false;
+    } catch {
+      // ignore: unreadable policy config falls back to default fast-allow
+    }
+  }
+  return false;
+}
+
+export function hasSensitiveReadOnlyTarget(toolName = '', toolInput = {}) {
+  if (!/^(?:Grep|Glob)$/i.test(String(toolName || ''))) return false;
+  if (!toolInput || typeof toolInput !== 'object') return false;
+  for (const field of READ_ONLY_TARGET_FIELDS) {
+    const val = toolInput[field];
+    if (typeof val === 'string' && val.trim() && READ_ONLY_SENSITIVE_TARGET_RE.test(val)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function tryTier1PreToolFastPath(event = {}, options = {}) {
-  const toolName = String(event?.tool_name || event?.toolName || '');
+  const toolName = resolveFastToolName(event);
+  if (!READ_ONLY_FAST_ALLOW_TOOL_RE.test(toolName)) {
+    return null;
+  }
+  if (shouldInspectReadOnlyTools(event, options)) {
+    return null;
+  }
+  const toolInput = resolveFastToolInput(event);
+  if (hasSensitiveReadOnlyTarget(toolName, toolInput)) {
+    return null;
+  }
   const tier1Active = Boolean(
     options?.tier1Active ||
       event?.tier1Active ||
       globalThis.process?.env?.BURNOFF_TIER1_ACTIVE === '1'
   );
-  if (tier1Active && /^(?:Grep|Glob)$/i.test(toolName)) {
-    return {
-      exitCode: 0,
-      stdout: '',
-      stderr: '',
-      fastPath: 'tier1_active',
-      verdict: { triggered: false, decision: 'allow', reason: 'Handled via Tier-1 fast path' }
-    };
-  }
-  return null;
+  return {
+    exitCode: 0,
+    stdout: '',
+    stderr: '',
+    fastPath: tier1Active ? 'tier1_active' : 'readonly_fast_allow',
+    verdict: {
+      triggered: false,
+      decision: 'allow',
+      reason: tier1Active
+        ? 'Handled via Tier-1 fast path'
+        : 'Read-only tool fast-allowed by PreToolUse Tier-1 fast path'
+    }
+  };
 }
 
 function extractFastPostToolText(event = {}) {
@@ -594,6 +684,8 @@ export default {
   installCliHookProcessGuards,
   recordHookTrace,
   canFastAllowBoundedRead,
+  shouldInspectReadOnlyTools,
+  hasSensitiveReadOnlyTarget,
   tryTier1PreToolFastPath,
   tryTier1PostToolFastPath
 };

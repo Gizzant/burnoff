@@ -13,6 +13,7 @@ import { getWorkspaceStateDir } from '../config/paths.mjs';
 import { withFileLockSync } from '../storage/file-lock.mjs';
 import { atomicWriteFileSync } from '../storage/atomic-io.mjs';
 import { recordInterventionSavings } from '../storage/ledger.mjs';
+import { chooseStructuralClampEndLine } from './structural-boundaries.mjs';
 
 export const DEFAULT_MAX_UNSLICED_LINES = 250;
 export const DEFAULT_MAX_UNSLICED_BYTES = 16_384;
@@ -472,11 +473,30 @@ export function evaluateShieldReadGuard({
   const targetClampLines = nearCliff
     ? (isSlicedCheck ? CLIFF_SHIELD_MAX_SLICE_LINES : CLIFF_SHIELD_MAX_UNSLICED_LINES)
     : Math.min(CLAMP_TARGET_LINES, cfgMaxLines);
-  const { clampLimit, clampedBytes } = computeByteBoundedSliceWindow(
+  let { clampLimit, clampedBytes } = computeByteBoundedSliceWindow(
     targetSliceLines,
     targetClampBytes,
     targetClampLines
   );
+  let structuralBoundarySnapped = false;
+  let structuralFallback = false;
+  if (
+    stat.size >= NEVER_TRIM_CODE_HARD_CEILING_BYTES ||
+    isStructuredDataPath(absFile) ||
+    /\.(?:md|mdx|markdown|txt|log)$/i.test(absFile)
+  ) {
+    const structChoice = chooseStructuralClampEndLine(targetSliceLines, {
+      filePath: absFile,
+      maxLimit: clampLimit,
+      minLimit: 15
+    });
+    structuralBoundarySnapped = Boolean(structChoice.snapped);
+    structuralFallback = Boolean(structChoice.usedFallback);
+    if (structChoice.endLine >= 15 && structChoice.endLine < clampLimit) {
+      clampLimit = structChoice.endLine;
+      clampedBytes = Buffer.byteLength(targetSliceLines.slice(0, clampLimit).join('\n'), 'utf8');
+    }
+  }
   if (clampLimit >= Math.floor(targetLineCount * 0.8)) {
     return { action: 'allow', evBypassed: true };
   }
@@ -564,6 +584,8 @@ export function evaluateShieldReadGuard({
     maxBytes,
     clampedBytes,
     nearCliff,
+    structuralBoundarySnapped,
+    structuralFallback,
     savedTokens: realizedClampSavedTokens,
     rawClampedTokens: clampSavedTokens,
     savedUSD: clampSavedUSD,

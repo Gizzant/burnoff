@@ -53,7 +53,11 @@ export function computeToolFailureKey({ toolName = '', command = '', filePath = 
   const normTool = String(toolName || '').trim() || 'unknown';
   const rawCmd = String(command || '').trim();
   if (rawCmd) {
-    const normalizedCmd = rawCmd.replace(/\s+/g, ' ').slice(0, 240);
+    const normalizedCmd = rawCmd
+      .replace(/\s+/g, ' ')
+      .replace(/(?:\s*;\s*echo\s+(?:\$\?|\$LASTEXITCODE|\$status)|\s*\|\|\s*true)\s*$/i, '')
+      .trim()
+      .slice(0, 240);
     return `${normTool}:${normalizedCmd}`;
   }
   const rawFile = String(filePath || '').trim();

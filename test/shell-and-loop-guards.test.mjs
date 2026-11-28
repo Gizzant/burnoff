@@ -11,11 +11,13 @@ import {
 import {
   acquireScopeLock,
   releaseScopeLock,
+  computeToolFailureKey,
   recordToolOutcomeAtomicSync,
   recordGitStashTimestampAtomicSync,
   globToDotfileRegex,
   sanitizeBreakerSessionId
 } from '../src/guards/loop-breaker.mjs';
+import { readLedgerEntries } from '../src/storage/ledger.mjs';
 import {
   grantAskSnoozeAtomicSync,
   listActiveSnoozes,
@@ -501,5 +503,93 @@ test('Phase 4: allow-once and timed snooze allow matching ask gates without ever
     clearAskSnoozesAtomicSync({}, { cwd: ws });
   } finally {
     fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('Task 4 (BUG-03, BUG-05, BUG-09): Stage-1 false-positive battery, TDD edit reset, and Ring-0 ledger isolation', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-task4-'));
+  try {
+    // 1. Secret boundary decisions across Stage-1 battery
+    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'cat .env' }).decision, 'deny');
+    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Read', filePath: '.env' }).decision, 'deny');
+    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'cp .env.example .env' }).decision, 'ask');
+    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'docker compose --env-file .env up' }).decision, 'ask');
+    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'npx dotenv -e .env.local -- npm test' }).decision, 'ask');
+    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'cat <<EOF > .env\nFOO=bar\nEOF' }).decision, 'ask');
+    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Write', filePath: '.env.local' }).decision, 'ask');
+    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'ssh-keygen -f ./id_ed25519' }).decision, 'ask');
+    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'openssl x509 -in cert.pem -noout -text' }).decision, 'ask');
+    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'curl --cacert ca.pem https://example.com' }).decision, 'ask');
+    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'openssl pkey -in private.pem -text' }).decision, 'deny');
+    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'npm test -- --grep .env' }).decision, 'allow');
+    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'npm test -- --grep=.env' }).decision, 'allow');
+    assert.equal(
+      evaluateDet02SecretBoundary({ toolName: 'Read', filePath: '.env.local', secretAllow: ['.env.local'] }).decision,
+      'allow'
+    );
+
+    // 2. Test deletion ask gates for rm and git rm
+    assert.equal(evaluateDet01GitAndShellSafety({ toolName: 'Bash', command: 'rm test/foo.test.mjs' }).decision, 'ask');
+    assert.equal(evaluateDet01GitAndShellSafety({ toolName: 'Bash', command: 'git rm test/foo.test.mjs' }).decision, 'ask');
+
+    // 3. An ask verdict must never be ledgered as a Ring-0 violation
+    const askRes = runPreToolUseHook(
+      {
+        session_id: 'task4-ask-sess',
+        cwd: tmpDir,
+        tool_name: 'Bash',
+        tool_input: { command: 'docker compose --env-file .env up' }
+      },
+      { cwd: tmpDir, homeDir: tmpDir, recordLedger: true, persistState: false }
+    );
+    assert.equal(askRes.exitCode, 0);
+    assert.equal(JSON.parse(askRes.stdout).hookSpecificOutput?.permissionDecision, 'ask');
+    const ring0Entries = readLedgerEntries({ homeDir: tmpDir }).filter((e) => e.ring0Violation === true);
+    assert.equal(ring0Entries.length, 0);
+
+    // 4. Loop breaker key normalizes trailing `; echo $?` and resets across TDD Edit cycles
+    assert.equal(
+      computeToolFailureKey({ toolName: 'Bash', command: 'npm   test;   echo $?' }),
+      computeToolFailureKey({ toolName: 'Bash', command: 'npm test' })
+    );
+    const sid = 'task4-tdd-sess';
+    const srcFile = path.join(tmpDir, 'src', 'app.mjs');
+    for (let cycle = 0; cycle < 3; cycle += 1) {
+      runPostToolUseHook(
+        {
+          hook_event_name: 'PostToolUseFailure',
+          session_id: sid,
+          cwd: tmpDir,
+          tool_name: 'Bash',
+          tool_input: { command: 'npm test' },
+          is_error: true
+        },
+        { cwd: tmpDir, homeDir: tmpDir, persistState: true, recordLedger: false, disableOpportunisticGc: true }
+      );
+      runPostToolUseHook(
+        {
+          hook_event_name: 'PostToolUse',
+          session_id: sid,
+          cwd: tmpDir,
+          tool_name: 'Edit',
+          tool_input: { file_path: srcFile },
+          tool_response: { filePath: srcFile }
+        },
+        { cwd: tmpDir, homeDir: tmpDir, persistState: true, recordLedger: false, disableOpportunisticGc: true }
+      );
+    }
+    const tddPre = runPreToolUseHook(
+      {
+        session_id: sid,
+        cwd: tmpDir,
+        tool_name: 'Bash',
+        tool_input: { command: 'npm test' }
+      },
+      { cwd: tmpDir, homeDir: tmpDir, persistState: true, recordLedger: false }
+    );
+    assert.equal(tddPre.exitCode, 0);
+    assert.equal(tddPre.verdict?.triggered, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

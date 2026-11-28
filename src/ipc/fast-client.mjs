@@ -99,7 +99,7 @@ export function resolveFastDaemonMarkerPath(options = {}) {
 }
 
 function sendRawDaemonRpc(method, params = {}, options = {}) {
-  if (!options.ipcPath && !process.env.BURNOFF_IPC_PATH && !isRealHostHomeEnv()) {
+  if (!options.ipcPath && !options.homeDir && !process.env.BURNOFF_IPC_PATH && !isRealHostHomeEnv()) {
     return Promise.resolve(null);
   }
   const derivedCwd = options.cwd || params?.event?.cwd || params?.input?.cwd || params?.cwd;
