@@ -214,3 +214,116 @@ test('BUG-16: structured data <128 KB is never clamped while >=128 KB and readCl
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('BUG-16: >=128 KB JSON, YAML, and Markdown snap at structural boundaries (ignoring fences) and >400-line unstructured falls back to 150 lines', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-bug16-struct-'));
+  try {
+    // 1. >=128 KB JSON with nested top-level objects
+    const jsonSections = Array.from({ length: 120 }, (_, s) => {
+      const inner = Array.from(
+        { length: 22 },
+        (__, k) => `    "item_${k}": "payload_value_padding_json_row_${s}_${k}_abcdefghijklmno"`
+      ).join(',\n');
+      return `  "section_${s}": {\n${inner}\n  }`;
+    });
+    const jsonText = `{\n${jsonSections.join(',\n')}\n}\n`;
+    const jsonFile = path.join(tmpDir, 'large-manifest.json');
+    fs.writeFileSync(jsonFile, jsonText, 'utf8');
+    assert.ok(fs.statSync(jsonFile).size >= 131_072);
+
+    const jsonLines = jsonText.split('\n');
+    const jsonRes = evaluateShieldReadGuard({
+      filePath: jsonFile,
+      cwd: tmpDir,
+      sessionId: 'bug16-struct-json',
+      hasSliceBounds: false,
+      recordLedger: false
+    });
+    assert.equal(jsonRes.action, 'clamp');
+    assert.equal(jsonRes.structuralBoundarySnapped, true);
+    assert.equal(jsonRes.structuralFallback, false);
+    assert.match(jsonLines[jsonRes.clampLimit], /^  "section_\d+": \{$/);
+
+    // 2. >=128 KB YAML with top-level section keys
+    const yamlSections = Array.from({ length: 120 }, (_, s) => {
+      const inner = Array.from(
+        { length: 20 },
+        (__, k) => `  item_${k}: "yaml_structured_entry_padding_${s}_${k}_abcdefghijklmno"`
+      ).join('\n');
+      return `section_${s}:\n${inner}`;
+    });
+    const yamlText = `${yamlSections.join('\n')}\n`;
+    const yamlFile = path.join(tmpDir, 'large-config.yaml');
+    fs.writeFileSync(yamlFile, yamlText, 'utf8');
+    assert.ok(fs.statSync(yamlFile).size >= 131_072);
+
+    const yamlLines = yamlText.split('\n');
+    const yamlRes = evaluateShieldReadGuard({
+      filePath: yamlFile,
+      cwd: tmpDir,
+      sessionId: 'bug16-struct-yaml',
+      hasSliceBounds: false,
+      recordLedger: false
+    });
+    assert.equal(yamlRes.action, 'clamp');
+    assert.equal(yamlRes.structuralBoundarySnapped, true);
+    assert.equal(yamlRes.structuralFallback, false);
+    assert.match(yamlLines[yamlRes.clampLimit], /^section_\d+:$/);
+
+    // 3. >=128 KB Markdown with headings + fenced code block containing fake # headings
+    const mdBlocks = Array.from({ length: 110 }, (_, s) => {
+      const body = [
+        `## Section ${s}`,
+        '```bash',
+        '# Fake Heading Inside Fence That Must Be Ignored',
+        ...Array.from(
+          { length: 24 },
+          (__, k) => `echo "fenced markdown payload line ${s}-${k} abcdefghijklmnopqrst"`
+        ),
+        '```',
+        `Summary paragraph for section ${s} with extra padding text.`
+      ].join('\n');
+      return body;
+    });
+    const mdText = `${mdBlocks.join('\n')}\n`;
+    const mdFile = path.join(tmpDir, 'ARCHITECTURE.md');
+    fs.writeFileSync(mdFile, mdText, 'utf8');
+    assert.ok(fs.statSync(mdFile).size >= 131_072);
+
+    const mdLines = mdText.split('\n');
+    const mdRes = evaluateShieldReadGuard({
+      filePath: mdFile,
+      cwd: tmpDir,
+      sessionId: 'bug16-struct-md',
+      hasSliceBounds: false,
+      recordLedger: false
+    });
+    assert.equal(mdRes.action, 'clamp');
+    assert.equal(mdRes.structuralBoundarySnapped, true);
+    assert.equal(mdRes.structuralFallback, false);
+    assert.match(mdLines[mdRes.clampLimit], /^## Section \d+$/);
+    assert.notEqual(mdLines[mdRes.clampLimit], '# Fake Heading Inside Fence That Must Be Ignored');
+
+    // 4. >=128 KB unstructured file (>400 lines, <3 boundaries) uses 150-line fallback
+    const logLines = Array.from(
+      { length: 1800 },
+      (_, i) => `2026-11-27T19:00:${String(i % 60).padStart(2, '0')}Z INFO plain unstructured telemetry line payload ${i} padding_abcdefghijklmno`
+    );
+    const logFile = path.join(tmpDir, 'server-unstructured.log');
+    fs.writeFileSync(logFile, logLines.join('\n'), 'utf8');
+    assert.ok(fs.statSync(logFile).size >= 131_072);
+
+    const logRes = evaluateShieldReadGuard({
+      filePath: logFile,
+      cwd: tmpDir,
+      sessionId: 'bug16-struct-fallback',
+      hasSliceBounds: false,
+      recordLedger: false
+    });
+    assert.equal(logRes.action, 'clamp');
+    assert.equal(logRes.structuralFallback, true);
+    assert.ok(logRes.clampLimit <= 150, `Expected fallback clampLimit <= 150, got ${logRes.clampLimit}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
