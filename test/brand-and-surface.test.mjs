@@ -127,8 +127,10 @@ test('GitHub workflow uses SHA-pinned actions and least-privilege permissions', 
   const yml = fs.readFileSync(wfPath, 'utf8');
   assert.match(yml, /^permissions:\s*\r?\n\s+contents:\s+read/m);
   assert.match(yml, /\.burnoff-ci\//);
-  assert.match(yml, /npx -y burnoff@2\.0\.0 pr-cost/);
-  assert.match(yml, /npx -y burnoff@2\.0\.0 ci-gate --input \.burnoff-ci\/pr-cost\.json/);
+  const { version } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const escapedVersion = version.replace(/\./g, '\\.');
+  assert.match(yml, new RegExp(`npx -y burnoff@${escapedVersion} pr-cost`));
+  assert.match(yml, new RegExp(`npx -y burnoff@${escapedVersion} ci-gate --input \\.burnoff-ci\\/pr-cost\\.json`));
 
   const usesMatches = [...yml.matchAll(/uses:\s*([^\s#]+)/g)].map((m) => m[1]);
   assert.ok(usesMatches.length >= 4, 'Expected SHA-pinned workflow actions');
