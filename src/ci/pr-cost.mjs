@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getHomeDir } from '../config/paths.mjs';
-import { DEFAULT_UNMAPPED_CACHED_WEIGHT, resolveModelRateCard, valuateCall } from '../config/pricing.mjs';
+import { DEFAULT_UNMAPPED_CACHED_WEIGHT, resolveModelRateCard, resolveSubscriptionQuotaWeight, valuateCall } from '../config/pricing.mjs';
 import { attributeUncachedTokens } from '../config/uncached-attribution.mjs';
 import { readLedgerEntries } from '../storage/ledger.mjs';
 import {
@@ -23,6 +23,11 @@ import {
   discoverAntigravityTranscripts,
   parseAntigravityTranscript
 } from '../storage/antigravity-parser.mjs';
+import {
+  discoverAntigravityConversationDbs,
+  readAntigravityConversationDbMetrics,
+  mergeAntigravitySessionSources
+} from '../storage/telemetry-metrics.mjs';
 
 export const PR_ATTRIBUTION_FORMAT = 'burnoff-pr-attribution/v1';
 
@@ -303,7 +308,21 @@ function extractStepFields(step = {}, cwd = '') {
     isCompactionBoundary: Boolean(step.isCompactionBoundary),
     isSidechain: Boolean(step.isSidechain),
     entrypoint: step.entrypoint || null,
+    effort: step.effort || '',
+    thinkingEffort: step.thinkingEffort || '',
+    acpCustomAgent: Boolean(step.acpCustomAgent || step.acpAgent),
+    clientVersion: step.clientVersion || null,
     shapeHash: step.shapeHash || null,
+    toolsetHash: step.toolsetHash || null,
+    hadToolsetChange: Boolean(step.hadToolsetChange),
+    hadMcpReload: Boolean(step.hadMcpReload),
+    hadHookEdit: Boolean(step.hadHookEdit),
+    disableExperimentalBetas: Boolean(
+      step.disableExperimentalBetas ||
+      step.claudeCodeDisableExperimentalBetas ||
+      step.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS === '1' ||
+      step.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS === 'true'
+    ),
     cacheTtlTier: step.cacheTtlTier || (cacheWrite1hTok > 0 ? '1h' : '5m'),
     filesTouched: Array.from(filesTouched),
     isRing0
@@ -317,22 +336,50 @@ function computeStepCostUsd(inTok, cacheReadTok, outTok, pricePerMillionUsd = 3.
   ) * pricePerMillionUsd;
 }
 
-function computeStepUsdWithModel(st, pricePerMillionUsd, hasExplicitPriceOverride) {
-  if (!hasExplicitPriceOverride && st?.model) {
-    const val = valuateCall({
-      model: st.model,
-      label: st.label,
-      timestampMs: st.tsMs,
-      uncachedTokens: st.inTok,
-      cachedTokens: st.cacheReadTok,
-      cacheWrite5mTokens: st.cacheWrite5mTok,
-      cacheWrite1hTokens: st.cacheWrite1hTok,
-      cacheCreationTokens: st.cacheCreationTok,
-      outputTokens: st.outTok
-    });
-    if (val.totalEstimatedUsd !== null) return val.totalEstimatedUsd;
+function computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride) {
+  const val = valuateCall({
+    model: st?.model || null,
+    label: st?.label || null,
+    timestampMs: st?.tsMs ?? null,
+    uncachedTokens: st?.inTok || 0,
+    cachedTokens: st?.cacheReadTok || 0,
+    cacheWrite5mTokens: st?.cacheWrite5mTok || 0,
+    cacheWrite1hTokens: st?.cacheWrite1hTok || 0,
+    cacheCreationTokens: st?.cacheCreationTok || 0,
+    outputTokens: st?.outTok || 0,
+    entrypoint: st?.entrypoint || null,
+    effort: st?.effort || '',
+    thinkingEffort: st?.thinkingEffort || '',
+    acpCustomAgent: Boolean(st?.acpCustomAgent),
+    clientVersion: st?.clientVersion || null
+  });
+  if (!hasExplicitPriceOverride && st?.model && val.totalEstimatedUsd !== null) {
+    return {
+      usd: val.totalEstimatedUsd,
+      quotaUnits:
+        val.normalizedQuotaBurnUnits ??
+        Number((val.totalEstimatedUsd * (val.quotaWeight?.combinedQuotaMultiplier || 1)).toFixed(6)),
+      quotaWeight: val.quotaWeight
+    };
   }
-  return computeStepCostUsd(st.inTok, st.cacheReadTok, st.outTok, pricePerMillionUsd, st.cacheWriteTok);
+  const usd = computeStepCostUsd(
+    st?.inTok || 0,
+    st?.cacheReadTok || 0,
+    st?.outTok || 0,
+    pricePerMillionUsd,
+    st?.cacheWriteTok || 0
+  );
+  const quotaWeight = resolveSubscriptionQuotaWeight({
+    model: st?.model || '',
+    label: st?.label || '',
+    effort: st?.effort || '',
+    thinkingEffort: st?.thinkingEffort || '',
+    entrypoint: st?.entrypoint || null,
+    acpCustomAgent: Boolean(st?.acpCustomAgent),
+    clientVersion: st?.clientVersion || null
+  });
+  const quotaUnits = Number((usd * (quotaWeight?.combinedQuotaMultiplier || 1)).toFixed(6));
+  return { usd, quotaUnits, quotaWeight };
 }
 
 /**
@@ -365,6 +412,7 @@ export function buildPrCostAttribution(options = {}) {
   }
 
   const rawSteps = [];
+  const sessionMergeNotices = [];
   let sessionCount = 0;
   if (Array.isArray(options.steps)) {
     rawSteps.push(...options.steps);
@@ -386,6 +434,18 @@ export function buildPrCostAttribution(options = {}) {
     const agDiscovered = includeAg ? discoverAntigravityTranscripts({ homeDir, cwd }).slice(0, maxSessions) : [];
     sessionCount = claudeDiscovered.length + agDiscovered.length;
 
+    const agDbMap = new Map();
+    if (agDiscovered.length > 0) {
+      const dbPaths = discoverAntigravityConversationDbs({
+        homeDir,
+        conversationDirs: options.antigravityDbDir ? [options.antigravityDbDir] : null,
+        maxDbs: 1000
+      });
+      for (const dp of dbPaths) {
+        agDbMap.set(path.basename(dp, '.db'), dp);
+      }
+    }
+
     for (const meta of claudeDiscovered) {
       const parsed = parseTranscriptIncremental(meta.filePath, { homeDir: explicitHomeDir });
       if (Array.isArray(parsed?.steps)) {
@@ -400,9 +460,19 @@ export function buildPrCostAttribution(options = {}) {
 
     for (const meta of agDiscovered) {
       const parsed = parseAntigravityTranscript(meta.filePath, { sessionId: meta.sessionId });
-      if (Array.isArray(parsed?.steps)) {
+      const dbPath = agDbMap.get(meta.sessionId) || null;
+      const dbResult = dbPath ? readAntigravityConversationDbMetrics(dbPath) : null;
+      const merged = mergeAntigravitySessionSources({
+        sessionId: meta.sessionId,
+        dbResult,
+        transcriptParsed: parsed
+      });
+      if (Array.isArray(merged.notices) && merged.notices.length > 0) {
+        sessionMergeNotices.push(...merged.notices);
+      }
+      if (Array.isArray(merged.steps)) {
         rawSteps.push(
-          ...parsed.steps.map((st) => ({
+          ...merged.steps.map((st) => ({
             ...st,
             sessionId: st.sessionId || meta.sessionId || 'default'
           }))
@@ -468,9 +538,26 @@ export function buildPrCostAttribution(options = {}) {
   let unmatchedCache = 0;
   let unmatchedOut = 0;
   let unmatchedUsd = 0;
+  let unmatchedQuotaUnits = 0;
   let unmatchedWaste = 0;
   let unmatchedRing0 = 0;
   const matchedAttrSteps = [];
+  const elevatedModels = new Set();
+  let sdkCliCalls = 0;
+  let acpCustomAgentCalls = 0;
+
+  const recordQuotaWeight = (qw) => {
+    if (!qw) return;
+    if ((qw.subscriptionQuotaWeightPerUsd || 1) > 1 && qw.modelId) {
+      elevatedModels.add(qw.modelId);
+    }
+    if (Array.isArray(qw.invocationTags) && qw.invocationTags.includes('sdk_cli_1.8x_heuristic')) {
+      sdkCliCalls += 1;
+    }
+    if (Array.isArray(qw.invocationTags) && qw.invocationTags.includes('acp_custom_agent_4x')) {
+      acpCustomAgentCalls += 1;
+    }
+  };
 
   for (const st of normalizedSteps) {
     let assignedIdx = -1;
@@ -504,23 +591,27 @@ export function buildPrCostAttribution(options = {}) {
       commitBuckets.get(assignedIdx).push(st);
       if (!st.hasExplicitWaste) matchedAttrSteps.push(st);
     } else if (sortedCommits.length > 0 && st.tsMs === null) {
+      const val = computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride);
       unmatchedIn += st.inTok;
       unmatchedWrite += st.cacheWriteTok;
       unmatchedCache += st.cacheReadTok;
       unmatchedOut += st.outTok;
-      unmatchedUsd += computeStepUsdWithModel(st, pricePerMillionUsd, hasExplicitPriceOverride);
+      unmatchedUsd += val.usd;
+      unmatchedQuotaUnits += val.quotaUnits;
+      recordQuotaWeight(val.quotaWeight);
       unmatchedWaste += st.wasteTok;
       if (st.isRing0) unmatchedRing0 += 1;
       if (!st.hasExplicitWaste) matchedAttrSteps.push(st);
     }
   }
 
-  let inferredPreventableWaste = 0;
-  if (matchedAttrSteps.length >= 2) {
+  let wasteAttr = null;
+  if (matchedAttrSteps.length >= 1) {
     const attrCalls = matchedAttrSteps.map((st, idx) => ({
       conv: st.sessionId || 'default',
       idx: st.stepIndex ?? idx,
       model: st.model || 'claude-sonnet-5-5',
+      label: st.label || null,
       freshInputTokens: st.inTok,
       cacheCreationTokens: st.cacheWriteTok,
       cacheCreationEphemeral5mInputTokens: st.cacheWrite5mTok,
@@ -534,14 +625,18 @@ export function buildPrCostAttribution(options = {}) {
       isSidechain: st.isSidechain,
       entrypoint: st.entrypoint,
       shapeHash: st.shapeHash,
+      toolsetHash: st.toolsetHash,
+      hadToolsetChange: st.hadToolsetChange,
+      hadMcpReload: st.hadMcpReload,
+      hadHookEdit: st.hadHookEdit,
+      disableExperimentalBetas: st.disableExperimentalBetas,
       cacheTtlTier: st.cacheTtlTier
     }));
-    const wasteAttr = attributeUncachedTokens(attrCalls);
-    inferredPreventableWaste =
-      Number(wasteAttr?.buckets?.idle_ttl_miss?.tokens || 0) +
-      Number(wasteAttr?.buckets?.model_or_effort_switch?.tokens || 0) +
-      Number(wasteAttr?.buckets?.unexplained_prefix_reset?.subBuckets?.actionable_prefix_reset?.tokens || 0) +
-      Number(wasteAttr?.buckets?.compaction_rebuild?.claude55CompactCacheMiss?.tokens || 0);
+    wasteAttr = attributeUncachedTokens(attrCalls, {
+      claudeCodeVersion: options.claudeCodeVersion || null,
+      disableExperimentalBetas: Boolean(options.disableExperimentalBetas),
+      env: options.env || null
+    });
   }
 
   const fileAggMap = new Map();
@@ -550,6 +645,7 @@ export function buildPrCostAttribution(options = {}) {
   let sumCache = 0;
   let sumOut = 0;
   let sumCostUsd = 0;
+  let sumQuotaUnits = 0;
   let sumWaste = 0;
   let sumRing0 = unmatchedRing0 + ledgerRing0Count;
 
@@ -566,16 +662,25 @@ export function buildPrCostAttribution(options = {}) {
     const cTotal = cIn + cWrite + cCache + cOut;
     const cDenom = cIn + cWrite + cCache;
     const cHitPct = cDenom > 0 ? Math.round((cCache / cDenom) * 100) : 0;
-    const rawBucketUsd =
-      bucket.reduce((s, st) => s + computeStepUsdWithModel(st, pricePerMillionUsd, hasExplicitPriceOverride), 0) +
-      unmatchedUsd * locShare;
+    let bucketUsdSum = 0;
+    let bucketQuotaSum = 0;
+    for (const st of bucket) {
+      const val = computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride);
+      bucketUsdSum += val.usd;
+      bucketQuotaSum += val.quotaUnits;
+      recordQuotaWeight(val.quotaWeight);
+    }
+    const rawBucketUsd = bucketUsdSum + unmatchedUsd * locShare;
+    const rawBucketQuotaUnits = bucketQuotaSum + unmatchedQuotaUnits * locShare;
     const cCostUsd = Number(rawBucketUsd.toFixed(4));
+    const cQuotaUnits = Number(rawBucketQuotaUnits.toFixed(4));
 
     sumIn += cIn;
     sumWrite += cWrite;
     sumCache += cCache;
     sumOut += cOut;
     sumCostUsd += rawBucketUsd;
+    sumQuotaUnits += rawBucketQuotaUnits;
     sumWaste += cWaste;
     sumRing0 += cRing0;
 
@@ -615,34 +720,55 @@ export function buildPrCostAttribution(options = {}) {
       wasteTokens: cWaste,
       cacheHitPct: cHitPct,
       estimatedCostUsd: cCostUsd,
+      estimatedQuotaUnits: cQuotaUnits,
       ring0Violations: cRing0
     };
   });
 
-  if (inferredPreventableWaste > 0 && commitRows.length > 0) {
+  const explicitWasteTokens = sumWaste;
+  const wasteSummary = wasteAttr?.wasteSummary || {};
+  const attrActionableWaste = Number(wasteSummary.actionableWasteTokens || 0);
+  const attrExcludedUpstream = Number(wasteSummary.excludedUpstreamTokens || 0);
+  const attrGrossWaste = Number(wasteSummary.grossWasteTokens || 0);
+  const wasteRatioBasis = String(options.wasteRatioBasis || 'actionable').trim().toLowerCase() === 'gross'
+    ? 'gross'
+    : 'actionable';
+  const grossWasteTokens = explicitWasteTokens + attrGrossWaste;
+  const excludedUpstreamTokens = attrExcludedUpstream;
+  const actionableWasteTokens = explicitWasteTokens + attrActionableWaste;
+  const selectedInferredWaste = wasteRatioBasis === 'gross' ? attrGrossWaste : attrActionableWaste;
+
+  if (selectedInferredWaste > 0 && commitRows.length > 0) {
     const totalInputForShare = commitRows.reduce((s, r) => s + Math.max(1, r.inputTokens + r.cacheWriteTokens), 0);
     let distributed = 0;
     for (let i = 0; i < commitRows.length; i++) {
       const shareTok =
         i === commitRows.length - 1
-          ? Math.max(0, inferredPreventableWaste - distributed)
+          ? Math.max(0, selectedInferredWaste - distributed)
           : Math.round(
-              (inferredPreventableWaste * Math.max(1, commitRows[i].inputTokens + commitRows[i].cacheWriteTokens)) /
+              (selectedInferredWaste * Math.max(1, commitRows[i].inputTokens + commitRows[i].cacheWriteTokens)) /
                 totalInputForShare
             );
       commitRows[i].wasteTokens += shareTok;
       distributed += shareTok;
     }
-    sumWaste += inferredPreventableWaste;
-  } else if (inferredPreventableWaste > 0) {
-    sumWaste += inferredPreventableWaste;
+    sumWaste = explicitWasteTokens + selectedInferredWaste;
+  } else if (selectedInferredWaste > 0) {
+    sumWaste = explicitWasteTokens + selectedInferredWaste;
   }
 
   const totalTokens = sumIn + sumWrite + sumCache + sumOut;
   const cacheDenom = sumIn + sumWrite + sumCache;
   const cacheHitPct = cacheDenom > 0 ? Math.round((sumCache / cacheDenom) * 100) : 0;
   const estimatedCostUsd = Number(sumCostUsd.toFixed(4));
-  const wasteRatioPct = totalTokens > 0 ? Math.round((sumWaste / totalTokens) * 100) : 0;
+  const estimatedQuotaUnits = Number(sumQuotaUnits.toFixed(4));
+  const quotaWeightsDisclosure =
+    acpCustomAgentCalls > 0
+      ? 'est.; weights: Carbon/Argon 3.0x, sdk-cli 1.8x heuristic, ACP --agent 4.0x, baseline 1.0x'
+      : 'est.; weights: Carbon/Argon 3.0x, sdk-cli 1.8x heuristic, baseline 1.0x';
+  const grossWasteRatioPct = totalTokens > 0 ? Math.round((grossWasteTokens / totalTokens) * 100) : 0;
+  const actionableWasteRatioPct = totalTokens > 0 ? Math.round((actionableWasteTokens / totalTokens) * 100) : 0;
+  const wasteRatioPct = wasteRatioBasis === 'gross' ? grossWasteRatioPct : actionableWasteRatioPct;
   const uniqueFiles = new Set(commitRows.flatMap((_, idx) => sortedCommits[idx].files.map((f) => f.filePath)));
   const totalAdditions = sortedCommits.reduce((s, c) => s + c.totalAdditions, 0);
   const totalDeletions = sortedCommits.reduce((s, c) => s + c.totalDeletions, 0);
@@ -676,6 +802,16 @@ export function buildPrCostAttribution(options = {}) {
     }
   }
 
+  const combinedNotices = [];
+  const seenNoticeKeys = new Set();
+  for (const n of [...(Array.isArray(wasteAttr?.notices) ? wasteAttr.notices : []), ...sessionMergeNotices]) {
+    if (!n || !n.code) continue;
+    const key = `${n.code}:${n.sessionId || ''}`;
+    if (seenNoticeKeys.has(key)) continue;
+    seenNoticeKeys.add(key);
+    combinedNotices.push(n);
+  }
+
   return {
     ok: true,
     format: PR_ATTRIBUTION_FORMAT,
@@ -700,14 +836,50 @@ export function buildPrCostAttribution(options = {}) {
       reconciledCostUsd,
       attributionVariancePct,
       estimatedSavedUsd: Number(ledgerSavedUsd.toFixed(4)),
+      estimatedQuotaUnits,
+      quotaUnitLabel: 'Q-units',
+      quotaWeightsDisclosure,
+      quotaBreakdown: {
+        unit: 'Q-units',
+        estimated: true,
+        totalQuotaUnits: estimatedQuotaUnits,
+        effectiveMultiplier: estimatedCostUsd > 0 ? Number((sumQuotaUnits / estimatedCostUsd).toFixed(2)) : 1,
+        elevatedModels: [...elevatedModels].sort(),
+        sdkCliCalls,
+        acpCustomAgentCalls
+      },
+      wasteRatioBasis,
+      grossWasteTokens,
+      grossWasteRatioPct,
+      excludedUpstreamTokens,
+      excludedUpstreamSharePct: Number(wasteSummary.excludedUpstreamSharePct || 0),
+      appendFloorTokens: Number(wasteSummary.appendFloorTokens || 0),
+      upstreamEvictionTokens: Number(wasteSummary.upstreamEvictionTokens || 0),
+      evictionByPattern: wasteSummary.evictionByPattern || {},
+      actionableWasteTokens,
+      actionableWasteRatioPct,
       estimatedWasteTokens: sumWaste,
       wasteRatioPct,
       ring0Violations: sumRing0,
       usdPer100Loc
     },
+    notices: combinedNotices,
+    uncachedAttribution: wasteAttr,
     commits: commitRows,
     topCostFiles
   };
+}
+
+function formatUpstreamBreakdownTag(s = {}) {
+  const parts = [];
+  if (Number(s.appendFloorTokens || 0) > 0) {
+    parts.push(`append_floor: ${(s.appendFloorTokens / 1000).toFixed(1)}k`);
+  }
+  const patterns = s.evictionByPattern && typeof s.evictionByPattern === 'object' ? Object.entries(s.evictionByPattern) : [];
+  if (patterns.length > 0) {
+    parts.push(patterns.map(([k, v]) => `${k}: ${v}`).join(', '));
+  }
+  return parts.length > 0 ? ` [${parts.join('; ')}]` : '';
 }
 
 /**
@@ -715,6 +887,14 @@ export function buildPrCostAttribution(options = {}) {
  */
 export function formatPrAttributionMarkdown(report = {}) {
   const s = report.summary || {};
+  const basis = s.wasteRatioBasis || 'actionable';
+  const hasWasteBreakdown =
+    typeof s.grossWasteTokens === 'number' || typeof s.actionableWasteTokens === 'number';
+  const grossTok = s.grossWasteTokens ?? s.estimatedWasteTokens ?? 0;
+  const grossPct = s.grossWasteRatioPct ?? s.wasteRatioPct ?? 0;
+  const exclTok = s.excludedUpstreamTokens ?? 0;
+  const actTok = s.actionableWasteTokens ?? s.estimatedWasteTokens ?? 0;
+  const actPct = s.actionableWasteRatioPct ?? s.wasteRatioPct ?? 0;
   const lines = [
     `### Burnoff PR Token & Cost Attribution (\`${report.base || 'main'}..${report.head || 'HEAD'}\`)`,
     '',
@@ -729,10 +909,23 @@ export function formatPrAttributionMarkdown(report = {}) {
           `| **Provider Reconciled Cost** | \`$${s.reconciledCostUsd.toFixed(4)}\` (\`${(s.attributionVariancePct || 0) >= 0 ? '+' : ''}${s.attributionVariancePct ?? 0}%\` variance) |`
         ]
       : []),
-    `| **Preventable Waste Ratio** | \`${s.wasteRatioPct ?? 0}%\` (\`${((s.estimatedWasteTokens || 0) / 1000).toFixed(1)}k\` tok) |`,
+    `| **Estimated Quota Burn** | \`${Number(s.estimatedQuotaUnits || 0).toFixed(2)} Q-units\` (${s.quotaWeightsDisclosure || 'est.; weights: Carbon/Argon 3.0x, sdk-cli 1.8x heuristic, baseline 1.0x'}) |`,
+    `| **Preventable Waste Ratio** | \`${s.wasteRatioPct ?? 0}%\` (\`${((s.estimatedWasteTokens || 0) / 1000).toFixed(1)}k\` tok, basis: \`${basis}\`) |`,
+    ...(hasWasteBreakdown
+      ? [
+          `| **Waste Breakdown (Gross / Upstream / Actionable)** | Gross \`${grossPct}%\` (\`${(grossTok / 1000).toFixed(1)}k\`) · Attributed to Upstream \`${(exclTok / 1000).toFixed(1)}k\`${formatUpstreamBreakdownTag(s)} · Actionable \`${actPct}%\` (\`${(actTok / 1000).toFixed(1)}k\`) |`
+        ]
+      : []),
     `| **Estimated Saved USD** | \`$${Number(s.estimatedSavedUsd || 0).toFixed(4)}\` |`,
     `| **Ring-0 Violations** | \`${s.ring0Violations ?? 0}\` |`
   ];
+
+  if (Array.isArray(report.notices) && report.notices.length > 0) {
+    lines.push('', '#### Notices', '');
+    for (const n of report.notices) {
+      lines.push(`- **${n.code}**: ${n.message}`);
+    }
+  }
 
   const cleanFiles = (Array.isArray(report.topCostFiles) ? report.topCostFiles : [])
     .map((f) => ({ ...f, filePath: sanitizeRelativeRepoPath(f.filePath) }))

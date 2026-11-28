@@ -234,6 +234,17 @@ export function discoverAntigravityConversationDbs({
   return found.slice(0, cap).map((x) => x.dbPath);
 }
 
+function decodeErrorDetailsText(blob) {
+  const bytes = toUint8View(blob);
+  if (!bytes || bytes.length === 0) return null;
+  const text = Buffer.from(bytes)
+    .toString('utf8')
+    .replace(/[^\x20-\x7e\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text ? text.slice(0, 500) : null;
+}
+
 /**
  * Reads an Antigravity conversation SQLite `.db` strictly read-only to extract
  * step `durationMs`, `ttftMs`, token counts, and `tokensPerSec`.
@@ -251,6 +262,21 @@ export function readAntigravityConversationDbMetrics(dbPath) {
   let db = null;
   try {
     db = new DbCtor(resolved, { readOnly: true });
+    let sessionId = path.basename(resolved, '.db');
+    let trajectoryType = null;
+    try {
+      const metaRow = db.prepare('SELECT trajectory_id, cascade_id, trajectory_type, source FROM trajectory_meta LIMIT 1').get();
+      if (metaRow) {
+        if (metaRow.cascade_id) sessionId = String(metaRow.cascade_id);
+        if (metaRow.trajectory_type !== undefined && metaRow.trajectory_type !== null) {
+          const tt = Number(metaRow.trajectory_type);
+          if (Number.isFinite(tt)) trajectoryType = tt;
+        }
+      }
+    } catch {
+      // ignore: trajectory_meta table optional in minimal Antigravity test DBs
+    }
+
     const genMap = new Map();
     try {
       const genRows = db.prepare('SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL').all();
@@ -261,19 +287,75 @@ export function readAntigravityConversationDbMetrics(dbPath) {
       // ignore: gen_metadata table optional in partial or minimal Antigravity DBs
     }
 
-    const stepRows = db.prepare('SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL').all();
+    const colNames = new Set();
+    try {
+      const cols = db.prepare('PRAGMA table_info(steps)').all();
+      for (const col of cols) {
+        if (col?.name) colNames.add(String(col.name));
+      }
+    } catch {
+      // ignore: fallback to minimal steps schema
+    }
+    const hasStepType = colNames.has('step_type');
+    const hasStatus = colNames.has('status');
+    const hasErrorDetails = colNames.has('error_details');
+
+    const selectCols = ['idx', 'metadata'];
+    if (hasStepType) selectCols.push('step_type');
+    if (hasStatus) selectCols.push('status');
+    if (hasErrorDetails) selectCols.push('error_details');
+
+    const stepRows = db
+      .prepare(`SELECT ${selectCols.join(', ')} FROM steps WHERE metadata IS NOT NULL ORDER BY idx ASC`)
+      .all();
     const steps = [];
+    const seenGenIdx = new Set();
+    const compactionStepIndices = [];
+    const errorSteps = [];
+    let pendingCompaction = false;
+
     for (const row of stepRows) {
+      const rowIdx = Number(row.idx);
       const meta = decodeAntigravityStepMetadata(row.metadata);
-      const joinIdx = meta.genMetadataIdx !== null ? meta.genMetadataIdx : Number(row.idx);
-      const gen = genMap.get(joinIdx) || { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 };
+      const stepType = hasStepType && row.step_type !== undefined && row.step_type !== null ? Number(row.step_type) : null;
+      const status = hasStatus && row.status !== undefined && row.status !== null ? Number(row.status) : null;
+      const errorDetailsText = hasErrorDetails ? decodeErrorDetailsText(row.error_details) : null;
+
+      if (stepType === 23) {
+        compactionStepIndices.push(rowIdx);
+        pendingCompaction = true;
+        continue;
+      }
+
+      const isModelStep = hasStepType ? stepType === 15 : meta.genMetadataIdx !== null;
+      if (!isModelStep) {
+        if (errorDetailsText) {
+          errorSteps.push({ idx: rowIdx, stepType, status, errorDetailsText });
+        }
+        continue;
+      }
+
+      let gen = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 };
+      if (meta.genMetadataIdx !== null && !seenGenIdx.has(meta.genMetadataIdx)) {
+        seenGenIdx.add(meta.genMetadataIdx);
+        gen = genMap.get(meta.genMetadataIdx) || gen;
+      }
+
       const tokensPerSec =
         meta.durationMs !== null && meta.durationMs > 0 && gen.outputTokens > 0
           ? Number((gen.outputTokens / (meta.durationMs / 1000)).toFixed(2))
           : null;
       steps.push({
-        idx: Number(row.idx),
+        idx: rowIdx,
+        stepIndex: rowIdx,
+        stepType,
+        status,
+        errorDetailsText,
+        trajectoryType,
+        hadCompactionBefore: pendingCompaction,
+        genMetadataIdx: meta.genMetadataIdx,
         createdMs: meta.createdMs,
+        firstTokenMs: meta.firstTokenMs,
         finishedMs: meta.finishedMs,
         durationMs: meta.durationMs,
         ttftMs: meta.ttftMs,
@@ -282,11 +364,18 @@ export function readAntigravityConversationDbMetrics(dbPath) {
         cacheReadTokens: gen.cacheReadTokens,
         tokensPerSec
       });
+      pendingCompaction = false;
     }
 
     return {
       ok: true,
       dbPath: resolved,
+      sessionId,
+      trajectoryType,
+      hasStepType,
+      totalRawStepRows: stepRows.length,
+      compactionStepIndices,
+      errorSteps,
       stepCount: steps.length,
       steps
     };
@@ -307,6 +396,160 @@ export function readAntigravityConversationDbMetrics(dbPath) {
       }
     }
   }
+}
+
+const MAX_SANITY_STEP_TOKENS = 50_000_000;
+
+/**
+ * Validates Antigravity SQLite decoded counters against non-negative bounds and the
+ * warm-cache invariant (`cacheReadTokens <= prevPromptPlusOutput * 1.05 + 512`).
+ */
+export function validateAntigravityDbCounters(dbResult) {
+  if (!dbResult || !dbResult.ok) {
+    return { valid: false, reason: dbResult?.reason || 'sqlite_unreadable' };
+  }
+  const steps = Array.isArray(dbResult.steps) ? dbResult.steps : [];
+  if (steps.length === 0) {
+    return { valid: false, reason: 'empty_db_steps' };
+  }
+
+  for (let i = 0; i < steps.length; i += 1) {
+    const st = steps[i] || {};
+    for (const field of ['inputTokens', 'cacheReadTokens', 'outputTokens']) {
+      const val = Number(st[field]);
+      if (!Number.isFinite(val) || !Number.isInteger(val) || val < 0 || val > MAX_SANITY_STEP_TOKENS) {
+        return { valid: false, reason: `invalid_${field}`, stepIndex: st.idx ?? i, value: st[field] };
+      }
+    }
+    if (i > 0 && st.cacheReadTokens > 0) {
+      const prev = steps[i - 1];
+      const prevPromptPlusOutput =
+        Number(prev.inputTokens || 0) + Number(prev.cacheReadTokens || 0) + Number(prev.outputTokens || 0);
+      const maxAllowed = prevPromptPlusOutput * 1.05 + 512;
+      if (prevPromptPlusOutput > 0 && st.cacheReadTokens > maxAllowed) {
+        return {
+          valid: false,
+          reason: 'warm_cache_invariant_violated',
+          stepIndex: st.idx ?? i,
+          cacheReadTokens: st.cacheReadTokens,
+          maxAllowed: Math.round(maxAllowed)
+        };
+      }
+    }
+  }
+
+  return { valid: true, reason: null };
+}
+
+/**
+ * Safely merges Antigravity `<uuid>.db` counters/timings with `transcript.jsonl` metadata
+ * using field-level single-source authority (never sums `.db` and `.jsonl` counters).
+ */
+export function mergeAntigravitySessionSources({ sessionId = 'antigravity-session', dbResult = null, transcriptParsed = null } = {}) {
+  const transcriptSteps = Array.isArray(transcriptParsed?.steps) ? transcriptParsed.steps : [];
+
+  if (!dbResult || dbResult.reason === 'missing_db') {
+    return {
+      counterSource: 'transcript_jsonl',
+      trajectoryType: null,
+      notices: [],
+      steps: transcriptSteps.map((s) => ({ ...s, stepSource: 'transcript_jsonl' }))
+    };
+  }
+
+  const sanity = validateAntigravityDbCounters(dbResult);
+  if (!sanity.valid) {
+    const reason = sanity.reason || dbResult.reason || 'sqlite_unreadable';
+    return {
+      counterSource: 'transcript_fallback',
+      trajectoryType: dbResult?.trajectoryType ?? null,
+      notices: [
+        {
+          code: 'SQLITE_SANITY_FALLBACK',
+          sessionId,
+          reason,
+          message: `Antigravity SQLite counters failed sanity check (${reason}) for session ${sessionId}; fell back to transcript.jsonl.`
+        }
+      ],
+      steps: transcriptSteps.map((s) => ({ ...s, stepSource: 'transcript_jsonl' }))
+    };
+  }
+
+  const transcriptByIdx = new Map();
+  for (const ts of transcriptSteps) {
+    if (ts && Number.isFinite(Number(ts.stepIndex))) {
+      transcriptByIdx.set(Number(ts.stepIndex), ts);
+    }
+  }
+  const consumed = new Set();
+  const mergedSteps = [];
+
+  for (const dbStep of dbResult.steps) {
+    const stepIdx = Number(dbStep.idx);
+    const tStep = transcriptByIdx.get(stepIdx) || null;
+    if (tStep) consumed.add(stepIdx);
+
+    const thinkingTokens = Number(tStep?.thinkingTokens || 0);
+    const createdAt = dbStep.createdMs != null ? new Date(dbStep.createdMs).toISOString() : (tStep?.createdAt ?? null);
+    const finishedAt = dbStep.finishedMs != null ? new Date(dbStep.finishedMs).toISOString() : (tStep?.finishedAt ?? null);
+
+    mergedSteps.push({
+      ...(tStep || {}),
+      stepIndex: stepIdx,
+      type: tStep?.type || 'assistant',
+      rawType: tStep?.rawType || 'PLANNER_RESPONSE',
+      client: 'antigravity',
+      entrypoint: tStep?.entrypoint || 'antigravity',
+      createdAt,
+      finishedAt,
+      createdMs: dbStep.createdMs,
+      firstTokenMs: dbStep.firstTokenMs,
+      finishedMs: dbStep.finishedMs,
+      durationMs: dbStep.durationMs,
+      ttftMs: dbStep.ttftMs,
+      tokensPerSec: dbStep.tokensPerSec,
+      stepType: dbStep.stepType,
+      status: dbStep.status,
+      trajectoryType: dbStep.trajectoryType,
+      hadCompactionBefore: Boolean(dbStep.hadCompactionBefore || tStep?.hadCompactionBefore),
+      model: tStep?.model || null,
+      label: tStep?.label || null,
+      toolCalls: Array.isArray(tStep?.toolCalls) ? tStep.toolCalls : [],
+      errorText: tStep?.errorText || dbStep.errorDetailsText || null,
+      freshInputTokens: dbStep.inputTokens,
+      inputTokens: dbStep.inputTokens,
+      cacheReadTokens: dbStep.cacheReadTokens,
+      cacheCreationTokens: 0,
+      outputTokens: dbStep.outputTokens,
+      thinkingTokens,
+      totalPromptTokens: dbStep.inputTokens + dbStep.cacheReadTokens,
+      tokenUsage: {
+        freshInputTokens: dbStep.inputTokens,
+        inputTokens: dbStep.inputTokens,
+        cacheReadTokens: dbStep.cacheReadTokens,
+        cacheCreationTokens: 0,
+        outputTokens: dbStep.outputTokens,
+        thinkingTokens
+      },
+      stepSource: tStep ? 'merged' : 'sqlite_db'
+    });
+  }
+
+  for (const ts of transcriptSteps) {
+    const idx = Number(ts?.stepIndex);
+    if (!Number.isFinite(idx) || !consumed.has(idx)) {
+      mergedSteps.push({ ...ts, stepSource: 'transcript_jsonl' });
+    }
+  }
+
+  mergedSteps.sort((a, b) => Number(a.stepIndex ?? 0) - Number(b.stepIndex ?? 0));
+
+  return {
+    counterSource: 'sqlite_db',
+    trajectoryType: dbResult.trajectoryType ?? null,
+    notices: [],
+    steps: mergedSteps
+  };
 }
 
 function readAttrValue(val) {
@@ -696,6 +939,8 @@ export default {
   decodeAntigravityGenMetadata,
   discoverAntigravityConversationDbs,
   readAntigravityConversationDbMetrics,
+  validateAntigravityDbCounters,
+  mergeAntigravitySessionSources,
   parseOtelGenAiSpans,
   discoverLocalOtelFiles,
   extractStepTimingMetrics,

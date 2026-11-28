@@ -9,6 +9,7 @@ import {
   scanMcpListChangedCapabilities,
   estimateSubagentMcpInstructionsTax,
   runClaudeStartupAudit,
+  runAntigravityStartupAudit,
   formatClaudeStartupAuditReport
 } from '../src/cli/startup-audit.mjs';
 
@@ -179,6 +180,58 @@ test('BO-MCP-09 (#104791): enforces >5 servers + subagent guard, custom agent na
     assert.match(formatted, /Subagent mcp_instructions_delta tax \(#104791\)/);
     assert.match(formatted, /BO-MCP-09/);
     assert.equal(formatted.includes('\u2014'), false);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity Turn-0 parity: BO-CFG-01 harness, BO-MCP-05, BO-MCP-06, BO-MCP-07 (#1530), and BO-CFG-12 (#1890)', () => {
+  const home = makeTmp('burnoff-ag-parity-home-');
+  const ws = makeTmp('burnoff-ag-parity-ws-');
+  try {
+    fs.mkdirSync(path.join(home, '.gemini', 'config', 'plugins', 'demo-plugin'), { recursive: true });
+    writeText(
+      path.join(ws, '.agents', 'hooks.json'),
+      '// JSONC comment\n{\n  "hooks": {}\n}\n'
+    );
+    writeJson(path.join(ws, '.agents', 'mcp_config.json'), {
+      mcpServers: {
+        very_long_antigravity_mcp_server_alias_name: {
+          command: 'node',
+          capabilities: { tools: { listChanged: true } },
+          tools: ['create_or_update_pull_request_review_comment_thread'],
+          description: 'd'.repeat(17000)
+        }
+      }
+    });
+    writeJson(path.join(ws, 'package.json'), {
+      name: 'ag-parity-demo',
+      scripts: {
+        acpStdio: 'antigravity acp --stdio',
+        acpCustom: 'antigravity acp --agent reviewer-bot'
+      }
+    });
+
+    const agReport = runAntigravityStartupAudit({ homeDir: home, cwd: ws });
+    const cfg01 = agReport.lints.find((l) => l.ruleId === 'BO-CFG-01');
+    const mcp05 = agReport.lints.find((l) => l.ruleId === 'BO-MCP-05');
+    const mcp06 = agReport.lints.find((l) => l.ruleId === 'BO-MCP-06');
+    const mcp07 = agReport.lints.find((l) => l.ruleId === 'BO-MCP-07');
+    const cfg12 = agReport.lints.find((l) => l.ruleId === 'BO-CFG-12');
+
+    assert.ok(cfg01 && cfg01.harness === 'antigravity');
+    assert.ok(mcp05 && mcp05.harness === 'antigravity');
+    assert.ok(mcp06 && mcp06.harness === 'antigravity');
+    assert.ok(mcp07 && mcp07.harness === 'antigravity' && mcp07.severity === 'warn');
+    assert.match(mcp07.message, /16,384 bytes/);
+    assert.match(mcp07.message, /1 plugin\(s\)/);
+    assert.ok(cfg12 && cfg12.harness === 'antigravity' && cfg12.severity === 'warn');
+    assert.match(cfg12.message, /4\.0x \(est\.\)/);
+    assert.equal(agReport.antigravity.checks.mcpCheck.acpStdioDetected, true);
+    assert.equal(agReport.antigravity.checks.mcpCheck.eagerGateActive, true);
+    assert.equal(agReport.antigravity.checks.acpStdioManifest.status, 'warn');
+    assert.equal(agReport.antigravity.checks.acpCustomAgent.status, 'warn');
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(ws, { recursive: true, force: true });

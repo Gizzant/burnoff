@@ -35,7 +35,7 @@ export const UNEXPLAINED_RESET_LIKELY_CAUSES = Object.freeze([
 ]);
 
 const UPSTREAM_EVICTION_ADVICE =
-  'Upstream Gemini 4 serving eviction or shard cut detected; do not run /compact or shorten prompts (compacting forces another uncached rebuild).';
+  'Uncached tokens attributed to upstream Gemini 4 serving eviction or shard cut; do not run /compact or shorten prompts (compacting forces another uncached rebuild).';
 const CLAUDE_55_COMPACT_GUIDANCE =
   'Claude 5.5 /compact missed the warm prompt cache (#99624), rewriting full history; avoid unnecessary /compact on warm <1h sessions.';
 const ORCHESTRATOR_THRASH_GUIDANCE =
@@ -277,6 +277,12 @@ function normalizeCallRecord(raw = {}, orderIdx = 0) {
     hadToolsetChange: Boolean(raw.hadToolsetChange),
     hadMcpReload: Boolean(raw.hadMcpReload),
     hadHookEdit: Boolean(raw.hadHookEdit),
+    disableExperimentalBetas: Boolean(
+      raw.disableExperimentalBetas ||
+      raw.claudeCodeDisableExperimentalBetas ||
+      raw.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS === '1' ||
+      raw.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS === 'true'
+    ),
     claudeCodeVersion: raw.claudeCodeVersion || null,
     had1hTtl: Boolean(raw.cacheTtlTier === '1h' || Number(raw.cacheCreationEphemeral1hInputTokens || 0) > 0)
   };
@@ -538,20 +544,27 @@ export function attributeUncachedTokens(calls = [], options = {}) {
       }
 
       if (bucket === 'compaction_rebuild' && c.isClaude55) {
-        const effVersion = c.claudeCodeVersion || options.claudeCodeVersion || null;
-        const versionAffected = isVersionAtLeast(effVersion, PROVIDER_QUIRK_CONSTANTS.CLAUDE_55_COMPACT_MISS_MIN_VERSION);
-        const warmCache = !prevAny ||
-          c.startSec === null ||
-          prevAny.endSec === null ||
-          Math.max(0, c.startSec - prevAny.endSec) < (prevAny.had1hTtl ? idle1hTtlSeconds : idleMissSeconds);
-        const cacheMiss = prevAny
-          ? c.cacheRead < hitMinCachedShare * prevAny.prompt
-          : c.cacheRead === 0;
-        if (versionAffected && warmCache && cacheMiss && c.cacheCreationTokens >= c.minCacheableTokens) {
-          claude55MissState.calls += 1;
-          claude55MissState.tokens += c.uncached;
-          claude55MissState.cacheCreationTokens += c.cacheCreationTokens;
-          if (c.uncachedUsd !== null) claude55MissState.rawUsd += c.uncachedUsd;
+        const optionBetasDisabled = Boolean(
+          options.disableExperimentalBetas ||
+          options.env?.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS === '1' ||
+          options.env?.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS === 'true'
+        );
+        if (!c.disableExperimentalBetas && !optionBetasDisabled) {
+          const effVersion = c.claudeCodeVersion || options.claudeCodeVersion || null;
+          const versionAffected = isVersionAtLeast(effVersion, PROVIDER_QUIRK_CONSTANTS.CLAUDE_55_COMPACT_MISS_MIN_VERSION);
+          const warmCache = !prevAny ||
+            c.startSec === null ||
+            prevAny.endSec === null ||
+            Math.max(0, c.startSec - prevAny.endSec) < (prevAny.had1hTtl ? idle1hTtlSeconds : idleMissSeconds);
+          const cacheMiss = prevAny
+            ? c.cacheRead < hitMinCachedShare * prevAny.prompt
+            : c.cacheRead === 0;
+          if (versionAffected && warmCache && cacheMiss && c.cacheCreationTokens >= c.minCacheableTokens) {
+            claude55MissState.calls += 1;
+            claude55MissState.tokens += c.uncached;
+            claude55MissState.cacheCreationTokens += c.cacheCreationTokens;
+            if (c.uncachedUsd !== null) claude55MissState.rawUsd += c.uncachedUsd;
+          }
         }
       }
 
@@ -600,7 +613,8 @@ export function attributeUncachedTokens(calls = [], options = {}) {
           calls: appendFloorState.calls,
           tokens: appendFloorState.tokens,
           shareOfBucketPct: b.tokens > 0 ? Number(((appendFloorState.tokens / b.tokens) * 100).toFixed(1)) : 0,
-          estimatedUsd: Number(appendFloorState.rawUsd.toFixed(2))
+          estimatedUsd: Number(appendFloorState.rawUsd.toFixed(2)),
+          attributionStatus: 'attributed_to_upstream'
         },
         new_turn_delta: {
           calls: newTurnDeltaState.calls,
@@ -638,6 +652,7 @@ export function attributeUncachedTokens(calls = [], options = {}) {
           shareOfBucketPct: b.tokens > 0 ? Number(((upstreamEvictionState.tokens / b.tokens) * 100).toFixed(1)) : 0,
           estimatedUsd: Number(upstreamEvictionState.rawUsd.toFixed(2)),
           byPattern: { ...upstreamEvictionState.byPattern },
+          attributionStatus: 'attributed_to_upstream',
           advice: UPSTREAM_EVICTION_ADVICE
         },
         actionable_prefix_reset: {
@@ -664,6 +679,29 @@ export function attributeUncachedTokens(calls = [], options = {}) {
     };
   }
 
+  const appendFloorTokens = appendFloorState.tokens;
+  const upstreamEvictionTokens = upstreamEvictionState.tokens;
+  const excludedUpstreamTokens = appendFloorTokens + upstreamEvictionTokens;
+  const actionableWasteTokens =
+    bucketState.idle_ttl_miss.tokens +
+    bucketState.model_or_effort_switch.tokens +
+    actionableResetState.tokens;
+  const grossWasteTokens = actionableWasteTokens + excludedUpstreamTokens;
+  const excludedUpstreamSharePct =
+    totalUncachedTokens > 0 ? Number(((excludedUpstreamTokens / totalUncachedTokens) * 100).toFixed(1)) : 0;
+  const highUpstreamExclusionShare =
+    totalUncachedTokens >= 4096 && excludedUpstreamTokens / totalUncachedTokens > 0.50;
+  const notices = [];
+  if (highUpstreamExclusionShare) {
+    notices.push({
+      code: 'HIGH_UPSTREAM_EXCLUSION_SHARE',
+      excludedUpstreamTokens,
+      totalUncachedTokens,
+      excludedUpstreamSharePct,
+      message: `${excludedUpstreamSharePct}% of uncached input tokens (${excludedUpstreamTokens.toLocaleString('en-US')} / ${totalUncachedTokens.toLocaleString('en-US')}) were attributed to upstream heuristic patterns (<=60s, 150-260s, 701+/-25, shard-cut, append-floor). Heuristic exclusion >50% may mask real prompt-prefix churn.`
+    });
+  }
+
   return {
     totalUncachedTokens,
     reconciledSumTokens,
@@ -674,13 +712,15 @@ export function attributeUncachedTokens(calls = [], options = {}) {
         calls: appendFloorState.calls,
         tokens: appendFloorState.tokens,
         estimatedUsd: Number(appendFloorState.rawUsd.toFixed(2)),
-        floorTokens: gemini4AppendFloorTokens
+        floorTokens: gemini4AppendFloorTokens,
+        attributionStatus: 'attributed_to_upstream'
       },
       upstream_provider_eviction: {
         calls: upstreamEvictionState.calls,
         tokens: upstreamEvictionState.tokens,
         estimatedUsd: Number(upstreamEvictionState.rawUsd.toFixed(2)),
         byPattern: { ...upstreamEvictionState.byPattern },
+        attributionStatus: 'attributed_to_upstream',
         advice: UPSTREAM_EVICTION_ADVICE
       },
       claude55_compact_cache_miss: {
@@ -699,6 +739,18 @@ export function attributeUncachedTokens(calls = [], options = {}) {
         guidance: ORCHESTRATOR_THRASH_GUIDANCE
       }
     },
+    wasteSummary: {
+      attributionStatus: 'attributed_to_upstream',
+      grossWasteTokens,
+      excludedUpstreamTokens,
+      actionableWasteTokens,
+      appendFloorTokens,
+      upstreamEvictionTokens,
+      evictionByPattern: { ...upstreamEvictionState.byPattern },
+      excludedUpstreamSharePct,
+      highUpstreamExclusionShare
+    },
+    notices,
     normalizedHitRate: {
       totalPromptTokens,
       cacheReadTokens: totalCacheReadTokens,

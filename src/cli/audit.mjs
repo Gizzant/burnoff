@@ -19,10 +19,12 @@ import {
 } from '../storage/antigravity-parser.mjs';
 import { getSavedQuotaReceiptSummary } from '../storage/ledger.mjs';
 import { attributeUncachedTokens } from '../config/uncached-attribution.mjs';
+import { detectHarnessQuirks } from '../config/harness-quirks.mjs';
 import { valuateBatch } from '../config/pricing.mjs';
 import {
   discoverAntigravityConversationDbs,
   readAntigravityConversationDbMetrics,
+  mergeAntigravitySessionSources,
   discoverLocalOtelFiles,
   parseOtelGenAiSpans,
   extractStepTimingMetrics,
@@ -94,7 +96,10 @@ function summarizeParsedSession(meta, parsed, options = {}) {
         outputTokens: outTok,
         thinkingTokens: thinkTok
       },
-      options
+      {
+        ...options,
+        eventTimestampUtc: step.createdAt ?? options.eventTimestampUtc ?? null
+      }
     );
 
     inputTokens += inTok;
@@ -124,6 +129,10 @@ function summarizeParsedSession(meta, parsed, options = {}) {
 
   return {
     sessionId,
+    client: meta.client || parsed?.client || 'claude-code',
+    counterSource: parsed?.counterSource || 'transcript_jsonl',
+    trajectoryType: parsed?.trajectoryType ?? null,
+    notices: Array.isArray(parsed?.mergeNotices) ? parsed.mergeNotices : [],
     fileName: path.basename(meta.filePath || ''),
     projectSlug: meta.projectSlug || '',
     sessionTitle: parsed?.sessionTitle || '',
@@ -150,6 +159,7 @@ function summarizeParsedSession(meta, parsed, options = {}) {
       medianTtftMs: sessionTelemetry.medianTtftMs,
       medianTokensPerSec: sessionTelemetry.medianTokensPerSec
     },
+    _steps: steps,
     _stepTimings: stepTimings,
     attributionCalls,
     uncachedAttribution
@@ -190,16 +200,67 @@ export function auditClaudeSessions(options = {}) {
       .slice(0, limit);
   }
 
+  let dbPaths = [];
+  if (Array.isArray(options.antigravityDbPath)) {
+    dbPaths = options.antigravityDbPath.filter(Boolean);
+  } else if (typeof options.antigravityDbPath === 'string' && options.antigravityDbPath.trim()) {
+    dbPaths = [options.antigravityDbPath.trim()];
+  } else if (options.antigravityDbDir || includeAg) {
+    dbPaths = discoverAntigravityConversationDbs({
+      homeDir,
+      conversationDirs: options.antigravityDbDir ? [options.antigravityDbDir] : null,
+      maxDbs: options.sessionPath ? 1000 : Math.max(limit, 50)
+    });
+  }
+  const agDbBySessionId = new Map();
+  for (const dp of dbPaths) {
+    agDbBySessionId.set(path.basename(dp, '.db'), path.resolve(dp));
+  }
+
   const sessions = [];
+  const mergedDbPaths = new Set();
+  const counterSources = { sqlite_db: 0, transcript_jsonl: 0, transcript_fallback: 0 };
+  const allNotices = [];
+  let antigravityDbsScanned = 0;
+
   for (const meta of candidates) {
     const useAg = meta.client === 'antigravity' || isAntigravityTranscriptFile(meta.filePath);
-    const parsed = useAg
+    let parsed = useAg
       ? parseAntigravityTranscript(meta.filePath, { sessionId: meta.sessionId })
       : parseTranscriptIncremental(meta.filePath, {
           homeDir: explicitHomeDir,
           tailBytes: options.tailBytes
         });
-    sessions.push(summarizeParsedSession(meta, parsed, options));
+    if (useAg) {
+      const resolvedSid = parsed?.sessionId || meta.sessionId;
+      const matchedDbPath = agDbBySessionId.get(resolvedSid) || agDbBySessionId.get(meta.sessionId) || null;
+      let dbResult = null;
+      if (matchedDbPath) {
+        mergedDbPaths.add(path.resolve(matchedDbPath));
+        dbResult = readAntigravityConversationDbMetrics(matchedDbPath);
+        if (dbResult.ok) antigravityDbsScanned += 1;
+      }
+      const merged = mergeAntigravitySessionSources({
+        sessionId: resolvedSid,
+        dbResult,
+        transcriptParsed: parsed
+      });
+      parsed = {
+        ...parsed,
+        steps: merged.steps,
+        counterSource: merged.counterSource,
+        trajectoryType: merged.trajectoryType,
+        mergeNotices: merged.notices
+      };
+      if (Array.isArray(merged.notices) && merged.notices.length > 0) {
+        allNotices.push(...merged.notices);
+      }
+    }
+    const summarized = summarizeParsedSession(meta, parsed, options);
+    if (summarized.counterSource in counterSources) {
+      counterSources[summarized.counterSource] += 1;
+    }
+    sessions.push(summarized);
   }
 
   const totals = sessions.reduce(
@@ -247,7 +308,21 @@ export function auditClaudeSessions(options = {}) {
   totals.sdkCliSessions = sdkCliSessions;
   totals.sdkCliHeuristicApplied = Boolean(valuation.quotaBurnSummary?.sdkCliHeuristicApplied || sdkCliSessions > 0);
   const uncachedAttribution = attributeUncachedTokens(allAttributionCalls, {
-    claudeCodeVersion: options.claudeCodeVersion || null
+    claudeCodeVersion: options.claudeCodeVersion || null,
+    disableExperimentalBetas: Boolean(options.disableExperimentalBetas),
+    env: options.env || null
+  });
+  if (Array.isArray(uncachedAttribution.notices) && uncachedAttribution.notices.length > 0) {
+    allNotices.push(...uncachedAttribution.notices);
+  }
+  const harnessQuirks = detectHarnessQuirks({
+    sessions: sessions.map((s) => ({ ...s, steps: s._steps || [] })),
+    uncachedAttribution,
+    antigravityVersion: options.antigravityVersion || null,
+    env: options.env || null,
+    hookPayloads: options.hookPayloads || null,
+    geminiMdBytes: options.geminiMdBytes ?? null,
+    geminiMdTokens: options.geminiMdTokens ?? null
   });
 
   const otelFiles =
@@ -259,22 +334,16 @@ export function auditClaudeSessions(options = {}) {
     otelSpans.push(...parseOtelGenAiSpans(otelFile).spans);
   }
 
-  let dbPaths = [];
-  if (Array.isArray(options.antigravityDbPath)) {
-    dbPaths = options.antigravityDbPath.filter(Boolean);
-  } else if (typeof options.antigravityDbPath === 'string' && options.antigravityDbPath.trim()) {
-    dbPaths = [options.antigravityDbPath.trim()];
-  } else if (options.antigravityDbDir || (includeAg && !options.sessionPath)) {
-    dbPaths = discoverAntigravityConversationDbs({
-      homeDir,
-      conversationDirs: options.antigravityDbDir ? [options.antigravityDbDir] : null,
-      maxDbs: Math.min(limit, 50)
-    });
-  }
   const antigravityDbSteps = [];
-  let antigravityDbsScanned = 0;
+  const unmergedLimit = Math.min(limit, 50);
+  let unmergedScanned = 0;
   for (const dbPath of dbPaths) {
-    const dbRes = readAntigravityConversationDbMetrics(dbPath);
+    const resolvedDb = path.resolve(dbPath);
+    if (mergedDbPaths.has(resolvedDb)) continue;
+    if (options.sessionPath && !options.antigravityDbPath && !options.antigravityDbDir) continue;
+    if (unmergedScanned >= unmergedLimit) break;
+    unmergedScanned += 1;
+    const dbRes = readAntigravityConversationDbMetrics(resolvedDb);
     if (dbRes.ok) {
       antigravityDbsScanned += 1;
       antigravityDbSteps.push(...dbRes.steps);
@@ -290,11 +359,14 @@ export function auditClaudeSessions(options = {}) {
     antigravityDbsScanned
   });
 
-  const cleanSessions = sessions.map(({ attributionCalls: _calls, _stepTimings: _timings, ...rest }) => rest);
+  const cleanSessions = sessions.map(({ attributionCalls: _calls, _stepTimings: _timings, _steps: _rawSteps, ...rest }) => rest);
 
   return {
     ok: true,
     totals,
+    counterSources,
+    notices: allNotices,
+    harnessQuirks,
     telemetry,
     valuation,
     uncachedAttribution,
@@ -317,11 +389,17 @@ export function formatAuditReport(report = {}) {
       ? ` | Quota Burn: ${Number(t.normalizedQuotaBurnUnits || 0).toFixed(2)} Q-units (${Number(t.effectiveQuotaMultiplier || 1).toFixed(2)}x)`
       : '';
   const lines = [
-    `Burnoff Claude Code Session Audit (${t.sessions ?? 0} sessions, ${t.turns ?? 0} steps)`,
+    `Burnoff Session Audit (${t.sessions ?? 0} sessions, ${t.turns ?? 0} steps)`,
     `  Total Tokens   : ${(t.totalTokens ?? 0).toLocaleString('en-US')} (cache hit ${t.cacheHitPct ?? 0}%)`,
     `  Estimated Cost : $${Number(t.estimatedCostUsd || 0).toFixed(4)} | 200k-cliff turns=${t.cliffTurns ?? 0} | rewind branches=${t.rewindBranches ?? 0}${quotaTag}`,
     `  Guard Savings  : $${Number(report.ledger?.avoidedWriteUSD || 0).toFixed(4)} avoided (${(report.ledger?.avoidedWriteTokens || 0).toLocaleString('en-US')} tok)`
   ];
+  const cs = report.counterSources;
+  if (cs && (cs.sqlite_db > 0 || cs.transcript_fallback > 0)) {
+    lines.push(
+      `  Data Sources   : sqlite_db=${cs.sqlite_db || 0}, transcript_jsonl=${cs.transcript_jsonl || 0}, transcript_fallback=${cs.transcript_fallback || 0}`
+    );
+  }
   const perf = report.telemetry;
   if (perf) {
     const perfParts = [];
@@ -356,21 +434,32 @@ export function formatAuditReport(report = {}) {
   const thrash = buckets.model_or_effort_switch?.orchestratorThrash;
   if (thrash && thrash.calls > 0) {
     lines.push(
-      `  Provider Quirk : Orchestrator/model ping-pong thrash (${thrash.issueRef || '#1638'}): ${thrash.calls} calls, ${thrash.tokens.toLocaleString('en-US')} uncached tok — ${thrash.guidance}`
+      `  Provider Quirk : Orchestrator/model ping-pong thrash (${thrash.issueRef || '#1638'}): ${thrash.calls} calls, ${thrash.tokens.toLocaleString('en-US')} uncached tok -- ${thrash.guidance}`
     );
+  }
+  if (Array.isArray(report.harnessQuirks?.findings) && report.harnessQuirks.findings.length > 0) {
+    for (const f of report.harnessQuirks.findings) {
+      lines.push(`  Harness Quirk  : [${f.ruleId}] ${f.message}`);
+    }
   }
   if (Number(report.uncachedAttribution?.totalUncachedTokens || 0) > 0) {
     const driverLines = [];
     const idleMiss = buckets.idle_ttl_miss;
     if (idleMiss && idleMiss.tokens > 0) {
       driverLines.push(
-        `    - idle_ttl_miss: ${idleMiss.calls} calls, ${idleMiss.tokens.toLocaleString('en-US')} tok (${idleMiss.sharePct}%, ~$${Number(idleMiss.estimatedUsd || 0).toFixed(2)}) — consider 1h cache TTL for >5m review pauses`
+        `    - idle_ttl_miss: ${idleMiss.calls} calls, ${idleMiss.tokens.toLocaleString('en-US')} tok (${idleMiss.sharePct}%, ~$${Number(idleMiss.estimatedUsd || 0).toFixed(2)}) -- consider 1h cache TTL for >5m review pauses`
       );
     }
     const modelSwitch = buckets.model_or_effort_switch;
     if (modelSwitch && modelSwitch.tokens > 0) {
       driverLines.push(
         `    - model_or_effort_switch: ${modelSwitch.calls} calls, ${modelSwitch.tokens.toLocaleString('en-US')} tok (${modelSwitch.sharePct}%, ~$${Number(modelSwitch.estimatedUsd || 0).toFixed(2)})`
+      );
+    }
+    const appendFloor = buckets.incremental_tail?.subBuckets?.provider_append_floor;
+    if (appendFloor && appendFloor.tokens > 0) {
+      driverLines.push(
+        `    - provider_append_floor (attributed to upstream): ${appendFloor.calls} calls, ${appendFloor.tokens.toLocaleString('en-US')} tok (~$${Number(appendFloor.estimatedUsd || 0).toFixed(2)})`
       );
     }
     const unexplained = buckets.unexplained_prefix_reset;
@@ -388,9 +477,9 @@ export function formatAuditReport(report = {}) {
         emittedSub = true;
       }
       if (up && up.tokens > 0) {
-        const adviceHint = up.advice ? ` — ${up.advice}` : '';
+        const adviceHint = up.advice ? ` -- ${up.advice}` : '';
         driverLines.push(
-          `    - unexplained_prefix_reset (upstream eviction): ${up.calls} calls, ${up.tokens.toLocaleString('en-US')} tok (${up.shareOfBucketPct ?? unexplained.sharePct}%, ~$${Number(up.estimatedUsd || 0).toFixed(2)})${adviceHint}`
+          `    - unexplained_prefix_reset (upstream eviction): ${up.calls} calls, ${up.tokens.toLocaleString('en-US')} tok (${up.shareOfBucketPct ?? unexplained.sharePct}%, ~$${Number(up.estimatedUsd || 0).toFixed(2)}; attributed to upstream)${adviceHint}`
         );
         emittedSub = true;
       }

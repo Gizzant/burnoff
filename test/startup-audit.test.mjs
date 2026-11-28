@@ -271,16 +271,30 @@ test('Phase 4: audit --startup --ci isolates repo-local lints, emits GH annotati
     assert.equal(secWarnCode, 1);
     assert.match(secWarnOut.read(), /^::warning file=\.claude\/settings\.local\.json,title=BO-SEC-08::/m);
 
-    // Error-level retired model in .claude/settings.json fails even without --strict and emits ::error
+    // claude-sonnet-4-6 in .claude/settings.json is Active on Anthropic API -> info only (never ::error or exit 1)
     writeJson(path.join(ws, '.claude', 'settings.json'), { model: 'claude-sonnet-4-6' });
-    const errOut = capture();
-    const errCode = await runCli(
+    const claudeActiveOut = capture();
+    const claudeActiveCode = await runCli(
       ['audit', '--startup', '--ci', '--github-annotations', '--cwd', ws, '--home', home],
-      { stdout: errOut.stream, stderr: capture().stream }
+      { stdout: claudeActiveOut.stream, stderr: capture().stream }
     );
-    assert.equal(errCode, 1);
-    assert.match(errOut.read(), /^::error file=\.claude\/settings\.json,title=BO-CFG-09::/m);
-    assert.match(errOut.read(), /CI Verdict: FAIL/);
+    assert.equal(claudeActiveCode, 0);
+    assert.match(claudeActiveOut.read(), /CI Verdict: WARN/);
+    assert.equal(claudeActiveOut.read().includes('::error file=.claude/settings.json,title=BO-CFG-09::'), false);
+
+    // Error-level retired model in Antigravity config on/after 2026-11-30 fails even without --strict and emits ::error
+    writeJson(path.join(ws, '.agents', 'mcp_config.json'), { model: 'gemini-4-argon', mcpServers: {} });
+    const postNov30Report = runStartupAudit({
+      cwd: ws,
+      homeDir: home,
+      ci: true,
+      client: 'antigravity',
+      nowMs: Date.parse('2026-11-30T00:00:00Z')
+    });
+    const agCiEval = evaluateStartupAuditCi(postNov30Report, { cwd: ws });
+    assert.equal(agCiEval.verdict, 'FAIL');
+    assert.equal(agCiEval.exitCode, 1);
+    assert.ok(agCiEval.annotations.some((a) => a.startsWith('::error file=.agents/mcp_config.json,title=BO-CFG-09::')));
     assert.equal(evaluateStartupAuditCi(passJson, { cwd: ws }).verdict, 'PASS');
   } finally {
     fs.rmSync(home, { recursive: true, force: true });

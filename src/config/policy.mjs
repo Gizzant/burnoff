@@ -51,7 +51,10 @@ export const DEFAULT_POLICY = Object.freeze({
     maxPrTokens: 1_500_000,
     maxCacheMissRatio: 0.50,
     maxWasteRatio: 0.35,
+    wasteRatioBasis: 'actionable',
     maxRing0Violations: 0,
+    maxPrQuotaUnits: null,
+    quotaGateMode: 'warn',
     mode: 'enforce',
     failOnMissingTranscripts: false
   })

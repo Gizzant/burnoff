@@ -13,7 +13,7 @@ import {
   resolveClaudeConfigPaths,
   resolveAntigravityConfigPaths
 } from '../config/paths.mjs';
-import { resolveModelRateCard } from '../config/pricing.mjs';
+import { resolveModelRateCard, SUBSCRIPTION_QUOTA_CONSTANTS } from '../config/pricing.mjs';
 
 export const CALIBRATION_MANIFEST = Object.freeze({
   claudeCodeTurn0: Object.freeze({
@@ -58,6 +58,7 @@ export const DEFAULT_IDLE_COMPACT_MIN_TOKENS = 200000;
 export const SDK_CLI_QUOTA_MULTIPLIER_HEURISTIC = 1.8;
 export const COARSE_META_TOOL_MIN_SERVERS = 3;
 export const COARSE_META_TOOL_MIN_TOKENS = 10000;
+export const ANTIGRAVITY_ACP_STDIO_MANIFEST_MAX_BYTES = 16384;
 
 export const VERIFIED_CLAUDE_FLAGS = Object.freeze([
   '--chrome',
@@ -1119,7 +1120,9 @@ export function scanMcpToolNameLengthViolations({
   observedToolNames = [],
   manifestDirs = [],
   maxLength = 64,
-  repoOnly = false
+  repoOnly = false,
+  includeClaudeDefaults = true,
+  extraMcpFiles = []
 } = {}) {
   const disabledServers = new Set();
   const violationsByFullName = new Map();
@@ -1163,26 +1166,39 @@ export function scanMcpToolNameLengthViolations({
     }
   };
 
-  const projMcp = parseJsoncReadOnly(path.join(workspacePath, '.mcp.json'));
-  if (projMcp.parseOk && projMcp.parsed && typeof projMcp.parsed === 'object') {
-    inspectServerMap(projMcp.parsed.mcpServers || projMcp.parsed.servers || projMcp.parsed, projMcp.path.replace(/\\/g, '/'));
-  }
+  if (includeClaudeDefaults) {
+    const projMcp = parseJsoncReadOnly(path.join(workspacePath, '.mcp.json'));
+    if (projMcp.parseOk && projMcp.parsed && typeof projMcp.parsed === 'object') {
+      inspectServerMap(projMcp.parsed.mcpServers || projMcp.parsed.servers || projMcp.parsed, projMcp.path.replace(/\\/g, '/'));
+    }
 
-  const claudeJson = repoOnly
-    ? { parseOk: false, parsed: null }
-    : parseJsoncReadOnly(path.join(homeDir, '.claude.json'));
-  if (claudeJson.parseOk && claudeJson.parsed && typeof claudeJson.parsed === 'object') {
-    inspectServerMap(claudeJson.parsed.mcpServers, '~/.claude.json');
-    const projects = claudeJson.parsed.projects;
-    if (projects && typeof projects === 'object') {
-      const normWs = path.resolve(workspacePath).replace(/\\/g, '/').toLowerCase();
-      for (const [projKey, projCfg] of Object.entries(projects)) {
-        if (!projCfg || typeof projCfg !== 'object') continue;
-        const normKey = String(projKey || '').replace(/\\/g, '/').toLowerCase();
-        if (normKey === normWs && projCfg.mcpServers) {
-          inspectServerMap(projCfg.mcpServers, `~/.claude.json#projects[${projKey}]`);
+    const claudeJson = repoOnly
+      ? { parseOk: false, parsed: null }
+      : parseJsoncReadOnly(path.join(homeDir, '.claude.json'));
+    if (claudeJson.parseOk && claudeJson.parsed && typeof claudeJson.parsed === 'object') {
+      inspectServerMap(claudeJson.parsed.mcpServers, '~/.claude.json');
+      const projects = claudeJson.parsed.projects;
+      if (projects && typeof projects === 'object') {
+        const normWs = path.resolve(workspacePath).replace(/\\/g, '/').toLowerCase();
+        for (const [projKey, projCfg] of Object.entries(projects)) {
+          if (!projCfg || typeof projCfg !== 'object') continue;
+          const normKey = String(projKey || '').replace(/\\/g, '/').toLowerCase();
+          if (normKey === normWs && projCfg.mcpServers) {
+            inspectServerMap(projCfg.mcpServers, `~/.claude.json#projects[${projKey}]`);
+          }
         }
       }
+    }
+  }
+
+  for (const extraPath of Array.isArray(extraMcpFiles) ? extraMcpFiles : []) {
+    if (!extraPath) continue;
+    const extraMcp = parseJsoncReadOnly(extraPath);
+    if (extraMcp.parseOk && extraMcp.parsed && typeof extraMcp.parsed === 'object') {
+      inspectServerMap(
+        extraMcp.parsed.mcpServers || extraMcp.parsed.servers || extraMcp.parsed,
+        extraMcp.path.replace(/\\/g, '/')
+      );
     }
   }
 
@@ -1250,7 +1266,12 @@ export function scanMcpToolNameLengthViolations({
   };
 }
 
-function collectDisabledClaudeMcpServers({ homeDir = getHomeDir(), workspacePath = process.cwd() } = {}) {
+function collectDisabledMcpServers({
+  homeDir = getHomeDir(),
+  workspacePath = process.cwd(),
+  includeClaudeDefaults = true,
+  extraMcpFiles = []
+} = {}) {
   const disabledServers = new Set();
   const trackServerMap = (serversMap) => {
     if (!serversMap || typeof serversMap !== 'object' || Array.isArray(serversMap)) return;
@@ -1264,24 +1285,34 @@ function collectDisabledClaudeMcpServers({ homeDir = getHomeDir(), workspacePath
     }
   };
 
-  const projMcp = parseJsoncReadOnly(path.join(workspacePath, '.mcp.json'));
-  if (projMcp.parseOk && projMcp.parsed && typeof projMcp.parsed === 'object') {
-    trackServerMap(projMcp.parsed.mcpServers || projMcp.parsed.servers || projMcp.parsed);
-  }
+  if (includeClaudeDefaults) {
+    const projMcp = parseJsoncReadOnly(path.join(workspacePath, '.mcp.json'));
+    if (projMcp.parseOk && projMcp.parsed && typeof projMcp.parsed === 'object') {
+      trackServerMap(projMcp.parsed.mcpServers || projMcp.parsed.servers || projMcp.parsed);
+    }
 
-  const claudeJson = homeDir ? parseJsoncReadOnly(path.join(homeDir, '.claude.json')) : { parseOk: false, parsed: null };
-  if (claudeJson.parseOk && claudeJson.parsed && typeof claudeJson.parsed === 'object') {
-    trackServerMap(claudeJson.parsed.mcpServers);
-    const projects = claudeJson.parsed.projects;
-    if (projects && typeof projects === 'object') {
-      const normWs = path.resolve(workspacePath).replace(/\\/g, '/').toLowerCase();
-      for (const [projKey, projCfg] of Object.entries(projects)) {
-        if (!projCfg || typeof projCfg !== 'object') continue;
-        const normKey = String(projKey || '').replace(/\\/g, '/').toLowerCase();
-        if (normKey === normWs && projCfg.mcpServers) {
-          trackServerMap(projCfg.mcpServers);
+    const claudeJson = homeDir ? parseJsoncReadOnly(path.join(homeDir, '.claude.json')) : { parseOk: false, parsed: null };
+    if (claudeJson.parseOk && claudeJson.parsed && typeof claudeJson.parsed === 'object') {
+      trackServerMap(claudeJson.parsed.mcpServers);
+      const projects = claudeJson.parsed.projects;
+      if (projects && typeof projects === 'object') {
+        const normWs = path.resolve(workspacePath).replace(/\\/g, '/').toLowerCase();
+        for (const [projKey, projCfg] of Object.entries(projects)) {
+          if (!projCfg || typeof projCfg !== 'object') continue;
+          const normKey = String(projKey || '').replace(/\\/g, '/').toLowerCase();
+          if (normKey === normWs && projCfg.mcpServers) {
+            trackServerMap(projCfg.mcpServers);
+          }
         }
       }
+    }
+  }
+
+  for (const extraPath of Array.isArray(extraMcpFiles) ? extraMcpFiles : []) {
+    if (!extraPath) continue;
+    const extraMcp = parseJsoncReadOnly(extraPath);
+    if (extraMcp.parseOk && extraMcp.parsed && typeof extraMcp.parsed === 'object') {
+      trackServerMap(extraMcp.parsed.mcpServers || extraMcp.parsed.servers || extraMcp.parsed);
     }
   }
   return disabledServers;
@@ -1298,7 +1329,7 @@ function hasListChangedFlag(doc) {
 }
 
 /**
- * BO-MCP-06 (#2812, #1923): Scans Claude Code MCP configs, optional manifest dirs,
+ * BO-MCP-06 (#2812, #1923): Scans MCP configs, optional manifest dirs,
  * and runtime notifications for `tools.listChanged: true` / `notifications/tools/list_changed`,
  * guarding suppression when observed prefix <= 20k tokens.
  */
@@ -1309,9 +1340,16 @@ export function scanMcpListChangedCapabilities({
   runtimeListChangedServers = [],
   maxObservedCachedPrefixTokens = null,
   cachedPrefixThreshold = LIST_CHANGED_PREFIX_THRESHOLD,
-  repoOnly = false
+  repoOnly = false,
+  includeClaudeDefaults = true,
+  extraMcpFiles = []
 } = {}) {
-  const disabledServers = collectDisabledClaudeMcpServers({ homeDir: repoOnly ? null : homeDir, workspacePath });
+  const disabledServers = collectDisabledMcpServers({
+    homeDir: repoOnly ? null : homeDir,
+    workspacePath,
+    includeClaudeDefaults,
+    extraMcpFiles
+  });
   const flaggedByServer = new Map();
 
   const recordFlagged = (serverName, reason, source) => {
@@ -1335,26 +1373,39 @@ export function scanMcpListChangedCapabilities({
     }
   };
 
-  const projMcp = parseJsoncReadOnly(path.join(workspacePath, '.mcp.json'));
-  if (projMcp.parseOk && projMcp.parsed && typeof projMcp.parsed === 'object') {
-    inspectConfigMap(projMcp.parsed.mcpServers || projMcp.parsed.servers || projMcp.parsed, projMcp.path);
-  }
+  if (includeClaudeDefaults) {
+    const projMcp = parseJsoncReadOnly(path.join(workspacePath, '.mcp.json'));
+    if (projMcp.parseOk && projMcp.parsed && typeof projMcp.parsed === 'object') {
+      inspectConfigMap(projMcp.parsed.mcpServers || projMcp.parsed.servers || projMcp.parsed, projMcp.path);
+    }
 
-  const claudeJson = repoOnly
-    ? { parseOk: false, parsed: null }
-    : parseJsoncReadOnly(path.join(homeDir, '.claude.json'));
-  if (claudeJson.parseOk && claudeJson.parsed && typeof claudeJson.parsed === 'object') {
-    inspectConfigMap(claudeJson.parsed.mcpServers, '~/.claude.json');
-    const projects = claudeJson.parsed.projects;
-    if (projects && typeof projects === 'object') {
-      const normWs = path.resolve(workspacePath).replace(/\\/g, '/').toLowerCase();
-      for (const [projKey, projCfg] of Object.entries(projects)) {
-        if (!projCfg || typeof projCfg !== 'object') continue;
-        const normKey = String(projKey || '').replace(/\\/g, '/').toLowerCase();
-        if (normKey === normWs && projCfg.mcpServers) {
-          inspectConfigMap(projCfg.mcpServers, `~/.claude.json#projects[${projKey}]`);
+    const claudeJson = repoOnly
+      ? { parseOk: false, parsed: null }
+      : parseJsoncReadOnly(path.join(homeDir, '.claude.json'));
+    if (claudeJson.parseOk && claudeJson.parsed && typeof claudeJson.parsed === 'object') {
+      inspectConfigMap(claudeJson.parsed.mcpServers, '~/.claude.json');
+      const projects = claudeJson.parsed.projects;
+      if (projects && typeof projects === 'object') {
+        const normWs = path.resolve(workspacePath).replace(/\\/g, '/').toLowerCase();
+        for (const [projKey, projCfg] of Object.entries(projects)) {
+          if (!projCfg || typeof projCfg !== 'object') continue;
+          const normKey = String(projKey || '').replace(/\\/g, '/').toLowerCase();
+          if (normKey === normWs && projCfg.mcpServers) {
+            inspectConfigMap(projCfg.mcpServers, `~/.claude.json#projects[${projKey}]`);
+          }
         }
       }
+    }
+  }
+
+  for (const extraPath of Array.isArray(extraMcpFiles) ? extraMcpFiles : []) {
+    if (!extraPath) continue;
+    const extraMcp = parseJsoncReadOnly(extraPath);
+    if (extraMcp.parseOk && extraMcp.parsed && typeof extraMcp.parsed === 'object') {
+      inspectConfigMap(
+        extraMcp.parsed.mcpServers || extraMcp.parsed.servers || extraMcp.parsed,
+        extraMcp.path
+      );
     }
   }
 
@@ -1500,12 +1551,69 @@ const SECRET_ALLOW_PATTERNS = Object.freeze([
   { name: 'url_credentials', regex: /[a-z][a-z0-9+.-]*:\/\/[^:\s/]+:([^@\s/]+)@/i, captureGroup: 1 }
 ]);
 
-const RETIRED_MODELS_SPEC = Object.freeze({
-  'gemini-3.8-flash': { sunsetUtc: '2026-11-30T00:00:00Z', replacement: 'gemini-4-hydrogen' },
-  'gemini-4-argon': { sunsetUtc: '2026-11-30T00:00:00Z', replacement: 'gemini-4-hydrogen' },
-  'claude-opus-4-6': { sunsetUtc: '2026-11-18T00:00:00Z', replacement: 'claude-opus-5-5' },
-  'claude-sonnet-4-6': { sunsetUtc: '2026-11-18T00:00:00Z', replacement: 'claude-sonnet-5-5' },
-  'gpt-oss-120b': { sunsetUtc: '2026-11-18T00:00:00Z', replacement: 'gemini-4-hydrogen' }
+export const RETIRED_MODELS_SPEC = Object.freeze({
+  'gemini-3.8-flash': Object.freeze({
+    replacement: 'gemini-4-hydrogen',
+    antigravity: Object.freeze({
+      status: 'leaving_soon',
+      sunsetUtc: '2026-11-30T00:00:00Z',
+      sourceUrl: 'https://antigravity.google/docs/models',
+      checkedOn: '2026-11-27'
+    }),
+    anthropicApi: null
+  }),
+  'gemini-4-argon': Object.freeze({
+    replacement: 'gemini-4-hydrogen',
+    antigravity: Object.freeze({
+      status: 'leaving_soon',
+      sunsetUtc: '2026-11-30T00:00:00Z',
+      sourceUrl: 'https://antigravity.google/docs/models',
+      checkedOn: '2026-11-27'
+    }),
+    anthropicApi: null
+  }),
+  'claude-opus-4-6': Object.freeze({
+    replacement: 'claude-opus-5-5',
+    antigravity: Object.freeze({
+      status: 'leaving_soon',
+      sunsetUtc: '2026-11-30T00:00:00Z',
+      sourceUrl: 'https://antigravity.google/docs/models',
+      checkedOn: '2026-11-27'
+    }),
+    anthropicApi: Object.freeze({
+      status: 'active',
+      deprecationUtc: null,
+      notSoonerThanUtc: '2027-02-05T00:00:00Z',
+      sourceUrl: 'https://platform.claude.com/docs/en/about-claude/model-deprecations',
+      checkedOn: '2026-11-27'
+    })
+  }),
+  'claude-sonnet-4-6': Object.freeze({
+    replacement: 'claude-sonnet-5-5',
+    antigravity: Object.freeze({
+      status: 'leaving_soon',
+      sunsetUtc: '2026-11-30T00:00:00Z',
+      sourceUrl: 'https://antigravity.google/docs/models',
+      checkedOn: '2026-11-27'
+    }),
+    anthropicApi: Object.freeze({
+      status: 'active',
+      deprecationUtc: null,
+      notSoonerThanUtc: '2027-02-05T00:00:00Z',
+      sourceUrl: 'https://platform.claude.com/docs/en/about-claude/model-deprecations',
+      checkedOn: '2026-11-27'
+    })
+  }),
+  'gpt-oss-120b': Object.freeze({
+    replacement: 'gemini-4-hydrogen',
+    antigravity: Object.freeze({
+      status: 'leaving_soon',
+      sunsetUtc: '2026-11-30T00:00:00Z',
+      sourceUrl: 'https://antigravity.google/docs/models',
+      checkedOn: '2026-11-27'
+    }),
+    anthropicApi: null
+  })
 });
 
 function isPlaceholderSecretValue(val) {
@@ -1517,7 +1625,7 @@ function isPlaceholderSecretValue(val) {
   return false;
 }
 
-function collectStrictJsonLints(entries = []) {
+function collectStrictJsonLints(entries = [], { harness = 'claude-code' } = {}) {
   const warnings = [];
   const lints = [];
   for (const entry of entries) {
@@ -1528,7 +1636,7 @@ function collectStrictJsonLints(entries = []) {
     lints.push({
       ruleId: 'BO-CFG-01',
       severity: 'warn',
-      harness: 'claude-code',
+      harness,
       file,
       message: res.strict_json_syntax_warning,
       remediation: res.strict_json_syntax_warning
@@ -1684,6 +1792,7 @@ function auditLocalSettingsSecrets(projectLocalSettings, cwd) {
 function normalizeRetiredModelCandidate(raw) {
   let s = String(raw || '').trim().toLowerCase();
   if (!s) return '';
+  s = s.replace(/\[[12]m\]/gi, '').replace(/@\d{8}$/, '');
   s = s.replace(/^claude-(opus|sonnet|haiku)-4\.6/, 'claude-$1-4-6');
   s = s.replace(/^gemini-3-8-flash/, 'gemini-3.8-flash');
   let prev = '';
@@ -1694,35 +1803,124 @@ function normalizeRetiredModelCandidate(raw) {
   return s;
 }
 
+function extractFrontmatterModelPin(markdown = '') {
+  const fmMatch = String(markdown || '').match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!fmMatch) return null;
+  const m = fmMatch[1].match(/^\s*model\s*:\s*["']?([^"'\r\n#]+)["']?/im);
+  return m && m[1] ? m[1].trim() : null;
+}
+
 function auditRetiredModelsAndDeprecatedFlags({
   cwd,
+  homeDir = null,
   env = process.env,
   settingsLayers = [],
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  harness = 'claude-code',
+  isCustomGateway = false,
+  antigravityConfigFiles = [],
+  antigravityRuleFiles = [],
+  repoOnly = false
 } = {}) {
   const findings = [];
   const lints = [];
   const seenKeys = new Set();
 
-  const addModelFinding = (rawModel, source) => {
+  const addModelFinding = (rawModel, source, targetHarness = harness) => {
     const normalized = normalizeRetiredModelCandidate(rawModel);
     const spec = RETIRED_MODELS_SPEC[normalized];
     if (!spec) return;
-    const dedupeKey = `model:${normalized}:${source}`;
+    const dedupeKey = `model:${targetHarness}:${normalized}:${source}`;
     if (seenKeys.has(dedupeKey)) return;
     seenKeys.add(dedupeKey);
 
-    const sunsetMs = Date.parse(spec.sunsetUtc);
-    const retired = Number.isFinite(sunsetMs) && nowMs >= sunsetMs;
-    const severity = retired ? 'error' : 'warn';
-    const sunsetDate = spec.sunsetUtc.slice(0, 10);
-    const message = `Deprecated / Retired Model or Flag: Replace retired model ${rawModel} (sunset ${sunsetDate}) with ${spec.replacement} (found in ${source}).`;
+    if (targetHarness === 'antigravity') {
+      const pSpec = spec.antigravity;
+      if (!pSpec) return;
+      const sunsetMs = Date.parse(pSpec.sunsetUtc);
+      const retired = Number.isFinite(sunsetMs) && nowMs >= sunsetMs;
+      const severity = retired ? 'error' : 'warn';
+      const sunsetDate = pSpec.sunsetUtc.slice(0, 10);
+      const message = `Deprecated / Retired Model (Antigravity): Replace ${rawModel} (Antigravity sunset ${sunsetDate}) with ${spec.replacement} (found in ${source}).`;
+      findings.push({
+        kind: 'retired_model',
+        harness: 'antigravity',
+        modelId: normalized,
+        rawModel: String(rawModel),
+        sunsetUtc: pSpec.sunsetUtc,
+        replacement: spec.replacement,
+        sourceUrl: pSpec.sourceUrl,
+        checkedOn: pSpec.checkedOn,
+        severity,
+        source
+      });
+      lints.push({
+        ruleId: 'BO-CFG-09',
+        severity,
+        harness: 'antigravity',
+        file: source,
+        sourceUrl: pSpec.sourceUrl,
+        checkedOn: pSpec.checkedOn,
+        message,
+        remediation: `Migrate ${rawModel} to ${spec.replacement} before ${sunsetDate} (${pSpec.sourceUrl}).`
+      });
+      return;
+    }
+
+    const pSpec = spec.anthropicApi;
+    if (!pSpec) {
+      if (!isCustomGateway) return;
+      const agSunsetDate = spec.antigravity?.sunsetUtc ? spec.antigravity.sunsetUtc.slice(0, 10) : '2026-11-30';
+      const sourceUrl = spec.antigravity?.sourceUrl || 'https://antigravity.google/docs/models';
+      const checkedOn = spec.antigravity?.checkedOn || '2026-11-27';
+      const message = `Gateway Model Note: ${rawModel} is an Antigravity / third-party gateway model (Antigravity sunset ${agSunsetDate}; recommended replacement ${spec.replacement}) (found in ${source}).`;
+      findings.push({
+        kind: 'gateway_model_info',
+        harness: 'claude-code',
+        modelId: normalized,
+        rawModel: String(rawModel),
+        replacement: spec.replacement,
+        sourceUrl,
+        checkedOn,
+        severity: 'info',
+        source
+      });
+      lints.push({
+        ruleId: 'BO-CFG-09',
+        severity: 'info',
+        harness: 'claude-code',
+        file: source,
+        sourceUrl,
+        checkedOn,
+        message,
+        remediation: `Verify gateway model lifecycle for ${rawModel} (${sourceUrl}).`
+      });
+      return;
+    }
+
+    const retirementMs = pSpec.retirementUtc ? Date.parse(pSpec.retirementUtc) : NaN;
+    const depMs = pSpec.deprecationUtc ? Date.parse(pSpec.deprecationUtc) : NaN;
+    let severity = 'info';
+    if (Number.isFinite(retirementMs) && nowMs >= retirementMs) {
+      severity = 'error';
+    } else if (pSpec.deprecationUtc && (!Number.isFinite(depMs) || nowMs >= depMs)) {
+      severity = 'warn';
+    }
+    const notSoonerDate = pSpec.notSoonerThanUtc ? pSpec.notSoonerThanUtc.slice(0, 10) : 'TBD';
+    const message =
+      severity === 'info'
+        ? `Newer model available: ${spec.replacement} (${rawModel} is Active on Anthropic API; retirement not sooner than ${notSoonerDate}) (found in ${source}).`
+        : `Deprecated / Retired Model (Anthropic API): Replace ${rawModel} with ${spec.replacement} (found in ${source}).`;
     findings.push({
-      kind: 'retired_model',
+      kind: severity === 'info' ? 'newer_model_available' : 'retired_model',
+      harness: 'claude-code',
       modelId: normalized,
       rawModel: String(rawModel),
-      sunsetUtc: spec.sunsetUtc,
+      notSoonerThanUtc: pSpec.notSoonerThanUtc || null,
+      deprecationUtc: pSpec.deprecationUtc || null,
       replacement: spec.replacement,
+      sourceUrl: pSpec.sourceUrl,
+      checkedOn: pSpec.checkedOn,
       severity,
       source
     });
@@ -1731,77 +1929,60 @@ function auditRetiredModelsAndDeprecatedFlags({
       severity,
       harness: 'claude-code',
       file: source,
+      sourceUrl: pSpec.sourceUrl,
+      checkedOn: pSpec.checkedOn,
       message,
-      remediation: `Migrate ${rawModel} to ${spec.replacement} before ${sunsetDate}.`
+      remediation:
+        severity === 'info'
+          ? `Consider upgrading ${rawModel} to ${spec.replacement} (${pSpec.sourceUrl}).`
+          : `Migrate ${rawModel} to ${spec.replacement} (${pSpec.sourceUrl}).`
     });
   };
 
-  for (const layerEntry of settingsLayers) {
-    const doc = layerEntry?.doc?.parsed;
-    const source = layerEntry?.label || layerEntry?.doc?.path || 'settings.json';
-    if (!doc || typeof doc !== 'object') continue;
-    for (const k of ['model', 'defaultModel']) {
-      if (typeof doc[k] === 'string' && doc[k].trim()) {
-        addModelFinding(doc[k].trim(), source);
-      }
-    }
-    if (doc.env && typeof doc.env === 'object') {
-      for (const ek of [
-        'ANTHROPIC_MODEL',
-        'CLAUDE_MODEL',
-        'ANTHROPIC_DEFAULT_OPUS_MODEL',
-        'ANTHROPIC_DEFAULT_SONNET_MODEL',
-        'ANTHROPIC_DEFAULT_HAIKU_MODEL'
-      ]) {
-        if (typeof doc.env[ek] === 'string' && doc.env[ek].trim()) {
-          addModelFinding(doc.env[ek].trim(), `${source}#env.${ek}`);
+  const scanAgentMarkdownDirs = (dirs, targetHarness) => {
+    for (const dir of dirs) {
+      for (const fp of listMarkdownFilesInDir(dir)) {
+        try {
+          const text = fs.readFileSync(fp, 'utf8');
+          const pin = extractFrontmatterModelPin(text);
+          if (pin) addModelFinding(pin, fp.replace(/\\/g, '/'), targetHarness);
+        } catch {
+          // ignore: unreadable agent markdown file
         }
       }
     }
-    if (doc.disableArtifact === true) {
-      const dedupeKey = `flag:disableArtifact:${source}`;
-      if (!seenKeys.has(dedupeKey)) {
-        seenKeys.add(dedupeKey);
-        findings.push({
-          kind: 'deprecated_flag',
-          flag: 'disableArtifact',
-          severity: 'warn',
-          source
-        });
-        lints.push({
-          ruleId: 'BO-CFG-09',
-          severity: 'warn',
-          harness: 'claude-code',
-          file: source,
-          message: `Deprecated / Retired Model or Flag: Migrate deprecated "disableArtifact": true in ${source} to "enableArtifact": false or --disallowedTools Artifact.`,
-          remediation: 'Replace "disableArtifact": true with "enableArtifact": false or pass --disallowedTools Artifact.'
-        });
-      }
-    }
-  }
+  };
 
-  for (const ek of ['ANTHROPIC_MODEL', 'CLAUDE_MODEL', 'GEMINI_MODEL']) {
-    if (env && typeof env[ek] === 'string' && env[ek].trim()) {
-      addModelFinding(env[ek].trim(), `env:${ek}`);
-    }
-  }
-
-  const pkg = parseJsoncReadOnly(path.join(cwd, 'package.json'));
-  if (pkg.parseOk && pkg.parsed && typeof pkg.parsed === 'object' && pkg.parsed.scripts && typeof pkg.parsed.scripts === 'object') {
-    const retiredPattern = /\b(gemini-3[.-]8-flash|gemini-4-argon|claude-opus-4[.-]6|claude-sonnet-4[.-]6|gpt-oss-120b)(?:-[a-z0-9-]+)?\b/gi;
-    for (const [scriptName, scriptCmd] of Object.entries(pkg.parsed.scripts)) {
-      if (typeof scriptCmd !== 'string') continue;
-      for (const m of scriptCmd.matchAll(retiredPattern)) {
-        addModelFinding(m[0], `package.json#scripts.${scriptName}`);
+  if (harness === 'claude-code') {
+    for (const layerEntry of settingsLayers) {
+      const doc = layerEntry?.doc?.parsed;
+      const source = layerEntry?.label || layerEntry?.doc?.path || 'settings.json';
+      if (!doc || typeof doc !== 'object') continue;
+      for (const k of ['model', 'defaultModel']) {
+        if (typeof doc[k] === 'string' && doc[k].trim()) {
+          addModelFinding(doc[k].trim(), source, 'claude-code');
+        }
       }
-      if (/\bclaude\b[^\n]*\s--tools(?:\s|=|$)/.test(scriptCmd)) {
-        const source = `package.json#scripts.${scriptName}`;
-        const dedupeKey = `flag:--tools:${source}`;
+      if (doc.env && typeof doc.env === 'object') {
+        for (const ek of [
+          'ANTHROPIC_MODEL',
+          'CLAUDE_MODEL',
+          'ANTHROPIC_DEFAULT_OPUS_MODEL',
+          'ANTHROPIC_DEFAULT_SONNET_MODEL',
+          'ANTHROPIC_DEFAULT_HAIKU_MODEL'
+        ]) {
+          if (typeof doc.env[ek] === 'string' && doc.env[ek].trim()) {
+            addModelFinding(doc.env[ek].trim(), `${source}#env.${ek}`, 'claude-code');
+          }
+        }
+      }
+      if (doc.disableArtifact === true) {
+        const dedupeKey = `flag:disableArtifact:${source}`;
         if (!seenKeys.has(dedupeKey)) {
           seenKeys.add(dedupeKey);
           findings.push({
-            kind: 'forbidden_flag',
-            flag: '--tools',
+            kind: 'deprecated_flag',
+            flag: 'disableArtifact',
             severity: 'warn',
             source
           });
@@ -1810,17 +1991,113 @@ function auditRetiredModelsAndDeprecatedFlags({
             severity: 'warn',
             harness: 'claude-code',
             file: source,
-            message: `Deprecated / Retired Model or Flag: Never use strict allowlist --tools in ${source}; use --disallowedTools Artifact instead.`,
-            remediation: 'Replace --tools with --disallowedTools Artifact.'
+            message: `Deprecated / Retired Model or Flag: Migrate deprecated "disableArtifact": true in ${source} to "enableArtifact": false or --disallowedTools Artifact.`,
+            remediation: 'Replace "disableArtifact": true with "enableArtifact": false or pass --disallowedTools Artifact.'
           });
+        }
+      }
+    }
+
+    for (const ek of ['ANTHROPIC_MODEL', 'CLAUDE_MODEL']) {
+      if (env && typeof env[ek] === 'string' && env[ek].trim()) {
+        addModelFinding(env[ek].trim(), `env:${ek}`, 'claude-code');
+      }
+    }
+
+    const claudeAgentDirs = repoOnly || !homeDir
+      ? [path.join(cwd, '.claude', 'agents')]
+      : [path.join(homeDir, '.claude', 'agents'), path.join(cwd, '.claude', 'agents')];
+    scanAgentMarkdownDirs(claudeAgentDirs, 'claude-code');
+
+    const pkg = parseJsoncReadOnly(path.join(cwd, 'package.json'));
+    if (pkg.parseOk && pkg.parsed && typeof pkg.parsed === 'object' && pkg.parsed.scripts && typeof pkg.parsed.scripts === 'object') {
+      const retiredPattern = /\b(gemini-3[.-]8-flash|gemini-4-argon|claude-opus-4[.-]6|claude-sonnet-4[.-]6|gpt-oss-120b)(?:-[a-z0-9-]+)?\b/gi;
+      for (const [scriptName, scriptCmd] of Object.entries(pkg.parsed.scripts)) {
+        if (typeof scriptCmd !== 'string') continue;
+        if (/\bclaude\b/.test(scriptCmd) && !/\b(?:antigravity|gemini)\b/i.test(scriptCmd)) {
+          for (const m of scriptCmd.matchAll(retiredPattern)) {
+            addModelFinding(m[0], `package.json#scripts.${scriptName}`, 'claude-code');
+          }
+        }
+        if (/\bclaude\b[^\n]*\s--tools(?:\s|=|$)/.test(scriptCmd)) {
+          const source = `package.json#scripts.${scriptName}`;
+          const dedupeKey = `flag:--tools:${source}`;
+          if (!seenKeys.has(dedupeKey)) {
+            seenKeys.add(dedupeKey);
+            findings.push({
+              kind: 'forbidden_flag',
+              flag: '--tools',
+              severity: 'warn',
+              source
+            });
+            lints.push({
+              ruleId: 'BO-CFG-09',
+              severity: 'warn',
+              harness: 'claude-code',
+              file: source,
+              message: `Deprecated / Retired Model or Flag: Never use strict allowlist --tools in ${source}; use --disallowedTools Artifact instead.`,
+              remediation: 'Replace --tools with --disallowedTools Artifact.'
+            });
+          }
+        }
+      }
+    }
+  } else if (harness === 'antigravity') {
+    for (const ek of ['GEMINI_MODEL', 'ANTIGRAVITY_MODEL']) {
+      if (env && typeof env[ek] === 'string' && env[ek].trim()) {
+        addModelFinding(env[ek].trim(), `env:${ek}`, 'antigravity');
+      }
+    }
+
+    for (const cfgEntry of Array.isArray(antigravityConfigFiles) ? antigravityConfigFiles : []) {
+      const doc = cfgEntry?.doc?.parsed || cfgEntry?.parsed;
+      const source = cfgEntry?.label || cfgEntry?.doc?.path || cfgEntry?.path || '.agents/mcp_config.json';
+      if (!doc || typeof doc !== 'object') continue;
+      for (const k of ['model', 'defaultModel']) {
+        if (typeof doc[k] === 'string' && doc[k].trim()) {
+          addModelFinding(doc[k].trim(), String(source).replace(/\\/g, '/'), 'antigravity');
+        }
+      }
+      if (doc.env && typeof doc.env === 'object') {
+        for (const ek of ['GEMINI_MODEL', 'ANTIGRAVITY_MODEL', 'ANTHROPIC_MODEL']) {
+          if (typeof doc.env[ek] === 'string' && doc.env[ek].trim()) {
+            addModelFinding(doc.env[ek].trim(), `${String(source).replace(/\\/g, '/')}#env.${ek}`, 'antigravity');
+          }
+        }
+      }
+    }
+
+    const agAgentDirs = repoOnly || !homeDir
+      ? [path.join(cwd, '.agents', 'agents')]
+      : [path.join(homeDir, '.gemini', 'config', 'agents'), path.join(cwd, '.agents', 'agents')];
+    scanAgentMarkdownDirs(agAgentDirs, 'antigravity');
+    for (const rf of Array.isArray(antigravityRuleFiles) ? antigravityRuleFiles : []) {
+      if (!rf || !fs.existsSync(rf)) continue;
+      try {
+        const pin = extractFrontmatterModelPin(fs.readFileSync(rf, 'utf8'));
+        if (pin) addModelFinding(pin, String(rf).replace(/\\/g, '/'), 'antigravity');
+      } catch {
+        // ignore: unreadable Antigravity rule markdown
+      }
+    }
+
+    const pkg = parseJsoncReadOnly(path.join(cwd, 'package.json'));
+    if (pkg.parseOk && pkg.parsed && typeof pkg.parsed === 'object' && pkg.parsed.scripts && typeof pkg.parsed.scripts === 'object') {
+      const retiredPattern = /\b(gemini-3[.-]8-flash|gemini-4-argon|claude-opus-4[.-]6|claude-sonnet-4[.-]6|gpt-oss-120b)(?:-[a-z0-9-]+)?\b/gi;
+      for (const [scriptName, scriptCmd] of Object.entries(pkg.parsed.scripts)) {
+        if (typeof scriptCmd !== 'string') continue;
+        if (/\bclaude\b/.test(scriptCmd) && !/\b(?:antigravity|gemini)\b/i.test(scriptCmd)) continue;
+        for (const m of scriptCmd.matchAll(retiredPattern)) {
+          addModelFinding(m[0], `package.json#scripts.${scriptName}`, 'antigravity');
         }
       }
     }
   }
 
   const hasError = lints.some((l) => l.severity === 'error');
+  const hasWarn = lints.some((l) => l.severity === 'warn');
   return {
-    status: lints.length > 0 ? (hasError ? 'error' : 'warn') : 'pass',
+    status: hasError ? 'error' : hasWarn ? 'warn' : lints.length > 0 ? 'info' : 'pass',
     findings,
     lints
   };
@@ -2389,9 +2666,13 @@ export function runClaudeStartupAudit({
   });
   const deprecatedModelsAndFlags = auditRetiredModelsAndDeprecatedFlags({
     cwd: paths.cwd,
+    homeDir: paths.homeDir,
     env,
     settingsLayers,
-    nowMs
+    nowMs,
+    harness: 'claude-code',
+    isCustomGateway: mcpStartupTax.isCustomGateway,
+    repoOnly: isRepoOnly
   });
   const idleCompactionRoi = auditIdleCompactionConfig({
     settingsLayers,
@@ -2761,6 +3042,38 @@ function auditAntigravityRulesFiles(filePaths = []) {
   return { files, totalTokensEst, totalRuleCount, onDemandCount, status, advisories };
 }
 
+function collectAntigravityCommandSources({ cwd, projectHooks, userHooks, acpAgentCommand = null } = {}) {
+  const sources = [];
+  if (typeof acpAgentCommand === 'string' && acpAgentCommand.trim()) {
+    sources.push({ source: 'cli:acpAgentCommand', cmd: acpAgentCommand.trim() });
+  }
+  const pkg = parseJsoncReadOnly(path.join(cwd, 'package.json'));
+  if (pkg.parseOk && pkg.parsed?.scripts && typeof pkg.parsed.scripts === 'object') {
+    for (const [name, cmd] of Object.entries(pkg.parsed.scripts)) {
+      if (typeof cmd === 'string' && cmd.trim()) {
+        sources.push({ source: `package.json#scripts.${name}`, cmd: cmd.trim() });
+      }
+    }
+  }
+  for (const hookLayer of [projectHooks, userHooks]) {
+    const hooksObj = hookLayer?.parsed?.hooks;
+    const hookFile = String(hookLayer?.path || 'hooks.json').replace(/\\/g, '/');
+    if (!hooksObj || typeof hooksObj !== 'object') continue;
+    for (const entries of Object.values(hooksObj)) {
+      if (!Array.isArray(entries)) continue;
+      for (const ent of entries) {
+        const list = Array.isArray(ent?.hooks) ? ent.hooks : [ent];
+        for (const item of list) {
+          if (typeof item?.command === 'string' && item.command.trim()) {
+            sources.push({ source: hookFile, cmd: item.command.trim() });
+          }
+        }
+      }
+    }
+  }
+  return sources;
+}
+
 /**
  * Runs Turn-0 startup config, rules-count, and MCP config audit for Google Antigravity.
  */
@@ -2770,7 +3083,11 @@ export function runAntigravityStartupAudit({
   hostPlatform = process.platform,
   nowMs = Date.now(),
   repoOnly = false,
-  ci = false
+  ci = false,
+  env = process.env,
+  manifestDirs = [],
+  acpStdio = false,
+  acpAgentCommand = null
 } = {}) {
   const isRepoOnly = Boolean(repoOnly || ci);
   const paths = resolveAntigravityConfigPaths({ homeDir, cwd, platform: hostPlatform });
@@ -2782,6 +3099,10 @@ export function runAntigravityStartupAudit({
   const userMcp = isRepoOnly
     ? makeMissingJsoncStub(paths.userMcpJson)
     : parseJsoncReadOnly(paths.userMcpJson);
+  const projectSettings = parseJsoncReadOnly(path.join(paths.projectAgentsDir, 'settings.json'));
+  const userSettings = isRepoOnly
+    ? makeMissingJsoncStub(path.join(paths.geminiConfigDir, 'settings.json'))
+    : parseJsoncReadOnly(path.join(paths.geminiConfigDir, 'settings.json'));
 
   const ruleFiles = isRepoOnly
     ? filterFilesWithinCwd([...paths.rulesFiles, ...listMarkdownFilesInDir(paths.projectRulesDir)], cwd)
@@ -2793,13 +3114,16 @@ export function runAntigravityStartupAudit({
   const rulesBucket = auditAntigravityRulesFiles(ruleFiles);
   const strictJsonSyntax = collectStrictJsonLints(
     isRepoOnly
-      ? [{ res: projectHooks }, { res: projectMcp }]
+      ? [{ res: projectHooks }, { res: projectMcp }, { res: projectSettings }]
       : [
           { res: projectHooks },
           { res: userHooks },
           { res: projectMcp },
-          { res: userMcp }
-        ]
+          { res: userMcp },
+          { res: projectSettings },
+          { res: userSettings }
+        ],
+    { harness: 'antigravity' }
   );
   const volatilePrefix = auditVolatilePromptPrefix({
     ruleFilePaths: ruleFiles,
@@ -2813,35 +3137,198 @@ export function runAntigravityStartupAudit({
   });
 
   const configuredServers = [];
+  const activeServersMap = {};
+  let hasExplicitEagerServer = false;
   for (const src of [userMcp.parsed, projectMcp.parsed]) {
-    if (src && typeof src.mcpServers === 'object' && !Array.isArray(src.mcpServers)) {
-      for (const [name, cfg] of Object.entries(src.mcpServers)) {
-        if (cfg && cfg.disabled !== true) {
-          configuredServers.push(name);
+    const serversMap = src && typeof src === 'object' ? src.mcpServers || src.servers : null;
+    if (serversMap && typeof serversMap === 'object' && !Array.isArray(serversMap)) {
+      for (const [name, cfg] of Object.entries(serversMap)) {
+        if (!cfg || typeof cfg !== 'object' || cfg.disabled === true || cfg.enabled === false) continue;
+        configuredServers.push(name);
+        activeServersMap[name] = cfg;
+        if (cfg.eager === true || String(cfg.loading || '').toLowerCase() === 'eager') {
+          hasExplicitEagerServer = true;
         }
       }
     }
   }
   const uniqueServers = [...new Set(configuredServers)];
-  const mcpTaxTokens = uniqueServers.length * DEFAULT_MCP_INSTRUCTIONS_TOKENS_PER_SERVER;
-  const mcpStatus = uniqueServers.length >= SUBAGENT_MCP_MIN_SERVERS ? 'warn' : 'pass';
+
+  const cmdSources = collectAntigravityCommandSources({
+    cwd: paths.cwd,
+    projectHooks,
+    userHooks,
+    acpAgentCommand
+  });
+  const acpStdioSources = cmdSources
+    .filter((item) => /\bacp\b[^\n]*--stdio\b/i.test(item.cmd))
+    .map((item) => item.source);
+  const acpStdioDetected = Boolean(
+    acpStdio ||
+      /^(1|true)$/i.test(String(env?.ANTIGRAVITY_ACP_STDIO || '').trim()) ||
+      acpStdioSources.length > 0
+  );
+
+  const eagerGateActive = hasExplicitEagerServer || (acpStdioDetected && uniqueServers.length > 0);
+  const mcpTaxTokens = eagerGateActive ? uniqueServers.length * DEFAULT_MCP_INSTRUCTIONS_TOKENS_PER_SERVER : 0;
+  const mcpStatus = eagerGateActive && uniqueServers.length >= SUBAGENT_MCP_MIN_SERVERS ? 'warn' : 'pass';
   const mcpCheck = {
     status: mcpStatus,
+    eagerGateActive,
+    hasExplicitEagerServer,
+    acpStdioDetected,
     configuredServerNames: uniqueServers,
     startupTaxTokensPerTurn: mcpTaxTokens,
     isEstimated: true,
-    summaryLine: `Antigravity MCP servers active: ${uniqueServers.length} (~${mcpTaxTokens} est. tok/turn)`
+    summaryLine: eagerGateActive
+      ? `Antigravity MCP servers active: ${uniqueServers.length} (~${mcpTaxTokens} est. tok/turn)`
+      : `Antigravity MCP servers active: ${uniqueServers.length} (lazy IDE loading active; 0 eager Turn-0 tok/turn)`
   };
   const mcpProxyAndMetaTool = evaluateMcpProxyAndMetaToolCoaching({
     harness: 'antigravity',
-    eagerGateActive: uniqueServers.length > 0,
+    eagerGateActive,
     configuredServerCount: uniqueServers.length,
     configuredServerNames: uniqueServers,
     startupTaxTokensPerTurn: mcpTaxTokens,
     file: paths.projectMcpJson.replace(/\\/g, '/')
   });
 
-  const lints = [...strictJsonSyntax.lints, ...volatilePrefix.lints, ...mcpProxyAndMetaTool.lints];
+  const agMcpFiles = isRepoOnly ? [paths.projectMcpJson] : [paths.projectMcpJson, paths.userMcpJson];
+  const mcpToolViolations = scanMcpToolNameLengthViolations({
+    homeDir: paths.homeDir,
+    workspacePath: paths.cwd,
+    manifestDirs,
+    repoOnly: isRepoOnly,
+    includeClaudeDefaults: false,
+    extraMcpFiles: agMcpFiles
+  });
+  const mcpToolNameLength = {
+    status: mcpToolViolations.violations.length > 0 ? 'warn' : 'pass',
+    maxLength: mcpToolViolations.maxLength,
+    violations: mcpToolViolations.violations
+  };
+  const mcpListChanged = scanMcpListChangedCapabilities({
+    homeDir: paths.homeDir,
+    workspacePath: paths.cwd,
+    manifestDirs,
+    repoOnly: isRepoOnly,
+    includeClaudeDefaults: false,
+    extraMcpFiles: agMcpFiles
+  });
+
+  const totalMcpManifestBytes = Object.keys(activeServersMap).length > 0
+    ? Buffer.byteLength(JSON.stringify({ mcpServers: activeServersMap }), 'utf8')
+    : 0;
+  let installedPluginCount = 0;
+  if (!isRepoOnly) {
+    const pluginsDir = path.join(paths.geminiConfigDir, 'plugins');
+    if (fs.existsSync(pluginsDir)) {
+      try {
+        installedPluginCount = fs.readdirSync(pluginsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).length;
+      } catch {
+        installedPluginCount = 0; // ignore: unreadable Antigravity plugins dir
+      }
+    }
+  }
+  const acpManifestOverflow = Boolean(
+    acpStdioDetected && totalMcpManifestBytes > ANTIGRAVITY_ACP_STDIO_MANIFEST_MAX_BYTES
+  );
+  const acpStdioManifest = {
+    status: acpManifestOverflow ? 'warn' : 'pass',
+    acpStdioDetected,
+    totalMcpManifestBytes,
+    thresholdBytes: ANTIGRAVITY_ACP_STDIO_MANIFEST_MAX_BYTES,
+    installedPluginCount
+  };
+
+  const customAgentMatches = [];
+  for (const item of cmdSources) {
+    const m = item.cmd.match(/\bacp\b[^\n]*--agent(?:\s+|=)([^\s"']+)/i);
+    if (m && m[1]) {
+      customAgentMatches.push({
+        source: item.source,
+        agentName: m[1]
+      });
+    }
+  }
+  const acpCustomAgent = {
+    status: customAgentMatches.length > 0 ? 'warn' : 'pass',
+    multiplierEst: SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_MULTIPLIER,
+    matches: customAgentMatches
+  };
+
+  const deprecatedModelsAndFlags = auditRetiredModelsAndDeprecatedFlags({
+    cwd: paths.cwd,
+    homeDir: paths.homeDir,
+    env,
+    nowMs,
+    harness: 'antigravity',
+    antigravityConfigFiles: [
+      { label: paths.projectMcpJson, doc: projectMcp },
+      { label: paths.userMcpJson, doc: userMcp },
+      { label: paths.projectHooksJson, doc: projectHooks },
+      { label: paths.userHooksJson, doc: userHooks },
+      { label: projectSettings.path, doc: projectSettings },
+      { label: userSettings.path, doc: userSettings }
+    ],
+    antigravityRuleFiles: ruleFiles,
+    repoOnly: isRepoOnly
+  });
+
+  const lints = [
+    ...strictJsonSyntax.lints,
+    ...volatilePrefix.lints,
+    ...mcpProxyAndMetaTool.lints,
+    ...deprecatedModelsAndFlags.lints
+  ];
+  for (const v of mcpToolViolations.violations) {
+    lints.push({
+      ruleId: 'BO-MCP-05',
+      severity: 'warn',
+      harness: 'antigravity',
+      file: v.source,
+      message: `MCP 64-Char Tool Name Risk (#97616): Tool ${v.fullName} (${v.length} chars > 64) risks provider validation failures. Shorten the MCP server alias in config.`,
+      remediation: `Shorten MCP server alias "${v.serverName}" so mcp__<server>__<tool> <= 64 chars.`
+    });
+  }
+  if (mcpListChanged.status === 'warn') {
+    for (const fsrv of mcpListChanged.flaggedServers) {
+      lints.push({
+        ruleId: 'BO-MCP-06',
+        severity: 'warn',
+        harness: 'antigravity',
+        file: fsrv.source,
+        message: `Dynamic MCP Cache Bust Risk (#2812): Server "${fsrv.serverName}" advertises ${fsrv.reason}, which mutates the tool prefix and invalidates KV prompt caches mid-session.`,
+        remediation: `Pin tools statically or disconnect "${fsrv.serverName}" between sessions when not needed.`
+      });
+    }
+  }
+  if (acpManifestOverflow) {
+    const primaryMcpFile = (projectMcp.exists ? paths.projectMcpJson : paths.userMcpJson).replace(/\\/g, '/');
+    const pluginNote =
+      installedPluginCount > 0
+        ? ` and may evict skills across ${installedPluginCount} plugin(s) in ~/.gemini/config/plugins/`
+        : '';
+    lints.push({
+      ruleId: 'BO-MCP-07',
+      severity: 'warn',
+      harness: 'antigravity',
+      file: primaryMcpFile,
+      message: `ACP --stdio ForceAllToolsEager Manifest Overflow (#1530): Active MCP manifest (${totalMcpManifestBytes.toLocaleString('en-US')} bytes > ${ANTIGRAVITY_ACP_STDIO_MANIFEST_MAX_BYTES.toLocaleString('en-US')} bytes) risks truncation/tool eviction under ACP --stdio${pluginNote}.`,
+      remediation: 'Prune unused MCP servers or trim schema descriptions before running ACP --stdio.'
+    });
+  }
+  for (const hit of customAgentMatches) {
+    lints.push({
+      ruleId: 'BO-CFG-12',
+      severity: 'warn',
+      harness: 'antigravity',
+      file: hit.source,
+      message: `ACP Custom Agent Quota Multiplier (#1890): Antigravity 1.5.17 "acp --agent ${hit.agentName}" incurs ~${SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_MULTIPLIER.toFixed(1)}x (est.) quota burn vs standard workspace turns.`,
+      remediation: 'Prefer standard workspace sessions unless custom agent isolation is required.'
+    });
+  }
+
   let issueCount = lints.filter((l) => l.severity !== 'info').length;
   let estimatedTurn0ReclaimableTokens = 0;
   if (mcpStatus === 'warn') {
@@ -2867,6 +3354,11 @@ export function runAntigravityStartupAudit({
       checks: {
         mcpCheck,
         mcpProxyAndMetaTool,
+        mcpToolNameLength,
+        mcpListChanged,
+        acpStdioManifest,
+        acpCustomAgent,
+        deprecatedModelsAndFlags,
         strictJsonSyntax,
         volatilePrefix
       }
@@ -3116,6 +3608,8 @@ export default {
   SDK_CLI_QUOTA_MULTIPLIER_HEURISTIC,
   COARSE_META_TOOL_MIN_SERVERS,
   COARSE_META_TOOL_MIN_TOKENS,
+  ANTIGRAVITY_ACP_STDIO_MANIFEST_MAX_BYTES,
+  RETIRED_MODELS_SPEC,
   VERIFIED_CLAUDE_FLAGS,
   FORBIDDEN_WORKAROUND_FLAGS,
   isLocalhostBaseUrl,

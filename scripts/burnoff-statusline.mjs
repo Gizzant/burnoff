@@ -7,6 +7,8 @@
 
 import fs from 'node:fs';
 import { readLedgerSummary } from '../src/storage/ledger.mjs';
+import { normalizeCacheTokenAccounting } from '../src/config/uncached-attribution.mjs';
+import { HARNESS_QUIRK_CONSTANTS } from '../src/config/harness-quirks.mjs';
 import { isCliEntrypoint } from '../hooks/hook-io.mjs';
 
 function formatCompactTokens(tokens = 0) {
@@ -56,12 +58,51 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
     parts.push(`ctx: ${Math.round(usedPct)}%`);
   }
 
+  const telemetryOpt = options.telemetry || payload.telemetry || payload.metrics || {};
+  const modelId = String(
+    payload.model?.id || payload.model?.display_name || payload.model || telemetryOpt.model || ''
+  );
+  const usageObj =
+    payload.context_window?.current_usage ||
+    payload.usage ||
+    payload.token_usage ||
+    telemetryOpt.usage ||
+    null;
+  const acct = usageObj && typeof usageObj === 'object' ? normalizeCacheTokenAccounting(usageObj, modelId) : null;
+  if (acct && acct.hitRate !== null && acct.totalPrompt > 0) {
+    parts.push(`hit: ${Math.round(acct.hitRate * 100)}%`);
+  } else {
+    const rawHitPct = telemetryOpt.cacheHitPct ?? payload.cache_hit_pct ?? payload.cacheHitPct;
+    const hitPct = rawHitPct === null || rawHitPct === undefined ? NaN : Number(rawHitPct);
+    if (Number.isFinite(hitPct) && hitPct >= 0 && hitPct <= 100) {
+      parts.push(`hit: ${Math.round(hitPct)}%`);
+    }
+  }
+
+  const isGemini4 = /gemini[-\s]?4/i.test(modelId);
+  const isAntigravity =
+    String(options.client || payload.client || payload.harness || '').toLowerCase() === 'antigravity' ||
+    Boolean(payload.antigravity) ||
+    Number(payload.context_window?.binary_clamp_tokens) === HARNESS_QUIRK_CONSTANTS.ANTIGRAVITY_BINARY_CLAMP_TOKENS ||
+    (isGemini4 && acct?.accounting === 'gemini_inclusive');
+  const contextTokens =
+    acct?.totalPrompt ||
+    Number(payload.context_window?.current_tokens ?? payload.context_window?.used_tokens ?? telemetryOpt.contextTokens ?? 0);
+  if (
+    isGemini4 &&
+    isAntigravity &&
+    Number.isFinite(contextTokens) &&
+    contextTokens >=
+      HARNESS_QUIRK_CONSTANTS.ANTIGRAVITY_BINARY_CLAMP_TOKENS * HARNESS_QUIRK_CONSTANTS.ANTIGRAVITY_CLAMP_WARN_PCT
+  ) {
+    parts.push(`clamp: ${Math.round(contextTokens / 1000)}k/256k`);
+  }
+
   const sessionCost = Number(payload.cost?.total_cost_usd);
   if (Number.isFinite(sessionCost) && sessionCost > 0) {
     parts.push(`sess: ${formatUsd(sessionCost)}`);
   }
 
-  const telemetryOpt = options.telemetry || payload.telemetry || payload.metrics || {};
   const ttftMs = Number(
     telemetryOpt.medianTtftMs ?? telemetryOpt.ttftMs ?? telemetryOpt.ttft_ms ?? payload.ttft_ms ?? payload.ttftMs
   );

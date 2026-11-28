@@ -298,6 +298,16 @@
       "shortLabel": "Carbon",
       "family": "carbon",
       "generation": "4",
+      "aliases": [
+        "m427",
+        "m437",
+        "m438",
+        "m670",
+        "gemini-pro-orchestrator",
+        "gemini-pro-orchestrator-carbon",
+        "orchestrator-carbon",
+        "gemini-4-carbon-cyber-permissive"
+      ],
       "contextCeiling": 1048576,
       "operationalSoftCeiling": 200000,
       "ratesPer1M": {
@@ -350,6 +360,10 @@
       "shortLabel": "Argon",
       "family": "argon",
       "generation": "4",
+      "aliases": [
+        "gemini-pro-orchestrator-argon",
+        "orchestrator-argon"
+      ],
       "contextCeiling": 1048576,
       "operationalSoftCeiling": 200000,
       "ratesPer1M": {
@@ -402,6 +416,10 @@
       "shortLabel": "Neon",
       "family": "neon",
       "generation": "4",
+      "aliases": [
+        "gemini-pro-orchestrator-neon",
+        "orchestrator-neon"
+      ],
       "contextCeiling": 1048576,
       "operationalSoftCeiling": 200000,
       "ratesPer1M": {
@@ -427,6 +445,8 @@
       "family": "hydrogen",
       "generation": "4",
       "aliases": [
+        "gemini-pro-orchestrator-hydrogen",
+        "orchestrator-hydrogen",
         "gemini-4-hydrogen-tiered-high",
         "gemini-4-hydrogen-tiered-medium",
         "gemini-4-hydrogen-tiered-low"
@@ -455,6 +475,10 @@
       "shortLabel": "Flash 3.8",
       "family": "flash",
       "generation": "3.8",
+      "aliases": [
+        "gemini-3.8-flash",
+        "gemini-flash"
+      ],
       "contextCeiling": 1000000,
       "operationalSoftCeiling": 200000,
       "ratesPer1M": {

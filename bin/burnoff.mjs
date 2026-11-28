@@ -27,7 +27,7 @@ function getPackageVersion() {
   } catch (err) {
     void err; // ignore: package.json read fallback
   }
-  return '1.4.1';
+  return '2.0.0';
 }
 
 const BOOLEAN_FLAGS = new Set([
@@ -245,6 +245,7 @@ async function handlePrCost(flags, io) {
     client: typeof flags.client === 'string' ? flags.client : 'auto',
     base: typeof flags.base === 'string' ? flags.base : 'main',
     head: typeof flags.head === 'string' ? flags.head : 'HEAD',
+    wasteRatioBasis: typeof flags['waste-basis'] === 'string' ? flags['waste-basis'] : undefined,
     providerUsagePath: typeof flags['provider-usage'] === 'string' ? flags['provider-usage'] : undefined
   });
   if (!report.ok) {
@@ -285,7 +286,10 @@ async function handleCiGate(flags, io) {
     base: typeof flags.base === 'string' ? flags.base : 'main',
     head: typeof flags.head === 'string' ? flags.head : 'HEAD',
     inputPath: typeof flags.input === 'string' ? flags.input : undefined,
+    wasteRatioBasis: typeof flags['waste-basis'] === 'string' ? flags['waste-basis'] : undefined,
     providerUsagePath: typeof flags['provider-usage'] === 'string' ? flags['provider-usage'] : undefined,
+    maxPrQuotaUnits: flags['max-pr-quota-units'] !== undefined ? Number(flags['max-pr-quota-units']) : undefined,
+    quotaGateMode: typeof flags['quota-gate-mode'] === 'string' ? flags['quota-gate-mode'] : undefined,
     strict: Boolean(flags.strict)
   });
   if (result.verdict === 'ERROR') {

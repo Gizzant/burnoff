@@ -45,7 +45,22 @@ const SHORT_MODEL_ALIASES = Object.freeze({
   mythos: 'claude-mythos-5-2',
   'claude-opus-4': 'claude-opus-4-0',
   'claude-sonnet-4': 'claude-sonnet-4-0',
-  'claude-3-5-sonnet-v2': 'claude-3-5-sonnet'
+  'claude-3-5-sonnet-v2': 'claude-3-5-sonnet',
+  m427: 'gemini-4-carbon',
+  m437: 'gemini-4-carbon',
+  m438: 'gemini-4-carbon',
+  m670: 'gemini-4-carbon',
+  'gemini-pro-orchestrator': 'gemini-4-carbon',
+  'gemini-pro-orchestrator-carbon': 'gemini-4-carbon',
+  'orchestrator-carbon': 'gemini-4-carbon',
+  'gemini-pro-orchestrator-argon': 'gemini-4-argon',
+  'orchestrator-argon': 'gemini-4-argon',
+  'gemini-pro-orchestrator-neon': 'gemini-4-neon',
+  'orchestrator-neon': 'gemini-4-neon',
+  'gemini-pro-orchestrator-hydrogen': 'gemini-4-hydrogen',
+  'orchestrator-hydrogen': 'gemini-4-hydrogen',
+  'gemini-4-carbon-cyber-permissive': 'gemini-4-carbon',
+  'gemini-flash': 'gemini-3-8-flash'
 });
 
 function canonicalizeModelToken(rawModelId = '') {

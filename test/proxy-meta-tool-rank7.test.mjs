@@ -139,26 +139,13 @@ test('Rank 7 BO-MCP-10: detects localhost ANTHROPIC_BASE_URL MCP proxy CACHE-BAC
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test('Rank 7 BO-MCP-10: emits eager coarse meta-tool coaching on Antigravity only when >= 3 active MCP servers', () => {
+test('Rank 7 BO-MCP-10: suppresses lazy Antigravity IDE MCP warnings and fires only when eager or ACP --stdio is active', () => {
   const tmpDir = makeTmpDir('burnoff-rank7-ag-');
   const homeDir = path.join(tmpDir, 'home');
   const wsDir = path.join(tmpDir, 'ws');
   const agentsDir = path.join(wsDir, '.agents');
   fs.mkdirSync(homeDir, { recursive: true });
   fs.mkdirSync(agentsDir, { recursive: true });
-
-  fs.writeFileSync(
-    path.join(agentsDir, 'mcp_config.json'),
-    JSON.stringify({
-      mcpServers: {
-        one: { command: 'node', args: ['one.js'] }
-      }
-    }),
-    'utf8'
-  );
-  const smallAg = runAntigravityStartupAudit({ homeDir, cwd: wsDir });
-  assert.equal(smallAg.antigravity.checks.mcpProxyAndMetaTool.coarseMetaToolCoaching, false);
-  assert.equal(smallAg.lints.filter((l) => l.ruleId === 'BO-MCP-10').length, 0);
 
   fs.writeFileSync(
     path.join(agentsDir, 'mcp_config.json'),
@@ -171,12 +158,31 @@ test('Rank 7 BO-MCP-10: emits eager coarse meta-tool coaching on Antigravity onl
     }),
     'utf8'
   );
-  const largeAg = runAntigravityStartupAudit({ homeDir, cwd: wsDir });
-  assert.equal(largeAg.antigravity.checks.mcpProxyAndMetaTool.coarseMetaToolCoaching, true);
-  assert.equal(largeAg.lints.filter((l) => l.ruleId === 'BO-MCP-10').length, 1);
-  assert.equal(largeAg.summary.issueCount, 0);
+  const lazyAg = runAntigravityStartupAudit({ homeDir, cwd: wsDir });
+  assert.equal(lazyAg.antigravity.checks.mcpCheck.eagerGateActive, false);
+  assert.equal(lazyAg.antigravity.checks.mcpCheck.startupTaxTokensPerTurn, 0);
+  assert.equal(lazyAg.antigravity.checks.mcpProxyAndMetaTool.coarseMetaToolCoaching, false);
+  assert.equal(lazyAg.lints.filter((l) => l.ruleId === 'BO-MCP-10').length, 0);
+  assert.equal(lazyAg.summary.issueCount, 0);
 
-  const formattedAg = formatAntigravityStartupAuditReport(largeAg);
+  fs.writeFileSync(
+    path.join(agentsDir, 'mcp_config.json'),
+    JSON.stringify({
+      mcpServers: {
+        one: { command: 'node', args: ['one.js'], eager: true },
+        two: { command: 'node', args: ['two.js'] },
+        three: { command: 'node', args: ['three.js'] }
+      }
+    }),
+    'utf8'
+  );
+  const eagerAg = runAntigravityStartupAudit({ homeDir, cwd: wsDir });
+  assert.equal(eagerAg.antigravity.checks.mcpCheck.eagerGateActive, true);
+  assert.equal(eagerAg.antigravity.checks.mcpProxyAndMetaTool.coarseMetaToolCoaching, true);
+  assert.equal(eagerAg.lints.filter((l) => l.ruleId === 'BO-MCP-10').length, 1);
+  assert.equal(eagerAg.summary.issueCount, 0);
+
+  const formattedAg = formatAntigravityStartupAuditReport(eagerAg);
   assert.match(formattedAg, /BO-MCP-10/);
   assert.ok(!formattedAg.includes('\u2014'));
 
