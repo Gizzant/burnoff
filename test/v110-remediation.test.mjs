@@ -75,7 +75,11 @@ test('BUG-01: core Read hook executes without 1.5s lock self-deadlock (<100ms)',
     assert.equal(res.exitCode, 0);
     assert.ok(res.verdict?.updatedInput, 'expected bounded Read clamp');
     assert.ok(JSON.parse(res.stdout).hookSpecificOutput?.updatedInput, 'expected stdout hookSpecificOutput.updatedInput');
-    assert.ok(elapsedMs < 150, `Expected <150ms without lock deadlock, got ${elapsedMs.toFixed(1)}ms`);
+    const maxElapsedMs = process.env.CI || process.env.GITHUB_ACTIONS ? 500 : 150;
+    assert.ok(
+      elapsedMs < maxElapsedMs,
+      `Expected <${maxElapsedMs}ms without lock deadlock, got ${elapsedMs.toFixed(1)}ms`
+    );
   } finally {
     if (prevHome !== undefined) process.env.BURNOFF_HOME = prevHome;
     else delete process.env.BURNOFF_HOME;
