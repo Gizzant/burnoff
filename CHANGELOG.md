@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unreleased] - Phase 8 post-review hardening
+
+### Added
+- **`PreModelSwitch` / `PostModelSwitch` hooks**: routed through `hooks/session-lifecycle.mjs` to `src/guards/model-switch-hook.mjs`. Pre warns on warm-prefix model switches and A->B->A ping-pong; `guards.modelSwitchAction: 'deny'` (default `'allow'`) blocks via exit 2. Post is observational and records `lastModel` / `recentModels`. Read snapshots are not cleared on a model switch. New policy keys: `guards.modelSwitchAction`, `guards.modelSwitchWarmMinTokens` (default `10000`).
+- **`resolveEffortLevel` / `effortChangePreservesCache`** (`src/config/effort.mjs`): shared effort normalization (object `{ level }` payloads, `$CLAUDE_EFFORT` fallback on `UserPromptSubmit`, prior-state and transcript fallback) and a model/provider cache-safety check (5.5-generation and Fable 5.1+ on first-party API; Bedrock/Vertex/Foundry excluded).
+- **`resolveHostShellOutputCap`**: honors `bashOutputMaxChars` (clamped to 4,000-128,000; precedence local -> project -> user settings) before `BASH_MAX_OUTPUT_LENGTH`.
+- **`isFetchLikeTool`**: `WebFetch` budgeting now also covers raw MCP fetch/scrape/get_page/read_url tools.
+
+### Changed
+- `BO-MOD-01`, `BO-MOD-02` and `BO-THK-01` guidance is model/provider-aware; effort-only switches on cache-safe models no longer raise `BO-MOD-02`.
+- The root `CLAUDE.md` / `.mcp.json` mid-session edit message no longer claims the cache is rebuilt; edits stay inert until `/clear`, `/compact`, or restart.
+- `postTool.webFetchMaxTokens` default raised `1800` -> `4000`; the digest keeps heading outlines plus code-fence signatures.
+- Read-dedup entries now also expire after a 15-turn gap (`DEFAULT_READ_INTERVAL_MAX_TURN_GAP`) in addition to the existing 30-minute age limit.
+- `DET-17` is unchanged: `ask` only fires for vague refactor prompts with no discovery calls; otherwise advisory.
+
+### Fixed
+- Claude Code's `{ level: "max" }` effort payload no longer coerces to `"[object Object]"`, which had silently disabled `BO-MOD-01` and `BO-MOD-02`.
+- `isHostTruncatedShellOutput` no longer skips compression of complete 30K-128K inline Bash output on modern hosts. The legacy length-based skip applies only when `claudeCodeVersion` is below `2.1.2` (`LEGACY_INLINE_TRUNC_CUTOFF`) or `legacyInlineTruncation: true`.
+
 ## [2.0.0] - 2026-11-27
 
 ### Breaking Changes

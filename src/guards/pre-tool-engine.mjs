@@ -10,6 +10,7 @@ import path from 'node:path';
 import { getClientAdapter, normalizeHookEvent } from '../clients/detect.mjs';
 import { tryTier1PreToolFastPath } from '../../hooks/hook-io.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
+import { getHomeDir } from '../config/paths.mjs';
 import { computeTotalPromptTokens } from '../config/loader.mjs';
 import { recordInterventionSavings, recordSavingsReceipt } from '../storage/ledger.mjs';
 import {
@@ -24,13 +25,17 @@ import {
   evaluateDet04ConsecutiveFailures,
   evaluateDet05SubagentFanout,
   evaluateScopeAndQuotaBrake,
+  extractModuleDir,
+  normalizeScopePath,
   readBreakerStateSnapshot,
   recordSubagentSpawnAtomicSync,
   updateBreakerStateAtomicSync
 } from './loop-breaker.mjs';
 import {
+  DEFAULT_READ_INTERVAL_MAX_TURN_GAP,
   DEFAULT_READ_INTERVAL_TTL_MS,
   evaluateShieldReadGuard,
+  isReadIntervalEntryFresh,
   loadReadSnapStore,
   trimRequestedRangeAgainstIntervals,
   recordReadIntervalEntry,
@@ -44,12 +49,63 @@ import {
   PHASE5_DEFAULTS,
   evaluateDet07CommandOutputGuard,
   evaluateDet08EditIntegrityGuard,
-  evaluateDet09EditThrash
+  evaluateDet09EditThrash,
+  evaluateDet10FullFileRewriteGuard
 } from './phase5-detectors.mjs';
+import { evaluatePrefixIntegrity } from './prefix-guard.mjs';
+import { effortChangePreservesCache, resolveEffortLevel } from '../config/effort.mjs';
 
 const READ_TOOL_REGEX = /^(?:Read|read_file|view_file)$/i;
+const DISCOVERY_TOOL_REGEX = /^(?:Read|Grep|Glob|read_file|view_file|grep_search|find_by_name|list_dir)$/i;
 const EDIT_WRITE_OR_READ_REGEX = /^(?:Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|read_file|view_file|grep_search)$/i;
 const EDIT_WRITE_SCOPE_LOCK_REGEX = /^(?:Edit|Write|MultiEdit|NotebookEdit)$/i;
+const RASTER_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|tiff)$/i;
+const ALWAYS_ON_RULES_OR_MCP_RE = /(?:^|\/)(?:claude\.md|agents\.md|gemini\.md|\.mcp\.json)$/i;
+
+function countConfiguredMcpServers(baseCwd, homeDirOption) {
+  const names = new Set();
+  const readMcpMap = (filePath, projKey = null) => {
+    try {
+      if (!filePath || !fs.existsSync(filePath)) return;
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      const map = projKey ? parsed?.projects?.[projKey]?.mcpServers : parsed?.mcpServers;
+      if (map && typeof map === 'object') {
+        for (const k of Object.keys(map)) {
+          if (k) names.add(k);
+        }
+      }
+    } catch {
+      // ignore: unreadable optional mcp configuration
+    }
+  };
+  readMcpMap(path.join(baseCwd, '.mcp.json'));
+  const home = homeDirOption || getHomeDir();
+  if (home) {
+    readMcpMap(path.join(home, '.claude.json'));
+    readMcpMap(path.join(home, '.claude.json'), baseCwd);
+  }
+  const serverCount = names.size;
+  return { serverCount, estSchemaTokens: serverCount * 3200 };
+}
+
+function countChangedLinesForEdit(toolName, tIn = {}) {
+  const tn = String(toolName || '');
+  const lineCount = (s) => (typeof s === 'string' && s.length > 0 ? s.split(/\r?\n/).length : 0);
+  if (/^Edit|edit_file|replace_file_content$/i.test(tn)) {
+    return Math.max(lineCount(tIn.old_string ?? tIn.TargetContent ?? ''), lineCount(tIn.new_string ?? tIn.ReplacementContent ?? ''));
+  }
+  if (/^MultiEdit|multi_replace_file_content$/i.test(tn) && Array.isArray(tIn.edits || tIn.ReplacementChunks)) {
+    const edits = tIn.edits || tIn.ReplacementChunks;
+    return edits.reduce(
+      (sum, e) => sum + Math.max(lineCount(e?.old_string ?? e?.TargetContent ?? ''), lineCount(e?.new_string ?? e?.ReplacementContent ?? '')),
+      0
+    );
+  }
+  if (/^Write|write_file|write_to_file$/i.test(tn)) {
+    return lineCount(tIn.content ?? tIn.CodeContent ?? '');
+  }
+  return 0;
+}
 
 function evaluatePreToolUseCore(event = {}, options = {}) {
   const { client, adapter, canonical } =
@@ -123,11 +179,40 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     tIn.file_path || tIn.notebook_path || tIn.filePath || tIn.path || tIn.Path || tIn.TargetFile || event.filePath || ''
   ).trim();
   const modelId = canonical.model || 'claude-sonnet-5-5';
+  const explicitEventModel = String(canonical.model || '').trim();
+  // Claude Code sends `effort: { level }`; resolveEffortLevel never `String()`-coerces objects.
+  const explicitEffort = resolveEffortLevel(event, {
+    explicitEffort: canonical.effort,
+    env: options.env
+  });
+  const effortTier =
+    explicitEffort ||
+    resolveEffortLevel(event, {
+      priorEffort: priorSnap?.lastEffort,
+      transcriptPath: canonical.transcriptPath,
+      env: options.env
+    });
   const lastUserInput = canonical.lastUserInput || '';
   const guardMode = event.mode ?? options.mode ?? guardsCfg.mode ?? 'guard';
   const flightMode = event.flightMode ?? options.flightMode;
   const ownerId = String(
     canonical.agentId || event.ownerId || event.agentId || event.subagentId || sessionId
+  );
+  const isSubagent = Boolean(
+    canonical.isSidechain ||
+      canonical.agentId ||
+      canonical.parentToolUseId ||
+      event.isSidechain ||
+      event.is_sidechain ||
+      event.agent_id ||
+      event.agentId ||
+      event.parent_tool_use_id ||
+      event.parentToolUseId
+  );
+  const eventUsage = event.usage || event.context_window?.current_usage || null;
+  const promptTok = Math.max(
+    computeTotalPromptTokens(event),
+    eventUsage ? computeTotalPromptTokens(eventUsage) : 0
   );
 
   // Resolves interactive `ask` verdicts against active session/workspace snoozes.
@@ -269,11 +354,12 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       {
         targetFilePath: EDIT_WRITE_OR_READ_REGEX.test(toolName) ? rawPath : '',
         isRead: isReadOp,
+        isSubagent,
         toolName,
         ownerId,
         rateLimits: event.rateLimits || options.rateLimits || {}
       },
-      cwdOptions
+      { ...cwdOptions, persistReadScope: shouldPersistState }
     );
     if (det20.triggered) {
       if (det20.decision === 'deny') {
@@ -452,23 +538,37 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     const subagentPromptText = String(
       tIn.prompt || tIn.Prompt || tIn.instructions || tIn.description || ''
     );
+    const subagentType = String(tIn.subagent_type || tIn.subagentType || '');
     const burstWindowSec = Number(
       options.subagentBurstWindowSec ?? guardsCfg.subagentBurstWindowSec ?? 60
     );
     const nowSubagentMs = options.nowMs ?? Date.now();
     const det05 = evaluateDet05SubagentFanout({
+      model: explicitEventModel || priorSnap?.lastModel || '',
       toolName,
+      subagentType,
       promptText: subagentPromptText,
       recentSpawnTimestampsMs:
         event.recentSpawnTimestampsMs ??
         options.recentSpawnTimestampsMs ??
         priorSnap?.subagentSpawnTimestampsMs ??
         [],
+      recentSpawns:
+        event.recentSpawns ??
+        options.recentSpawns ??
+        priorSnap?.recentSpawns ??
+        [],
       maxBurstCount:
         options.subagentMaxBurstCount ?? guardsCfg.subagentMaxBurstCount ?? 4,
+      openaiMaxBurstCount:
+        options.openaiMaxBurstCount ?? guardsCfg.openaiMaxBurstCount ?? 2,
       burstWindowSec,
       maxPromptChars:
         options.subagentMaxPromptChars ?? guardsCfg.subagentMaxPromptChars ?? 8000,
+      prefixCheckEnabled:
+        options.subagentPrefixCheckEnabled ?? guardsCfg.subagentPrefixCheckEnabled ?? true,
+      minSharedPrefixChars:
+        options.subagentPrefixMinSharedChars ?? guardsCfg.subagentPrefixMinSharedChars ?? 64,
       action:
         options.subagentFanoutAction ?? guardsCfg.subagentFanoutAction ?? 'advisory',
       nowMs: nowSubagentMs
@@ -502,7 +602,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     if (shouldPersistState) {
       recordSubagentSpawnAtomicSync(
         sessionId,
-        { nowMs: nowSubagentMs, burstWindowSec },
+        { nowMs: nowSubagentMs, burstWindowSec, promptText: subagentPromptText, subagentType },
         cwdOptions
       );
     }
@@ -557,6 +657,25 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     if (det08Response) return det08Response;
   }
 
+  // 5d-2. DET-10: Full-File Rewrite / Regurgitation Guard
+  if (guardsCfg.det10Enabled !== false && /^(?:Write|write_file|write_to_file)$/i.test(toolName) && rawPath) {
+    const det10 = evaluateDet10FullFileRewriteGuard({
+      toolName,
+      filePath: rawPath,
+      toolInput: tIn,
+      cwd: baseCwd,
+      mode: guardMode,
+      flightMode,
+      action:
+        options.det10Action ??
+        guardsCfg.fullFileRewriteAction ??
+        guardsCfg.det10Action ??
+        PHASE5_DEFAULTS.det10Action
+    });
+    const det10Response = handlePhase5Verdict(det10, rawPath, 'FULL_FILE_REWRITE_GUARDED');
+    if (det10Response) return det10Response;
+  }
+
   // 5e. DET-09: Same-File Rapid Edit-Thrash Breaker (runs before DET-20 lock)
   if (guardsCfg.det09Enabled !== false && EDIT_WRITE_SCOPE_LOCK_REGEX.test(toolName) && rawPath) {
     const det09 = evaluateDet09EditThrash({
@@ -585,18 +704,294 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     if (det09Response) return det09Response;
   }
 
-  // 6. Bounded Read Guard & Per-File Read-Interval Cache (`updatedInput`)
-  const isSubagent = Boolean(
-    canonical.isSidechain ||
-      canonical.agentId ||
-      canonical.parentToolUseId ||
-      event.isSidechain ||
-      event.is_sidechain ||
-      event.agent_id ||
-      event.agentId ||
-      event.parent_tool_use_id ||
-      event.parentToolUseId
+  // 5f. Runtime session telemetry & Phase 6 bad-habit detectors (DET-15, DET-17, DET-18, DET-19, BO-MOD-01, BO-MOD-02, BO-MCP-11)
+  const isReadTool = READ_TOOL_REGEX.test(toolName);
+  const isDiscoveryTool = DISCOVERY_TOOL_REGEX.test(toolName);
+  const isMutationTool = EDIT_WRITE_SCOPE_LOCK_REGEX.test(toolName);
+  const isMcpTool = /^mcp__/i.test(toolName);
+  const normRelTarget = rawPath ? normalizeScopePath(rawPath, baseCwd).toLowerCase() : '';
+  const isRulesOrMcpTarget = Boolean(normRelTarget) && ALWAYS_ON_RULES_OR_MCP_RE.test(normRelTarget);
+  const isRasterImageRead = isReadTool && Boolean(rawPath) && RASTER_IMAGE_EXT_RE.test(rawPath);
+
+  let sightseeingMode = false;
+  let discoveryCallsTotal = Number(priorSnap?.discoveryCallsTotal || 0);
+  let discoveryCallsSinceLastMutation = Number(priorSnap?.discoveryCallsSinceLastMutation || 0);
+  let mutationCallsTotal = Number(priorSnap?.mutationCallsTotal || 0);
+  const priorEditedFiles = Array.isArray(priorSnap?.editedFiles) ? [...priorSnap.editedFiles] : [];
+  let editedFiles = [...priorEditedFiles];
+  let imageReadCount = Number(priorSnap?.imageReadCount || 0);
+  let trivialEditStreak = Number(priorSnap?.trivialEditStreak || 0);
+  let nonMcpTurnCount = Number(priorSnap?.nonMcpTurnCount || 0);
+  let mcpCallsTotal = Number(priorSnap?.mcpCallsTotal || 0);
+  let lastMcpIdleWarnTurn = Number(priorSnap?.lastMcpIdleWarnTurn || 0);
+  let lastDet15WarnCount = Number(priorSnap?.lastDet15WarnCount || 0);
+  let det19WarnedCommitTs = priorSnap?.det19WarnedCommitTs ?? null;
+
+  if (isDiscoveryTool) {
+    discoveryCallsTotal += 1;
+    discoveryCallsSinceLastMutation += 1;
+  } else if (isMutationTool) {
+    discoveryCallsSinceLastMutation = 0;
+    mutationCallsTotal += 1;
+    if (normRelTarget && !editedFiles.includes(normRelTarget)) {
+      editedFiles = [...editedFiles, normRelTarget].slice(-32);
+    }
+  }
+
+  // DET-15: Exploration budget & sightseeing detection
+  const explorationBudget = Math.max(
+    2,
+    Number(options.explorationBudgetCalls ?? guardsCfg.explorationBudgetCalls ?? 10)
   );
+  if (!isSubagent && discoveryCallsSinceLastMutation >= 8 && mutationCallsTotal === 0) {
+    sightseeingMode = true;
+  }
+  if (
+    isDiscoveryTool &&
+    !isSubagent &&
+    shouldPersistState &&
+    discoveryCallsSinceLastMutation >= explorationBudget &&
+    (lastDet15WarnCount === 0 || discoveryCallsSinceLastMutation - lastDet15WarnCount >= 5)
+  ) {
+    lastDet15WarnCount = discoveryCallsSinceLastMutation;
+    advisoryNotice = appendAdvisory(advisoryNotice, {
+      detectorId: 'DET-15',
+      triggered: true,
+      decision: 'allow',
+      subType: 'EXPLORATION_BUDGET_EXCEEDED',
+      reason:
+        `[Burnoff DET-15 Exploration Budget] ${discoveryCallsSinceLastMutation} consecutive discovery calls without an edit/write. ` +
+        `Switch from broad sightseeing to targeted symbol search or a concrete plan.`
+    });
+  }
+
+  // DET-18: Raster image / vision read guard
+  if (isRasterImageRead) {
+    imageReadCount += 1;
+    let imageBytes = 0;
+    try {
+      const absImgPath = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseCwd, rawPath);
+      if (fs.existsSync(absImgPath)) imageBytes = fs.statSync(absImgPath).size;
+    } catch (imgErr) {
+      void imgErr; // ignore: unreadable image size stat
+    }
+    if (imageReadCount >= 2 || imageBytes > 1_048_576) {
+      advisoryNotice = appendAdvisory(advisoryNotice, {
+        detectorId: 'DET-18',
+        triggered: true,
+        decision: 'allow',
+        subType: 'VISION_READ_GUARD',
+        reason:
+          `[Burnoff DET-18 Vision/Screenshot Guard] Image read "${path.basename(rawPath)}" ` +
+          `(count=${imageReadCount}, ~${Math.round(imageBytes / 1024)} KB) adds sticky multimodal tokens to every subsequent turn. ` +
+          `Paste DOM/computed CSS or error text instead of repeated high-res screenshots.`
+      });
+    }
+  }
+
+  // DET-19: Post-git-commit thread-rot coach when starting a new module feature
+  if (
+    isMutationTool &&
+    rawPath &&
+    !isRulesOrMcpTarget &&
+    priorSnap?.lastGitCommitAtMs &&
+    priorSnap?.det19WarnedCommitTs !== priorSnap.lastGitCommitAtMs
+  ) {
+    const targetModDir = extractModuleDir(rawPath, baseCwd);
+    const preCommitDirs = Array.isArray(priorSnap.preCommitModuleDirs) ? priorSnap.preCommitModuleDirs : [];
+    const movedToNewModule = Boolean(targetModDir) && !preCommitDirs.includes(targetModDir);
+    if (movedToNewModule || promptTok >= 80_000) {
+      det19WarnedCommitTs = priorSnap.lastGitCommitAtMs;
+      advisoryNotice = appendAdvisory(advisoryNotice, {
+        detectorId: 'DET-19',
+        triggered: true,
+        decision: 'allow',
+        subType: 'POST_COMMIT_NEW_MODULE',
+        reason:
+          `[Burnoff DET-19 Thread-Rot Coach] Editing "${targetModDir || path.basename(rawPath)}" after a recent git commit carries stale prior-task context. ` +
+          `Consider running /handoff and /clear (or /compact) before a new module feature.`
+      });
+    }
+  }
+
+  // BO-MOD-01 & DET-17: Trivial edits on Opus high/max effort & blind multi-file edit gate
+  const changedLines = isMutationTool ? countChangedLinesForEdit(toolName, tIn) : 0;
+  if (isMutationTool && rawPath && !isRulesOrMcpTarget) {
+    if (changedLines > 0 && changedLines <= 5) {
+      trivialEditStreak += 1;
+    } else if (changedLines > 5) {
+      trivialEditStreak = 0;
+    }
+
+    if (
+      /opus/i.test(modelId) &&
+      (!effortTier || /^(?:high|max|xhigh|default)$/i.test(effortTier)) &&
+      trivialEditStreak >= 3
+    ) {
+      const effortCacheSafe = effortChangePreservesCache({ model: modelId, env: options.env });
+      const effortGuidance = effortCacheSafe
+        ? 'Consider `/effort low` for routine edits (cache stays warm on this model/connection).'
+        : 'Changing effort mid-session invalidates the prompt cache on this model/connection; lower effort at your next fresh session or after /compact, or delegate routine edits to a lower-effort subagent.';
+      advisoryNotice = appendAdvisory(advisoryNotice, {
+        detectorId: 'BO-MOD-01',
+        triggered: true,
+        decision: 'allow',
+        subType: 'TRIVIAL_EDIT_OPUS_MAX_EFFORT',
+        reason:
+          `[Burnoff BO-MOD-01 Model/Effort Coach] ${trivialEditStreak} consecutive trivial edits (<=5 lines) on ${modelId} (effort=${effortTier || 'default'}). ` +
+          effortGuidance
+      });
+    }
+
+    const isNewBlindFile = Boolean(normRelTarget) && !priorEditedFiles.includes(normRelTarget);
+    const blindEditAction = String(
+      options.blindMultiFileEditAction ?? guardsCfg.blindMultiFileEditAction ?? 'ask'
+    )
+      .trim()
+      .toLowerCase();
+    if (
+      priorEditedFiles.length >= 1 &&
+      isNewBlindFile &&
+      Number(priorSnap?.discoveryCallsTotal || 0) === 0
+    ) {
+      if (priorSnap?.unplannedRefactorFlag === true && blindEditAction !== 'allow') {
+        const det17Verdict = {
+          detectorId: 'DET-17',
+          triggered: true,
+          decision: blindEditAction === 'deny' ? 'deny' : 'ask',
+          subType: 'BLIND_MULTI_FILE_EDIT',
+          reason:
+            `[Burnoff DET-17 Plan-First Gate] Editing a 2nd distinct file ("${normRelTarget}") after a broad refactor prompt with 0 discovery Reads/Greps. ` +
+            `Read affected symbols or draft a short plan before modifying multiple modules.`
+        };
+        if (det17Verdict.decision === 'deny') {
+          return finalize({
+            exitCode: 2,
+            stdout: '',
+            stderr: det17Verdict.reason,
+            verdict: det17Verdict
+          });
+        }
+        return evaluateAskWithSnooze(det17Verdict, rawPath).response;
+      } else if (priorEditedFiles.length >= 2 && changedLines > 5) {
+        advisoryNotice = appendAdvisory(advisoryNotice, {
+          detectorId: 'DET-17',
+          triggered: true,
+          decision: 'allow',
+          subType: 'BLIND_MULTI_FILE_EDIT',
+          reason:
+            `[Burnoff DET-17 Plan-First Coach] Editing multiple distinct files with 0 prior discovery Reads/Greps. ` +
+            `Inspect callers/tests first to avoid blind rework.`
+        });
+      }
+    }
+  }
+
+  // BO-MOD-02 & BO-PFX-01: Non-blocking advisory on rules/.mcp.json edits OR mid-session prefix integrity
+  if (isMutationTool && isRulesOrMcpTarget) {
+    advisoryNotice = appendAdvisory(advisoryNotice, {
+      detectorId: 'BO-MOD-02',
+      triggered: true,
+      decision: 'allow',
+      subType: 'STATIC_PREFIX_FILE_MUTATION',
+      reason:
+        `[Burnoff BO-MOD-02 Static Prefix Advisory] Editing "${normRelTarget}" mid-session does not invalidate the current cached prefix; ` +
+        `the change stays inert until /clear, /compact, or a session restart reloads static Turn-0 instructions or MCP tool schemas.`
+    });
+  }
+  const telemetryNowMs = options.nowMs ?? Date.now();
+  const ttlTier = String(
+    event.cacheTtlTier || priorSnap?.cacheTtlTier || policy.guards?.cacheTtlTier || '5m'
+  ).toLowerCase();
+  const effectiveTtlMs = ttlTier === '1h' ? 60 * 60 * 1000 : 5 * 60 * 1000;
+  const prefixEval = evaluatePrefixIntegrity({
+    event,
+    prior: priorSnap,
+    policy,
+    cwd: baseCwd,
+    homeDir: options.homeDir,
+    effectiveTtlMs,
+    nowMs: telemetryNowMs,
+    explicitModel: explicitEventModel,
+    explicitEffort,
+    env: options.env
+  });
+  for (const finding of prefixEval.findings) {
+    advisoryNotice = appendAdvisory(advisoryNotice, {
+      detectorId: finding.detectorId,
+      triggered: true,
+      decision: 'allow',
+      subType: finding.subType,
+      reason: finding.reason
+    });
+  }
+
+  // BO-MCP-11: Idle MCP schema bloat runtime counter
+  if (isMcpTool) {
+    mcpCallsTotal += 1;
+    nonMcpTurnCount = 0;
+  } else {
+    nonMcpTurnCount += 1;
+    if (
+      shouldPersistState &&
+      mcpCallsTotal === 0 &&
+      nonMcpTurnCount >= 5 &&
+      (lastMcpIdleWarnTurn === 0 || nonMcpTurnCount - lastMcpIdleWarnTurn >= 15)
+    ) {
+      const mcpStats = countConfiguredMcpServers(baseCwd, options.homeDir);
+      if (mcpStats.serverCount >= 5 || mcpStats.estSchemaTokens >= 15_000) {
+        lastMcpIdleWarnTurn = nonMcpTurnCount;
+        advisoryNotice = appendAdvisory(advisoryNotice, {
+          detectorId: 'BO-MCP-11',
+          triggered: true,
+          decision: 'allow',
+          subType: 'IDLE_MCP_SCHEMA_BLOAT',
+          reason:
+            `[Burnoff BO-MCP-11 Idle MCP Schema Bloat] ${mcpStats.serverCount} MCP servers (~${mcpStats.estSchemaTokens.toLocaleString('en-US')} est. tok/turn) ` +
+            `loaded with 0 mcp__* invocations over ${nonMcpTurnCount} turns. Disable unused MCP servers or enable defer_loading.`
+        });
+      }
+    }
+  }
+
+  // Consolidated single atomic state write per PreToolUse evaluation
+  if (shouldPersistState) {
+    try {
+      updateBreakerStateAtomicSync(
+        sessionId,
+        (cur) => {
+          const base = cur && typeof cur === 'object' ? { ...cur } : {};
+          return {
+            ...base,
+            ...prefixEval.nextStatePatch,
+            schemaVersion: '1.0.0',
+            sessionId,
+            discoveryCallsTotal,
+            discoveryCallsSinceLastMutation,
+            mutationCallsTotal,
+            editedFiles,
+            imageReadCount,
+            trivialEditStreak,
+            nonMcpTurnCount,
+            mcpCallsTotal,
+            lastMcpIdleWarnTurn,
+            lastDet15WarnCount,
+            ...(det19WarnedCommitTs !== null ? { det19WarnedCommitTs } : {}),
+            ...(event.cacheTtlTier ? { cacheTtlTier: ttlTier } : {}),
+            ...(explicitEventModel ? { lastModel: explicitEventModel } : {}),
+            ...(explicitEffort ? { lastEffort: explicitEffort } : {}),
+            lastTurnAtMs: telemetryNowMs,
+            updatedAt: telemetryNowMs
+          };
+        },
+        cwdOptions
+      );
+    } catch (telErr) {
+      void telErr; // ignore: non-fatal session telemetry persistence
+    }
+  }
+
+  // 6. Bounded Read Guard & Per-File Read-Interval Cache (`updatedInput`)
   const nowSnapMs = options.nowMs ?? Date.now();
   const readIntervalTtlMs = Math.max(
     1000,
@@ -607,7 +1002,19 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
         DEFAULT_READ_INTERVAL_TTL_MS
     )
   );
-  const isReadTool = READ_TOOL_REGEX.test(toolName);
+  const readIntervalMaxTurnGap = Math.max(
+    1,
+    Number(
+      options.readIntervalMaxTurnGap ??
+        policy.readClamp?.intervalMaxTurnGap ??
+        guardsCfg.readIntervalMaxTurnGap ??
+        DEFAULT_READ_INTERVAL_MAX_TURN_GAP
+    ) || DEFAULT_READ_INTERVAL_MAX_TURN_GAP
+  );
+  // `promptCount` advances once per UserPromptSubmit; absent (non-prompt clients) disables the turn gap.
+  const currentReadTurn = Number.isFinite(Number(priorSnap?.promptCount))
+    ? Number(priorSnap.promptCount)
+    : null;
   if (isReadTool && rawPath && !/\.(?:ipynb|pdf)$/i.test(rawPath)) {
     const rawStartBound = tIn.offset ?? tIn.StartLine ?? tIn.start_line;
     const rawEndBound = tIn.EndLine ?? tIn.end_line;
@@ -632,7 +1039,8 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       : null;
 
     let trimmedByInterval = null;
-    if (!isSubagent && hasExplicitLineSlice && shouldPersistState && rawCwd) {
+    let fullCoverByInterval = null;
+    if (!isSubagent && shouldPersistState && rawCwd) {
       try {
         const absIntPath = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseCwd, rawPath);
         if (fs.existsSync(absIntPath)) {
@@ -641,8 +1049,12 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
             const normIntKey = absIntPath.replace(/\\/g, '/').toLowerCase();
             const { store: intStore } = loadReadSnapStore(baseCwd, sessionId, cwdOptions);
             const entry = intStore.__readIntervals?.[normIntKey];
-            const recordedAt = Number(entry?.recordedAt || 0);
-            const entryFresh = recordedAt > 0 && nowSnapMs - recordedAt <= readIntervalTtlMs;
+            const entryFresh = isReadIntervalEntryFresh(entry, {
+              nowMs: nowSnapMs,
+              ttlMs: readIntervalTtlMs,
+              currentTurn: currentReadTurn,
+              maxTurnGap: readIntervalMaxTurnGap
+            });
             const entryValid =
               entry &&
               entryFresh &&
@@ -655,11 +1067,30 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
               const totalFileLines =
                 rawIntSrc.length === 0 ? 0 : rawIntSrc.replace(/\r\n/g, '\n').split('\n').length;
               const reqStart = effectiveSliceOffset || 1;
-              const reqEnd = effectiveSliceLimit
-                ? Math.min(totalFileLines, reqStart + effectiveSliceLimit - 1)
-                : totalFileLines;
-              const trimRes = trimRequestedRangeAgainstIntervals(reqStart, reqEnd, entry.intervals);
-              if (trimRes.status === 'trimmed') {
+              const reqEnd =
+                hasExplicitLineSlice && effectiveSliceLimit
+                  ? Math.min(totalFileLines, reqStart + effectiveSliceLimit - 1)
+                  : hasExplicitLineSlice && rawEndBound !== undefined
+                    ? Math.min(totalFileLines, Math.max(reqStart, Math.floor(Number(rawEndBound))))
+                    : totalFileLines;
+              const trimRes = trimRequestedRangeAgainstIntervals(reqStart, reqEnd, entry.intervals, {
+                detectFullCover: true
+              });
+              if (trimRes.status === 'fully_covered') {
+                const avgBytesPerLine = totalFileLines > 0 ? stInt.size / totalFileLines : 40;
+                const savedTok = Math.max(
+                  10,
+                  Math.round(((trimRes.savedLines - (trimRes.anchorLimit || 0)) * avgBytesPerLine) / 4)
+                );
+                fullCoverByInterval = {
+                  reqStart,
+                  reqEnd,
+                  offset: trimRes.anchorOffset || reqStart,
+                  limit: trimRes.anchorLimit || Math.min(15, Math.max(1, totalFileLines - reqStart + 1)),
+                  savedTokens: savedTok,
+                  absPath: absIntPath
+                };
+              } else if (hasExplicitLineSlice && trimRes.status === 'trimmed') {
                 const avgBytesPerLine = totalFileLines > 0 ? stInt.size / totalFileLines : 40;
                 const savedTok = Math.max(10, Math.round((trimRes.savedLines * avgBytesPerLine) / 4));
                 effectiveSliceOffset = trimRes.offset;
@@ -683,11 +1114,58 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       }
     }
 
-    const eventUsage = event.usage || event.context_window?.current_usage || null;
-    const promptTok = Math.max(
-      computeTotalPromptTokens(event),
-      eventUsage ? computeTotalPromptTokens(eventUsage) : 0
-    );
+    if (fullCoverByInterval) {
+      if (canRecordLedger) {
+        recordInterventionSavings(
+          {
+            sessionId,
+            category: 'BOUNDED_READ_ENFORCED',
+            modelId,
+            savedTokens: fullCoverByInterval.savedTokens,
+            dedupeId:
+              canonical.toolUseId ||
+              `reread_dedup:${sessionId}:${path.basename(fullCoverByInterval.absPath)}:${fullCoverByInterval.reqStart}:${fullCoverByInterval.reqEnd}`,
+            detail: `Deduped unchanged re-read of ${path.basename(fullCoverByInterval.absPath)} L${fullCoverByInterval.reqStart}-L${fullCoverByInterval.reqEnd}`
+          },
+          cwdOptions
+        );
+      }
+      const updatedInput = { ...tIn };
+      delete updatedInput.StartLine;
+      delete updatedInput.EndLine;
+      updatedInput.offset = fullCoverByInterval.offset;
+      updatedInput.limit = fullCoverByInterval.limit;
+      const baseRereadReason =
+        `[Burnoff DET-06 Unchanged Re-Read Dedup] L${fullCoverByInterval.reqStart}..L${fullCoverByInterval.reqEnd} of ` +
+        `${path.basename(fullCoverByInterval.absPath)} is already loaded unchanged (same mtime/size); ` +
+        `clamped to ${fullCoverByInterval.limit}-line anchor L${fullCoverByInterval.offset}..L${fullCoverByInterval.offset + fullCoverByInterval.limit - 1}.`;
+      const mergedRereadContext = advisoryNotice
+        ? `${baseRereadReason}\n${advisoryNotice.additionalContext || advisoryNotice.reason}`
+        : baseRereadReason;
+      const allowOut = {
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'allow',
+          updatedInput,
+          additionalContext: mergedRereadContext
+        }
+      };
+      return finalize({
+        exitCode: 0,
+        stdout: JSON.stringify(allowOut),
+        stderr: '',
+        verdict: {
+          triggered: true,
+          detectorId: 'DET-06',
+          subType: 'UNCHANGED_REREAD_DEDUP',
+          decision: 'allow',
+          updatedInput,
+          savedTokens: fullCoverByInterval.savedTokens,
+          reason: mergedRereadContext,
+          additionalContext: mergedRereadContext
+        }
+      });
+    }
 
     const shieldVerdict = evaluateShieldReadGuard({
       sessionId,
@@ -701,6 +1179,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       modelId,
       policy,
       shieldConfig: options.shieldConfig,
+      sightseeingMode,
       forceActive: Boolean(options.shieldForceActive),
       recordLedger: canRecordLedger,
       ledgerPath: options.ledgerPath
@@ -724,7 +1203,8 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
                   stClamp,
                   clampStart,
                   clampEnd,
-                  nowSnapMs
+                  nowSnapMs,
+                  currentReadTurn
                 );
                 return store;
               },
@@ -741,12 +1221,15 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       delete updatedInput.EndLine;
       updatedInput.offset = shieldVerdict.clampOffset || 1;
       updatedInput.limit = shieldVerdict.clampLimit;
+      const mergedClampContext = advisoryNotice
+        ? `${shieldVerdict.reason}\n${advisoryNotice.additionalContext || advisoryNotice.reason}`
+        : shieldVerdict.reason;
       const clampOut = {
         hookSpecificOutput: {
           hookEventName: 'PreToolUse',
           permissionDecision: 'allow',
           updatedInput,
-          additionalContext: shieldVerdict.reason
+          additionalContext: mergedClampContext
         }
       };
       return finalize({
@@ -762,7 +1245,8 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
           clampOffset: updatedInput.offset,
           clampLimit: updatedInput.limit,
           hugeFileFastClamp: Boolean(shieldVerdict.hugeFileFastClamp),
-          reason: shieldVerdict.reason,
+          reason: mergedClampContext,
+          additionalContext: mergedClampContext,
           fileBytes: shieldVerdict.fileBytes,
           maxBytes: shieldVerdict.maxBytes,
           clampedBytes: shieldVerdict.clampedBytes,
@@ -774,11 +1258,14 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     }
 
     if (shieldVerdict.action === 'deny') {
+      const mergedDenyReason = advisoryNotice
+        ? `${shieldVerdict.reason}\n${advisoryNotice.additionalContext || advisoryNotice.reason}`
+        : shieldVerdict.reason;
       const denyOut = {
         hookSpecificOutput: {
           hookEventName: 'PreToolUse',
           permissionDecision: 'deny',
-          permissionDecisionReason: shieldVerdict.reason
+          permissionDecisionReason: mergedDenyReason
         }
       };
       return finalize({
@@ -790,7 +1277,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
           detectorId: shieldVerdict.detectorId,
           triggerReason: shieldVerdict.triggerReason,
           decision: 'deny',
-          reason: shieldVerdict.reason,
+          reason: mergedDenyReason,
           fileBytes: shieldVerdict.fileBytes,
           maxBytes: shieldVerdict.maxBytes,
           savedTokens: shieldVerdict.savedTokens,
@@ -810,7 +1297,8 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
             trimmedByInterval.statObj,
             trimmedByInterval.offset,
             trimmedByInterval.offset + trimmedByInterval.limit - 1,
-            nowSnapMs
+            nowSnapMs,
+            currentReadTurn
           );
           return store;
         },
@@ -839,12 +1327,15 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       const trimReason =
         `[Burnoff Read-Interval Trim] L${trimmedByInterval.reqStart}..L${trimmedByInterval.reqEnd} overlapped already-loaded lines ` +
         `of ${path.basename(trimmedByInterval.absPath)}; trimmed to unread L${trimmedByInterval.offset}..L${trimmedByInterval.offset + trimmedByInterval.limit - 1}.`;
+      const mergedTrimContext = advisoryNotice
+        ? `${trimReason}\n${advisoryNotice.additionalContext || advisoryNotice.reason}`
+        : trimReason;
       const allowOut = {
         hookSpecificOutput: {
           hookEventName: 'PreToolUse',
           permissionDecision: 'allow',
           updatedInput,
-          additionalContext: trimReason
+          additionalContext: mergedTrimContext
         }
       };
       return finalize({
@@ -858,7 +1349,8 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
           decision: 'allow',
           updatedInput,
           savedTokens: trimmedByInterval.savedTokens,
-          reason: trimReason
+          reason: mergedTrimContext,
+          additionalContext: mergedTrimContext
         }
       });
     }
@@ -887,7 +1379,8 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
                   stRec,
                   recStart,
                   recEnd,
-                  nowSnapMs
+                  nowSnapMs,
+                  currentReadTurn
                 );
                 return store;
               },

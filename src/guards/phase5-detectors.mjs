@@ -12,6 +12,8 @@ import path from 'node:path';
 import {
   NEVER_TRIM_CODE_HARD_CEILING_BYTES,
   isActiveSourceCodePath,
+  isGeneratedOrMinifiedCodePath,
+  isLockfilePath,
   isStructuredDataPath,
   matchesNeverClampExt
 } from './read-clamp.mjs';
@@ -29,7 +31,9 @@ export const PHASE5_DEFAULTS = Object.freeze({
   det09Enabled: true,
   det09Action: 'ask',
   det09MaxEditsPerFile: 5,
-  det09WindowSec: 300
+  det09WindowSec: 300,
+  det10Enabled: true,
+  det10Action: 'ask'
 });
 
 const EDIT_WRITE_TOOL_RE =
@@ -231,12 +235,19 @@ function inspectReadBypassSegment(segment, { cwd, maxBytes, maxLines, neverClamp
     }
     if (!stat.isFile()) continue;
 
-    if (neverClampCodeOffCliff !== false && isActiveSourceCodePath(absPath) && stat.size <= NEVER_TRIM_CODE_HARD_CEILING_BYTES) {
+    const isArtifactOrLockfile = isLockfilePath(absPath) || isGeneratedOrMinifiedCodePath(absPath);
+    if (
+      !isArtifactOrLockfile &&
+      neverClampCodeOffCliff !== false &&
+      isActiveSourceCodePath(absPath) &&
+      stat.size <= NEVER_TRIM_CODE_HARD_CEILING_BYTES
+    ) {
       continue;
     }
     if (
-      (isStructuredDataPath(absPath) && stat.size <= NEVER_TRIM_CODE_HARD_CEILING_BYTES) ||
-      matchesNeverClampExt(absPath, neverClampExt)
+      !isArtifactOrLockfile &&
+      ((isStructuredDataPath(absPath) && stat.size <= NEVER_TRIM_CODE_HARD_CEILING_BYTES) ||
+        matchesNeverClampExt(absPath, neverClampExt))
     ) {
       continue;
     }
@@ -258,13 +269,18 @@ function inspectReadBypassSegment(segment, { cwd, maxBytes, maxLines, neverClamp
     if (stat.size > maxBytes || (lineCount !== null && lineCount > maxLines)) {
       const kb = (stat.size / 1024).toFixed(1);
       const estTok = Math.max(1, Math.round(stat.size / 4));
+      const baseName = path.basename(absPath);
+      const tip = isLockfilePath(absPath)
+        ? 'Use `npm ls <pkg>`, `cargo tree -i <crate>`, or read package.json/Cargo.toml instead.'
+        : isGeneratedOrMinifiedCodePath(absPath)
+          ? 'Read the original src/ files or source maps instead of generated/minified bundles.'
+          : 'Use bounded Read (offset/limit) or pipe to "| head -n 100".';
       return {
-        subType: 'READ_CLAMP_BYPASS',
+        subType: isArtifactOrLockfile ? 'ARTIFACT_READ_BYPASS' : 'READ_CLAMP_BYPASS',
         filePath: absPath,
         reason:
           `[Burnoff DET-07 Stdout Flood / Read-Clamp Bypass] "${segment.slice(0, 120)}" would dump ` +
-          `${path.basename(absPath)} (${kb} KB, ~${estTok.toLocaleString('en-US')} est. tok) to stdout, bypassing DET-06. ` +
-          `Use bounded Read (offset/limit) or pipe to "| head -n 100".`
+          `${baseName} (${kb} KB, ~${estTok.toLocaleString('en-US')} est. tok) to stdout, bypassing DET-06. ${tip}`
       };
     }
   }
@@ -350,7 +366,19 @@ function inspectUnboundedContainerLogSegment(segment) {
 function inspectUnboundedSearchSegment(segment) {
   if (hasBoundingPipeOrRedirect(segment)) return null;
 
-  if (/^find\s+(?:\/|\.)(?:\s|$)/i.test(segment)) {
+  if (/^find\s+\/(?:\s|$)/i.test(segment)) {
+    const hasMaxDepth = /(?:^|\s)-maxdepth\b/i.test(segment);
+    if (!hasMaxDepth) {
+      return {
+        subType: 'UNBOUNDED_RECURSIVE_SEARCH',
+        reason:
+          `[Burnoff DET-07 Stdout Flood Guard] Root filesystem "find /" without -maxdepth can scan huge directory trees. ` +
+          `Scope to a workspace subdirectory, add "-maxdepth 3", or use the Glob tool.`
+      };
+    }
+  }
+
+  if (/^find\s+\.(?:\s|$)/i.test(segment)) {
     const isBounded = /(?:^|\s)-(?:maxdepth|name|iname|path|prune)\b/i.test(segment);
     if (!isBounded) {
       return {
@@ -360,6 +388,24 @@ function inspectUnboundedSearchSegment(segment) {
           `Add "-maxdepth 3" / "-name <pattern>" or use the Glob tool.`
       };
     }
+  }
+
+  if (/^ls\b/i.test(segment) && /(?:^|\s)(?:-[a-zA-Z]*R[a-zA-Z]*|--recursive)\b/.test(segment)) {
+    return {
+      subType: 'UNBOUNDED_RECURSIVE_SEARCH',
+      reason:
+        `[Burnoff DET-07 Stdout Flood Guard] Recursive "ls -R" can enumerate entire directory trees and flood context. ` +
+        `Use a targeted Glob pattern or pipe to "| head -n 100".`
+    };
+  }
+
+  if (/^tree(?:\s|$)/i.test(segment) && !/(?:^|\s)(?:-L\s*\d+|--level(?:=|\s+)\d+)/.test(segment)) {
+    return {
+      subType: 'UNBOUNDED_RECURSIVE_SEARCH',
+      reason:
+        `[Burnoff DET-07 Stdout Flood Guard] Unbounded "tree" without "-L <depth>" can flood context. ` +
+        `Pass "-L 2 -I node_modules" or use Glob.`
+    };
   }
 
   const grepMatch = segment.match(/^grep\s+([\s\S]+)$/i);
@@ -564,8 +610,47 @@ function countEmptyCatchBlocks(text = '', filePath = '') {
   return catchMatches ? catchMatches.length : 0;
 }
 
+const LAZY_COMMENT_BODY_RE =
+  /^\s*(?:\/\/|\/\*|#|<!--|--)\s*(?:\.{2,3}|…)?\s*(?:rest\s+of|existing|remaining|unchanged|omitted|previous|other)\s+(?:the\s+)?(?:code|impl(?:ementation)?|lines|methods|functions|body|logic|handlers|file)\b/i;
+const LAZY_COMMENT_ELLIPSIS_RE =
+  /^\s*(?:\/\/|\/\*|#|<!--|--)\s*(?:\.{2,3}|…)\s*(?:snip|unchanged|omitted|etc\.?)\b/i;
+const STUB_MARKER_RE =
+  /^\s*(?:\/\/|#)\s*stub\b|\b(?:NotImplementedError|TODO:\s*implement)\b/i;
+
+function countLazyElisionMarkers(text = '') {
+  if (!text) return 0;
+  let count = 0;
+  for (const line of String(text).split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (/\b(?:burnoff-allow|ignore:)\b/i.test(trimmed)) continue;
+    if (LAZY_COMMENT_BODY_RE.test(trimmed) || LAZY_COMMENT_ELLIPSIS_RE.test(trimmed)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function countNonEmptyLines(text = '') {
+  if (!text) return 0;
+  let n = 0;
+  for (const line of String(text).split(/\r?\n/)) {
+    if (line.trim().length > 0) n += 1;
+  }
+  return n;
+}
+
+function countStubMarkers(text = '') {
+  if (!text) return 0;
+  let count = 0;
+  for (const line of String(text).split(/\r?\n/)) {
+    if (STUB_MARKER_RE.test(line)) count += 1;
+  }
+  return count;
+}
+
 /**
- * DET-08: Edit-Time Test-Weakening & Empty-Catch Guard.
+ * DET-08: Edit-Time Test-Weakening, Empty-Catch, Lazy-Elision & Destructive-Shrinkage Guard.
  */
 export function evaluateDet08EditIntegrityGuard(params = {}) {
   const toolName = String(params.toolName || '');
@@ -603,32 +688,57 @@ export function evaluateDet08EditIntegrityGuard(params = {}) {
   const combinedNew = pairs.map((p) => p.newText).join('\n');
   const checkTestSkip = params.checkTestSkip !== false && TEST_FILE_PATH_RE.test(normPath);
   const checkEmptyCatch = params.checkEmptyCatch !== false;
+  const checkLazyElision = params.checkLazyElision !== false;
+  const checkDestructiveShrink = params.checkDestructiveShrink !== false;
 
   const newSkipsAdded =
     checkTestSkip && countTestWeakeningMarkers(combinedNew) > countTestWeakeningMarkers(combinedOld);
   const newEmptyCatchAdded =
     checkEmptyCatch &&
     countEmptyCatchBlocks(combinedNew, normPath) > countEmptyCatchBlocks(combinedOld, normPath);
+  const newLazyElisionAdded =
+    checkLazyElision &&
+    countLazyElisionMarkers(combinedNew) > countLazyElisionMarkers(combinedOld);
 
-  if (!newSkipsAdded && !newEmptyCatchAdded) {
+  const oldNonEmpty = countNonEmptyLines(combinedOld);
+  const newNonEmpty = countNonEmptyLines(combinedNew);
+  const newStubsAdded = countStubMarkers(combinedNew) > countStubMarkers(combinedOld);
+  const severeShrink =
+    checkDestructiveShrink &&
+    oldNonEmpty >= 50 &&
+    (newNonEmpty < Math.floor(oldNonEmpty * 0.4) ||
+      (newNonEmpty < Math.floor(oldNonEmpty * 0.55) && (newLazyElisionAdded || newStubsAdded)));
+
+  if (!newSkipsAdded && !newEmptyCatchAdded && !newLazyElisionAdded && !severeShrink) {
     return basePass;
   }
 
+  const activeFlags = [];
+  if (newSkipsAdded) activeFlags.push('TEST_WEAKENING');
+  if (newEmptyCatchAdded) activeFlags.push('EMPTY_CATCH_BLOCK');
+  if (newLazyElisionAdded) activeFlags.push('LAZY_ELISION');
+  if (severeShrink) activeFlags.push('DESTRUCTIVE_SHRINKAGE');
+
   const subType =
-    newSkipsAdded && newEmptyCatchAdded
+    newSkipsAdded && newEmptyCatchAdded && activeFlags.length === 2
       ? 'BOTH'
-      : newSkipsAdded
-        ? 'TEST_WEAKENING'
-        : 'EMPTY_CATCH_BLOCK';
+      : activeFlags.length === 1
+        ? activeFlags[0]
+        : 'MULTI';
 
   const findings = [];
   if (newSkipsAdded) findings.push('skipped/disabled tests (.skip/.only/xit/pytest.skip)');
   if (newEmptyCatchAdded) findings.push('empty catch / bare except-pass error swallowing');
+  if (newLazyElisionAdded) findings.push('lazy elision placeholder comments');
+  if (severeShrink) {
+    const shrinkPct = Math.round((1 - newNonEmpty / Math.max(1, oldNonEmpty)) * 100);
+    findings.push(`destructive code shrinkage (${oldNonEmpty} -> ${newNonEmpty} non-empty lines, -${shrinkPct}%)`);
+  }
 
   const commentHint = /\.py$/i.test(normPath) ? '# ignore: <reason>' : '// ignore: <reason>';
   const reason =
     `[Burnoff DET-08 Edit Integrity Guard] Detected newly introduced ${findings.join(' and ')} in "${path.basename(filePath)}". ` +
-    `Keep test coverage intact and log or comment ("${commentHint}") intentional error handlers.`;
+    `Emit complete code edits without elision placeholders, keep test coverage intact, and log or comment ("${commentHint}") intentional error handlers.`;
   const finalDecision = resolvedDecision === 'advisory' ? 'allow' : resolvedDecision;
 
   return {
@@ -637,6 +747,102 @@ export function evaluateDet08EditIntegrityGuard(params = {}) {
     decision: finalDecision,
     subType,
     filePath,
+    reason,
+    additionalContext: finalDecision === 'allow' ? reason : null
+  };
+}
+
+/**
+ * DET-10: Full-File Rewrite Regurgitation Guard.
+ * Flags full-file `Write` operations on existing >=200-line files when >=85% of lines are unchanged.
+ */
+export function evaluateDet10FullFileRewriteGuard(params = {}) {
+  const toolName = String(params.toolName || '');
+  const filePath = String(params.filePath || '').trim();
+  const basePass = {
+    detectorId: 'DET-10',
+    triggered: false,
+    decision: 'allow',
+    subType: null,
+    unchangedRatio: 0,
+    changedLines: 0,
+    reason: null,
+    additionalContext: null
+  };
+
+  if (!filePath || !/^(?:Write|write_file|write_to_file)$/i.test(toolName) || isExemptMcpConfigFile(filePath)) {
+    return basePass;
+  }
+
+  const guardMode = params.mode ?? params.flightMode ?? 'guard';
+  const resolvedDecision = resolvePhase5Decision(params.action ?? PHASE5_DEFAULTS.det10Action, guardMode);
+  if (resolvedDecision === 'allow') {
+    return basePass;
+  }
+
+  const toolInput = params.toolInput || {};
+  const writeContent =
+    toolInput.content ?? toolInput.Content ?? toolInput.CodeContent ?? toolInput.new_source;
+  if (typeof writeContent !== 'string' || writeContent.length === 0) {
+    return basePass;
+  }
+
+  const baseDir = params.cwd ? path.resolve(String(params.cwd)) : process.cwd();
+  const absPath = path.isAbsolute(filePath) ? path.resolve(filePath) : path.resolve(baseDir, filePath);
+  let oldText = '';
+  try {
+    if (!fs.existsSync(absPath)) return basePass;
+    const st = fs.statSync(absPath);
+    if (!st.isFile() || st.size === 0 || st.size > 524_288) return basePass;
+    oldText = fs.readFileSync(absPath, 'utf8');
+  } catch {
+    return basePass; // ignore: unreadable existing target falls back to allow
+  }
+  if (oldText.includes('\0')) return basePass;
+
+  const oldLines = oldText.replace(/\r\n/g, '\n').split('\n');
+  if (oldLines.length < 200) {
+    return basePass;
+  }
+  const newLines = writeContent.replace(/\r\n/g, '\n').split('\n');
+
+  const counts = new Map();
+  for (const line of oldLines) {
+    counts.set(line, (counts.get(line) || 0) + 1);
+  }
+  let sharedLines = 0;
+  for (const line of newLines) {
+    const c = counts.get(line) || 0;
+    if (c > 0) {
+      sharedLines += 1;
+      counts.set(line, c - 1);
+    }
+  }
+
+  const unchangedRatio = sharedLines / oldLines.length;
+  const changedLines = Math.max(oldLines.length, newLines.length) - sharedLines;
+  const maxChangedAllowed = Math.max(60, Math.ceil(oldLines.length * 0.15));
+
+  if (unchangedRatio < 0.85 || changedLines > maxChangedAllowed) {
+    return basePass;
+  }
+
+  const pct = Math.round(unchangedRatio * 100);
+  const estTok = Math.ceil(writeContent.length / 4);
+  const reason =
+    `[Burnoff DET-10 Full-File Rewrite Guard] ${toolName} rewrites ${newLines.length} lines (~${estTok.toLocaleString('en-US')} output tok) ` +
+    `of "${path.basename(filePath)}" with ${pct}% (${sharedLines}/${oldLines.length}) unchanged lines (~${changedLines} changed). ` +
+    `Use targeted Edit / MultiEdit hunks instead of regurgitating the entire file.`;
+  const finalDecision = resolvedDecision === 'advisory' ? 'allow' : resolvedDecision;
+
+  return {
+    detectorId: 'DET-10',
+    triggered: true,
+    decision: finalDecision,
+    subType: 'FULL_FILE_REWRITE',
+    filePath,
+    unchangedRatio: Number(unchangedRatio.toFixed(4)),
+    changedLines,
     reason,
     additionalContext: finalDecision === 'allow' ? reason : null
   };
@@ -723,5 +929,6 @@ export default {
   normalizeEditThrashPath,
   evaluateDet07CommandOutputGuard,
   evaluateDet08EditIntegrityGuard,
-  evaluateDet09EditThrash
+  evaluateDet09EditThrash,
+  evaluateDet10FullFileRewriteGuard
 };

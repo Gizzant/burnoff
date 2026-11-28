@@ -29,7 +29,24 @@ export const DEFAULT_POLICY = Object.freeze({
     det09Action: 'ask',
     det09MaxEditsPerFile: 5,
     det09WindowSec: 300,
-    inspectReadOnlyTools: false
+    det10Enabled: true,
+    fullFileRewriteAction: 'ask',
+    explorationBudgetCalls: 10,
+    blindMultiFileEditAction: 'ask',
+    modelSwitchAction: 'allow',
+    modelSwitchWarmMinTokens: 10000,
+    cacheTtlTier: '5m',
+    inspectReadOnlyTools: false,
+    compactionBatonEnabled: true,
+    compactionBatonMaxBytes: 2048,
+    preCliffEnabled: true,
+    preCliffWarnRatio: 0.90,
+    subagentPrefixCheckEnabled: true,
+    subagentPrefixMinSharedChars: 64,
+    openaiTpmWarnThreshold: 150000,
+    openaiMaxBurstCount: 2,
+    thinkingSpendWarnShare: 0.45,
+    thinkingTokensTurnWarn: 4000
   }),
   readClamp: Object.freeze({
     enabled: true,
@@ -44,7 +61,9 @@ export const DEFAULT_POLICY = Object.freeze({
     fts5Enabled: true,
     minBytesToCompress: 6144,
     retentionDays: 30,
-    outputMode: 'replace'
+    outputMode: 'replace',
+    webFetchMaxTokens: 4000,
+    autoFormatOnSave: 'advisory'
   }),
   ciBudgetGate: Object.freeze({
     maxPrCostUsd: 15,

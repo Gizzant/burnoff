@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { compareSemver } from '../config/semver.mjs';
 import {
   getHomeDir,
   canonicalizePath,
@@ -47,6 +48,7 @@ export const CALIBRATION_MANIFEST = Object.freeze({
 export const RULES_THRESHOLDS = Object.freeze({
   cautionRuleCount: 100,
   ifScaleCliffRuleCount: 200,
+  cautionTokenWarning: 4500,
   tokenWarning: 8000
 });
 
@@ -435,24 +437,101 @@ export function countDiscreteRules(markdown) {
   return count;
 }
 
-function compareSemver(a, b) {
-  const parse = (v) => {
-    const m = String(v || '').trim().match(/^v?(\d+)\.(\d+)\.(\d+)/);
-    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
-  };
-  const pa = parse(a);
-  const pb = parse(b);
-  if (!pa || !pb) return null;
-  for (let i = 0; i < 3; i++) {
-    if (pa[i] < pb[i]) return -1;
-    if (pa[i] > pb[i]) return 1;
+const RULE_CONTRADICTION_NEG_RE =
+  /\b(?:never|do\s+not|don'?t|avoid|forbid(?:den)?|prohibit(?:ed)?|must\s+not)\b/i;
+const RULE_CONTRADICTION_POS_RE = /\b(?:always|must|require[ds]?|enforce)\b/i;
+const RULE_CONTRADICTION_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'you', 'your', 'that', 'this', 'from', 'into', 'when', 'before', 'after',
+  'all', 'every', 'any', 'file', 'files', 'code', 'always', 'never', 'must', 'not', 'avoid', 'only',
+  'prefer', 'should', 'would', 'could', 'are', 'was', 'were', 'can', 'will', 'please', 'sure', 'make',
+  'keep', 'ensure', 'than', 'then', 'over', 'under', 'about', 'using', 'used'
+]);
+
+function extractContradictionTerms(lineText = '') {
+  const cleaned = String(lineText || '')
+    .toLowerCase()
+    .replace(/`[^`]*`/g, (m) => m.slice(1, -1))
+    .replace(/[^a-z0-9\s_-]/g, ' ');
+  const terms = new Set();
+  for (const rawWord of cleaned.split(/\s+/)) {
+    const w = rawWord.trim();
+    if (w.length < 3) continue;
+    if (RULE_CONTRADICTION_STOPWORDS.has(w)) continue;
+    terms.add(w);
   }
-  return 0;
+  return terms;
 }
 
-function auditRulesFiles(filePaths = []) {
+/**
+ * BO-CFG-12: Detects Always/NEVER polarity-pair contradictions outside fenced code blocks in rules files.
+ */
+export function detectRuleContradictions(text = '', filePath = '') {
+  const raw = String(text || '');
+  if (!raw.trim()) return [];
+  const normLines = raw.replace(/\r\n/g, '\n').split('\n');
+  const posDirectives = [];
+  const negDirectives = [];
+  let inFence = false;
+
+  for (let i = 0; i < normLines.length; i += 1) {
+    const line = normLines[i];
+    const trimmed = line.trim();
+    if (/^```/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || !trimmed || /^#/.test(trimmed)) continue;
+
+    const isNeg = RULE_CONTRADICTION_NEG_RE.test(trimmed);
+    const isPos = !isNeg && RULE_CONTRADICTION_POS_RE.test(trimmed);
+    if (!isNeg && !isPos) continue;
+
+    const terms = extractContradictionTerms(trimmed);
+    if (terms.size < 2) continue;
+
+    const entry = { line: i + 1, text: trimmed, terms };
+    if (isNeg) negDirectives.push(entry);
+    else posDirectives.push(entry);
+  }
+
+  const contradictions = [];
+  const seenPairs = new Set();
+  for (const pos of posDirectives) {
+    for (const neg of negDirectives) {
+      let intersection = 0;
+      for (const term of pos.terms) {
+        if (neg.terms.has(term)) intersection += 1;
+      }
+      if (intersection < 2) continue;
+      const union = pos.terms.size + neg.terms.size - intersection;
+      const jaccard = union > 0 ? intersection / union : 0;
+      const overlap = Math.min(pos.terms.size, neg.terms.size) > 0
+        ? intersection / Math.min(pos.terms.size, neg.terms.size)
+        : 0;
+      if ((intersection >= 2 && jaccard >= 0.5) || (intersection >= 3 && overlap >= 0.6)) {
+        const sig = `${pos.text.toLowerCase()}::${neg.text.toLowerCase()}`;
+        if (seenPairs.has(sig)) continue;
+        seenPairs.add(sig);
+        contradictions.push({
+          ruleId: 'BO-CFG-12',
+          file: filePath ? String(filePath).replace(/\\/g, '/') : null,
+          linePos: pos.line,
+          lineNeg: neg.line,
+          textPos: pos.text.slice(0, 180),
+          textNeg: neg.text.slice(0, 180),
+          overlapCount: intersection,
+          jaccard: Number(jaccard.toFixed(3))
+        });
+      }
+    }
+  }
+  return contradictions;
+}
+
+export function auditRulesFiles(filePaths = []) {
   const seen = new Set();
   const files = [];
+  const contradictions = [];
   let totalTokensEst = 0;
   let totalRuleCount = 0;
 
@@ -472,11 +551,16 @@ function auditRulesFiles(filePaths = []) {
       const chars = text.length;
       const tokensEst = Math.ceil(chars / CHARS_PER_TOKEN);
       const ruleCount = countDiscreteRules(text);
+      const fileContradictions = detectRuleContradictions(text, fp);
+      if (fileContradictions.length > 0) {
+        contradictions.push(...fileContradictions);
+      }
       files.push({
         path: String(fp).replace(/\\/g, '/'),
         chars,
         tokensEst,
-        ruleCount
+        ruleCount,
+        contradictionCount: fileContradictions.length
       });
       totalTokensEst += tokensEst;
       totalRuleCount += ruleCount;
@@ -503,9 +587,20 @@ function auditRulesFiles(filePaths = []) {
     advisories.push(
       `Static Turn-0 prefix bloat (${totalTokensEst} >= ${RULES_THRESHOLDS.tokenWarning} est. tokens across active rules files).`
     );
+  } else if (totalTokensEst >= RULES_THRESHOLDS.cautionTokenWarning) {
+    if (status === 'pass') status = 'caution';
+    advisories.push(
+      `Static rules approaching saturation (${totalTokensEst} >= ${RULES_THRESHOLDS.cautionTokenWarning} est. tokens); split domain guidelines into modular, demand-loaded SKILL.md files.`
+    );
+  }
+  if (contradictions.length > 0) {
+    status = 'warn';
+    advisories.push(
+      `Conflicting directives detected (BO-CFG-12): ${contradictions.length} Always/NEVER contradiction(s) found across rules files ("${contradictions[0].textPos}" vs "${contradictions[0].textNeg}").`
+    );
   }
 
-  return { files, totalTokensEst, totalRuleCount, status, advisories };
+  return { files, totalTokensEst, totalRuleCount, contradictions, status, advisories };
 }
 
 function collectJsonlFiles(rootDir, cutoffMs) {
@@ -2720,6 +2815,16 @@ export function runClaudeStartupAudit({
     ...idleCompactionRoi.lints,
     ...volatilePrefix.lints
   ];
+  for (const conflict of rulesBucket.contradictions || []) {
+    lints.push({
+      ruleId: 'BO-CFG-12',
+      severity: 'warn',
+      harness: 'claude-code',
+      file: conflict.file || 'CLAUDE.md',
+      message: `Rule contradiction (BO-CFG-12): conflicting directives on L${conflict.linePos} ("${conflict.textPos}") vs L${conflict.lineNeg} ("${conflict.textNeg}").`,
+      remediation: 'Resolve or delete conflicting Always/NEVER directives in rules markdown files.'
+    });
+  }
   if (mcpStartupTax.gateReasons.includes('ssh_forced_disable_experimental_betas')) {
     lints.push({
       ruleId: 'BO-CFG-03',
@@ -3620,6 +3725,8 @@ export default {
   parseJsoncString,
   parseJsoncReadOnly,
   countDiscreteRules,
+  detectRuleContradictions,
+  auditRulesFiles,
   scanClaudeCustomAgentSpecs,
   scanMcpToolNameLengthViolations,
   scanMcpListChangedCapabilities,

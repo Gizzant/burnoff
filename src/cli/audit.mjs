@@ -40,6 +40,7 @@ function summarizeParsedSession(meta, parsed, options = {}) {
   let thinkingTokens = 0;
   let billedOutputTokens = 0;
   let estimatedCostUsd = 0;
+  let thinkingCostUsd = 0;
   let cliffTurns = 0;
   let unknownModelTurns = 0;
   let lastModel = 'claude-sonnet-5-5';
@@ -83,6 +84,14 @@ function summarizeParsedSession(meta, parsed, options = {}) {
       isSidechain: Boolean(step.isSidechain),
       entrypoint: step.entrypoint || entrypoint || null,
       shapeHash: step.shapeHash || null,
+      toolCallsInTurn: Number(
+        step.toolCallsInTurn ??
+          step.toolUseCount ??
+          (Array.isArray(step.toolCalls) ? step.toolCalls.length : 0)
+      ),
+      contentBlocksSinceBreakpoint: Number(
+        step.contentBlocksSinceBreakpoint ?? step.contentBlockCount ?? 0
+      ),
       cacheTtlTier: step.cacheTtlTier || (w1h > 0 ? '1h' : '5m')
     });
     const costRes = calculateTurnCostUSD(
@@ -113,6 +122,9 @@ function summarizeParsedSession(meta, parsed, options = {}) {
       unknownModelTurns += 1;
     } else {
       estimatedCostUsd += Number(costRes.costsUSD.totalActualSpendUSD || 0);
+      if (thinkTok > 0 && Number.isFinite(costRes.rates?.outputPer1M)) {
+        thinkingCostUsd += (thinkTok / 1_000_000) * costRes.rates.outputPer1M;
+      }
       if (costRes.cliffTriggered) cliffTurns += 1;
     }
   }
@@ -146,6 +158,7 @@ function summarizeParsedSession(meta, parsed, options = {}) {
     totalTokens,
     cacheHitPct,
     estimatedCostUsd: Number(estimatedCostUsd.toFixed(4)),
+    thinkingCostUsd: Number(thinkingCostUsd.toFixed(4)),
     cliffTurns,
     unknownModelTurns,
     rewindBranches: Array.isArray(parsed?.claudeDag?.rewindBranches)
@@ -274,6 +287,7 @@ export function auditClaudeSessions(options = {}) {
       acc.thinkingTokens += s.thinkingTokens;
       acc.totalTokens += s.totalTokens;
       acc.estimatedCostUsd = Number((acc.estimatedCostUsd + s.estimatedCostUsd).toFixed(4));
+      acc.thinkingCostUsd = Number((acc.thinkingCostUsd + (s.thinkingCostUsd || 0)).toFixed(4));
       acc.cliffTurns += s.cliffTurns;
       acc.rewindBranches += s.rewindBranches;
       return acc;
@@ -289,10 +303,16 @@ export function auditClaudeSessions(options = {}) {
       totalTokens: 0,
       cacheHitPct: 0,
       estimatedCostUsd: 0,
+      thinkingCostUsd: 0,
+      thinkingCostSharePct: 0,
       cliffTurns: 0,
       rewindBranches: 0
     }
   );
+  totals.thinkingCostSharePct =
+    totals.estimatedCostUsd > 0
+      ? Number(((totals.thinkingCostUsd / totals.estimatedCostUsd) * 100).toFixed(1))
+      : 0;
   const denom = totals.inputTokens + totals.cacheWriteTokens + totals.cacheReadTokens;
   totals.cacheHitPct = denom > 0 ? Math.round((totals.cacheReadTokens / denom) * 100) : 0;
 
@@ -394,6 +414,11 @@ export function formatAuditReport(report = {}) {
     `  Estimated Cost : $${Number(t.estimatedCostUsd || 0).toFixed(4)} | 200k-cliff turns=${t.cliffTurns ?? 0} | rewind branches=${t.rewindBranches ?? 0}${quotaTag}`,
     `  Guard Savings  : $${Number(report.ledger?.avoidedWriteUSD || 0).toFixed(4)} avoided (${(report.ledger?.avoidedWriteTokens || 0).toLocaleString('en-US')} tok)`
   ];
+  if (Number(t.thinkingTokens || 0) > 0) {
+    lines.push(
+      `  Thinking Spend : ${Number(t.thinkingTokens || 0).toLocaleString('en-US')} tok (~$${Number(t.thinkingCostUsd || 0).toFixed(4)}, ${Number(t.thinkingCostSharePct || 0)}% of est. cost at output rate)`
+    );
+  }
   const cs = report.counterSources;
   if (cs && (cs.sqlite_db > 0 || cs.transcript_fallback > 0)) {
     lines.push(
@@ -455,6 +480,11 @@ export function formatAuditReport(report = {}) {
       driverLines.push(
         `    - model_or_effort_switch: ${modelSwitch.calls} calls, ${modelSwitch.tokens.toLocaleString('en-US')} tok (${modelSwitch.sharePct}%, ~$${Number(modelSwitch.estimatedUsd || 0).toFixed(2)})`
       );
+      if (modelSwitch.routerPingPong?.events > 0) {
+        driverLines.push(
+          `      * router_ping_pong: ${modelSwitch.routerPingPong.events} detour(s), ${modelSwitch.routerPingPong.tokens.toLocaleString('en-US')} tok -- ${modelSwitch.routerPingPong.guidance}`
+        );
+      }
     }
     const appendFloor = buckets.incremental_tail?.subBuckets?.provider_append_floor;
     if (appendFloor && appendFloor.tokens > 0) {
@@ -468,9 +498,12 @@ export function formatAuditReport(report = {}) {
       const up = unexplained.subBuckets?.upstream_provider_eviction;
       let emittedSub = false;
       if (act && act.tokens > 0) {
-        const likelyHint = Array.isArray(unexplained.likelyCauses) && unexplained.likelyCauses.length > 0
-          ? ` (e.g., ${unexplained.likelyCauses[0]})`
-          : '';
+        const diagHint = unexplained.examples?.[0]?.diagnosis;
+        const likelyHint = diagHint
+          ? ` (${diagHint})`
+          : Array.isArray(unexplained.likelyCauses) && unexplained.likelyCauses.length > 0
+            ? ` (e.g., ${unexplained.likelyCauses[0]})`
+            : '';
         driverLines.push(
           `    - unexplained_prefix_reset (actionable): ${act.calls} calls, ${act.tokens.toLocaleString('en-US')} tok (${act.shareOfBucketPct ?? unexplained.sharePct}%, ~$${Number(act.estimatedUsd || 0).toFixed(2)})${likelyHint}`
         );
@@ -481,6 +514,12 @@ export function formatAuditReport(report = {}) {
         driverLines.push(
           `    - unexplained_prefix_reset (upstream eviction): ${up.calls} calls, ${up.tokens.toLocaleString('en-US')} tok (${up.shareOfBucketPct ?? unexplained.sharePct}%, ~$${Number(up.estimatedUsd || 0).toFixed(2)}; attributed to upstream)${adviceHint}`
         );
+        const lookback = unexplained.truncationSummary?.anthropic_20_block_lookback;
+        if (lookback && lookback.calls > 0) {
+          driverLines.push(
+            `      * anthropic_20_block_lookback: ${lookback.calls} cold rebuild(s), ${lookback.tokens.toLocaleString('en-US')} tok (>20 blocks/tool uses between cache breakpoints)`
+          );
+        }
         emittedSub = true;
       }
       if (!emittedSub) {
@@ -493,6 +532,12 @@ export function formatAuditReport(report = {}) {
     if (compaction && compaction.tokens > 0) {
       driverLines.push(
         `    - compaction_rebuild: ${compaction.calls} calls, ${compaction.tokens.toLocaleString('en-US')} tok (${compaction.sharePct}%, ~$${Number(compaction.estimatedUsd || 0).toFixed(2)})`
+      );
+    }
+    const subThresh = report.uncachedAttribution?.subThresholdSummary;
+    if (subThresh && subThresh.calls > 0) {
+      driverLines.push(
+        `    - sub_threshold_prefix: ${subThresh.calls} turns across ${subThresh.sessions} session(s) stayed below model minCacheableTokens -- ${subThresh.guidance}`
       );
     }
     if (driverLines.length > 0) {

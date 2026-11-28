@@ -10,9 +10,11 @@ import { withFileLockSync } from '../storage/file-lock.mjs';
 import { atomicWriteJsonSync, sleepSync } from '../storage/atomic-io.mjs';
 import { getBurnoffRuntimeDir, getHomeDir, getWorkspaceStateDir } from '../config/paths.mjs';
 import { isVerificationShellCommand, normalizeEditThrashPath } from './phase5-detectors.mjs';
+import { isOpenAiModel } from './prefix-guard.mjs';
 
 export const DEFAULT_MAX_CONSECUTIVE_FAILURES = 3;
 export const DEFAULT_SCOPE_LOCK_TTL_MS = 15 * 60 * 1000;
+export const DEFAULT_READ_SCOPE_TTL_MS = 120 * 1000;
 export const SUBAGENT_TOOL_REGEX = /^(?:Task|Agent|invoke_subagent)$/i;
 export const DEFAULT_SUBAGENT_MAX_BURST_COUNT = 4;
 export const DEFAULT_SUBAGENT_BURST_WINDOW_SEC = 60;
@@ -193,7 +195,19 @@ export function updateBreakerStateAtomicSync(sessionId = 'default', mutatorFn, o
 }
 
 /**
- * Atomically records a completed tool outcome (`failed` true/false and optional `git stash` timestamp).
+ * Extracts a normalized top module directory (up to 2 relative path segments) for thread-rot tracking.
+ */
+export function extractModuleDir(filePath = '', cwd = '') {
+  const norm = normalizeScopePath(filePath, cwd);
+  if (!norm) return '';
+  const parts = norm.split('/').filter(Boolean);
+  if (parts.length <= 1) return '.';
+  if (parts.length === 2) return parts[0];
+  return `${parts[0]}/${parts[1]}`;
+}
+
+/**
+ * Atomically records a completed tool outcome (`failed` true/false and optional `git stash` / `git commit` timestamp).
  */
 export function recordToolOutcomeAtomicSync(
   sessionId = 'default',
@@ -205,6 +219,11 @@ export function recordToolOutcomeAtomicSync(
     Boolean(command) &&
     /\bgit\s+stash\b/i.test(String(command)) &&
     !/\bgit\s+stash\s+(?:pop|drop|clear|apply|list|show)\b/i.test(String(command));
+  const isGitCommit =
+    !failed &&
+    Boolean(command) &&
+    /\bgit\s+commit\b/i.test(String(command)) &&
+    !/--dry-run\b/i.test(String(command));
   const toolKey = computeToolFailureKey({ toolName, command, filePath });
 
   return updateBreakerStateAtomicSync(
@@ -214,19 +233,28 @@ export function recordToolOutcomeAtomicSync(
       const prevFailures = Math.max(0, Number(base.consecutiveFailures || 0));
       const sameTool = !base.lastFailedToolKey || base.lastFailedToolKey === toolKey;
       const nextFailures = failed ? (sameTool ? prevFailures + 1 : 1) : 0;
+      const prevEditedModules = Array.isArray(base.editedModuleDirs)
+        ? base.editedModuleDirs.filter((m) => typeof m === 'string' && m.length > 0)
+        : [];
       const next = {
         ...base,
         schemaVersion: '1.0.0',
         sessionId: String(sessionId || 'default'),
         consecutiveFailures: nextFailures,
         lastFailedToolKey: failed ? toolKey : null,
+        lastTurnAtMs: nowMs,
         updatedAt: nowMs
       };
       if (isStashPush) {
         next.lastGitStashAtMs = nowMs;
       }
+      if (isGitCommit) {
+        next.lastGitCommitAtMs = nowMs;
+        next.preCommitModuleDirs = [...prevEditedModules];
+        next.det19WarnedCommitTs = null;
+      }
 
-      // DET-09: Track successful same-file edits and reset on passing verification runs.
+      // DET-09 & DET-19: Track successful same-file edits and edited module directories.
       const prevThrash =
         base.editThrashHistory && typeof base.editThrashHistory === 'object'
           ? { ...base.editThrashHistory }
@@ -236,35 +264,43 @@ export function recordToolOutcomeAtomicSync(
       } else if (
         !failed &&
         EDIT_THRASH_TOOL_RE.test(String(toolName || '')) &&
-        filePath &&
-        !EXEMPT_MCP_CONFIG_BASENAME_RE.test(path.basename(String(filePath).trim()))
+        filePath
       ) {
-        const normKey = normalizeEditThrashPath(filePath, options?.cwd || '');
-        if (normKey) {
-          const cutoff = nowMs - EDIT_THRASH_STORAGE_TTL_MS;
-          const prunedHistory = {};
-          const keys = Object.keys(prevThrash).slice(-EDIT_THRASH_MAX_FILES);
-          for (const k of keys) {
-            const list = Array.isArray(prevThrash[k])
-              ? prevThrash[k]
-                  .map((v) => Number(v))
-                  .filter((v) => Number.isFinite(v) && v >= cutoff && v <= nowMs)
-              : [];
-            if (list.length > 0) {
-              prunedHistory[k] = list.slice(-EDIT_THRASH_MAX_TIMESTAMPS);
+        const modDir = extractModuleDir(filePath, options?.cwd || '');
+        if (modDir) {
+          const updatedModules = prevEditedModules.includes(modDir)
+            ? prevEditedModules
+            : [...prevEditedModules, modDir].slice(-32);
+          next.editedModuleDirs = updatedModules;
+        }
+        if (!EXEMPT_MCP_CONFIG_BASENAME_RE.test(path.basename(String(filePath).trim()))) {
+          const normKey = normalizeEditThrashPath(filePath, options?.cwd || '');
+          if (normKey) {
+            const cutoff = nowMs - EDIT_THRASH_STORAGE_TTL_MS;
+            const prunedHistory = {};
+            const keys = Object.keys(prevThrash).slice(-EDIT_THRASH_MAX_FILES);
+            for (const k of keys) {
+              const list = Array.isArray(prevThrash[k])
+                ? prevThrash[k]
+                    .map((v) => Number(v))
+                    .filter((v) => Number.isFinite(v) && v >= cutoff && v <= nowMs)
+                : [];
+              if (list.length > 0) {
+                prunedHistory[k] = list.slice(-EDIT_THRASH_MAX_TIMESTAMPS);
+              }
             }
-          }
-          const currentList = prunedHistory[normKey] ? [...prunedHistory[normKey]] : [];
-          currentList.push(nowMs);
-          prunedHistory[normKey] = currentList.slice(-EDIT_THRASH_MAX_TIMESTAMPS);
+            const currentList = prunedHistory[normKey] ? [...prunedHistory[normKey]] : [];
+            currentList.push(nowMs);
+            prunedHistory[normKey] = currentList.slice(-EDIT_THRASH_MAX_TIMESTAMPS);
 
-          const finalKeys = Object.keys(prunedHistory);
-          if (finalKeys.length > EDIT_THRASH_MAX_FILES) {
-            for (const dropKey of finalKeys.slice(0, finalKeys.length - EDIT_THRASH_MAX_FILES)) {
-              if (dropKey !== normKey) delete prunedHistory[dropKey];
+            const finalKeys = Object.keys(prunedHistory);
+            if (finalKeys.length > EDIT_THRASH_MAX_FILES) {
+              for (const dropKey of finalKeys.slice(0, finalKeys.length - EDIT_THRASH_MAX_FILES)) {
+                if (dropKey !== normKey) delete prunedHistory[dropKey];
+              }
             }
+            next.editThrashHistory = prunedHistory;
           }
-          next.editThrashHistory = prunedHistory;
         }
       }
       return next;
@@ -408,14 +444,40 @@ function parseLocksFromRaw(raw, nowMs) {
   return locks;
 }
 
+function parseReadScopesFromRaw(raw, nowMs) {
+  const out = {};
+  const src = raw?.readScopes && typeof raw.readScopes === 'object' ? raw.readScopes : {};
+  for (const [rawKey, entries] of Object.entries(src)) {
+    const key = String(rawKey || '').trim().toLowerCase();
+    if (!key || !Array.isArray(entries)) continue;
+    const valid = [];
+    const seenOwners = new Set();
+    for (const item of entries) {
+      if (!item || typeof item !== 'object') continue;
+      const ownerId = String(item.ownerId || '').trim();
+      if (!ownerId || seenOwners.has(ownerId)) continue;
+      const readAt = Number(item.readAt || 0);
+      const expiresAt = Number(item.expiresAt || 0);
+      if (expiresAt && expiresAt <= nowMs) continue;
+      seenOwners.add(ownerId);
+      valid.push({ ownerId, readAt, expiresAt });
+    }
+    if (valid.length > 0) {
+      out[key] = valid.slice(-16);
+    }
+  }
+  return out;
+}
+
 export function readActiveScopeLocks(options = {}) {
   const nowMs = options.nowMs ?? Date.now();
   const filePath = getScopeLocksPath(options);
-  const raw = readJsonSafe(filePath, { schemaVersion: '1.0.0', locks: [] });
+  const raw = readJsonSafe(filePath, { schemaVersion: '1.0.0', locks: [], readScopes: {} });
   return {
     version: 1,
     schemaVersion: '1.0.0',
-    locks: parseLocksFromRaw(raw, nowMs)
+    locks: parseLocksFromRaw(raw, nowMs),
+    readScopes: parseReadScopesFromRaw(raw, nowMs)
   };
 }
 
@@ -432,7 +494,9 @@ export function acquireScopeLock(params = {}, options = {}) {
   return withFileLockSync(
     filePath,
     () => {
-      const currentLocks = parseLocksFromRaw(readJsonSafe(filePath, { locks: [] }), nowMs);
+      const raw = readJsonSafe(filePath, { locks: [], readScopes: {} });
+      const currentLocks = parseLocksFromRaw(raw, nowMs);
+      const readScopes = parseReadScopesFromRaw(raw, nowMs);
       for (const existing of currentLocks) {
         if (existing.ownerId === ownerId) continue;
         for (const existingScope of existing.scopes) {
@@ -478,7 +542,8 @@ export function acquireScopeLock(params = {}, options = {}) {
           version: 1,
           schemaVersion: '1.0.0',
           updatedAt: nowMs,
-          locks: nextLocks
+          locks: nextLocks,
+          ...(Object.keys(readScopes).length > 0 ? { readScopes } : {})
         },
         options
       );
@@ -501,7 +566,9 @@ export function releaseScopeLock(ownerId, options = {}) {
   return withFileLockSync(
     filePath,
     () => {
-      const currentLocks = parseLocksFromRaw(readJsonSafe(filePath, { locks: [] }), nowMs);
+      const raw = readJsonSafe(filePath, { locks: [], readScopes: {} });
+      const currentLocks = parseLocksFromRaw(raw, nowMs);
+      const readScopes = parseReadScopesFromRaw(raw, nowMs);
       let nextLocks;
       if (targetScope) {
         nextLocks = [];
@@ -521,7 +588,7 @@ export function releaseScopeLock(ownerId, options = {}) {
         nextLocks = currentLocks.filter((l) => l.ownerId !== targetOwner);
       }
 
-      if (nextLocks.length === 0) {
+      if (nextLocks.length === 0 && Object.keys(readScopes).length === 0) {
         if (fs.existsSync(filePath)) {
           try {
             fs.unlinkSync(filePath);
@@ -540,7 +607,8 @@ export function releaseScopeLock(ownerId, options = {}) {
           version: 1,
           schemaVersion: '1.0.0',
           updatedAt: nowMs,
-          locks: nextLocks
+          locks: nextLocks,
+          ...(Object.keys(readScopes).length > 0 ? { readScopes } : {})
         },
         options
       );
@@ -643,6 +711,55 @@ export function evaluateScopeAndQuotaBrake(params = {}, options = {}) {
         }
       }
     }
+
+    if (isRead && params.isSubagent && options.persistReadScope !== false) {
+      const readKey = targetFilePath.toLowerCase();
+      const readScopeTtlMs = Math.max(1000, Number(params.readScopeTtlMs ?? options.readScopeTtlMs ?? DEFAULT_READ_SCOPE_TTL_MS));
+      const filePath = getScopeLocksPath(options);
+      const dupRead = withFileLockSync(
+        filePath,
+        () => {
+          const raw = readJsonSafe(filePath, { locks: [], readScopes: {} });
+          const locks = parseLocksFromRaw(raw, nowMs);
+          const readScopes = parseReadScopesFromRaw(raw, nowMs);
+          const existingReaders = Array.isArray(readScopes[readKey]) ? readScopes[readKey] : [];
+          const otherReader = existingReaders.find((entry) => entry.ownerId && entry.ownerId !== ownerId);
+          const updatedReaders = [
+            ...existingReaders.filter((entry) => entry.ownerId !== ownerId),
+            { ownerId, readAt: nowMs, expiresAt: nowMs + readScopeTtlMs }
+          ].slice(-16);
+          readScopes[readKey] = updatedReaders;
+          atomicWriteJsonSync(
+            filePath,
+            {
+              version: 1,
+              schemaVersion: '1.0.0',
+              updatedAt: nowMs,
+              locks,
+              readScopes
+            },
+            options
+          );
+          return otherReader || null;
+        },
+        { ...options, fallbackValue: null }
+      );
+      if (dupRead) {
+        return {
+          detectorId: 'DET-20',
+          triggered: true,
+          decision: 'allow',
+          advisory: true,
+          subType: 'DUPLICATE_COLD_READ',
+          conflictingOwner: dupRead.ownerId,
+          targetFilePath,
+          additionalContext:
+            `[Burnoff DET-20 Duplicate Subagent Read] "${targetFilePath}" was already read in this wave by worker "${dupRead.ownerId}". ` +
+            `Share a compact parent digest/summary instead of repeating cold reads across multiple subagents.`,
+          reason: `[Burnoff DET-20 Duplicate Subagent Read] "${targetFilePath}" was already read in this wave by worker "${dupRead.ownerId}".`
+        };
+      }
+    }
   }
 
   return {
@@ -654,9 +771,62 @@ export function evaluateScopeAndQuotaBrake(params = {}, options = {}) {
   };
 }
 
+function hasFrontVolatileEnvelope(rawText = '') {
+  const head = String(rawText || '').trim().slice(0, 120);
+  if (!head) return false;
+  if (/\b20\d{2}-\d{2}-\d{2}[T\s]\d{2}:\d{2}/.test(head)) return true;
+  if (/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i.test(head)) return true;
+  if (/\b1[6-9]\d{8,11}\b/.test(head)) return true;
+  if (/(?:^|\s)(?:task|worker|job|run|request)[-_#:= ]+[a-z0-9_-]{2,}/i.test(head)) return true;
+  if (/^[\s`"'(]*(?:[\w.-]+\/)+[\w.-]+\.[a-z0-9]{1,8}\b/i.test(head)) return true;
+  return false;
+}
+
+function longestCommonPrefixLen(a = '', b = '') {
+  const len = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < len && a.charCodeAt(i) === b.charCodeAt(i)) {
+    i += 1;
+  }
+  return i;
+}
+
+function hashNormalizedPrompt(str = '') {
+  let h1 = 2166136261;
+  let h2 = 0x811c9dc5;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 16777619);
+    h2 ^= (code + i) & 0xffff;
+    h2 = Math.imul(h2, 2654435761);
+  }
+  return `${(h1 >>> 0).toString(16)}-${(h2 >>> 0).toString(16)}`;
+}
+
+function extractPromptScopeSignals(promptText = '') {
+  const raw = String(promptText || '');
+  const normalized = raw.trim().toLowerCase().replace(/\s+/g, ' ');
+  // Hash full normalized prompt so sibling subagents sharing a >=120-char static prefix keep distinct tails.
+  const promptSig = normalized ? `${normalized.length}:${hashNormalizedPrompt(normalized)}` : '';
+  const promptHead = normalized.slice(0, 240);
+  const hasFrontVolatile = hasFrontVolatileEnvelope(raw);
+  const paths = [];
+  const seen = new Set();
+  for (const m of raw.matchAll(/(?:^|[\s`"'(])((?:[\w.-]+\/)+[\w.-]+(?:\.[a-z0-9]{1,8})?)/gi)) {
+    const p = String(m[1] || '').trim().replace(/\\/g, '/').toLowerCase();
+    if (p && !seen.has(p)) {
+      seen.add(p);
+      paths.push(p);
+      if (paths.length >= 16) break;
+    }
+  }
+  return { promptSig, promptHead, hasFrontVolatile, targetPaths: paths };
+}
+
 /**
  * DET-05: Subagent Fan-Out & Prompt-Bloat Guard (`Task|Agent|invoke_subagent`).
- * Flags rapid parallel subagent bursts or oversized child prompts that multiply prefill cost.
+ * Flags rapid parallel subagent bursts, duplicate/unscoped swarm waves, divergent sibling prefixes, or oversized child prompts.
  */
 export function evaluateDet05SubagentFanout(params = {}) {
   const toolName = String(params.toolName || '');
@@ -674,7 +844,10 @@ export function evaluateDet05SubagentFanout(params = {}) {
   }
 
   const nowMs = Number.isFinite(Number(params.nowMs)) ? Number(params.nowMs) : Date.now();
-  const maxBurstCount = Math.max(1, Number(params.maxBurstCount ?? DEFAULT_SUBAGENT_MAX_BURST_COUNT));
+  const baseMaxBurstCount = Math.max(1, Number(params.maxBurstCount ?? DEFAULT_SUBAGENT_MAX_BURST_COUNT));
+  const openAiActive = isOpenAiModel(params.model);
+  const openaiMaxBurstCount = Math.max(1, Number(params.openaiMaxBurstCount ?? 2));
+  const maxBurstCount = openAiActive ? Math.min(baseMaxBurstCount, openaiMaxBurstCount) : baseMaxBurstCount;
   const burstWindowSec = Math.max(1, Number(params.burstWindowSec ?? DEFAULT_SUBAGENT_BURST_WINDOW_SEC));
   const maxPromptChars = Math.max(256, Number(params.maxPromptChars ?? DEFAULT_SUBAGENT_MAX_PROMPT_CHARS));
   const windowStartMs = nowMs - burstWindowSec * 1000;
@@ -683,13 +856,50 @@ export function evaluateDet05SubagentFanout(params = {}) {
   const pruned = recentRaw
     .map((ts) => Number(ts))
     .filter((ts) => Number.isFinite(ts) && ts >= windowStartMs && ts <= nowMs);
-  const burstCount = pruned.length + 1;
+  const recentSpawns = (Array.isArray(params.recentSpawns) ? params.recentSpawns : [])
+    .filter((s) => s && Number.isFinite(Number(s.ts)) && Number(s.ts) >= windowStartMs && Number(s.ts) <= nowMs);
+
+  const burstCount = Math.max(pruned.length, recentSpawns.length) + 1;
   const promptChars = String(params.promptText || '').length;
+  const currentSignals = extractPromptScopeSignals(params.promptText || '');
+  const subagentType = String(params.subagentType || params.subagent_type || '').trim().toLowerCase();
+
+  const matchingPromptCount = currentSignals.promptSig
+    ? recentSpawns.filter((s) => s.promptSig === currentSignals.promptSig).length + 1
+    : 0;
+  const overlappingPath = currentSignals.targetPaths.length > 0 && recentSpawns.some((s) =>
+    Array.isArray(s.targetPaths) && s.targetPaths.some((p) => currentSignals.targetPaths.includes(p))
+  );
+  const redundantScope = matchingPromptCount >= 2 || overlappingPath;
+  const unscopedGeneralCount = subagentType === 'general-purpose'
+    ? recentSpawns.filter((s) => s.subagentType === 'general-purpose').length + 1
+    : 0;
+  const unscopedGeneral = unscopedGeneralCount >= maxBurstCount;
+
+  const prefixCheckEnabled = params.prefixCheckEnabled !== false;
+  const minSharedPrefixChars = Math.max(16, Number(params.minSharedPrefixChars ?? 64));
+  const siblingSpawns = recentSpawns.filter((s) => String(s.subagentType || '') === subagentType);
+  const divergentSiblingPrefix = Boolean(
+    prefixCheckEnabled &&
+      siblingSpawns.length >= 1 &&
+      (currentSignals.hasFrontVolatile ||
+        siblingSpawns.some((s) => {
+          const sibLen = Number(s.promptLen ?? String(s.promptHead || '').length);
+          return (
+            s.promptHead &&
+            currentSignals.promptHead &&
+            sibLen >= 200 &&
+            promptChars >= 200 &&
+            s.promptSig !== currentSignals.promptSig &&
+            longestCommonPrefixLen(currentSignals.promptHead, s.promptHead) < minSharedPrefixChars
+          );
+        }))
+  );
 
   const burstExceeded = burstCount > maxBurstCount;
   const promptExceeded = promptChars > maxPromptChars;
 
-  if (!burstExceeded && !promptExceeded) {
+  if (!burstExceeded && !promptExceeded && !redundantScope && !unscopedGeneral && !divergentSiblingPrefix) {
     return {
       detectorId: 'DET-05',
       triggered: false,
@@ -707,21 +917,41 @@ export function evaluateDet05SubagentFanout(params = {}) {
       ? 'BOTH'
       : burstExceeded
         ? 'BURST_FANOUT'
-        : 'OVERSIZED_PROMPT';
+        : promptExceeded
+          ? 'OVERSIZED_PROMPT'
+          : redundantScope
+            ? 'REDUNDANT_SWARM_SCOPE'
+            : divergentSiblingPrefix
+              ? 'DIVERGENT_SIBLING_PREFIX'
+              : 'UNSCOPED_GENERAL_SWARM';
   const action = String(params.action || 'advisory').trim().toLowerCase();
   const decision = action === 'deny' ? 'deny' : 'allow';
 
   const parts = [];
   if (burstExceeded) {
-    parts.push(`burst spawn ${burstCount} > ${maxBurstCount} within ${burstWindowSec}s`);
+    const providerNote = openAiActive
+      ? ` (OpenAI TPM limit counts cached input tokens 100%; tight cap ${maxBurstCount})`
+      : '';
+    parts.push(`burst spawn ${burstCount} > ${maxBurstCount} within ${burstWindowSec}s${providerNote}`);
   }
   if (promptExceeded) {
     const estTok = Math.ceil(promptChars / 4);
     parts.push(`child prompt ${promptChars.toLocaleString('en-US')} chars (~${estTok.toLocaleString('en-US')} est. tok) > ${maxPromptChars.toLocaleString('en-US')} chars`);
   }
+  if (redundantScope) {
+    parts.push('duplicate or overlapping subagent scope in active burst window');
+  }
+  if (divergentSiblingPrefix) {
+    parts.push('sibling subagent prompts diverge at token index 0 (front-loaded volatile ID/timestamp/path)');
+  }
+  if (unscopedGeneral) {
+    parts.push(`${unscopedGeneralCount} concurrent general-purpose subagents without narrow disjoint file slices`);
+  }
+  const suffix = divergentSiblingPrefix && !burstExceeded && !promptExceeded && !redundantScope
+    ? 'Keep invariant shared instructions/context at token index 0 and append per-worker slice/path/ID at the tail to share KV prefix cache.'
+    : 'Assign disjoint file slices, share a compact parent digest, or use a specialized read-only worker instead of overlapping general-purpose spawns.';
   const reason =
-    `[Burnoff DET-05 Subagent Fan-Out Guard] ${parts.join(' and ')} on ${toolName}. ` +
-    `Pass narrow targeted task slices instead of full parent transcripts and keep parallel fan-out bounded.`;
+    `[Burnoff DET-05 Subagent Fan-Out Guard] ${parts.join(' and ')} on ${toolName}. ${suffix}`;
 
   return {
     detectorId: 'DET-05',
@@ -736,16 +966,19 @@ export function evaluateDet05SubagentFanout(params = {}) {
 }
 
 /**
- * Atomically records a subagent spawn timestamp within the active burst window.
+ * Atomically records a subagent spawn timestamp and scope metadata within the active burst window.
  */
 export function recordSubagentSpawnAtomicSync(
   sessionId = 'default',
-  { nowMs = Date.now(), burstWindowSec = DEFAULT_SUBAGENT_BURST_WINDOW_SEC } = {},
+  { nowMs = Date.now(), burstWindowSec = DEFAULT_SUBAGENT_BURST_WINDOW_SEC, promptText = '', subagentType = '' } = {},
   options = {}
 ) {
   const ts = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const winMs = Math.max(1, Number(burstWindowSec || DEFAULT_SUBAGENT_BURST_WINDOW_SEC)) * 1000;
   const cutoff = ts - winMs;
+  const signals = extractPromptScopeSignals(promptText);
+  const promptLen = String(promptText || '').length;
+  const normSubagentType = String(subagentType || '').trim().toLowerCase();
   return updateBreakerStateAtomicSync(
     sessionId,
     (prior) => {
@@ -756,11 +989,25 @@ export function recordSubagentSpawnAtomicSync(
             .filter((v) => Number.isFinite(v) && v >= cutoff && v <= ts)
         : [];
       existing.push(ts);
+      const existingSpawns = Array.isArray(base.recentSpawns)
+        ? base.recentSpawns.filter(
+            (s) => s && Number.isFinite(Number(s.ts)) && Number(s.ts) >= cutoff && Number(s.ts) <= ts
+          )
+        : [];
+      existingSpawns.push({
+        ts,
+        promptSig: signals.promptSig,
+        promptHead: signals.promptHead,
+        promptLen,
+        targetPaths: signals.targetPaths,
+        subagentType: normSubagentType
+      });
       return {
         ...base,
         schemaVersion: '1.0.0',
         sessionId: String(sessionId || 'default'),
         subagentSpawnTimestampsMs: existing.slice(-32),
+        recentSpawns: existingSpawns.slice(-32),
         updatedAt: ts
       };
     },
@@ -771,11 +1018,13 @@ export function recordSubagentSpawnAtomicSync(
 export default {
   DEFAULT_MAX_CONSECUTIVE_FAILURES,
   DEFAULT_SCOPE_LOCK_TTL_MS,
+  DEFAULT_READ_SCOPE_TTL_MS,
   SUBAGENT_TOOL_REGEX,
   DEFAULT_SUBAGENT_MAX_BURST_COUNT,
   DEFAULT_SUBAGENT_BURST_WINDOW_SEC,
   DEFAULT_SUBAGENT_MAX_PROMPT_CHARS,
   computeToolFailureKey,
+  extractModuleDir,
   evaluateDet04ConsecutiveFailures,
   evaluateDet05SubagentFanout,
   recordSubagentSpawnAtomicSync,

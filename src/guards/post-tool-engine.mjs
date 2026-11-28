@@ -22,8 +22,22 @@ import {
 import { recordSavingsReceipt, rotateMonthlyLedger, LEDGER_BUCKETS } from '../storage/ledger.mjs';
 import { recordToolOutcomeAtomicSync, releaseScopeLock } from './loop-breaker.mjs';
 import { redactSecretsPure } from './credential-scrubber.mjs';
+import { compareSemver } from '../config/semver.mjs';
 
 export const OFFLOAD_TOKEN_THRESHOLD = 4000;
+export const DEFAULT_WEBFETCH_MAX_TOKENS = 4000;
+/**
+ * First Claude Code release that saves large Bash output to disk instead of truncating it inline.
+ * Source: official changelog, 2.1.2 — "Changed large bash command outputs to be saved to disk instead of
+ * truncated, allowing Claude to read the full content" (https://code.claude.com/docs/en/changelog).
+ * Note: `bashOutputMaxChars` (configurable inline ceiling) arrived later in 2.1.261 and is NOT this cutoff.
+ * The hook payload carries no Claude Code version, so this legacy branch only runs when
+ * `claudeCodeVersion` is supplied via policy/options; otherwise the modern path always applies.
+ */
+export const LEGACY_INLINE_TRUNC_CUTOFF = '2.1.2';
+export const HOST_SHELL_OUTPUT_DEFAULT_CAP = 30_000;
+export const HOST_SHELL_OUTPUT_MIN_CAP = 4_000;
+export const HOST_SHELL_OUTPUT_MAX_CAP = 128_000;
 export const CHARS_PER_TOKEN_ESTIMATE = 4;
 export const DEFAULT_ARTIFACT_MAX_FILES = 200;
 export const DEFAULT_ARTIFACT_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
@@ -148,14 +162,90 @@ export function buildReplacementToolOutput(event = {}, finalOutput = '') {
   return { ok: false };
 }
 
-function resolveHostShellOutputCap() {
-  const n = Number(globalThis.process?.env?.BASH_MAX_OUTPUT_LENGTH);
-  return Number.isFinite(n) && n > 0 ? n : 30_000;
+const FETCH_MCP_TOOL_PART_RE = /(?:fetch|scrape|browse|get_?page|read_?url|crawl)/i;
+
+/**
+ * True for the native `WebFetch` tool and raw web/docs MCP fetch tools
+ * (`mcp__<server>__<tool>` where `<tool>` looks like fetch/scrape/browse/get_page/read_url/crawl).
+ */
+export function isFetchLikeTool(toolName = '') {
+  const name = String(toolName || '');
+  if (/^WebFetch$/i.test(name)) return true;
+  const m = name.match(/^mcp__(.+?)__(.+)$/i);
+  return Boolean(m && FETCH_MCP_TOOL_PART_RE.test(m[2]));
 }
 
-export function isHostTruncatedShellOutput(toolName, rawOutput) {
+function readJsonFileSafe(filePath) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch (err) {
+    void err; // ignore: unreadable/malformed Claude settings fall through to next source
+    return null;
+  }
+}
+
+function coerceBashOutputMaxChars(value) {
+  if (value === undefined || value === null || value === '' || typeof value === 'boolean') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.min(HOST_SHELL_OUTPUT_MAX_CAP, Math.max(HOST_SHELL_OUTPUT_MIN_CAP, Math.floor(n)));
+}
+
+/**
+ * Resolves Claude Code's inline Bash output cap. `bashOutputMaxChars` from settings wins
+ * (`.claude/settings.local.json` -> `.claude/settings.json` -> `~/.claude/settings.json`, clamped to
+ * [4,000, 128,000]); only when unset does `BASH_MAX_OUTPUT_LENGTH` (default 30,000) apply.
+ * `settings` may be passed directly to bypass file lookup.
+ */
+export function resolveHostShellOutputCap({ cwd, homeDir, env, settings } = {}) {
+  const sources = [];
+  if (settings && typeof settings === 'object') {
+    sources.push(settings);
+  } else {
+    const baseDir = cwd ? path.resolve(String(cwd)) : '';
+    let home = homeDir || '';
+    if (!home) {
+      try {
+        home = getHomeDir();
+      } catch (err) {
+        void err; // ignore: missing home dir skips user-level settings
+      }
+    }
+    if (baseDir) {
+      sources.push(readJsonFileSafe(path.join(baseDir, '.claude', 'settings.local.json')));
+      sources.push(readJsonFileSafe(path.join(baseDir, '.claude', 'settings.json')));
+    }
+    if (home) sources.push(readJsonFileSafe(path.join(home, '.claude', 'settings.json')));
+  }
+  for (const src of sources) {
+    const cap = coerceBashOutputMaxChars(src?.bashOutputMaxChars);
+    if (cap !== null) return cap;
+  }
+  const activeEnv = env && typeof env === 'object' ? env : globalThis.process?.env;
+  const n = Number(activeEnv?.BASH_MAX_OUTPUT_LENGTH);
+  return Number.isFinite(n) && n > 0 ? n : HOST_SHELL_OUTPUT_DEFAULT_CAP;
+}
+
+function isLegacyInlineTruncationHost(opts = {}) {
+  if (opts.legacyInlineTruncation === true) return true;
+  if (!opts.claudeCodeVersion) return false;
+  const cmp = compareSemver(String(opts.claudeCodeVersion), LEGACY_INLINE_TRUNC_CUTOFF);
+  return cmp !== null && cmp < 0;
+}
+
+/**
+ * Modern Claude Code persists oversized Bash output to a file and hands the model a small preview, so
+ * a long inline `tool_response` is complete (not host-truncated) and is compressed normally. Only an
+ * explicitly legacy host (`opts.legacyInlineTruncation` or `opts.claudeCodeVersion` below
+ * `LEGACY_INLINE_TRUNC_CUTOFF`) still truncates inline at the cap, where `length >= cap - 100` skips.
+ * Hook point: add a fixture-backed persisted-output preview check here once a real >30K sample exists.
+ */
+export function isHostTruncatedShellOutput(toolName, rawOutput, opts = {}) {
   if (!/^(?:Bash|PowerShell)$/i.test(String(toolName || ''))) return false;
-  return String(rawOutput || '').length >= resolveHostShellOutputCap() - 100;
+  if (!isLegacyInlineTruncationHost(opts || {})) return false;
+  return String(rawOutput || '').length >= resolveHostShellOutputCap(opts || {}) - 100;
 }
 
 export function didToolExecutionFail(event = {}, toolNameHint = '') {
@@ -437,21 +527,125 @@ function offloadOversizedOutput(
   };
 }
 
-function sanitizePostOutputFallback(toolName, rawOutput, { baseCwd, allowOffload, offloadThresholdTokens }) {
+function buildWebFetchBudgetDigest(cleanText, maxTokens, baseCwd) {
+  const maxChars = Math.max(600, Math.floor(Number(maxTokens || DEFAULT_WEBFETCH_MAX_TOKENS) * CHARS_PER_TOKEN_ESTIMATE * 0.85));
+  let artifactPath = null;
+  if (baseCwd) {
+    const sha256 = crypto.createHash('sha256').update(cleanText, 'utf8').digest('hex');
+    const candidatePath = path.join(baseCwd, '.claude', 'cache', 'artifacts', `burnoff_${sha256}.txt`);
+    try {
+      atomicWriteFileSync(candidatePath, cleanText, { encoding: 'utf8', mode: 0o600, dirMode: 0o700 });
+      artifactPath = candidatePath;
+    } catch (err) {
+      void err; // ignore: fail-open still caps in-memory digest to token budget
+    }
+  }
+
+  const rawTokens = Math.ceil(cleanText.length / CHARS_PER_TOKEN_ESTIMATE);
+  const lines = cleanText.split(/\r?\n/);
+  // Each heading keeps the first lines of its first code fence so API/function signatures survive
+  // the digest alongside the outline (not only prose paragraphs).
+  const headings = [];
+  const leadExcerpts = [];
+  const orphanSignatures = [];
+  let inFence = false;
+  let fenceLinesTaken = 0;
+  let fenceTarget = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const t = lines[i].trim();
+    if (/^(?:```|~~~)/.test(t)) {
+      if (!inFence) {
+        inFence = true;
+        fenceLinesTaken = 0;
+        const cur = headings[headings.length - 1];
+        fenceTarget = cur && !cur.fenceSeen ? cur : null;
+        if (fenceTarget) fenceTarget.fenceSeen = true;
+      } else {
+        inFence = false;
+        fenceTarget = null;
+      }
+      continue;
+    }
+    if (inFence) {
+      if (t && fenceLinesTaken < 2) {
+        fenceLinesTaken += 1;
+        if (fenceTarget) fenceTarget.sigs.push(t.slice(0, 160));
+        else if (!headings.length && orphanSignatures.length < 6) orphanSignatures.push(t.slice(0, 160));
+      }
+      continue;
+    }
+    if (!t) continue;
+    if (/^(?:#{1,6}\s+|<h[1-6][^>]*>)/i.test(t) || /^[A-Z0-9][A-Za-z0-9 ._:-]{2,80}:$/.test(t)) {
+      if (headings.length < 120) {
+        headings.push({ text: t.replace(/<[^>]+>/g, '').slice(0, 140), sigs: [], fenceSeen: false });
+      }
+    } else if (leadExcerpts.length < 12 && t.length >= 20) {
+      leadExcerpts.push(t.slice(0, 220));
+    }
+  }
+
+  const header =
+    `[Burnoff WebFetch Budget Offload: ~${rawTokens.toLocaleString('en-US')} raw tok trimmed to <=${maxTokens} tok budget` +
+    `${artifactPath ? `; full text archived at ${artifactPath}` : ''}]`;
+  const parts = [header];
+  if (headings.length > 0) {
+    parts.push('Headings / Sections:');
+    for (const h of headings) {
+      parts.push(`- ${h.text}`);
+      for (const sig of h.sigs) parts.push(`    > ${sig}`);
+    }
+  }
+  if (orphanSignatures.length > 0) {
+    parts.push('Code / Signatures:', ...orphanSignatures.map((s) => `  ${s}`));
+  }
+  if (leadExcerpts.length > 0) {
+    parts.push('Lead Excerpts:', ...leadExcerpts.map((l) => `  ${l}`));
+  }
+  let digest = parts.join('\n');
+  if (digest.length > maxChars) {
+    digest = `${digest.slice(0, Math.max(0, maxChars - 24)).trimEnd()}\n[... budget capped ...]`;
+  }
+  return {
+    offloaded: Boolean(artifactPath),
+    artifactPath,
+    output: digest
+  };
+}
+
+function sanitizePostOutputFallback(
+  toolName,
+  rawOutput,
+  { baseCwd, allowOffload, offloadThresholdTokens, webFetchMaxTokens = DEFAULT_WEBFETCH_MAX_TOKENS }
+) {
   const originalTokens = Math.ceil(rawOutput.length / CHARS_PER_TOKEN_ESTIMATE);
   const scrubbedInit = redactSecretsPure(stripAnsiAndSpinners(rawOutput));
   let cleaned = scrubbedInit.sanitized;
   let redactedSecrets = scrubbedInit.redactedCount;
-  if (/^WebFetch$/i.test(toolName)) {
+  const isWebFetch = isFetchLikeTool(toolName);
+  if (isWebFetch) {
     cleaned = cleaned.replace(HTML_BOILERPLATE_BLOCK_REGEX, '');
   }
-  const criticalErrorLines = extractCriticalErrorLines(cleaned);
+
+  // Never apply stack-trace error line extraction to scraped WebFetch documentation prose,
+  // and cap unique error lines on other tools to prevent pathological blow-up.
+  let criticalErrorLines = [];
+  if (!isWebFetch) {
+    const seenErr = new Set();
+    for (const line of extractCriticalErrorLines(cleaned)) {
+      const key = line.trim();
+      if (!key || seenErr.has(key)) continue;
+      seenErr.add(key);
+      criticalErrorLines.push(line);
+      if (criticalErrorLines.length >= 25) break;
+    }
+  }
+
   const rawLines = cleaned.split(/\n/);
   const filteredLines = [];
   let strippedPassingTests = 0;
 
   for (const line of rawLines) {
-    if (CRITICAL_ERROR_REGEX.test(line)) {
+    if (!isWebFetch && CRITICAL_ERROR_REGEX.test(line)) {
       filteredLines.push(line);
       continue;
     }
@@ -480,7 +674,15 @@ function sanitizePostOutputFallback(toolName, rawOutput, { baseCwd, allowOffload
   let artifactPath = null;
   let finalOutput = sanitizedText;
 
-  if (allowOffload && baseCwd && (originalTokens > offloadThresholdTokens || postFilterTokens > offloadThresholdTokens)) {
+  if (isWebFetch && postFilterTokens > webFetchMaxTokens) {
+    const cleanScrub = redactSecretsPure(cleaned);
+    cleaned = cleanScrub.sanitized;
+    redactedSecrets = Math.max(redactedSecrets, cleanScrub.redactedCount);
+    const wfDigest = buildWebFetchBudgetDigest(cleaned, webFetchMaxTokens, allowOffload ? baseCwd : null);
+    offloaded = wfDigest.offloaded;
+    artifactPath = wfDigest.artifactPath;
+    finalOutput = redactSecretsPure(wfDigest.output).sanitized;
+  } else if (allowOffload && baseCwd && (originalTokens > offloadThresholdTokens || postFilterTokens > offloadThresholdTokens)) {
     const cleanScrub = redactSecretsPure(cleaned);
     cleaned = cleanScrub.sanitized;
     redactedSecrets = Math.max(redactedSecrets, cleanScrub.redactedCount);
@@ -641,7 +843,15 @@ export function runPostToolUseHook(event = {}, options = {}) {
     });
   }
 
-  if (isHostTruncatedShellOutput(toolName, rawOutput)) {
+  if (
+    isHostTruncatedShellOutput(toolName, rawOutput, {
+      cwd: hasExplicitCwd ? baseCwd : null,
+      homeDir: options.homeDir,
+      env: options.env,
+      claudeCodeVersion: options.claudeCodeVersion ?? postCfg.claudeCodeVersion,
+      legacyInlineTruncation: options.legacyInlineTruncation ?? postCfg.legacyInlineTruncation
+    })
+  ) {
     return {
       exitCode: 0,
       stdout: '',
@@ -651,7 +861,115 @@ export function runPostToolUseHook(event = {}, options = {}) {
     };
   }
 
+function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
+  try {
+    if (!absFilePath || !fs.existsSync(absFilePath)) return null;
+    const st = fs.statSync(absFilePath);
+    if (!st.isFile() || st.size === 0 || st.size > 128 * 1024) return null;
+    if (!/\.(?:[cm]?[jt]sx?|py|go|rs|java|rb|css|scss|html)$/i.test(absFilePath)) return null;
+
+    let formatterModified = Boolean(opts.autoFormatted);
+    const beforeContent = fs.readFileSync(absFilePath, 'utf8');
+    const beforeHash = crypto.createHash('sha256').update(beforeContent, 'utf8').digest('hex');
+
+    if (opts.preEditHash && opts.preEditHash !== beforeHash) {
+      formatterModified = true;
+    }
+
+    if (
+      (opts.mode === 'format' || opts.mode === 'auto' || opts.mode === 'write') &&
+      typeof opts.formatterRunner === 'function'
+    ) {
+      opts.formatterRunner(absFilePath, baseCwd);
+      if (fs.existsSync(absFilePath)) {
+        const afterContent = fs.readFileSync(absFilePath, 'utf8');
+        const afterHash = crypto.createHash('sha256').update(afterContent, 'utf8').digest('hex');
+        if (afterHash !== beforeHash) {
+          formatterModified = true;
+        }
+      }
+    }
+
+    const src = formatterModified ? fs.readFileSync(absFilePath, 'utf8') : beforeContent;
+    const mixedLine = /^(?:\t+ +| +\t+)/m.test(src);
+    const hasTabs = /^\t+\S/m.test(src);
+    const hasSpaces = /^ {2,}\S/m.test(src);
+    const hasMixedIndent = mixedLine || (hasTabs && hasSpaces);
+    if (!hasMixedIndent && !formatterModified) return null;
+
+    let cmdHint = 'your local formatter';
+    if (fs.existsSync(path.join(baseCwd, 'biome.json'))) {
+      cmdHint = `npx biome check --write "${absFilePath}"`;
+    } else if (
+      /\.(?:[cm]?[jt]sx?|css|scss|html)$/i.test(absFilePath) ||
+      ['.prettierrc', '.prettierrc.json', '.prettierrc.js', '.prettierrc.mjs'].some((n) =>
+        fs.existsSync(path.join(baseCwd, n))
+      )
+    ) {
+      cmdHint = `npx prettier --write "${absFilePath}"`;
+    } else if (/\.py$/i.test(absFilePath) || fs.existsSync(path.join(baseCwd, 'ruff.toml')) || fs.existsSync(path.join(baseCwd, 'pyproject.toml'))) {
+      cmdHint = `ruff format "${absFilePath}"`;
+    } else if (/\.go$/i.test(absFilePath) || fs.existsSync(path.join(baseCwd, 'go.mod'))) {
+      cmdHint = `gofmt -w "${absFilePath}"`;
+    } else if (/\.rs$/i.test(absFilePath) || fs.existsSync(path.join(baseCwd, 'rustfmt.toml'))) {
+      cmdHint = `rustfmt "${absFilePath}"`;
+    }
+
+    const msgs = [];
+    if (formatterModified) {
+      msgs.push(
+        `[Burnoff BO-FMT-02 Auto-Format Notice] Formatter modified ${path.basename(absFilePath)} on disk; ` +
+          `re-read edited lines before subsequent exact-match Edit calls to avoid stale-context failures.`
+      );
+    }
+    if (hasMixedIndent) {
+      msgs.push(
+        `[Burnoff BO-FMT-01 Post-Edit Formatter Coach] Mixed tab/space indentation detected in ${path.basename(absFilePath)}. ` +
+          `Run \`${cmdHint}\` instead of spending LLM tokens fixing whitespace.`
+      );
+    }
+    const msg = msgs.join('\n');
+    return {
+      exitCode: 0,
+      stdout: JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: 'PostToolUse',
+          additionalContext: msg
+        }
+      }),
+      stderr: '',
+      formatterModified,
+      sanitized: { eligible: false, sanitized: false, offloaded: false, savedTokens: 0 },
+      hookSpecificOutput: {
+        hookEventName: 'PostToolUse',
+        additionalContext: msg
+      }
+    };
+  } catch (fmtErr) {
+    void fmtErr; // ignore: non-fatal post-edit formatting inspection
+    return null;
+  }
+}
+
   const unprefixed = toolName.replace(/^mcp__[a-zA-Z0-9_-]+__/i, '');
+  if (
+    !failed &&
+    EDIT_WRITE_SCOPE_LOCK_REGEX.test(unprefixed) &&
+    filePath &&
+    postCfg.autoFormatOnSave !== 'off' &&
+    options.autoFormatOnSave !== false
+  ) {
+    const absEditedPath = path.isAbsolute(filePath) ? path.resolve(filePath) : path.resolve(baseCwd, filePath);
+    const fmtMode = String(options.autoFormatOnSave || postCfg.autoFormatOnSave || 'advisory').toLowerCase();
+    const fmtRes = inspectPostEditFormatting(absEditedPath, baseCwd, {
+      mode: fmtMode,
+      autoFormatted: Boolean(rawEvent.autoFormatted || rawEvent.formatterModified || options.autoFormatted),
+      preEditHash: options.preEditHash || rawEvent.preEditHash || null,
+      formatterRunner: options.formatterRunner || null
+    });
+    if (fmtRes) return fmtRes;
+  }
+
   if (PROTECTED_WORKSPACE_TOOL_RE.test(unprefixed) || !ELIGIBLE_POST_TOOL_RE.test(toolName)) {
     return {
       exitCode: 0,
@@ -754,6 +1072,9 @@ export function runPostToolUseHook(event = {}, options = {}) {
       allowOffload,
       offloadThresholdTokens: Number(
         options.offloadThresholdTokens ?? postCfg.offloadThresholdTokens ?? OFFLOAD_TOKEN_THRESHOLD
+      ),
+      webFetchMaxTokens: Number(
+        options.webFetchMaxTokens ?? postCfg.webFetchMaxTokens ?? DEFAULT_WEBFETCH_MAX_TOKENS
       )
     });
     finalOutput = sanitized.updatedToolOutput;
@@ -857,6 +1178,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
 
 export default {
   OFFLOAD_TOKEN_THRESHOLD,
+  DEFAULT_WEBFETCH_MAX_TOKENS,
   CHARS_PER_TOKEN_ESTIMATE,
   DEFAULT_ARTIFACT_MAX_FILES,
   DEFAULT_ARTIFACT_MAX_TOTAL_BYTES,

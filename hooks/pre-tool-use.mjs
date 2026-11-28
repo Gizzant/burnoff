@@ -20,11 +20,22 @@ import { tryFastDaemonRpc } from '../src/ipc/fast-client.mjs';
 import { getClientAdapter, normalizeHookEvent } from '../src/clients/detect.mjs';
 
 let _engineMod = null;
+let _promptMod = null;
 if (!isCliEntrypoint(import.meta.url)) {
   _engineMod = await import('../src/guards/pre-tool-engine.mjs');
 }
 
+function isUserPromptSubmitEvent(event = {}) {
+  return String(event?.hook_event_name || event?.hookEventName || '').trim().toLowerCase() === 'userpromptsubmit';
+}
+
 export async function runPreToolUseHookAsync(event = {}, options = {}) {
+  if (isUserPromptSubmitEvent(event)) {
+    if (!_promptMod) {
+      _promptMod = await import('../src/guards/prompt-guard.mjs');
+    }
+    return _promptMod.runUserPromptSubmitHook(event, options);
+  }
   const fast = tryTier1PreToolFastPath(event, options);
   if (fast) return fast;
   if (!_engineMod) {
@@ -34,6 +45,9 @@ export async function runPreToolUseHookAsync(event = {}, options = {}) {
 }
 
 export function runPreToolUseHook(event = {}, options = {}) {
+  if (isUserPromptSubmitEvent(event)) {
+    if (_promptMod) return _promptMod.runUserPromptSubmitHook(event, options);
+  }
   const fast = tryTier1PreToolFastPath(event, options);
   if (fast) return fast;
   if (!_engineMod) {
@@ -84,6 +98,12 @@ export async function executePreToolUseCli(cliOptions = {}) {
   let detectedClient = 'claude-code';
   try {
     payload = await readPayload(cliOptions.timeoutMs);
+    if (isUserPromptSubmitEvent(payload)) {
+      const { runUserPromptSubmitHook } = await import('../src/guards/prompt-guard.mjs');
+      const promptRes = runUserPromptSubmitHook(payload, { persistState: true, ...(cliOptions.hookOptions || {}) });
+      emitPreToolResult(promptRes, payload, { tracePath: cliOptions.tracePath }, 'prompt_delegate', ioOverride);
+      return;
+    }
     const { client, adapter, canonical } = normalizeHookEvent(payload, cliOptions.hookOptions);
     detectedClient = client;
     const hasCustomOptions = Boolean(cliOptions.runHook || cliOptions.hookOptions);

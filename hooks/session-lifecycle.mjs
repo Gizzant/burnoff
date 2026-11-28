@@ -9,23 +9,28 @@ import {
   readStdinJsonAsync,
   exitPassThrough,
   exitDiagnosticZero,
-  exitWithStdoutJson
+  exitWithStdoutJson,
+  exitHardBlockStderr
 } from './hook-io.mjs';
 import { runSessionLifecycleHook } from '../src/guards/session-hook.mjs';
 
 export async function executeSessionLifecycleCli(cliOptions = {}) {
   const readPayload = cliOptions.readPayload || readStdinJsonAsync;
   const ioOverride = cliOptions.ioOverride || {};
+  let eventName = 'SessionStart';
   try {
     const payload = await readPayload(cliOptions.timeoutMs);
+    eventName = String(payload?.hook_event_name || payload?.hookEventName || 'SessionStart');
     const res = runSessionLifecycleHook(payload, cliOptions.hookOptions || {});
-    if (res.stdout) {
+    if (res.exitCode === 2) {
+      exitHardBlockStderr(res.stderr, eventName, ioOverride);
+    } else if (res.stdout) {
       exitWithStdoutJson(res.stdout, ioOverride);
     } else {
       exitPassThrough(ioOverride.exitFn);
     }
   } catch (err) {
-    exitDiagnosticZero(err?.message || String(err), 'SessionStart', ioOverride);
+    exitDiagnosticZero(err?.message || String(err), eventName, ioOverride);
   }
 }
 

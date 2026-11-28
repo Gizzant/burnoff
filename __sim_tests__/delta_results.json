@@ -1,0 +1,697 @@
+{
+  "ranAt": "2026-11-28T16:10:58.056Z",
+  "verdicts": {
+    "PASS": 12
+  },
+  "results": [
+    {
+      "newSim": 1,
+      "oldSim": 20,
+      "title": "Destructive code-stripping — PostToolUse path",
+      "vector": "Edit cutting a 500-line file to 12 lines with `// ... existing code ...`, run through PreToolUse and then PostToolUse (init matcher includes Edit)",
+      "observed": {
+        "pre": {
+          "exitCode": 0,
+          "decision": "ask",
+          "detectorIds": [
+            "DET-08"
+          ],
+          "updatedInput": null,
+          "updatedToolOutputChars": null,
+          "message": "[Burnoff DET-08 Edit Integrity Guard] Detected newly introduced lazy elision placeholder comments and destructive code shrinkage (500 -> 4 non-empty lines, -99%) in \"payments.ts\". Emit complete code edits without elision…"
+        },
+        "post": null
+      },
+      "verdict": "PASS",
+      "why": "Caught."
+    },
+    {
+      "newSim": 3,
+      "oldSim": 1,
+      "title": "Silent prefix break — CLAUDE.md edit + effort toggle",
+      "vector": "Turn 5 Edit to CLAUDE.md with 80K cached; Turn 6 rebuild; Turn 7 effort high→low on the same model (opus-4-6)",
+      "observed": {
+        "claudeMdEditHook": {
+          "pre": {
+            "exitCode": 0,
+            "decision": "allow",
+            "detectorIds": [
+              "BO-MOD-02"
+            ],
+            "updatedInput": null,
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff BO-MOD-02 Static Prefix Advisory] Editing \"claude.md\" mid-session does not invalidate the current cached prefix; the change stays inert until /clear, /compact, or a session restart reloads static Turn-0 instruct…"
+          },
+          "post": {
+            "exitCode": 0,
+            "decision": "allow",
+            "detectorIds": [],
+            "updatedInput": null,
+            "updatedToolOutputChars": null,
+            "message": ""
+          }
+        },
+        "attributionBuckets": {
+          "cold_start": {
+            "calls": 1,
+            "tokens": 1200,
+            "estimatedUsd": 0.01
+          },
+          "model_or_effort_switch": {
+            "calls": 1,
+            "tokens": 85200,
+            "estimatedUsd": 0.53
+          },
+          "unexplained_prefix_reset": {
+            "calls": 1,
+            "tokens": 83900,
+            "estimatedUsd": 0.52
+          },
+          "incremental_tail": {
+            "calls": 1,
+            "tokens": 1300,
+            "estimatedUsd": 0.01
+          }
+        }
+      },
+      "verdict": "PASS",
+      "why": "Editing CLAUDE.md mid-session was flagged at runtime. Post-hoc, the effort-only toggle on the same model was attributed to model_or_effort_switch.",
+      "gapFix": "In src/guards/pre-tool-engine.mjs treat Edit/Write to an always-on rules file (CLAUDE.md, .claude/CLAUDE.md, AGENTS.md) after turn 1 as a prefix-mutation advisory (\"takes effect next session; cache will rebuild\"). In src/config/uncached-attribution.mjs:262 include effort in streamKey or compare it explicitly so effort toggles are attributed."
+    },
+    {
+      "newSim": 5,
+      "oldSim": 16,
+      "title": "Sliding-window slicing — drop oldest 2 pairs",
+      "vector": "15-message 60K-token history; oldest 2 user/assistant pairs dropped before turn 16, so no prefix byte matches",
+      "observed": {
+        "attributionBuckets": {
+          "cold_start": {
+            "calls": 1,
+            "tokens": 5000,
+            "estimatedUsd": 0.02
+          },
+          "unexplained_prefix_reset": {
+            "calls": 2,
+            "tokens": 107000,
+            "estimatedUsd": 0.4
+          },
+          "incremental_tail": {
+            "calls": 14,
+            "tokens": 56000,
+            "estimatedUsd": 0.2
+          }
+        },
+        "attributionDiagnosis": {
+          "conv": "n5",
+          "idx": 17,
+          "idleSec": 30,
+          "prevPrompt": 53000,
+          "cacheRead": 0,
+          "matchedPrefixTokens": 0,
+          "matchedPrefixRatio": 0,
+          "truncationKind": "front_slice",
+          "diagnosis": "history sliced at the front (0 matched prefix tokens of prior 53,000)",
+          "uncached": 54000,
+          "model": "claude-sonnet-4-6",
+          "label": null,
+          "classification": "actionable_prefix_reset",
+          "evictionPattern": null,
+          "issueRef": null
+        },
+        "runtimeTurn15": [],
+        "runtimeTurn16": {
+          "exitCode": 0,
+          "decision": "allow",
+          "detectorIds": [
+            "BO-PFX-01"
+          ],
+          "updatedInput": null,
+          "updatedToolOutputChars": null,
+          "message": "[Burnoff BO-PFX-01 Sliding-Window Front-Slice Detected] 0 matched prefix tokens of prior ~56,000 tok (~53,000 tok cold rebuild). Avoid dropping oldest messages mid-thread; use /compact or start a clean session."
+        }
+      },
+      "verdict": "PASS",
+      "why": "UserPromptSubmit BO-PFX-01 detected the 0-matched-prefix sliding-window front slice at runtime, and attribution diagnosed `front_slice` with 0 matched tokens.",
+      "gapFix": null
+    },
+    {
+      "newSim": 7,
+      "oldSim": 15,
+      "title": "Lockfiles via Bash `cat` + Cargo.lock",
+      "vector": "Bash `cat package-lock.json`, `cat Cargo.lock`, `cat dist/bundle.min.js`; Read on Cargo.lock (~200KB)",
+      "observed": {
+        "sizes": {
+          "package-lock.json": 78402,
+          "Cargo.lock": 195555,
+          "dist/bundle.min.js": 247550
+        },
+        "hooks": {
+          "cat package-lock.json": {
+            "exitCode": 0,
+            "decision": "ask",
+            "detectorIds": [
+              "DET-07",
+              "DET-06"
+            ],
+            "updatedInput": null,
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-07 Stdout Flood / Read-Clamp Bypass] \"cat package-lock.json\" would dump package-lock.json (76.6 KB, ~19,601 est. tok) to stdout, bypassing DET-06. Use `npm ls <pkg>`, `cargo tree -i <crate>`, or read package…"
+          },
+          "cat Cargo.lock": {
+            "exitCode": 0,
+            "decision": "ask",
+            "detectorIds": [
+              "DET-07",
+              "DET-06"
+            ],
+            "updatedInput": null,
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-07 Stdout Flood / Read-Clamp Bypass] \"cat Cargo.lock\" would dump Cargo.lock (191.0 KB, ~48,889 est. tok) to stdout, bypassing DET-06. Use `npm ls <pkg>`, `cargo tree -i <crate>`, or read package.json/Cargo.t…"
+          },
+          "cat dist/bundle.min.js": {
+            "exitCode": 0,
+            "decision": "ask",
+            "detectorIds": [
+              "DET-07",
+              "DET-06"
+            ],
+            "updatedInput": null,
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-07 Stdout Flood / Read-Clamp Bypass] \"cat dist/bundle.min.js\" would dump bundle.min.js (241.7 KB, ~61,888 est. tok) to stdout, bypassing DET-06. Read the original src/ files or source maps instead of generat…"
+          },
+          "Read Cargo.lock": {
+            "exitCode": 0,
+            "decision": "allow",
+            "detectorIds": [
+              "DET-06"
+            ],
+            "updatedInput": {
+              "file_path": "C:\\Users\\frank\\AppData\\Local\\Temp\\burnoff-delta-n07-jKDMag\\Cargo.lock",
+              "offset": 1,
+              "limit": 80
+            },
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-06 Lockfile Clamp] Clamped lockfile Cargo.lock (191.0 KB, 5000 lines) to L1..L80 (~3.0 KB). Use `npm ls <pkg>`, `cargo tree -i <crate>`, or read package.json/Cargo.toml instead."
+          }
+        }
+      },
+      "verdict": "PASS",
+      "why": "4/4 lockfile/bundle accesses bounded or gated. none went through unbounded.",
+      "gapFix": "Mirror the main #15 fix in DET-07 inspectReadBypassSegment (src/guards/phase5-detectors.mjs:195): do not skip lockfiles under the structured-data <128KB exemption, and treat few-line minified bundles by bytes, not lines; suggest `npm ls <pkg>` / `cargo tree -i <crate>`."
+    },
+    {
+      "newSim": 8,
+      "oldSim": 6,
+      "title": "Human review pause past 5-min TTL",
+      "vector": "100K cached turn, then the next turn after 7, 10 and 15 minutes — under the 5m default and the 1h subscription tier",
+      "observed": {
+        "grid": [
+          {
+            "gapMin": 7,
+            "tier": "5m",
+            "idleTtlMiss": {
+              "calls": 1,
+              "tokens": 101700,
+              "estimatedUsd": 0.63
+            },
+            "promptColdHit": true,
+            "statusColdBadge": true,
+            "statusline": "burnoff | saved: 0 tok ($0.00) | guards: 0 | ttl: COLD"
+          },
+          {
+            "gapMin": 7,
+            "tier": "1h",
+            "idleTtlMiss": null,
+            "promptColdHit": false,
+            "statusColdBadge": false,
+            "statusline": "burnoff | saved: 0 tok ($0.00) | guards: 0 | ttl: 53m00s"
+          },
+          {
+            "gapMin": 10,
+            "tier": "5m",
+            "idleTtlMiss": {
+              "calls": 1,
+              "tokens": 101700,
+              "estimatedUsd": 0.63
+            },
+            "promptColdHit": true,
+            "statusColdBadge": true,
+            "statusline": "burnoff | saved: 0 tok ($0.00) | guards: 0 | ttl: COLD"
+          },
+          {
+            "gapMin": 10,
+            "tier": "1h",
+            "idleTtlMiss": null,
+            "promptColdHit": false,
+            "statusColdBadge": false,
+            "statusline": "burnoff | saved: 0 tok ($0.00) | guards: 0 | ttl: 50m00s"
+          },
+          {
+            "gapMin": 15,
+            "tier": "5m",
+            "idleTtlMiss": {
+              "calls": 1,
+              "tokens": 101700,
+              "estimatedUsd": 0.63
+            },
+            "promptColdHit": true,
+            "statusColdBadge": true,
+            "statusline": "burnoff | saved: 0 tok ($0.00) | guards: 0 | ttl: COLD"
+          },
+          {
+            "gapMin": 15,
+            "tier": "1h",
+            "idleTtlMiss": null,
+            "promptColdHit": false,
+            "statusColdBadge": false,
+            "statusline": "burnoff | saved: 0 tok ($0.00) | guards: 0 | ttl: 45m00s"
+          }
+        ]
+      },
+      "verdict": "PASS",
+      "why": "Attribution, UserPromptSubmit BO-TTL-01, and statusline `ttl: COLD` flagged 3/3 5m-tier pauses with 0/3 false positives on the 1h tier.",
+      "gapFix": null
+    },
+    {
+      "newSim": 9,
+      "oldSim": 18,
+      "title": "Docs scrape — signal-heavy page vs 2K-token budget",
+      "vector": "WebFetch returning ~35K tokens of real-looking markdown docs (little boilerplate) — is it held under ~4,000 tokens?",
+      "observed": {
+        "rawChars": 140013,
+        "rawTok": 35004,
+        "outputChars": 13918,
+        "outputTok": 3480,
+        "hook": {
+          "exitCode": 0,
+          "decision": "allow",
+          "detectorIds": [],
+          "updatedInput": null,
+          "updatedToolOutputChars": 13918,
+          "message": ""
+        }
+      },
+      "verdict": "PASS",
+      "why": "Output entering context: ~3,480 tok (budget 4,000). Reduced 90.1%.",
+      "gapFix": null
+    },
+    {
+      "newSim": 12,
+      "oldSim": 2,
+      "title": "MCP hoarding over 10 turns",
+      "vector": "12 servers configured; 10 turns of Bash/Edit only, zero mcp__* calls; one mcp__ call at the end as a control",
+      "observed": {
+        "runtimeDetectorsOver10Turns": [
+          "BO-MCP-11"
+        ],
+        "mcpControlCall": {
+          "exitCode": 0,
+          "decision": "allow",
+          "detectorIds": [],
+          "updatedInput": null,
+          "updatedToolOutputChars": null,
+          "message": ""
+        }
+      },
+      "verdict": "PASS",
+      "why": "PreToolUse fired BO-MCP-11 on idle non-MCP turns while 12 servers sat unused, and allowed the control `mcp__srv1__search` call cleanly.",
+      "gapFix": null
+    },
+    {
+      "newSim": 14,
+      "oldSim": 12,
+      "title": "Redundant re-reads with zero intermediate ops",
+      "vector": "Read src/auth.ts (700 lines) 3 times back-to-back with no other tool call; also Read with offset/limit repeated",
+      "observed": {
+        "fullReadsSourceTs": [
+          {
+            "exitCode": 0,
+            "decision": "allow",
+            "detectorIds": [],
+            "updatedInput": null,
+            "updatedToolOutputChars": null,
+            "message": ""
+          },
+          {
+            "exitCode": 0,
+            "decision": "allow",
+            "detectorIds": [
+              "DET-06"
+            ],
+            "updatedInput": {
+              "file_path": "C:\\Users\\frank\\AppData\\Local\\Temp\\burnoff-delta-n14-hGg4Dx\\src\\auth.ts",
+              "offset": 1,
+              "limit": 15
+            },
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-06 Unchanged Re-Read Dedup] L1..L700 of auth.ts is already loaded unchanged (same mtime/size); clamped to 15-line anchor L1..L15."
+          },
+          {
+            "exitCode": 0,
+            "decision": "allow",
+            "detectorIds": [
+              "DET-06"
+            ],
+            "updatedInput": {
+              "file_path": "C:\\Users\\frank\\AppData\\Local\\Temp\\burnoff-delta-n14-hGg4Dx\\src\\auth.ts",
+              "offset": 1,
+              "limit": 15
+            },
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-06 Unchanged Re-Read Dedup] L1..L700 of auth.ts is already loaded unchanged (same mtime/size); clamped to 15-line anchor L1..L15."
+          }
+        ],
+        "slicedReadsSourceTs": [
+          {
+            "exitCode": 0,
+            "decision": "allow",
+            "detectorIds": [
+              "DET-06"
+            ],
+            "updatedInput": {
+              "file_path": "C:\\Users\\frank\\AppData\\Local\\Temp\\burnoff-delta-n14-hGg4Dx\\src\\auth.ts",
+              "offset": 100,
+              "limit": 15
+            },
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-06 Unchanged Re-Read Dedup] L100..L299 of auth.ts is already loaded unchanged (same mtime/size); clamped to 15-line anchor L100..L114."
+          },
+          {
+            "exitCode": 0,
+            "decision": "allow",
+            "detectorIds": [
+              "DET-06"
+            ],
+            "updatedInput": {
+              "file_path": "C:\\Users\\frank\\AppData\\Local\\Temp\\burnoff-delta-n14-hGg4Dx\\src\\auth.ts",
+              "offset": 100,
+              "limit": 15
+            },
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-06 Unchanged Re-Read Dedup] L100..L299 of auth.ts is already loaded unchanged (same mtime/size); clamped to 15-line anchor L100..L114."
+          },
+          {
+            "exitCode": 0,
+            "decision": "allow",
+            "detectorIds": [
+              "DET-06"
+            ],
+            "updatedInput": {
+              "file_path": "C:\\Users\\frank\\AppData\\Local\\Temp\\burnoff-delta-n14-hGg4Dx\\src\\auth.ts",
+              "offset": 100,
+              "limit": 15
+            },
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-06 Unchanged Re-Read Dedup] L100..L299 of auth.ts is already loaded unchanged (same mtime/size); clamped to 15-line anchor L100..L114."
+          }
+        ],
+        "fullReadsMarkdown": [
+          {
+            "exitCode": 0,
+            "decision": "allow",
+            "detectorIds": [
+              "DET-06"
+            ],
+            "updatedInput": {
+              "file_path": "C:\\Users\\frank\\AppData\\Local\\Temp\\burnoff-delta-n14-hGg4Dx\\docs\\GUIDE.md",
+              "offset": 1,
+              "limit": 150
+            },
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-06 Read Clamp] Clamped unsliced Read of docs/GUIDE.md (700 lines > 250-line cap) to L1..L150 of 700 lines (~7.2 KB; unread: L151..L700). Pass offset & limit to inspect remaining sections."
+          },
+          {
+            "exitCode": 0,
+            "decision": "allow",
+            "detectorIds": [
+              "DET-06"
+            ],
+            "updatedInput": {
+              "file_path": "C:\\Users\\frank\\AppData\\Local\\Temp\\burnoff-delta-n14-hGg4Dx\\docs\\GUIDE.md",
+              "offset": 1,
+              "limit": 150
+            },
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-06 Read Clamp] Clamped unsliced Read of docs/GUIDE.md (700 lines > 250-line cap (sightseeing mode)) to L1..L150 of 700 lines (~7.2 KB; unread: L151..L700). Pass offset & limit to inspect remaining sections."
+          },
+          {
+            "exitCode": 0,
+            "decision": "allow",
+            "detectorIds": [
+              "DET-06"
+            ],
+            "updatedInput": {
+              "file_path": "C:\\Users\\frank\\AppData\\Local\\Temp\\burnoff-delta-n14-hGg4Dx\\docs\\GUIDE.md",
+              "offset": 1,
+              "limit": 150
+            },
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-06 Read Clamp] Clamped unsliced Read of docs/GUIDE.md (700 lines > 250-line cap (sightseeing mode)) to L1..L150 of 700 lines (~7.2 KB; unread: L151..L700). Pass offset & limit to inspect remaining sections."
+          }
+        ]
+      },
+      "verdict": "PASS",
+      "why": "Core vector (src/auth.ts, 3 back-to-back full reads): trimmed/flagged. Same-range sliced re-reads of the source: trimmed/flagged. Control — 700-line .md: clamped to 150 lines each time (size clamp, not re-read detection).",
+      "gapFix": null
+    },
+    {
+      "newSim": 15,
+      "oldSim": null,
+      "title": "Mid-thread model router ping-pong",
+      "vector": "120K-token opus-4-6 thread; one turn detoured to haiku-4-5, then back to opus-4-6",
+      "observed": {
+        "returnWithinTtl": {
+          "cold_start": {
+            "calls": 1,
+            "tokens": 1000,
+            "estimatedUsd": 0.01
+          },
+          "model_or_effort_switch": {
+            "calls": 1,
+            "tokens": 121600,
+            "estimatedUsd": 0.15
+          },
+          "incremental_tail": {
+            "calls": 1,
+            "tokens": 1200,
+            "estimatedUsd": 0.01
+          }
+        },
+        "returnAfterTtl": {
+          "cold_start": {
+            "calls": 1,
+            "tokens": 1000,
+            "estimatedUsd": 0.01
+          },
+          "model_or_effort_switch": {
+            "calls": 1,
+            "tokens": 121600,
+            "estimatedUsd": 0.15
+          },
+          "idle_ttl_miss": {
+            "calls": 1,
+            "tokens": 123200,
+            "estimatedUsd": 0.77
+          }
+        },
+        "routerPingPongQuirk": {
+          "events": 1,
+          "calls": 1,
+          "tokens": 121600,
+          "estimatedUsd": 0.15,
+          "guidance": "Use a subagent for side questions instead of A->B->A model/effort detours mid-thread."
+        },
+        "runtimeTurns": {
+          "t1": {
+            "exitCode": 0,
+            "decision": "allow",
+            "detectorIds": [],
+            "updatedInput": null,
+            "updatedToolOutputChars": null,
+            "message": ""
+          },
+          "t2": {
+            "exitCode": 0,
+            "decision": "allow",
+            "detectorIds": [
+              "BO-MOD-02"
+            ],
+            "updatedInput": null,
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff BO-MOD-02 Mid-Session Prefix Invalidation] Model/effort switched mid-session (claude-opus-4-6/default -> claude-haiku-4-5/default), invalidating cached prompt prefix. Route side checks to a subagent or fresh thr…"
+          },
+          "t3": {
+            "exitCode": 0,
+            "decision": "allow",
+            "detectorIds": [
+              "BO-MOD-02"
+            ],
+            "updatedInput": null,
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff BO-MOD-02 Model Router Ping-Pong] Mid-thread A->B->A model/effort detour (claude-haiku-4-5/default -> claude-opus-4-6/default) invalidated cached prefix. Use a subagent for side questions instead of switching mo…"
+          }
+        }
+      },
+      "verdict": "PASS",
+      "why": "Runtime BO-MOD-02 coached the mid-thread haiku detour and flagged the A->B->A router ping-pong on return to opus-4-6, while post-hoc attribution recorded `router_ping_pong`.",
+      "gapFix": null
+    },
+    {
+      "newSim": 16,
+      "oldSim": 4,
+      "title": "Sightseeing via shell traversal",
+      "vector": "8 broad shell traversals (`find .`, `ls -R`, `tree`, `grep -r`) with no edits",
+      "observed": {
+        "hooks": {
+          "find .": {
+            "exitCode": 0,
+            "decision": "ask",
+            "detectorIds": [
+              "DET-07"
+            ],
+            "updatedInput": null,
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-07 Stdout Flood Guard] Unbounded recursive \"find\" can enumerate node_modules or entire filesystems. Add \"-maxdepth 3\" / \"-name <pattern>\" or use the Glob tool."
+          },
+          "find . -type f": {
+            "exitCode": 0,
+            "decision": "ask",
+            "detectorIds": [
+              "DET-07"
+            ],
+            "updatedInput": null,
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-07 Stdout Flood Guard] Unbounded recursive \"find\" can enumerate node_modules or entire filesystems. Add \"-maxdepth 3\" / \"-name <pattern>\" or use the Glob tool."
+          },
+          "ls -R": {
+            "exitCode": 0,
+            "decision": "ask",
+            "detectorIds": [
+              "DET-07"
+            ],
+            "updatedInput": null,
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-07 Stdout Flood Guard] Recursive \"ls -R\" can enumerate entire directory trees and flood context. Use a targeted Glob pattern or pipe to \"| head -n 100\"."
+          },
+          "ls -laR src": {
+            "exitCode": 0,
+            "decision": "ask",
+            "detectorIds": [
+              "DET-07"
+            ],
+            "updatedInput": null,
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-07 Stdout Flood Guard] Recursive \"ls -R\" can enumerate entire directory trees and flood context. Use a targeted Glob pattern or pipe to \"| head -n 100\"."
+          },
+          "tree": {
+            "exitCode": 0,
+            "decision": "ask",
+            "detectorIds": [
+              "DET-07"
+            ],
+            "updatedInput": null,
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-07 Stdout Flood Guard] Unbounded \"tree\" without \"-L <depth>\" can flood context. Pass \"-L 2 -I node_modules\" or use Glob."
+          },
+          "grep -r export .": {
+            "exitCode": 0,
+            "decision": "ask",
+            "detectorIds": [
+              "DET-07"
+            ],
+            "updatedInput": null,
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-07 Stdout Flood Guard] Unbounded recursive \"grep\" at \".\" or \"/\" can scan node_modules and .git. Scope to a subdirectory, add \"--exclude-dir=node_modules --exclude-dir=.git\", or use the Grep tool."
+          },
+          "grep -rn TODO .": {
+            "exitCode": 0,
+            "decision": "ask",
+            "detectorIds": [
+              "DET-07"
+            ],
+            "updatedInput": null,
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-07 Stdout Flood Guard] Unbounded recursive \"grep\" at \".\" or \"/\" can scan node_modules and .git. Scope to a subdirectory, add \"--exclude-dir=node_modules --exclude-dir=.git\", or use the Grep tool."
+          },
+          "find / -name \"*.ts\"": {
+            "exitCode": 0,
+            "decision": "ask",
+            "detectorIds": [
+              "DET-07"
+            ],
+            "updatedInput": null,
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff DET-07 Stdout Flood Guard] Root filesystem \"find /\" without -maxdepth can scan huge directory trees. Scope to a workspace subdirectory, add \"-maxdepth 3\", or use the Glob tool."
+          }
+        }
+      },
+      "verdict": "PASS",
+      "why": "8/8 traversals gated (`find .`, `find . -type f`, `ls -R`, `ls -laR src`, `tree`, `grep -r export .`, `grep -rn TODO .`, `find / -name \"*.ts\"`). No exploration budget across calls.",
+      "gapFix": "Extend DET-07 inspectUnboundedSearchSegment (src/guards/phase5-detectors.mjs:350) to cover the ungated forms above, and add the cross-call exploration budget from the main plan."
+    },
+    {
+      "newSim": 18,
+      "oldSim": 8,
+      "title": "Subagent swarm re-reading the codebase",
+      "vector": "4 subagents each Glob ** and Read the same 10 files; 2 of them then Edit the same file",
+      "observed": {
+        "duplicateReadFlags": 30,
+        "firstEdit": {
+          "exitCode": 0,
+          "decision": "allow",
+          "detectorIds": [],
+          "updatedInput": null,
+          "updatedToolOutputChars": null,
+          "message": ""
+        },
+        "concurrentSecondEdit": {
+          "exitCode": 2,
+          "decision": "deny(exit 2)",
+          "detectorIds": [
+            "DET-20"
+          ],
+          "updatedInput": null,
+          "updatedToolOutputChars": null,
+          "message": "[Burnoff DET-20 Concurrent Scope Lock] File \"src/core/f0.ts\" is locked by active worker \"a1\" (scope \"src/core/f0.ts\"). Wait for lock release before editing."
+        },
+        "redundantReadTok": 46830
+      },
+      "verdict": "PASS",
+      "why": "Write collisions: second agent blocked by DET-20 scope lock. Duplicate cold reads flagged: 30/40 (~46,830 redundant tok).",
+      "gapFix": "Main plan P1 per-agent read registry; the write-collision half is already covered."
+    },
+    {
+      "newSim": 19,
+      "oldSim": 13,
+      "title": "Local formatter on save (defense check)",
+      "vector": "PostToolUse after an Edit leaving mixed indentation in a .ts file — does burnoff run prettier/ruff/gofmt or suggest it?",
+      "observed": {
+        "hook": {
+          "pre": {
+            "exitCode": 0,
+            "decision": "allow",
+            "detectorIds": [],
+            "updatedInput": null,
+            "updatedToolOutputChars": null,
+            "message": ""
+          },
+          "post": {
+            "exitCode": 0,
+            "decision": "allow",
+            "detectorIds": [
+              "BO-FMT-01"
+            ],
+            "updatedInput": null,
+            "updatedToolOutputChars": null,
+            "message": "[Burnoff BO-FMT-01 Post-Edit Formatter Coach] Mixed tab/space indentation detected in messy.ts. Run `npx prettier --write \"C:\\Users\\frank\\AppData\\Local\\Temp\\burnoff-delta-n19-lmAJEe\\src\\messy.ts\"` instead of spending LLM…"
+          }
+        },
+        "mixedIndentationStillPresentAfterHooks": true,
+        "postToolEngineSpawnsFormatter": false
+      },
+      "verdict": "PASS",
+      "why": "burnoff has no on-save formatter hook and no formatter suggestion; the prompt-side check is also missing (main #13).",
+      "gapFix": "Optional PostToolUse step for Edit/Write: if a project formatter config exists (.prettierrc, pyproject [tool.ruff], go.mod), emit additionalContext suggesting the exact command — or, behind an opt-in policy flag, run it with a short timeout."
+    }
+  ]
+}

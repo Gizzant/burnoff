@@ -35,11 +35,46 @@ export const MEASURED_REREAD_P_DOC = 0.15;
 export const MEASURED_SOLO_TURN_P_GIVEN_REREAD = 0.19;
 export const ASSUMED_MIN_PROMPT_TOKENS = 20_000;
 export const DEFAULT_READ_INTERVAL_TTL_MS = 30 * 60 * 1000;
+/** Identical-read dedup coaching expires after this many `UserPromptSubmit` turns (or the age TTL, whichever is first). */
+export const DEFAULT_READ_INTERVAL_MAX_TURN_GAP = 15;
+
+/**
+ * True when a recorded read-interval entry is still fresh enough to justify unchanged-re-read
+ * dedup coaching: younger than `ttlMs` and, when both turn counters are known, within `maxTurnGap`
+ * turns. Long sessions therefore stop nagging about legitimately forgotten files.
+ */
+export function isReadIntervalEntryFresh(
+  entry,
+  {
+    nowMs = Date.now(),
+    ttlMs = DEFAULT_READ_INTERVAL_TTL_MS,
+    currentTurn = null,
+    maxTurnGap = DEFAULT_READ_INTERVAL_MAX_TURN_GAP
+  } = {}
+) {
+  const recordedAt = Number(entry?.recordedAt || 0);
+  if (!(recordedAt > 0) || nowMs - recordedAt > ttlMs) return false;
+  const recordedTurn = entry?.recordedTurn;
+  if (
+    recordedTurn !== undefined &&
+    recordedTurn !== null &&
+    Number.isFinite(Number(recordedTurn)) &&
+    currentTurn !== null &&
+    currentTurn !== undefined &&
+    Number.isFinite(Number(currentTurn)) &&
+    Number(currentTurn) - Number(recordedTurn) > maxTurnGap
+  ) {
+    return false;
+  }
+  return true;
+}
 
 const BURNOFF_CACHE_ARTIFACT_PATH_RE =
   /(?:^|\/)(?:\.claude\/cache\/artifacts|\.burnoff\/cache)(?:\/|$)/i;
 const GENERATED_OR_MINIFIED_CODE_RE =
   /(?:\.min|\.bundle|\.chunk)\.(?:m?js|cjs|css)$|(?:^|\/)(?:node_modules|dist|build|vendor|\.next|coverage)(?:\/|$)/i;
+const LOCKFILE_BASENAME_RE =
+  /^(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|poetry\.lock|Pipfile\.lock|composer\.lock|Gemfile\.lock|go\.sum|bun\.lock|bun\.lockb)$/i;
 const ACTIVE_SOURCE_CODE_EXT_RE =
   /\.(?:mjs|cjs|js|jsx|ts|tsx|py|go|rs|java|kt|kts|cs|cpp|cc|cxx|c|h|hpp|rb|php|swift|scala|vue|svelte|sql|sh|bash|zsh|ps1)$/i;
 export const STRUCTURED_DATA_EXT_RE = /\.(?:json|yaml|yml|toml|xml|csv)$/i;
@@ -49,9 +84,23 @@ export function isBurnoffArtifactPath(filePath = '') {
   return BURNOFF_CACHE_ARTIFACT_PATH_RE.test(norm);
 }
 
+export function isLockfilePath(filePath = '') {
+  const norm = String(filePath || '').replace(/\\/g, '/').trim();
+  if (!norm) return false;
+  return LOCKFILE_BASENAME_RE.test(path.posix.basename(norm));
+}
+
 export function isGeneratedOrMinifiedCodePath(filePath = '') {
   const norm = String(filePath || '').replace(/\\/g, '/').trim();
   return GENERATED_OR_MINIFIED_CODE_RE.test(norm);
+}
+
+export function isMinifiedBundleArtifact(filePath = '', rawLines = [], targetBytes = 0) {
+  if (isGeneratedOrMinifiedCodePath(filePath)) return true;
+  if (targetBytes > 16_384 && Array.isArray(rawLines) && rawLines.length > 0) {
+    return targetBytes / rawLines.length > 1_000;
+  }
+  return false;
 }
 
 export function isActiveSourceCodePath(filePath = '') {
@@ -202,6 +251,7 @@ export function evaluateShieldReadGuard({
   policy: providedPolicy = null,
   shieldConfig = null,
   forceActive = false,
+  sightseeingMode = false,
   recordLedger = true,
   ledgerPath
 } = {}) {
@@ -348,7 +398,7 @@ export function evaluateShieldReadGuard({
       : 0;
     const clampEnd = reqOffset + clampLimit - 1;
     const hugeReason =
-      `[Burnoff Read Clamp] Fast-clamped huge file ${displayFile} (${(stat.size / (1024 * 1024)).toFixed(1)} MB; ~${totalLinesEstimate.toLocaleString('en-US')} est. lines) ` +
+      `[Burnoff DET-06 Read Clamp] Fast-clamped huge file ${displayFile} (${(stat.size / (1024 * 1024)).toFixed(1)} MB; ~${totalLinesEstimate.toLocaleString('en-US')} est. lines) ` +
       `to L${reqOffset}..L${clampEnd} (~${(clampedBytes / 1024).toFixed(1)} KB). Pass bounded offset & limit to inspect other ranges.`;
 
     if (recordLedger) {
@@ -376,7 +426,8 @@ export function evaluateShieldReadGuard({
 
     return {
       action: 'clamp',
-      detectorId: nearCliff ? 'DET-12' : 'DET-11',
+      detectorId: 'DET-06',
+      subCode: nearCliff ? 'DET-12' : 'DET-11',
       triggerReason: 'huge_file_oom_head_probe',
       reason: hugeReason,
       clampOffset: reqOffset,
@@ -421,6 +472,115 @@ export function evaluateShieldReadGuard({
     return { action: 'allow' };
   }
 
+  const avgBytesPerTargetLine = targetLineCount > 0 ? targetBytes / targetLineCount : targetBytes;
+  if (
+    isMinifiedBundleArtifact(absFile, targetSliceLines, targetBytes) &&
+    (targetLineCount < 40 || avgBytesPerTargetLine > 1_000)
+  ) {
+    const displayFile =
+      !relFile.startsWith('..') && !path.isAbsolute(relFile) ? relFile : path.basename(absFile);
+    const savedTokens = Math.max(0, Math.ceil(targetBytes / 4));
+    const rates = recordLedger
+      ? (baseRates || resolveEffectiveRates(modelId, promptTok, { cwd: baseCwd, homeDir }))
+      : null;
+    const savedUSD = rates && !rates.unknownModel && Number.isFinite(rates.inputPer1M)
+      ? Number(((savedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
+      : 0;
+    if (recordLedger) {
+      const bundleHash = crypto
+        .createHash('sha256')
+        .update(`bundle:${absFile}:${stat.mtimeMs}`)
+        .digest('hex')
+        .slice(0, 16);
+      recordInterventionSavings(
+        {
+          sessionId,
+          cwd: baseCwd,
+          category: 'BOUNDED_READ_ENFORCED',
+          modelId,
+          savedTokens,
+          rawClampedTokens: savedTokens,
+          savedUSD,
+          dedupeId: `bundle_deny:${bundleHash}`,
+          detail: `Blocked minified/bundled artifact read of ${displayFile}`
+        },
+        { cwd: baseCwd, skipFsync: true, ...(homeDir ? { homeDir } : {}), ...(ledgerPath ? { ledgerPath } : {}) }
+      );
+    }
+    return {
+      action: 'deny',
+      detectorId: 'DET-06',
+      subCode: 'GENERATED_BUNDLE',
+      triggerReason: 'minified_bundle_artifact',
+      reason:
+        `[Burnoff DET-06 Artifact Firewall] Blocked read of minified/bundled artifact ${displayFile} ` +
+        `(${(targetBytes / 1024).toFixed(1)} KB across ${targetLineCount} lines). ` +
+        `Read original src/ files or source maps instead.`,
+      fileBytes: stat.size,
+      sliceBytes: targetBytes,
+      maxBytes,
+      savedTokens,
+      rawClampedTokens: savedTokens,
+      savedUSD
+    };
+  }
+
+  if (isLockfilePath(absFile) && !isSlicedCheck && (targetBytes > 16_384 || targetLineCount > 250)) {
+    const displayFile =
+      !relFile.startsWith('..') && !path.isAbsolute(relFile) ? relFile : path.basename(absFile);
+    const clampLimit = Math.min(80, targetLineCount);
+    const clampedBytes = Buffer.byteLength(targetSliceLines.slice(0, clampLimit).join('\n'), 'utf8');
+    const savedTokens = Math.max(0, Math.ceil((targetBytes - clampedBytes) / 4));
+    const rates = recordLedger
+      ? (baseRates || resolveEffectiveRates(modelId, promptTok, { cwd: baseCwd, homeDir }))
+      : null;
+    const savedUSD = rates && !rates.unknownModel && Number.isFinite(rates.inputPer1M)
+      ? Number(((savedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
+      : 0;
+    if (recordLedger) {
+      const lockHash = crypto
+        .createHash('sha256')
+        .update(`lock:${absFile}:${clampLimit}:${stat.mtimeMs}`)
+        .digest('hex')
+        .slice(0, 16);
+      recordInterventionSavings(
+        {
+          sessionId,
+          cwd: baseCwd,
+          category: 'BOUNDED_READ_ENFORCED',
+          modelId,
+          savedTokens,
+          rawClampedTokens: savedTokens,
+          savedUSD,
+          dedupeId: `lock_clamp:${lockHash}`,
+          detail: `Clamped lockfile read of ${displayFile}`
+        },
+        { cwd: baseCwd, skipFsync: true, ...(homeDir ? { homeDir } : {}), ...(ledgerPath ? { ledgerPath } : {}) }
+      );
+    }
+    return {
+      action: 'clamp',
+      detectorId: 'DET-06',
+      subCode: 'LOCKFILE_CLAMP',
+      triggerReason: 'lockfile_clamp',
+      reason:
+        `[Burnoff DET-06 Lockfile Clamp] Clamped lockfile ${displayFile} (${(targetBytes / 1024).toFixed(1)} KB, ${targetLineCount} lines) ` +
+        `to L1..L${clampLimit} (~${(clampedBytes / 1024).toFixed(1)} KB). Use \`npm ls <pkg>\`, \`cargo tree -i <crate>\`, or read package.json/Cargo.toml instead.`,
+      clampOffset: 1,
+      clampLimit,
+      totalLines,
+      maxLines,
+      fileBytes: stat.size,
+      sliceBytes: targetBytes,
+      maxBytes,
+      clampedBytes,
+      nearCliff,
+      savedTokens,
+      rawClampedTokens: savedTokens,
+      savedUSD
+    };
+  }
+
   if (!nearCliff && matchesNeverClampExt(absFile, neverClampExt)) {
     return {
       action: 'allow',
@@ -450,6 +610,7 @@ export function evaluateShieldReadGuard({
   if (
     neverClampCodeOffCliff &&
     !nearCliff &&
+    !sightseeingMode &&
     isActiveSourceCodePath(absFile) &&
     targetBytes <= codeCeilingBytes
   ) {
@@ -511,7 +672,7 @@ export function evaluateShieldReadGuard({
   const clampEv = evaluateClampExpectedValue({
     clampSavedTokens,
     filePath: absFile,
-    nearCliff,
+    nearCliff: nearCliff || sightseeingMode,
     promptTokens: promptTok,
     rates: rates && !rates.unknownModel ? rates : {}
   });
@@ -530,7 +691,9 @@ export function evaluateShieldReadGuard({
     !relFile.startsWith('..') && !path.isAbsolute(relFile) ? relFile : path.basename(absFile);
   const cliffTag = nearCliff
     ? ` (90% of ${(cliffTokens / 1000).toFixed(0)}k pricing cliff)`
-    : '';
+    : sightseeingMode
+      ? ' (sightseeing mode)'
+      : '';
   const triggerReason = isSlicedCheck
     ? (exceedsLineCap ? 'explicit_slice_line_cap' : 'explicit_slice_byte_cap')
     : (exceedsLineCap ? 'line_cap' : 'byte_width_cap');
@@ -543,7 +706,7 @@ export function evaluateShieldReadGuard({
   const unreadSummary = unreadParts.length > 0 ? unreadParts.join(', ') : 'none';
   const landBlock = compactLandmarks ? `\n${compactLandmarks}` : '';
   const clampReason =
-    `[Burnoff Read Clamp] Clamped ${isSlicedCheck ? 'wide slice' : 'unsliced Read'} of ${displayFile} (${capClause}${cliffTag}) ` +
+    `[Burnoff DET-06 Read Clamp] Clamped ${isSlicedCheck ? 'wide slice' : 'unsliced Read'} of ${displayFile} (${capClause}${cliffTag}) ` +
     `to L${reqOffset}..L${clampEnd} of ${totalLines} lines (~${(clampedBytes / 1024).toFixed(1)} KB; unread: ${unreadSummary}). ` +
     `Pass offset & limit to inspect remaining sections.${landBlock}`;
 
@@ -572,7 +735,8 @@ export function evaluateShieldReadGuard({
 
   return {
     action: 'clamp',
-    detectorId: nearCliff ? 'DET-12' : 'DET-11',
+    detectorId: 'DET-06',
+    subCode: nearCliff ? 'DET-12' : 'DET-11',
     triggerReason,
     reason: clampReason,
     clampOffset: reqOffset,
@@ -648,8 +812,10 @@ export function mergeLineIntervals(intervals = []) {
 /**
  * Checks whether `[reqStart, reqEnd]` overlaps already-in-context intervals and returns a
  * contiguous unread trim when partial overlap is substantial.
+ * When `options.detectFullCover` is true and 100% of `[reqStart, reqEnd]` is already covered,
+ * returns `{ status: 'fully_covered', savedLines, anchorOffset, anchorLimit }`.
  */
-export function trimRequestedRangeAgainstIntervals(reqStart, reqEnd, rawIntervals = []) {
+export function trimRequestedRangeAgainstIntervals(reqStart, reqEnd, rawIntervals = [], options = {}) {
   const start = Math.max(1, Math.floor(Number(reqStart) || 1));
   const end = Math.floor(Number(reqEnd) || 0);
   if (end < start) return { status: 'none' };
@@ -680,6 +846,14 @@ export function trimRequestedRangeAgainstIntervals(reqStart, reqEnd, rawInterval
   }
 
   if (overlapLines === 0) return { status: 'none' };
+  if (options?.detectFullCover === true && uncovered.length === 0) {
+    return {
+      status: 'fully_covered',
+      savedLines: reqLen,
+      anchorOffset: start,
+      anchorLimit: Math.min(15, reqLen)
+    };
+  }
   if (
     uncovered.length === 1 &&
     overlapLines >= Math.ceil(reqLen * 0.5) &&
@@ -696,7 +870,7 @@ export function trimRequestedRangeAgainstIntervals(reqStart, reqEnd, rawInterval
   return { status: 'none' };
 }
 
-export function recordReadIntervalEntry(store, normKey, statObj, startLine, endLine, nowMs = Date.now()) {
+export function recordReadIntervalEntry(store, normKey, statObj, startLine, endLine, nowMs = Date.now(), turn = null) {
   if (!store || !normKey || !statObj || endLine < startLine) return;
   if (!store.__readIntervals || typeof store.__readIntervals !== 'object') {
     store.__readIntervals = {};
@@ -708,10 +882,12 @@ export function recordReadIntervalEntry(store, normKey, statObj, startLine, endL
     Number(prev.size) === Number(statObj.size);
   const existing = sameStat && Array.isArray(prev.intervals) ? prev.intervals : [];
   const recordedAt = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const hasTurn = turn !== null && turn !== undefined && Number.isFinite(Number(turn));
   store.__readIntervals[normKey] = {
     mtimeMs: Number(statObj.mtimeMs),
     size: Number(statObj.size),
     recordedAt,
+    ...(hasTurn ? { recordedTurn: Number(turn) } : {}),
     intervals: mergeLineIntervals([...existing, [startLine, endLine]])
   };
 }
@@ -745,10 +921,14 @@ function writeReadSnapStoreUnlocked(
       ) {
         const recordedAt =
           Math.max(Number(prev.recordedAt || 0), Number(v.recordedAt || 0)) || Date.now();
+        const turns = [prev.recordedTurn, v.recordedTurn]
+          .filter((t) => t !== undefined && t !== null && Number.isFinite(Number(t)))
+          .map(Number);
         nextIntervals[k] = {
           mtimeMs: Number(v.mtimeMs),
           size: Number(v.size),
           recordedAt,
+          ...(turns.length > 0 ? { recordedTurn: Math.max(...turns) } : {}),
           intervals: mergeLineIntervals([...(prev.intervals || []), ...(v.intervals || [])])
         };
       } else {
@@ -809,6 +989,8 @@ export default {
   STRUCTURED_DATA_EXT_RE,
   isBurnoffArtifactPath,
   isGeneratedOrMinifiedCodePath,
+  isLockfilePath,
+  isMinifiedBundleArtifact,
   isActiveSourceCodePath,
   isStructuredDataPath,
   matchesNeverClampExt,
@@ -821,6 +1003,8 @@ export default {
   mergeLineIntervals,
   trimRequestedRangeAgainstIntervals,
   recordReadIntervalEntry,
+  isReadIntervalEntryFresh,
+  DEFAULT_READ_INTERVAL_MAX_TURN_GAP,
   saveReadSnapStore,
   updateReadSnapStoreAtomicSync
 };

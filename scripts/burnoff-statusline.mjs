@@ -7,8 +7,11 @@
 
 import fs from 'node:fs';
 import { readLedgerSummary } from '../src/storage/ledger.mjs';
+import { readBreakerStateSnapshot } from '../src/guards/loop-breaker.mjs';
 import { normalizeCacheTokenAccounting } from '../src/config/uncached-attribution.mjs';
 import { HARNESS_QUIRK_CONSTANTS } from '../src/config/harness-quirks.mjs';
+import { resolveModelRateCard } from '../src/config/pricing.mjs';
+import { isOpenAiModel } from '../src/guards/prefix-guard.mjs';
 import { isCliEntrypoint } from '../hooks/hook-io.mjs';
 
 function formatCompactTokens(tokens = 0) {
@@ -85,8 +88,16 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
     Boolean(payload.antigravity) ||
     Number(payload.context_window?.binary_clamp_tokens) === HARNESS_QUIRK_CONSTANTS.ANTIGRAVITY_BINARY_CLAMP_TOKENS ||
     (isGemini4 && acct?.accounting === 'gemini_inclusive');
+  const explicitUsagePromptTokens = Number(
+    usageObj?.promptTokens ?? usageObj?.prompt_tokens ?? usageObj?.totalPromptTokens ?? 0
+  );
   const contextTokens =
-    acct?.totalPrompt ||
+    Math.max(
+      Number(acct?.totalPrompt || 0),
+      Number.isFinite(explicitUsagePromptTokens) && explicitUsagePromptTokens > 0
+        ? explicitUsagePromptTokens
+        : 0
+    ) ||
     Number(payload.context_window?.current_tokens ?? payload.context_window?.used_tokens ?? telemetryOpt.contextTokens ?? 0);
   if (
     isGemini4 &&
@@ -96,6 +107,16 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
       HARNESS_QUIRK_CONSTANTS.ANTIGRAVITY_BINARY_CLAMP_TOKENS * HARNESS_QUIRK_CONSTANTS.ANTIGRAVITY_CLAMP_WARN_PCT
   ) {
     parts.push(`clamp: ${Math.round(contextTokens / 1000)}k/256k`);
+  }
+
+  const cliffThreshold = modelId ? Number(resolveModelRateCard({ model: modelId, promptTokens: contextTokens })?.cliffThresholdTokens || 0) : 0;
+  if (
+    cliffThreshold > 0 &&
+    Number.isFinite(contextTokens) &&
+    contextTokens >= Math.floor(cliffThreshold * 0.90)
+  ) {
+    const crossedTag = contextTokens > cliffThreshold ? ' 2x!' : '!';
+    parts.push(`cliff: ${Math.round(contextTokens / 1000)}k/${Math.round(cliffThreshold / 1000)}k${crossedTag}`);
   }
 
   const sessionCost = Number(payload.cost?.total_cost_usd);
@@ -120,6 +141,66 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
   );
   if (Number.isFinite(tokensPerSec) && tokensPerSec > 0) {
     parts.push(`${tokensPerSec.toFixed(1)} tok/s`);
+  }
+
+  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+  let snap = null;
+  const sessionId = String(payload.session_id || payload.sessionId || options.sessionId || '').trim();
+  if (sessionId) {
+    try {
+      snap = readBreakerStateSnapshot(sessionId, { cwd, homeDir, client: options.client });
+    } catch {
+      snap = null; // ignore: missing/unreadable breaker snapshot omits runtime badges
+    }
+    if (snap && typeof snap === 'object') {
+      const lastTurnAtMs = Number(snap.lastTurnAtMs || 0);
+      if (Number.isFinite(lastTurnAtMs) && lastTurnAtMs > 0) {
+        const ttlTier = String(
+          options.cacheTtlTier || payload.cacheTtlTier || snap.cacheTtlTier || '5m'
+        ).toLowerCase();
+        const effectiveTtlMs = ttlTier === '1h' ? 60 * 60 * 1000 : 5 * 60 * 1000;
+        const remMs = effectiveTtlMs - Math.max(0, nowMs - lastTurnAtMs);
+        if (remMs <= 0) {
+          parts.push('ttl: COLD');
+        } else {
+          const totalSec = Math.ceil(remMs / 1000);
+          const mins = Math.floor(totalSec / 60);
+          const secs = String(totalSec % 60).padStart(2, '0');
+          parts.push(`ttl: ${mins}m${secs}s`);
+        }
+      }
+      if (Number(snap.mcpCallsTotal || 0) === 0 && Number(snap.nonMcpTurnCount || 0) >= 5) {
+        parts.push('mcp: idle');
+      }
+      if (isOpenAiModel(modelId) && Array.isArray(snap.recentOpenAiInputEvents)) {
+        const rollingTpm = snap.recentOpenAiInputEvents
+          .filter((e) => e && Number.isFinite(Number(e.ts)) && nowMs - Number(e.ts) <= 60_000)
+          .reduce((sum, e) => sum + Math.max(0, Number(e.tokens || 0)), 0);
+        if (rollingTpm >= 150_000) {
+          parts.push(`tpm: ${Math.round(rollingTpm / 1000)}k/m!`);
+        }
+      }
+      const totalInTok = Number(payload.context_window?.total_input_tokens ?? contextTokens ?? 0);
+      if (
+        Number(snap.lastGitCommitAtMs || 0) > 0 &&
+        ((Number.isFinite(usedPct) && usedPct >= 20) || totalInTok >= 25_000)
+      ) {
+        parts.push('hint: /clear');
+      }
+    }
+  }
+
+  const thinkTok = Number(
+    usageObj?.thinking_tokens ??
+      usageObj?.thinkingTokens ??
+      usageObj?.reasoning_tokens ??
+      usageObj?.reasoningTokens ??
+      telemetryOpt.thinkingTokens ??
+      snap?.lastThinkingTokens ??
+      0
+  );
+  if (Number.isFinite(thinkTok) && thinkTok >= 4000) {
+    parts.push(`think: ${formatCompactTokens(thinkTok)}`);
   }
 
   return parts.join(' | ');

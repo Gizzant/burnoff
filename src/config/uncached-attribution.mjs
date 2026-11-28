@@ -111,6 +111,7 @@ export function normalizeCacheTokenAccounting(raw = {}, canonicalModelId = '') {
       'cachedContentTokenCount',
       'cached_content_token_count',
       'cachedTokens',
+      'cached_tokens',
       'cacheRead',
       'cacheReadTokens',
       'cacheReadInputTokens',
@@ -160,6 +161,7 @@ export function normalizeCacheTokenAccounting(raw = {}, canonicalModelId = '') {
   ]);
   const cacheRead = readNum(raw, [
     'cachedTokens',
+    'cached_tokens',
     'cacheRead',
     'cacheReadTokens',
     'cacheReadInputTokens',
@@ -246,6 +248,11 @@ function normalizeCallRecord(raw = {}, orderIdx = 0) {
     : (val.inputUncachedUsd + (val.cacheWriteSurchargeUsd || 0));
   const model = raw.model || raw.modelId || val.card.rawModel || 'unknown';
   const label = raw.label || null;
+  const effort = String(
+    raw.effort ?? raw.reasoning_effort ?? raw.reasoningEffort ?? raw.thinking_level ?? ''
+  )
+    .trim()
+    .toLowerCase();
   const gemini4Family = detectGemini4Family(val.card.modelId) || detectGemini4Family(label) || detectGemini4Family(model);
   const cacheCreationTokens = val.write5mTokens + val.write1hTokens;
 
@@ -255,11 +262,12 @@ function normalizeCallRecord(raw = {}, orderIdx = 0) {
     orderIdx,
     model,
     label,
+    effort,
     canonicalModelId: val.card.modelId,
     gemini4Family,
     isClaude55: isClaude55Model(val.card.modelId, model),
     accounting: acct.accounting,
-    streamKey: `${raw.model || raw.modelId || ''}|${raw.label || ''}`,
+    streamKey: `${raw.model || raw.modelId || ''}|${raw.label || ''}|${effort}`,
     uncached,
     cacheRead,
     cacheCreationTokens,
@@ -277,6 +285,11 @@ function normalizeCallRecord(raw = {}, orderIdx = 0) {
     hadToolsetChange: Boolean(raw.hadToolsetChange),
     hadMcpReload: Boolean(raw.hadMcpReload),
     hadHookEdit: Boolean(raw.hadHookEdit),
+    toolCallsInTurn: Math.max(0, Number(raw.toolCallsInTurn ?? raw.tool_calls_in_turn ?? raw.toolUseCount ?? 0) || 0),
+    contentBlocksSinceBreakpoint: Math.max(
+      0,
+      Number(raw.contentBlocksSinceBreakpoint ?? raw.content_blocks_since_breakpoint ?? raw.contentBlockCount ?? 0) || 0
+    ),
     disableExperimentalBetas: Boolean(
       raw.disableExperimentalBetas ||
       raw.claudeCodeDisableExperimentalBetas ||
@@ -366,6 +379,19 @@ export function attributeUncachedTokens(calls = [], options = {}) {
   const actionableResetState = { calls: 0, tokens: 0, rawUsd: 0 };
   const claude55MissState = { calls: 0, tokens: 0, cacheCreationTokens: 0, rawUsd: 0 };
   const orchestratorThrashState = { calls: 0, tokens: 0, rawUsd: 0 };
+  const routerPingPongState = { events: 0, calls: 0, tokens: 0, rawUsd: 0 };
+  const truncationSummary = {
+    front_slice: { calls: 0, tokens: 0 },
+    mid_history_mutation: { calls: 0, tokens: 0 },
+    toolset_or_mcp_mutation: { calls: 0, tokens: 0 },
+    anthropic_20_block_lookback: { calls: 0, tokens: 0 },
+    compaction_reset: { calls: 0, tokens: 0 }
+  };
+  const subThresholdSummary = {
+    sessions: 0,
+    calls: 0,
+    guidance: 'Consolidate useful static instructions across turns instead of padding prompts with filler.'
+  };
   const accountingTotals = {
     gemini_inclusive: { calls: 0, promptTokens: 0, cacheReadTokens: 0 },
     anthropic_exclusive: { calls: 0, promptTokens: 0, cacheReadTokens: 0 },
@@ -401,9 +427,14 @@ export function attributeUncachedTokens(calls = [], options = {}) {
 
     let prevAny = null;
     let prevPrevAny = null;
+    let subThresholdCount = 0;
+    const recentTurnStreams = [];
     const lastByKey = new Map();
 
     for (const c of list) {
+      if (c.prompt > 0 && c.prompt < c.minCacheableTokens) {
+        subThresholdCount += 1;
+      }
       let bucket = 'incremental_tail';
       let resetContext = null;
       let prevRefForFloor = prevAny;
@@ -478,18 +509,66 @@ export function attributeUncachedTokens(calls = [], options = {}) {
               ) {
                 bucket = 'unexplained_prefix_reset';
                 const eviction = classifyUpstreamProviderEviction(c, prevAny, idleSec, idleThreshold);
+                const matchedPrefixTokens = c.cacheRead;
+                const matchedPrefixRatio = prevAnyPrompt > 0
+                  ? Number((c.cacheRead / prevAnyPrompt).toFixed(4))
+                  : 0;
+                const hasToolsetMutation = Boolean(
+                  c.hadToolsetChange ||
+                    c.hadMcpReload ||
+                    c.hadHookEdit ||
+                    (c.toolsetHash && prevAny.toolsetHash && c.toolsetHash !== prevAny.toolsetHash)
+                );
+                const isAnthropicModel = /claude|anthropic/i.test(String(c.canonicalModelId || c.model || ''));
+                const is20BlockLookback = Boolean(
+                  isAnthropicModel &&
+                    !hasToolsetMutation &&
+                    !(c.hadCompactionBefore || c.isCompactionBoundary || c.isCompactSummary) &&
+                    (c.contentBlocksSinceBreakpoint >= 20 ||
+                      c.toolCallsInTurn >= 20 ||
+                      (prevAny && (prevAny.contentBlocksSinceBreakpoint >= 20 || prevAny.toolCallsInTurn >= 20)))
+                );
+                const effectiveEviction =
+                  eviction ||
+                  (is20BlockLookback
+                    ? { pattern: 'anthropic_20_block_lookback', issueRef: 'anthropic-20-block-lookback' }
+                    : null);
+                const truncationKind = (c.hadCompactionBefore || c.isCompactionBoundary || c.isCompactSummary)
+                  ? 'compaction_reset'
+                  : hasToolsetMutation
+                    ? 'toolset_or_mcp_mutation'
+                    : is20BlockLookback
+                      ? 'anthropic_20_block_lookback'
+                      : c.cacheRead === 0
+                        ? 'front_slice'
+                        : 'mid_history_mutation';
+                const diagnosis = truncationKind === 'compaction_reset'
+                  ? `compaction rebuild (${matchedPrefixTokens.toLocaleString('en-US')} matched prefix tok of prior ${prevAnyPrompt.toLocaleString('en-US')})`
+                  : truncationKind === 'toolset_or_mcp_mutation'
+                    ? `MCP/toolset or hook mutation invalidated prefix (${matchedPrefixTokens.toLocaleString('en-US')} matched of prior ${prevAnyPrompt.toLocaleString('en-US')})`
+                    : truncationKind === 'anthropic_20_block_lookback'
+                      ? `Anthropic 20-block lookback window exceeded (>=20 blocks/tool uses between cache breakpoints; ${matchedPrefixTokens.toLocaleString('en-US')} matched of prior ${prevAnyPrompt.toLocaleString('en-US')})`
+                      : truncationKind === 'front_slice'
+                        ? `history sliced at the front (0 matched prefix tokens of prior ${prevAnyPrompt.toLocaleString('en-US')})`
+                        : `history truncated/mutated after ~${matchedPrefixTokens.toLocaleString('en-US')} matched prefix tokens (${(matchedPrefixRatio * 100).toFixed(1)}% of prior ${prevAnyPrompt.toLocaleString('en-US')})`;
+                truncationSummary[truncationKind].calls += 1;
+                truncationSummary[truncationKind].tokens += c.uncached;
                 resetContext = {
                   conv: c.conv,
                   idx: c.idx,
                   idleSec: idleSec === null ? null : Math.round(idleSec),
                   prevPrompt: prevAnyPrompt,
                   cacheRead: c.cacheRead,
+                  matchedPrefixTokens,
+                  matchedPrefixRatio,
+                  truncationKind,
+                  diagnosis,
                   uncached: c.uncached,
                   model: c.model,
                   label: c.label,
-                  classification: eviction ? 'upstream_provider_eviction' : 'actionable_prefix_reset',
-                  evictionPattern: eviction ? eviction.pattern : null,
-                  issueRef: eviction ? eviction.issueRef : null
+                  classification: effectiveEviction ? 'upstream_provider_eviction' : 'actionable_prefix_reset',
+                  evictionPattern: effectiveEviction ? effectiveEviction.pattern : null,
+                  issueRef: effectiveEviction ? effectiveEviction.issueRef : null
                 };
               } else {
                 bucket = 'incremental_tail';
@@ -587,9 +666,44 @@ export function attributeUncachedTokens(calls = [], options = {}) {
         }
       }
 
+      // Detect A -> B -> A model/effort ping-pong within <= 5 turns at prevPrompt >= 50,000
+      if (recentTurnStreams.length >= 2) {
+        let sawDifferent = false;
+        let detourEntry = null;
+        for (let k = recentTurnStreams.length - 1; k >= Math.max(0, recentTurnStreams.length - 5); k -= 1) {
+          const item = recentTurnStreams[k];
+          if (item.streamKey !== c.streamKey) {
+            sawDifferent = true;
+            if (!detourEntry) detourEntry = item;
+          } else if (sawDifferent) {
+            const refPrompt = Math.max(Number(detourEntry?.prompt || 0), Number(item.prompt || 0));
+            if (refPrompt >= 50_000) {
+              routerPingPongState.events += 1;
+              routerPingPongState.calls += 1;
+              routerPingPongState.tokens += Number(detourEntry?.uncached || c.uncached || 0);
+              if (detourEntry?.uncachedUsd !== null && detourEntry?.uncachedUsd !== undefined) {
+                routerPingPongState.rawUsd += Number(detourEntry.uncachedUsd || 0);
+              }
+            }
+            break;
+          }
+        }
+      }
+      recentTurnStreams.push({
+        streamKey: c.streamKey,
+        prompt: c.prompt,
+        uncached: c.uncached,
+        uncachedUsd: c.uncachedUsd
+      });
+      if (recentTurnStreams.length > 6) recentTurnStreams.shift();
+
       prevPrevAny = prevAny;
       prevAny = c;
       lastByKey.set(c.streamKey, c);
+    }
+    if (subThresholdCount >= 3) {
+      subThresholdSummary.sessions += 1;
+      subThresholdSummary.calls += subThresholdCount;
     }
   }
 
@@ -643,6 +757,15 @@ export function attributeUncachedTokens(calls = [], options = {}) {
         guidance: ORCHESTRATOR_THRASH_GUIDANCE
       };
     }
+    if (name === 'model_or_effort_switch' && routerPingPongState.events > 0) {
+      outBucket.routerPingPong = {
+        events: routerPingPongState.events,
+        calls: routerPingPongState.calls,
+        tokens: routerPingPongState.tokens,
+        estimatedUsd: Number(routerPingPongState.rawUsd.toFixed(2)),
+        guidance: 'Use a subagent for side questions instead of switching models/effort mid-thread (avoids prefix invalidation).'
+      };
+    }
     if (name === 'unexplained_prefix_reset') {
       outBucket.likelyCauses = [...UNEXPLAINED_RESET_LIKELY_CAUSES];
       outBucket.subBuckets = {
@@ -662,6 +785,7 @@ export function attributeUncachedTokens(calls = [], options = {}) {
           estimatedUsd: Number(actionableResetState.rawUsd.toFixed(2))
         }
       };
+      outBucket.truncationSummary = truncationSummary;
       outBucket.examples = unexplainedExamples
         .sort((a, b) => b.uncached - a.uncached)
         .slice(0, maxExamples);
@@ -737,6 +861,13 @@ export function attributeUncachedTokens(calls = [], options = {}) {
         estimatedUsd: Number(orchestratorThrashState.rawUsd.toFixed(2)),
         issueRef: '#1638',
         guidance: ORCHESTRATOR_THRASH_GUIDANCE
+      },
+      router_ping_pong: {
+        events: routerPingPongState.events,
+        calls: routerPingPongState.calls,
+        tokens: routerPingPongState.tokens,
+        estimatedUsd: Number(routerPingPongState.rawUsd.toFixed(2)),
+        guidance: 'Use a subagent for side questions instead of A->B->A model/effort detours mid-thread.'
       }
     },
     wasteSummary: {
@@ -751,6 +882,7 @@ export function attributeUncachedTokens(calls = [], options = {}) {
       highUpstreamExclusionShare
     },
     notices,
+    subThresholdSummary,
     normalizedHitRate: {
       totalPromptTokens,
       cacheReadTokens: totalCacheReadTokens,

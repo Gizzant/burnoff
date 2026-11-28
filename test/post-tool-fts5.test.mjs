@@ -7,6 +7,7 @@ import {
   buildReplacementToolOutput,
   didToolExecutionFail,
   isHostTruncatedShellOutput,
+  resolveHostShellOutputCap,
   enforceArtifactDirCap,
   runOpportunisticPostToolGc,
   runPostToolUseHook
@@ -293,23 +294,71 @@ test('unknown tool_response shape falls back cleanly without recording phantom l
   }
 });
 
-test('isHostTruncatedShellOutput passes through 30k-char host-truncated Bash output', () => {
-  const truncated = 'a'.repeat(30_000);
-  assert.equal(isHostTruncatedShellOutput('Bash', truncated), true);
+test('isHostTruncatedShellOutput: modern hosts never skip on length alone; legacy opt-in preserves skip', () => {
+  const full30k = 'a'.repeat(30_000);
+  assert.equal(isHostTruncatedShellOutput('Bash', full30k), false);
+  assert.equal(isHostTruncatedShellOutput('Bash', 'x'.repeat(128_000), { env: { BASH_MAX_OUTPUT_LENGTH: '128000' } }), false);
   assert.equal(isHostTruncatedShellOutput('Bash', 'short output'), false);
+  assert.equal(isHostTruncatedShellOutput('Bash', full30k, { claudeCodeVersion: '2.1.0' }), true);
+  assert.equal(isHostTruncatedShellOutput('Bash', full30k, { legacyInlineTruncation: true }), true);
+  assert.equal(isHostTruncatedShellOutput('Bash', full30k, { claudeCodeVersion: '99.0.0' }), false);
+  // Cutoff is 2.1.2 (changelog: large Bash output saved to disk instead of truncated), not 2.1.261.
+  assert.equal(isHostTruncatedShellOutput('Bash', full30k, { claudeCodeVersion: '2.1.1' }), true);
+  assert.equal(isHostTruncatedShellOutput('Bash', full30k, { claudeCodeVersion: '2.1.2' }), false);
+  assert.equal(isHostTruncatedShellOutput('Bash', full30k, { claudeCodeVersion: '2.1.100' }), false);
+  assert.equal(isHostTruncatedShellOutput('Bash', full30k, { claudeCodeVersion: '2.1.260' }), false);
 
-  const res = runPostToolUseHook(
+  const legacy = runPostToolUseHook(
     {
       session_id: 'host-trunc',
       tool_name: 'Bash',
       tool_input: { command: 'cat big.log' },
-      tool_response: { stdout: truncated }
+      tool_response: { stdout: full30k }
     },
-    { persistState: false, recordLedger: false }
+    { persistState: false, recordLedger: false, legacyInlineTruncation: true }
   );
-  assert.equal(res.exitCode, 0);
-  assert.equal(res.hostTruncated, true);
-  assert.equal(res.stdout, '');
+  assert.equal(legacy.exitCode, 0);
+  assert.equal(legacy.hostTruncated, true);
+  assert.equal(legacy.stdout, '');
+});
+
+test('modern path sanitizes complete 30K and 128K inline Bash output instead of skipping', () => {
+  for (const size of [30_000, 128_000]) {
+    let noisy = '';
+    for (let i = 0; noisy.length < size; i += 1) noisy += `[INFO] 2026-01-01T00:00:00Z worker=${i % 7} status=ok duplicate noisy progress line\n`;
+    const res = runPostToolUseHook(
+      {
+        session_id: `modern-${size}`,
+        tool_name: 'Bash',
+        tool_input: { command: 'cat big.log' },
+        tool_response: { stdout: noisy }
+      },
+      { persistState: false, recordLedger: false }
+    );
+    assert.equal(res.exitCode, 0);
+    assert.notEqual(res.hostTruncated, true, `modern host must not skip ${size}-char output`);
+  }
+});
+
+test('resolveHostShellOutputCap: bashOutputMaxChars beats BASH_MAX_OUTPUT_LENGTH, clamps, and falls back', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-cap-'));
+  try {
+    const env = { BASH_MAX_OUTPUT_LENGTH: '50000' };
+    assert.equal(resolveHostShellOutputCap({ cwd: dir, homeDir: dir, env }), 50_000);
+    assert.equal(resolveHostShellOutputCap({ cwd: dir, homeDir: dir, env: {} }), 30_000);
+
+    fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.claude', 'settings.json'), JSON.stringify({ bashOutputMaxChars: 90_000 }));
+    assert.equal(resolveHostShellOutputCap({ cwd: dir, homeDir: dir, env }), 90_000);
+
+    fs.writeFileSync(path.join(dir, '.claude', 'settings.local.json'), JSON.stringify({ bashOutputMaxChars: 64_000 }));
+    assert.equal(resolveHostShellOutputCap({ cwd: dir, homeDir: dir, env }), 64_000);
+
+    assert.equal(resolveHostShellOutputCap({ settings: { bashOutputMaxChars: 999_999 }, env }), 128_000);
+    assert.equal(resolveHostShellOutputCap({ settings: { bashOutputMaxChars: 10 }, env }), 4_000);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('BUG-12: opportunistic GC runs <=1x/24h, enforces artifact cap, and rotates prior-month ledger', () => {

@@ -17,6 +17,7 @@ import {
 } from './protocol.mjs';
 import { runPreToolUseHook } from '../guards/pre-tool-engine.mjs';
 import { runPostToolUseHook } from '../guards/post-tool-engine.mjs';
+import { runUserPromptSubmitHook } from '../guards/prompt-guard.mjs';
 import { resolveFastDaemonMarkerPath } from './fast-client.mjs';
 
 export class BurnoffDaemon {
@@ -112,10 +113,30 @@ export class BurnoffDaemon {
       });
     };
 
+    const handleUserPromptSubmit = async (params = {}) => {
+      const event = params.event || params.input || params || {};
+      const sessionId = String(event.conversationId || event.session_id || event.sessionId || 'default');
+      const baseOpts = this.options.cwd && !event.cwd
+        ? { persistState: true, cwd: this.options.cwd }
+        : { persistState: true };
+      const hookOpts = {
+        ...baseOpts,
+        ...(params.client ? { client: params.client } : {}),
+        ...(params.options || {})
+      };
+
+      return this.enqueueSessionTask(sessionId, async () => {
+        const res = runUserPromptSubmitHook(event, hookOpts);
+        return { fullVerdict: true, ...res };
+      });
+    };
+
     this.registerMethod('hook.preToolUse', handlePreToolUse);
     this.registerMethod('hook.postToolUse', handlePostToolUse);
+    this.registerMethod('hook.userPromptSubmit', handleUserPromptSubmit);
     this.registerMethod('hook.claude.preToolUse', handlePreToolUse);
     this.registerMethod('hook.claude.postToolUse', handlePostToolUse);
+    this.registerMethod('hook.claude.userPromptSubmit', handleUserPromptSubmit);
   }
 
   registerMethod(name, handler) {

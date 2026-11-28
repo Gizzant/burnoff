@@ -27,9 +27,13 @@ Burnoff runs locally via `PreToolUse` and `PostToolUse` hooks to bound oversized
 | **DET-05** (Subagent fan-out & prompt-bloat guard) | Yes (`Task` / `Agent`, advisory by default) | Yes (`invoke_subagent`, advisory by default) |
 | **DET-06** (Bounded file-read clamp & overlap trim) | Yes (`updatedInput`) | Yes (`overwrite: { StartLine, EndLine }`) |
 | **DET-07** (Bash stdout-flood & `Read`-clamp bypass guard) | Yes (`ask` by default) | Yes (`decision: ask \| deny`) |
-| **DET-08** (Edit-time test-weakening & empty-catch guard) | Yes (`ask` by default) | Yes (`decision: ask \| deny`) |
+| **DET-08** (Edit-time test-weakening, empty-catch & destructive-shrinkage guard) | Yes (`ask` by default) | Yes (`decision: ask \| deny`) |
 | **DET-09** (Same-file rapid edit-thrash breaker) | Yes (`ask` after 5 edits/300s) | Yes (`decision: ask \| deny`) |
-| **`PostToolUse` FTS5 log archive & MCP output replacement** | MCP & built-in tool output replacement (default `replace` mode) + local FTS5 archive | **No** (`PostToolUse` returns `{}`) |
+| **DET-10** (Full-file rewrite regurgitation guard) | Yes (`ask` on >=200-line `Write` >=85% unchanged) | Yes (`decision: ask \| deny`) |
+| **DET-13 / 14 / 17 / BO-TTL-01** (`UserPromptSubmit` coach) | Yes (`hooks/user-prompt-submit.mjs` + blind multi-file edit gate) | Experimental |
+| **DET-15 / 18 / 19 / BO-MOD-01 / BO-MOD-02 / BO-MCP-11** (Runtime budget, vision, thread-rot, model/effort & idle-MCP coaching) | Yes (`PreToolUse` / `PreCompact` `BO-TTL-02` / `SessionStart` `BO-CFG-12`) | Partial |
+| **DET-20** (Concurrent scope locks, quota brake & subagent duplicate cold-read dedup) | Yes (`active_scopes.json`) | Yes |
+| **`PostToolUse` FTS5 log archive, WebFetch budget cap & formatter coach (`BO-FMT-01`)** | Built-in/MCP output replacement + <=4,000-tok `WebFetch` / raw MCP fetch offload | **No** (`PostToolUse` returns `{}`) |
 | **Turn-0 startup audit (`burnoff audit --startup`)** | Yes | Yes (`GEMINI.md`, `AGENTS.md`, `.agents/`) |
 | **Local FinOps (`audit`, `pr-cost`, `ci-gate`)** | Yes | Yes (Gemini rate cards & `transcript.jsonl`) |
 
@@ -184,7 +188,7 @@ Pass `--strict` to fail the workflow on warn-level lints as well as error-level 
 
 ## Temporary `ask` Overrides (`allow-once` & `snooze`)
 
-When an interactive `ask` prompt (`DET-01` soft discard, `DET-02` public-cert/arg check, `DET-03` lockfile/workflow edit, `DET-04` loop pause, `DET-07` stdout-flood guard, `DET-08` edit-integrity guard, or `DET-09` edit-thrash breaker) blocks an intentional action:
+When an interactive `ask` prompt (`DET-01` soft discard, `DET-02` public-cert/arg check, `DET-03` lockfile/workflow edit, `DET-04` loop pause, `DET-07` stdout-flood guard, `DET-08` edit-integrity guard, `DET-09` edit-thrash breaker, `DET-10` full-file rewrite guard, or `DET-17` blind multi-file refactor gate) blocks an intentional action:
 
 ```bash
 npx -y burnoff@2.0.0 allow-once DET-03 --scope deploy.yml

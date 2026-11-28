@@ -78,11 +78,11 @@ test('package.json has 0 runtime dependencies and clean ESM surface', () => {
   assert.equal(pkg.files.includes('hooks/hooks.json'), false);
 });
 
-test('hook wiring covers PreToolUse, PostToolUse, PostToolUseFailure, SessionStart, and PreCompact', () => {
+test('hook wiring covers tool, session, model-switch, and prompt events', () => {
   const generated = buildClaudeHooksConfig();
   assert.deepEqual(
     Object.keys(generated).sort(),
-    ['PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreToolUse', 'SessionStart']
+    ['PostModelSwitch', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreModelSwitch', 'PreToolUse', 'SessionStart', 'UserPromptSubmit']
   );
   const postMatcher = generated.PostToolUse?.[0]?.matcher || '';
   assert.equal(/\bGrep\b|\bGlob\b/.test(postMatcher), false, 'POST_TOOL_MATCHER should exclude Grep|Glob');
@@ -90,7 +90,10 @@ test('hook wiring covers PreToolUse, PostToolUse, PostToolUseFailure, SessionSta
   const hooksJsonPath = path.join(REPO_ROOT, 'hooks', 'hooks.json');
   if (fs.existsSync(hooksJsonPath)) {
     const disk = JSON.parse(fs.readFileSync(hooksJsonPath, 'utf8'));
-    assert.deepEqual(Object.keys(disk.hooks || {}).sort(), ['PostToolUse', 'PreToolUse']);
+    assert.deepEqual(
+      Object.keys(disk.hooks || {}).sort(),
+      ['PostModelSwitch', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreModelSwitch', 'PreToolUse', 'SessionStart', 'UserPromptSubmit']
+    );
   }
 });
 

@@ -8,8 +8,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getHomeDir } from '../config/paths.mjs';
+import { loadBurnoffPolicy } from '../config/policy.mjs';
+import { auditRulesFiles } from '../cli/startup-audit.mjs';
 import { classifyLedgerBucket, LEDGER_BUCKETS, readLedgerEntries } from '../storage/ledger.mjs';
+import { readBreakerStateSnapshot } from './loop-breaker.mjs';
 import { getReadSnapFilePath } from './read-clamp.mjs';
+import { writeCompactionBatonAtomicSync, consumeCompactionBatonSync } from './compaction-baton.mjs';
+import { isModelSwitchEvent, runModelSwitchHook } from './model-switch-hook.mjs';
 
 function normalizeCwdKey(cwdPath = '') {
   const raw = String(cwdPath || '').trim();
@@ -165,14 +170,143 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
   const hookEventName = String(
     event.hook_event_name || event.hookEventName || options.hookEventName || ''
   ).trim();
+  // Model-switch hooks share this entrypoint but must NOT invalidate read snapshots.
+  if (isModelSwitchEvent(event, options)) {
+    return runModelSwitchHook(event, options);
+  }
   const source = String(event.source || options.source || '').trim().toLowerCase();
   const sessionId = String(event.session_id || event.sessionId || options.sessionId || 'default');
   const cwd = path.resolve(String(event.cwd || options.cwd || process.cwd()));
 
   const invalidated = invalidateReadSnapshots(cwd, sessionId, options);
-  const isCompactEvent = /^PreCompact$/i.test(hookEventName) || source === 'compact';
+  const nowMs = Number.isFinite(Number(options.nowMs ?? event.timestamp))
+    ? Number(options.nowMs ?? event.timestamp)
+    : Date.now();
+  const isExplicitSessionStart = /^SessionStart$/i.test(hookEventName);
+  const isCompactEvent =
+    /^PreCompact$/i.test(hookEventName) ||
+    (!isExplicitSessionStart &&
+      source === 'compact' &&
+      (event.cacheCold !== undefined || event.idle_ms !== undefined || event.idleMs !== undefined));
+
+  const policy = options.policy || loadBurnoffPolicy(cwd);
 
   if (isCompactEvent) {
+    let snap = null;
+    try {
+      snap = readBreakerStateSnapshot(sessionId, { ...options, cwd });
+    } catch (err) {
+      void err; // ignore: unreadable breaker snapshot falls back cleanly
+    }
+
+    let batonRes = { written: false, path: null };
+    if (policy.guards?.compactionBatonEnabled !== false) {
+      const explicitFiles = Array.isArray(event.modified_files)
+        ? event.modified_files
+        : Array.isArray(event.recentEditedFiles)
+          ? event.recentEditedFiles
+          : [];
+      const mergedFiles = [
+        ...(Array.isArray(snap?.editedFiles) ? snap.editedFiles : []),
+        ...explicitFiles
+      ];
+      const explicitConstraints = Array.isArray(event.activeConstraints)
+        ? event.activeConstraints
+        : Array.isArray(event.constraints)
+          ? event.constraints
+          : [];
+      batonRes = writeCompactionBatonAtomicSync(
+        cwd,
+        sessionId,
+        {
+          model: event.model?.id || event.model || snap?.lastModel || '',
+          effort: event.effort || snap?.lastEffort || '',
+          cacheTtlTier: event.cacheTtlTier || snap?.cacheTtlTier || policy.guards?.cacheTtlTier || '5m',
+          promptTokens: event.promptTokens ?? event.context_window?.total_input_tokens ?? snap?.lastPromptTokens ?? 0,
+          recentEditedFiles: mergedFiles,
+          recentErrorSignature: event.recentErrorSignature || snap?.lastFailedToolKey || '',
+          activeConstraints: explicitConstraints,
+          nowMs
+        },
+        {
+          ...options,
+          cwd,
+          nowMs,
+          maxBytes: policy.guards?.compactionBatonMaxBytes
+        }
+      );
+    }
+
+    const ttlTier = String(
+      event.cacheTtlTier || snap?.cacheTtlTier || policy.guards?.cacheTtlTier || '5m'
+    ).toLowerCase();
+    const effectiveTtlMs = ttlTier === '1h' ? 60 * 60 * 1000 : 5 * 60 * 1000;
+    const explicitIdleMs = Number(event.idle_ms ?? event.idleMs);
+    const elapsedMs = Number.isFinite(explicitIdleMs)
+      ? explicitIdleMs
+      : snap?.lastTurnAtMs
+        ? Math.max(0, nowMs - Number(snap.lastTurnAtMs))
+        : null;
+    const isCold = event.cacheCold === true || (elapsedMs !== null && elapsedMs > effectiveTtlMs);
+    if (!isCold) {
+      return {
+        exitCode: 0,
+        stdout: '',
+        stderr: '',
+        invalidated,
+        batonWritten: Boolean(batonRes?.written),
+        batonPath: batonRes?.path || null
+      };
+    }
+    const compactMsg =
+      `[Burnoff BO-TTL-02 Cold-Cache PreCompact Advisory] Prompt cache has expired past the ${ttlTier} TTL; ` +
+      `compacting now summarizes cold tokens. Consider /handoff + /clear in a fresh session instead.`;
+    return {
+      exitCode: 0,
+      stdout: JSON.stringify({ systemMessage: compactMsg }),
+      stderr: '',
+      systemMessage: compactMsg,
+      invalidated,
+      batonWritten: Boolean(batonRes?.written),
+      batonPath: batonRes?.path || null
+    };
+  }
+
+  const receipt = buildLastSessionReceipt(cwd, sessionId, options);
+  let rulesNotice = null;
+  if (options.auditRules !== false) {
+    try {
+      const ruleCandidates = [
+        path.join(cwd, 'CLAUDE.md'),
+        path.join(cwd, '.claude', 'CLAUDE.md'),
+        path.join(cwd, 'AGENTS.md'),
+        path.join(cwd, '.cursorrules')
+      ].filter((p) => fs.existsSync(p));
+      if (ruleCandidates.length > 0) {
+        const rulesAudit = auditRulesFiles(ruleCandidates);
+        if (
+          (rulesAudit.status === 'warn' || rulesAudit.status === 'caution') &&
+          Array.isArray(rulesAudit.advisories) &&
+          rulesAudit.advisories.length > 0
+        ) {
+          rulesNotice = `Burnoff Startup Notice (BO-CFG-12): ${rulesAudit.advisories.slice(0, 2).join(' | ')}`;
+        }
+      }
+    } catch (auditErr) {
+      void auditErr; // ignore: best-effort rules audit on SessionStart
+    }
+  }
+
+  let batonContext = null;
+  if (policy.guards?.compactionBatonEnabled !== false) {
+    const consumed = consumeCompactionBatonSync(cwd, sessionId, { ...options, cwd, nowMs });
+    if (consumed?.context) {
+      batonContext = consumed.context;
+    }
+  }
+
+  const combinedMessage = [receipt, rulesNotice, batonContext].filter(Boolean).join('\n');
+  if (!combinedMessage) {
     return {
       exitCode: 0,
       stdout: '',
@@ -181,21 +315,20 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
     };
   }
 
-  const receipt = buildLastSessionReceipt(cwd, sessionId, options);
-  if (!receipt) {
-    return {
-      exitCode: 0,
-      stdout: '',
-      stderr: '',
-      invalidated
+  const stdoutPayload = { systemMessage: combinedMessage };
+  if (batonContext) {
+    stdoutPayload.hookSpecificOutput = {
+      hookEventName: 'SessionStart',
+      additionalContext: batonContext
     };
   }
 
   return {
     exitCode: 0,
-    stdout: JSON.stringify({ systemMessage: receipt }),
+    stdout: JSON.stringify(stdoutPayload),
     stderr: '',
-    systemMessage: receipt,
+    systemMessage: combinedMessage,
+    ...(batonContext ? { batonContext, hookSpecificOutput: stdoutPayload.hookSpecificOutput } : {}),
     invalidated
   };
 }

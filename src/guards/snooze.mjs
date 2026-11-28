@@ -20,6 +20,8 @@ export const ALLOWED_SNOOZE_DETECTORS = Object.freeze([
   'DET-07',
   'DET-08',
   'DET-09',
+  'DET-10',
+  'DET-17',
   '*'
 ]);
 
@@ -37,14 +39,14 @@ function readJsonSafe(filePath, fallback = null) {
 }
 
 /**
- * Normalizes a detector identifier for ask snooze grants (`DET-01`..`DET-04`, `DET-07`..`DET-09`, or `*`).
- * Returns `null` for unsupported or invalid IDs (such as `DET-20` or empty non-default input).
+ * Normalizes a detector identifier for ask snooze grants (`DET-01`..`DET-04`, `DET-07`..`DET-10`, `DET-17`, or `*`).
+ * Returns `null` for unsupported or invalid IDs (such as `DET-05`, `DET-06`, `DET-20`, or invalid input).
  */
 export function normalizeSnoozeDetectorId(raw = '*') {
   if (raw === undefined || raw === null || raw === '') return '*';
   const s = String(raw).trim().toUpperCase();
   if (!s || s === '*' || s === 'ALL') return '*';
-  if (/^DET-0[1-47-9]$/.test(s)) return s;
+  if (/^DET-(?:0[1-47-9]|10|17)$/.test(s)) return s;
   return null;
 }
 

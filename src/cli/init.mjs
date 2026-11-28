@@ -51,7 +51,7 @@ function isBurnoffCommand(command = '') {
   if (!cmd) return false;
   if (/\.claude\/burnoff-hook-shim\.mjs/i.test(cmd)) return true;
   return (
-    /(?:^|[/"'\s])hooks\/(?:(?:pre|post)-tool-use|session-lifecycle)\.mjs(?:["'\s]|$)/i.test(cmd) &&
+    /(?:^|[/"'\s])hooks\/(?:(?:pre|post)-tool-use|session-lifecycle|user-prompt-submit)\.mjs(?:["'\s]|$)/i.test(cmd) &&
     (/burnoff/i.test(cmd) ||
       cmd.includes(normalizeCommandPath(path.join(PACKAGE_ROOT, 'hooks'))))
   );
@@ -142,6 +142,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const hookArgMap = {
   post: 'post-tool-use.mjs',
   session: 'session-lifecycle.mjs',
+  prompt: 'user-prompt-submit.mjs',
   pre: 'pre-tool-use.mjs'
 };
 const hookArg = hookArgMap[process.argv[2]] || 'pre-tool-use.mjs';
@@ -187,7 +188,7 @@ await import(pathToFileURL(resolved).href);
 
 /**
  * Builds Claude Code `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `SessionStart`,
- * and `PreCompact` hook definitions pointing to Burnoff's fast-shell hooks.
+ * `PreCompact`, and `UserPromptSubmit` hook definitions pointing to Burnoff's fast-shell hooks.
  */
 export function buildClaudeHooksConfig(options = {}) {
   const root = path.resolve(options.packageRoot || PACKAGE_ROOT);
@@ -200,6 +201,9 @@ export function buildClaudeHooksConfig(options = {}) {
   const sessionCmd = options.shimPath
     ? `node "${normalizeCommandPath(options.shimPath)}" session`
     : `node "${normalizeCommandPath(path.join(root, 'hooks', 'session-lifecycle.mjs'))}"`;
+  const promptCmd = options.shimPath
+    ? `node "${normalizeCommandPath(options.shimPath)}" prompt`
+    : `node "${normalizeCommandPath(path.join(root, 'hooks', 'user-prompt-submit.mjs'))}"`;
   const timeout = Number.isFinite(Number(options.timeout)) ? Number(options.timeout) : 5;
 
   return {
@@ -257,6 +261,39 @@ export function buildClaudeHooksConfig(options = {}) {
           {
             type: 'command',
             command: sessionCmd,
+            timeout
+          }
+        ]
+      }
+    ],
+    PreModelSwitch: [
+      {
+        hooks: [
+          {
+            type: 'command',
+            command: sessionCmd,
+            timeout
+          }
+        ]
+      }
+    ],
+    PostModelSwitch: [
+      {
+        hooks: [
+          {
+            type: 'command',
+            command: sessionCmd,
+            timeout
+          }
+        ]
+      }
+    ],
+    UserPromptSubmit: [
+      {
+        hooks: [
+          {
+            type: 'command',
+            command: promptCmd,
             timeout
           }
         ]
@@ -399,6 +436,9 @@ export function initBurnoff(options = {}) {
     const prevPostFail = filterOutBurnoffMatcherGroups(existingHooks.PostToolUseFailure);
     const prevSessionStart = filterOutBurnoffMatcherGroups(existingHooks.SessionStart);
     const prevPreCompact = filterOutBurnoffMatcherGroups(existingHooks.PreCompact);
+    const prevPreModelSwitch = filterOutBurnoffMatcherGroups(existingHooks.PreModelSwitch);
+    const prevPostModelSwitch = filterOutBurnoffMatcherGroups(existingHooks.PostModelSwitch);
+    const prevUserPrompt = filterOutBurnoffMatcherGroups(existingHooks.UserPromptSubmit);
 
     const nextSettings = {
       ...current,
@@ -408,7 +448,10 @@ export function initBurnoff(options = {}) {
         PostToolUse: [...prevPost, ...hooks.PostToolUse],
         PostToolUseFailure: [...prevPostFail, ...hooks.PostToolUseFailure],
         SessionStart: [...prevSessionStart, ...hooks.SessionStart],
-        PreCompact: [...prevPreCompact, ...hooks.PreCompact]
+        PreCompact: [...prevPreCompact, ...hooks.PreCompact],
+        PreModelSwitch: [...prevPreModelSwitch, ...hooks.PreModelSwitch],
+        PostModelSwitch: [...prevPostModelSwitch, ...hooks.PostModelSwitch],
+        UserPromptSubmit: [...prevUserPrompt, ...hooks.UserPromptSubmit]
       }
     };
 
@@ -543,6 +586,18 @@ export function uninstallBurnoff(options = {}) {
         const keptPreCompact = filterOutBurnoffMatcherGroups(nextHooks.PreCompact);
         if (keptPreCompact.length > 0) nextHooks.PreCompact = keptPreCompact;
         else delete nextHooks.PreCompact;
+      }
+      for (const modelSwitchEvent of ['PreModelSwitch', 'PostModelSwitch']) {
+        if (nextHooks[modelSwitchEvent]) {
+          const keptModelSwitch = filterOutBurnoffMatcherGroups(nextHooks[modelSwitchEvent]);
+          if (keptModelSwitch.length > 0) nextHooks[modelSwitchEvent] = keptModelSwitch;
+          else delete nextHooks[modelSwitchEvent];
+        }
+      }
+      if (nextHooks.UserPromptSubmit) {
+        const keptUserPrompt = filterOutBurnoffMatcherGroups(nextHooks.UserPromptSubmit);
+        if (keptUserPrompt.length > 0) nextHooks.UserPromptSubmit = keptUserPrompt;
+        else delete nextHooks.UserPromptSubmit;
       }
 
       const nextSettings = { ...current };

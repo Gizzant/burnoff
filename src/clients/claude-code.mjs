@@ -4,6 +4,8 @@
  * canonical event shape and renders verdicts in Claude Code's exit-code/JSON contract.
  */
 
+import { resolveEffortLevel } from '../config/effort.mjs';
+
 export const CLIENT_ID = 'claude-code';
 
 /**
@@ -43,6 +45,8 @@ export function normalize(payload = {}, options = {}) {
     typeof payload.model === 'string'
       ? payload.model
       : payload.model?.id || payload.model?.model_id || payload.modelId || payload.model_id || '';
+  // Claude Code sends `effort: { level }`; never `String()`-coerce it (`"[object object]"`).
+  const effort = resolveEffortLevel(payload, options);
 
   return {
     __canonical: true,
@@ -59,6 +63,7 @@ export function normalize(payload = {}, options = {}) {
     parentToolUseId: payload.parent_tool_use_id ?? payload.parentToolUseId ?? null,
     isSidechain: Boolean(payload.isSidechain ?? payload.is_sidechain),
     model: String(model || ''),
+    effort,
     lastUserInput: String(payload.prompt || payload.lastUserInput || ''),
     transcriptPath: String(payload.transcript_path || payload.transcriptPath || ''),
     failed: hookEventName === 'PostToolUseFailure' ? true : undefined,

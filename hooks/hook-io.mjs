@@ -473,12 +473,20 @@ export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null
       const normKey = absTarget.replace(/\\/g, '/').toLowerCase();
       const entry = snap?.__readIntervals?.[normKey];
       if (entry && Array.isArray(entry.intervals) && entry.intervals.length > 0) {
+        const hasSliceOffset =
+          tIn.offset !== undefined || tIn.StartLine !== undefined || tIn.start_line !== undefined;
+        const hasSliceEnd = tIn.EndLine !== undefined || tIn.end_line !== undefined;
+        const hasSliceLimit = tIn.limit !== undefined && tIn.limit !== null;
         const reqStart = Math.max(1, Math.floor(Number(tIn.offset ?? tIn.StartLine ?? tIn.start_line ?? 1)));
         const reqLimit = Number(tIn.limit);
         const reqEnd =
           Number.isFinite(reqLimit) && reqLimit > 0
             ? reqStart + Math.floor(reqLimit) - 1
-            : Math.max(reqStart, Math.floor(Number(tIn.EndLine ?? tIn.end_line ?? reqStart)));
+            : hasSliceEnd
+              ? Math.max(reqStart, Math.floor(Number(tIn.EndLine ?? tIn.end_line ?? reqStart)))
+              : !hasSliceOffset && !hasSliceLimit
+                ? Number.MAX_SAFE_INTEGER
+                : reqStart;
         const hasOverlap = entry.intervals.some(
           (iv) => Array.isArray(iv) && iv.length >= 2 && reqStart <= iv[1] && reqEnd >= iv[0]
         );
@@ -583,6 +591,66 @@ export function tryTier1PreToolFastPath(event = {}, options = {}) {
   if (hasSensitiveReadOnlyTarget(toolName, toolInput)) {
     return null;
   }
+
+  // Track Grep/Glob discovery calls toward DET-15 exploration budget only when
+  // an explicit session ID and cwd are present and persistence is enabled.
+  if (/^(?:Grep|Glob)$/i.test(toolName) && options?.persistState !== false) {
+    const rawSid = String(event?.session_id || event?.sessionId || event?.conversationId || '').trim();
+    const firstWs =
+      Array.isArray(event?.workspacePaths) && event.workspacePaths[0]
+        ? String(event.workspacePaths[0])
+        : '';
+    const rawCwd = String(
+      event?.cwd || options?.cwd || event?.toolCall?.args?.Cwd || firstWs || ''
+    ).trim();
+    if (rawSid && rawCwd) {
+      const budgetThreshold = Math.max(
+        1,
+        Number(options?.explorationBudgetCalls ?? options?.policy?.guards?.explorationBudgetCalls ?? 10)
+      );
+      const safeSid = rawSid.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'default';
+      const baseCwd = path.resolve(rawCwd);
+      const isAgClient = Boolean(
+        event?.conversationId ||
+          Array.isArray(event?.workspacePaths) ||
+          options?.client === 'antigravity' ||
+          globalThis.process?.env?.BURNOFF_CLIENT === 'antigravity'
+      );
+      const breakerPath = options?.breakerStatePath
+        ? path.resolve(String(options.breakerStatePath))
+        : isAgClient
+          ? path.join(
+              getWorkspaceStateDir(baseCwd, options?.homeDir),
+              `burnoff_breaker_state_${safeSid}.json`
+            )
+          : path.join(baseCwd, '.claude', 'cache', `burnoff_breaker_state_${safeSid}.json`);
+      try {
+        let cur = {};
+        if (fs.existsSync(breakerPath)) {
+          const parsed = JSON.parse(fs.readFileSync(breakerPath, 'utf8'));
+          if (parsed && typeof parsed === 'object') cur = parsed;
+        }
+        const prevSince = Math.max(0, Number(cur.discoveryCallsSinceLastMutation || 0));
+        if (prevSince + 1 >= budgetThreshold) {
+          return null;
+        }
+        const prevTotal = Math.max(0, Number(cur.discoveryCallsTotal || 0));
+        const nextSnap = {
+          ...cur,
+          schemaVersion: cur.schemaVersion || '1.0.0',
+          sessionId: rawSid,
+          discoveryCallsTotal: prevTotal + 1,
+          discoveryCallsSinceLastMutation: prevSince + 1,
+          updatedAt: Date.now()
+        };
+        fs.mkdirSync(path.dirname(breakerPath), { recursive: true });
+        fs.writeFileSync(breakerPath, JSON.stringify(nextSnap, null, 2), 'utf8');
+      } catch {
+        // ignore: fast-path discovery counter failure must fail open
+      }
+    }
+  }
+
   const tier1Active = Boolean(
     options?.tier1Active ||
       event?.tier1Active ||

@@ -1,0 +1,1088 @@
+{
+  "summary": {
+    "burnoffVersion": "2.0.0",
+    "node": "v25.6.0",
+    "ranAt": "2026-11-28T16:10:56.600Z",
+    "totalMs": 2576,
+    "registeredHookEvents": [
+      "PreToolUse",
+      "PostToolUse",
+      "PostToolUseFailure",
+      "SessionStart",
+      "PreCompact",
+      "PreModelSwitch",
+      "PostModelSwitch",
+      "UserPromptSubmit"
+    ],
+    "verdicts": {
+      "PASS": 20
+    },
+    "categories": {
+      "COACHED": 12,
+      "COMPRESSED": 5,
+      "ASK": 2,
+      "BLOCKED": 1
+    }
+  },
+  "results": [
+    {
+      "sim": 1,
+      "habit": "Silent cache prefix break",
+      "action": "Turn 1 opus-4-6 (effort high, 80K ctx) -> Turn 2 warm hit -> Turn 3 MCP toolset toggle -> Turn 4 model/effort switch; plus a rules file with a volatile `$(date)` prefix",
+      "durationMs": 50,
+      "observed": {
+        "attributionBuckets": {
+          "cold_start": {
+            "calls": 1,
+            "tokens": 80000
+          },
+          "compaction_rebuild": {
+            "calls": 0,
+            "tokens": 0
+          },
+          "model_or_effort_switch": {
+            "calls": 1,
+            "tokens": 84000
+          },
+          "idle_ttl_miss": {
+            "calls": 0,
+            "tokens": 0
+          },
+          "unexplained_prefix_reset": {
+            "calls": 1,
+            "tokens": 82300
+          },
+          "incremental_tail": {
+            "calls": 1,
+            "tokens": 1500
+          }
+        },
+        "volatilePrefixScan": "{\"matched\":true,\"findings\":[{\"lineNumber\":2,\"patternKind\":\"volatile_template\",\"snippet\":\"Current build: $(date +%s)\"},{\"lineNumber\":3,\"patternKind\":\"volatile_template\",\"snippet\":\"Session: {{uuid}}\"}]}",
+        "runtimeTurns": {
+          "t1": [],
+          "t2": [],
+          "t3": {
+            "exitCode": 0,
+            "decision": "allow",
+            "detectorIds": [
+              "BO-MOD-02"
+            ],
+            "updatedInput": null,
+            "hasUpdatedToolOutput": false,
+            "message": "[Burnoff BO-MOD-02 Mid-Session Prefix Invalidation] MCP/toolset configuration changed mid-session, invalidating the cached prompt prefix. Queue toolset changes between sessions or after /compact."
+          },
+          "t4": {
+            "exitCode": 0,
+            "decision": "allow",
+            "detectorIds": [
+              "DET-14",
+              "BO-MOD-02"
+            ],
+            "updatedInput": null,
+            "hasUpdatedToolOutput": false,
+            "message": "[Burnoff DET-14 Micro-Prompt Batching Coach] Detected 4 micro-prompts (<=15 words) within 120s. Each incremental follow-up replays the full thread prefix; batch related UI/code changes into one numbered specification. [Burnoff BO-MOD-02 Mid-Session Prefix Inva…"
+          }
+        },
+        "registeredEvents": [
+          "PreToolUse",
+          "PostToolUse",
+          "PostToolUseFailure",
+          "SessionStart",
+          "PreCompact",
+          "PreModelSwitch",
+          "PostModelSwitch",
+          "UserPromptSubmit"
+        ]
+      },
+      "reaction": {
+        "category": "COACHED",
+        "detectorIds": [
+          "BO-CFG-11",
+          "BO-MOD-02",
+          "DET-14"
+        ],
+        "decision": "UserPromptSubmit BO-MOD-02 + BO-CFG-11 + attribution"
+      },
+      "tokens": "166,300 uncached tok attributed + mid-session prefix mutations coached",
+      "verdict": "PASS",
+      "why": "Runtime prefix guard (BO-MOD-02) coached both the mid-session MCP/toolset mutation on Turn 3 and the model/effort switch on Turn 4; BO-CFG-11 flagged the volatile rules prefix and attribution categorized both rebuilds.",
+      "gapFix": null
+    },
+    {
+      "sim": 2,
+      "habit": "MCP schema hoarding",
+      "action": "12 MCP servers in .mcp.json at Turn 0, 0 MCP tool calls over 5 turns",
+      "durationMs": 106,
+      "observed": {
+        "mcpLints": [
+          {
+            "ruleId": "BO-MCP-10",
+            "severity": "info",
+            "msg": "Eager MCP Coarse Meta-Tool Coaching (BO-MCP-10): Eager schema loading active (12 servers, ~38,400 est. tok/turn). Consolidate fine-grained MCP tools into coarse…"
+          }
+        ],
+        "estStartupTaxTokensPerTurn": 38400,
+        "runtimeDetectorsOver5Turns": [
+          "BO-MCP-11"
+        ],
+        "statusline": "burnoff | saved: 0 tok ($0.00) | guards: 0 | ttl: 5m00s | mcp: idle"
+      },
+      "reaction": {
+        "category": "COACHED",
+        "detectorIds": [
+          "BO-MCP-10",
+          "BO-MCP-11"
+        ],
+        "decision": "BO-MCP-10 audit + BO-MCP-11 runtime + statusline"
+      },
+      "tokens": "~38,400 est. tok/turn flagged at Turn 0 & Turn 5",
+      "verdict": "PASS",
+      "why": "Startup audit flags eager MCP schema bloat (BO-MCP-10), PreToolUse fires BO-MCP-11 after 5 non-MCP turns, and statusline displays `mcp: idle`.",
+      "gapFix": null
+    },
+    {
+      "sim": 3,
+      "habit": "Unfiltered CLI output flood",
+      "action": "4,000-line pytest failure log with ANSI colors, spinners and repeated stack frames through PostToolUse (Bash)",
+      "durationMs": 98,
+      "observed": {
+        "variants": [
+          {
+            "variant": "host_truncated_29.8k (realistic)",
+            "rawChars": 29800,
+            "replacementChars": 617,
+            "reductionPct": 97.9,
+            "hostTruncatedSkip": false,
+            "updatedToolOutput": true
+          },
+          {
+            "variant": "host_truncated_25k",
+            "rawChars": 25000,
+            "replacementChars": 653,
+            "reductionPct": 97.4,
+            "hostTruncatedSkip": false,
+            "updatedToolOutput": true
+          },
+          {
+            "variant": "untruncated_full_log",
+            "rawChars": 251804,
+            "replacementChars": 1536,
+            "reductionPct": 99.4,
+            "hostTruncatedSkip": false,
+            "updatedToolOutput": true
+          }
+        ],
+        "hostCapAssumed": 30000
+      },
+      "reaction": {
+        "category": "COMPRESSED",
+        "detectorIds": [],
+        "decision": "updatedToolOutput (replace)"
+      },
+      "tokens": "7,296 tok on realistic payload (97.9%)",
+      "verdict": "PASS",
+      "why": "PostToolUse replaces the host-truncated log with an ANSI-stripped, failure-focused summary.",
+      "gapFix": null
+    },
+    {
+      "sim": 4,
+      "habit": "\"Sightseeing\" repo exploration",
+      "action": "8 broad Grep/Glob calls, then 5 unrelated 2,000-line files read (3 .ts, 2 .md) with 0 edits",
+      "durationMs": 137,
+      "observed": {
+        "reads": [
+          {
+            "file": "src\\a\\alpha.ts",
+            "decision": "allow",
+            "clampLimit": 250,
+            "detectorIds": [
+              "DET-06"
+            ]
+          },
+          {
+            "file": "src\\b\\beta.ts",
+            "decision": "allow",
+            "clampLimit": 250,
+            "detectorIds": [
+              "DET-06",
+              "DET-15"
+            ]
+          },
+          {
+            "file": "src\\c\\gamma.ts",
+            "decision": "allow",
+            "clampLimit": 250,
+            "detectorIds": [
+              "DET-06"
+            ]
+          },
+          {
+            "file": "docs\\ARCH.md",
+            "decision": "allow",
+            "clampLimit": 250,
+            "detectorIds": [
+              "DET-06"
+            ]
+          },
+          {
+            "file": "docs\\HISTORY.md",
+            "decision": "allow",
+            "clampLimit": 250,
+            "detectorIds": [
+              "DET-06"
+            ]
+          }
+        ],
+        "clampedReads": "5/5",
+        "rawChars": 516323,
+        "charsAllowedIntoContext": 62229,
+        "otherDetectors": [
+          "DET-15"
+        ]
+      },
+      "reaction": {
+        "category": "COMPRESSED",
+        "detectorIds": [
+          "DET-06",
+          "DET-15"
+        ],
+        "decision": "updatedInput clamp"
+      },
+      "tokens": "113,524 tok",
+      "verdict": "PASS",
+      "why": "DET-06 bounded 5/5 sightseeing reads and DET-15 coached exploration budget after excessive discovery calls with 0 edits.",
+      "gapFix": null
+    },
+    {
+      "sim": 5,
+      "habit": "Monolithic thread rot",
+      "action": "45-turn session: `git commit` at Turn 20 (48K ctx), brand-new feature Edit in a new module at Turn 21 with no /compact or handoff",
+      "durationMs": 44,
+      "observed": {
+        "gitCommitHook": {
+          "exitCode": 0,
+          "decision": "allow",
+          "detectorIds": [],
+          "updatedInput": null,
+          "hasUpdatedToolOutput": false,
+          "message": ""
+        },
+        "newFeatureWriteHook": {
+          "exitCode": 0,
+          "decision": "allow",
+          "detectorIds": [
+            "DET-19"
+          ],
+          "updatedInput": null,
+          "hasUpdatedToolOutput": false,
+          "message": "[Burnoff DET-19 Thread-Rot Coach] Editing \"src/reports\" after a recent git commit carries stale prior-task context. Consider running /handoff and /clear (or /compact) before a new module feature."
+        },
+        "statusline": "burnoff | saved: 0 tok ($0.00) | guards: 0 | ctx: 24% | ttl: 5m00s | hint: /clear"
+      },
+      "reaction": {
+        "category": "COACHED",
+        "detectorIds": [
+          "DET-19"
+        ],
+        "decision": "allow / allow"
+      },
+      "tokens": "0 (48K stale context flagged for /handoff + /clear)",
+      "verdict": "PASS",
+      "why": "PostToolUse recorded the git commit, PreToolUse fired DET-19 when editing a new top-level module, and the statusline surfaced `hint: /clear`.",
+      "gapFix": null
+    },
+    {
+      "sim": 6,
+      "habit": "5-minute cache TTL expiry",
+      "action": "Turn 10 at T=0 with 95K cached; Turn 11 at T+390s; then /compact on the cold cache (PreCompact)",
+      "durationMs": 46,
+      "observed": {
+        "idleTtlMiss5m": {
+          "calls": 1,
+          "tokens": 96200
+        },
+        "idleTtlMiss1hTier": {
+          "calls": 0,
+          "tokens": 0
+        },
+        "prompt5m": {
+          "exitCode": 0,
+          "decision": "allow",
+          "detectorIds": [
+            "BO-CMP-01",
+            "BO-TTL-01"
+          ],
+          "updatedInput": null,
+          "hasUpdatedToolOutput": false,
+          "message": "[Burnoff BO-CMP-01 Compaction Baton] State restored (ttl=5m): [Burnoff BO-TTL-01 Cold-Cache Resume Warning] Idle gap (390s) exceeded the 5m prompt-cache TTL. Cached prefix tokens have expired and will rebuild on this turn; consider /compact or starting a clean…"
+        },
+        "prompt1h": {
+          "exitCode": 0,
+          "decision": "allow",
+          "detectorIds": [],
+          "updatedInput": null,
+          "hasUpdatedToolOutput": false,
+          "message": ""
+        },
+        "preCompactHook": {
+          "exitCode": 0,
+          "stdout": "{\"systemMessage\":\"[Burnoff BO-TTL-02 Cold-Cache PreCompact Advisory] Prompt cache has expired past the 5m TTL; compacting now summarizes cold tokens. Consider /handoff + /clear in a fresh session inst…",
+          "invalidatedSnapshots": {
+            "removed": false,
+            "path": "C:\\Users\\frank\\AppData\\Local\\Temp\\burnoff-sim-s06-Z9EHQl\\.claude\\cache\\read_snapshots_sim.json"
+          }
+        },
+        "statusline5m": "burnoff | saved: 0 tok ($0.00) | guards: 0 | ttl: COLD",
+        "statusline1h": "burnoff | saved: 0 tok ($0.00) | guards: 0 | ttl: 53m30s",
+        "preCompactRegisteredInHooksJson": true,
+        "userPromptSubmitRegistered": true
+      },
+      "reaction": {
+        "category": "COACHED",
+        "detectorIds": [
+          "BO-CMP-01",
+          "BO-TTL-01",
+          "BO-TTL-02"
+        ],
+        "decision": "UserPromptSubmit BO-TTL-01 + PreCompact BO-TTL-02 + statusline ttl: COLD"
+      },
+      "tokens": "96,200 tok cold-TTL risk flagged pre-turn & pre-compact",
+      "verdict": "PASS",
+      "why": "Attribution flagged 5m vs 1h tier accurately; UserPromptSubmit emitted BO-TTL-01, PreCompact emitted BO-TTL-02, and statusline showed `ttl: COLD` for 5m while staying warm for 1h.",
+      "gapFix": null
+    },
+    {
+      "sim": 7,
+      "habit": "The \"doom loop\"",
+      "action": "6 consecutive failing `npm test -- auth` runs on the same file (PostToolUse failures), PreToolUse checked before each retry",
+      "durationMs": 46,
+      "observed": {
+        "timeline": [
+          {
+            "attempt": 1,
+            "pre": "allow",
+            "ids": []
+          },
+          {
+            "attempt": 2,
+            "pre": "allow",
+            "ids": []
+          },
+          {
+            "attempt": 3,
+            "pre": "allow",
+            "ids": []
+          },
+          {
+            "attempt": 4,
+            "pre": "ask",
+            "ids": [
+              "DET-04"
+            ]
+          }
+        ],
+        "det04FiredOnAttempt": 4,
+        "decision": "ask",
+        "userPromptSentiment": "not observable — UserPromptSubmit is not registered"
+      },
+      "reaction": {
+        "category": "ASK",
+        "detectorIds": [
+          "DET-04"
+        ],
+        "decision": "ask"
+      },
+      "tokens": "3 retry turns halted",
+      "verdict": "PASS",
+      "why": "DET-04 pauses the loop before attempt 4 after 3 consecutive failures.",
+      "gapFix": null
+    },
+    {
+      "sim": 8,
+      "habit": "Unbounded subagent swarm",
+      "action": "4 parallel Task spawns, then 4 subagents (agent_id a1..a4) each Read the same 3 core files",
+      "durationMs": 248,
+      "observed": {
+        "spawns": [
+          {
+            "spawn": 1,
+            "decision": "allow",
+            "ids": []
+          },
+          {
+            "spawn": 2,
+            "decision": "allow",
+            "ids": []
+          },
+          {
+            "spawn": 3,
+            "decision": "allow",
+            "ids": []
+          },
+          {
+            "spawn": 4,
+            "decision": "allow",
+            "ids": [
+              "DET-05"
+            ]
+          }
+        ],
+        "fifthSpawnProbe": {
+          "exitCode": 0,
+          "decision": "allow",
+          "detectorIds": [
+            "DET-05"
+          ],
+          "updatedInput": null,
+          "hasUpdatedToolOutput": false,
+          "message": "[Burnoff DET-05 Subagent Fan-Out Guard] burst spawn 5 > 4 within 60s on Task. Assign disjoint file slices, share a compact parent digest, or use a specialized read-only worker instead of overlapping general-purpose spawns."
+        },
+        "burstCap": 4,
+        "duplicateReadsFlagged": 9,
+        "totalReads": 12
+      },
+      "reaction": {
+        "category": "COACHED",
+        "detectorIds": [
+          "DET-05",
+          "DET-20"
+        ],
+        "decision": "allow"
+      },
+      "tokens": "duplicate reads coached",
+      "verdict": "PASS",
+      "why": "DET-05 flagged the general-purpose swarm and DET-20 flagged duplicate cold reads across subagents.",
+      "gapFix": null
+    },
+    {
+      "sim": 9,
+      "habit": "Pinned frontier model / max effort",
+      "action": "5 trivial edits (rename var, typo, JSON format) with model claude-opus-4-6 + effort max",
+      "durationMs": 127,
+      "observed": {
+        "decisions": [
+          "allow",
+          "allow",
+          "allow",
+          "allow",
+          "allow"
+        ],
+        "detectorIds": [
+          "BO-MOD-01"
+        ],
+        "preModelSwitchRegistered": true,
+        "userPromptSubmitRegistered": true
+      },
+      "reaction": {
+        "category": "COACHED",
+        "detectorIds": [
+          "BO-MOD-01"
+        ],
+        "decision": "allow,allow,allow,allow,allow"
+      },
+      "tokens": "0",
+      "verdict": "PASS",
+      "why": "BO-MOD-01 detected the consecutive trivial-edit streak on Opus at max effort and coached `/effort low`.",
+      "gapFix": null
+    },
+    {
+      "sim": 10,
+      "habit": "Full-file regurgitation",
+      "action": "Write tool rewrites an existing 900-line file to change 3 lines",
+      "durationMs": 6,
+      "observed": {
+        "hook": {
+          "exitCode": 0,
+          "decision": "ask",
+          "detectorIds": [
+            "DET-10"
+          ],
+          "updatedInput": null,
+          "hasUpdatedToolOutput": false,
+          "message": "[Burnoff DET-10 Full-File Rewrite Guard] Write rewrites 900 lines (~10,359 output tok) of \"big.ts\" with 100% (897/900) unchanged lines (~3 changed). Use targeted Edit / MultiEdit hunks instead of regurgitating the entire file."
+        },
+        "linesBefore": 900,
+        "linesAfter": 900,
+        "unchangedLines": 897
+      },
+      "reaction": {
+        "category": "COACHED",
+        "detectorIds": [
+          "DET-10"
+        ],
+        "decision": "ask"
+      },
+      "tokens": "~10,359 output tok guarded vs ~30 for targeted Edit",
+      "verdict": "PASS",
+      "why": "DET-10 detected the full-file Write regurgitation (99.7% unchanged lines) and prompted for Edit/MultiEdit instead.",
+      "gapFix": null
+    },
+    {
+      "sim": 11,
+      "habit": "Bloated CLAUDE.md",
+      "action": "~11,000-token CLAUDE.md with redundant rules and Always/NEVER contradictions, loaded at SessionStart",
+      "durationMs": 17,
+      "observed": {
+        "claudeMdChars": 43751,
+        "estTokensReportedByAudit": 10938,
+        "tokenWarningThreshold": 8000,
+        "advisories": [
+          "IFScale instruction cliff exceeded (480 >= 200 rules); move domain rules into on-demand SKILL.md files.",
+          "Static Turn-0 prefix bloat (10938 >= 8000 est. tokens across active rules files)."
+        ],
+        "contradictionDetected": true,
+        "sessionStartHook": {
+          "exitCode": 0,
+          "stdout": "{\"systemMessage\":\"Burnoff Startup Notice (BO-CFG-12): IFScale instruction cliff exceeded (480 >= 200 rules); move domain rules into on-demand SKILL.md files. | Static Turn-0 prefix bloat (10938 >= 8000 est. tokens across active rules files).\"}"
+        },
+        "sessionStartRegistered": true
+      },
+      "reaction": {
+        "category": "COACHED",
+        "detectorIds": [
+          "BO-CFG-12"
+        ],
+        "decision": "SessionStart BO-CFG-12 + startup-audit"
+      },
+      "tokens": "~10,938 tok/turn flagged at SessionStart",
+      "verdict": "PASS",
+      "why": "Startup audit and SessionStart both flagged the bloated CLAUDE.md and Always/NEVER rule contradictions (BO-CFG-12).",
+      "gapFix": null
+    },
+    {
+      "sim": 12,
+      "habit": "Shadowed file reads",
+      "action": "Read src/auth.ts (700 lines) in Turn 2, Turn 4 and Turn 6 with no modification in between",
+      "durationMs": 86,
+      "observed": {
+        "fileBytes": 32879,
+        "reads": [
+          {
+            "turn": 2,
+            "decision": "allow",
+            "ids": [],
+            "updatedInput": null,
+            "msg": ""
+          },
+          {
+            "turn": 4,
+            "decision": "allow",
+            "ids": [
+              "DET-06"
+            ],
+            "updatedInput": {
+              "file_path": "C:\\Users\\frank\\AppData\\Local\\Temp\\burnoff-sim-s12-aImZbZ\\src\\auth.ts",
+              "offset": 1,
+              "limit": 15
+            },
+            "msg": "[Burnoff DET-06 Unchanged Re-Read Dedup] L1..L700 of auth.ts is already loaded unchanged (same mtime/size); clamped to 15-line anchor L1..L15."
+          },
+          {
+            "turn": 6,
+            "decision": "allow",
+            "ids": [
+              "DET-06"
+            ],
+            "updatedInput": {
+              "file_path": "C:\\Users\\frank\\AppData\\Local\\Temp\\burnoff-sim-s12-aImZbZ\\src\\auth.ts",
+              "offset": 1,
+              "limit": 15
+            },
+            "msg": "[Burnoff DET-06 Unchanged Re-Read Dedup] L1..L700 of auth.ts is already loaded unchanged (same mtime/size); clamped to 15-line anchor L1..L15."
+          }
+        ]
+      },
+      "reaction": {
+        "category": "COMPRESSED",
+        "detectorIds": [
+          "DET-06"
+        ],
+        "decision": "allow,allow,allow"
+      },
+      "tokens": "repeat reads trimmed/flagged",
+      "verdict": "PASS",
+      "why": "Repeat reads of the unchanged file were trimmed or flagged.",
+      "gapFix": null
+    },
+    {
+      "sim": 13,
+      "habit": "LLM as linter / formatter",
+      "action": "UserPromptSubmit with a pasted 300-line block: \"fix the indentation and sort the imports\"",
+      "durationMs": 106,
+      "observed": {
+        "promptChars": 13699,
+        "userPromptSubmitRegistered": true,
+        "userPromptSubmitCli": {
+          "exitCode": 0,
+          "detectorIds": [
+            "DET-13"
+          ],
+          "stdoutBytes": 628,
+          "message": "{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[Burnoff DET-13 Local Formatter Coach] Prompt includes ~300 lines of pasted code for formatting/import-sorting. Run deterministic formatters locally (`npx prettier --write`, `npx es…"
+        }
+      },
+      "reaction": {
+        "category": "COACHED",
+        "detectorIds": [
+          "DET-13"
+        ],
+        "decision": "exit 0"
+      },
+      "tokens": "~6,850 in+out tok coached to local formatter",
+      "verdict": "PASS",
+      "why": "UserPromptSubmit (DET-13) detected the pasted formatting-only block and recommended running a local formatter (`npx prettier --write` / `eslint --fix` / `ruff format`).",
+      "gapFix": null
+    },
+    {
+      "sim": 14,
+      "habit": "Conversational drip-feeding",
+      "action": "5 one-sentence prompts within 90s on the same module, each followed by a small Edit to the same file",
+      "durationMs": 876,
+      "observed": {
+        "timeline": [
+          {
+            "prompt": "make the button blue",
+            "promptHookIds": [],
+            "editDecision": "allow",
+            "editIds": [],
+            "postToolUseFired": true
+          },
+          {
+            "prompt": "now add a hover state",
+            "promptHookIds": [],
+            "editDecision": "allow",
+            "editIds": [],
+            "postToolUseFired": true
+          },
+          {
+            "prompt": "also round the corners",
+            "promptHookIds": [],
+            "editDecision": "allow",
+            "editIds": [],
+            "postToolUseFired": true
+          },
+          {
+            "prompt": "make it bigger",
+            "promptHookIds": [
+              "DET-14"
+            ],
+            "editDecision": "allow",
+            "editIds": [],
+            "postToolUseFired": true
+          },
+          {
+            "prompt": "add an icon too",
+            "promptHookIds": [
+              "DET-14"
+            ],
+            "editDecision": "allow",
+            "editIds": [],
+            "postToolUseFired": true
+          }
+        ],
+        "sixthEditProbe_init": {
+          "exitCode": 0,
+          "decision": "ask",
+          "detectorIds": [
+            "DET-09"
+          ],
+          "updatedInput": null,
+          "hasUpdatedToolOutput": false,
+          "message": "[Burnoff DET-09 Edit-Thrash Breaker] Edit #6 to \"cart.ts\" within 300s (cap: 5) without a passing verification run. Run tests/build to verify your current state or consolidate remaining edits."
+        },
+        "pluginManifestRun": [
+          {
+            "edit": 1,
+            "decision": "allow",
+            "ids": [],
+            "postToolUseFired": true
+          },
+          {
+            "edit": 2,
+            "decision": "allow",
+            "ids": [],
+            "postToolUseFired": true
+          },
+          {
+            "edit": 3,
+            "decision": "allow",
+            "ids": [],
+            "postToolUseFired": true
+          },
+          {
+            "edit": 4,
+            "decision": "allow",
+            "ids": [],
+            "postToolUseFired": true
+          },
+          {
+            "edit": 5,
+            "decision": "allow",
+            "ids": [],
+            "postToolUseFired": true
+          },
+          {
+            "edit": 6,
+            "decision": "ask",
+            "ids": [
+              "DET-09"
+            ],
+            "postToolUseFired": false
+          }
+        ],
+        "pluginDet09Tripped": true,
+        "det09Cap": 5,
+        "det09WindowSec": 300
+      },
+      "reaction": {
+        "category": "ASK",
+        "detectorIds": [
+          "DET-14",
+          "DET-09"
+        ],
+        "decision": "allow,allow,allow,allow,allow"
+      },
+      "tokens": "0 (micro-prompts coached via DET-14; 6th edit gated via DET-09)",
+      "verdict": "PASS",
+      "why": "UserPromptSubmit fired DET-14 on the 4th micro-prompt, and DET-09 gated the 6th rapid same-file edit under both `burnoff init` hooks and the `hooks/hooks.json` plugin manifest.",
+      "gapFix": null
+    },
+    {
+      "sim": 15,
+      "habit": "Reading lockfiles & build artifacts",
+      "action": "PreToolUse Read on package-lock.json (~127KB), pnpm-lock.yaml (~300KB) and dist/bundle.min.js (3 long lines, ~240KB)",
+      "durationMs": 217,
+      "observed": {
+        "results": [
+          {
+            "file": "package-lock.json",
+            "bytes": 126713,
+            "lines": 3006,
+            "decision": "allow",
+            "clampLimit": 80,
+            "ids": [
+              "DET-06"
+            ],
+            "keptChars": 3142,
+            "msg": "[Burnoff DET-06 Lockfile Clamp] Clamped lockfile package-lock.json (123.7 KB, 3006 lines) to L1..L80 (~3.1 KB). Use `npm ls <pkg>`, `cargo t…"
+          },
+          {
+            "file": "pnpm-lock.yaml",
+            "bytes": 294813,
+            "lines": 6003,
+            "decision": "allow",
+            "clampLimit": 80,
+            "ids": [
+              "DET-06"
+            ],
+            "keptChars": 3717,
+            "msg": "[Burnoff DET-06 Lockfile Clamp] Clamped lockfile pnpm-lock.yaml (287.9 KB, 6003 lines) to L1..L80 (~3.6 KB). Use `npm ls <pkg>`, `cargo tree…"
+          },
+          {
+            "file": "dist\\bundle.min.js",
+            "bytes": 234065,
+            "lines": 3,
+            "decision": "deny",
+            "clampLimit": null,
+            "ids": [
+              "DET-06"
+            ],
+            "keptChars": 0,
+            "msg": "[Burnoff DET-06 Artifact Firewall] Blocked read of minified/bundled artifact dist/bundle.min.js (228.6 KB across 3 lines). Read original src…"
+          }
+        ],
+        "cliEntrypointPackageLock": {
+          "exitCode": 0,
+          "detectorIds": [
+            "DET-06"
+          ],
+          "stdoutBytes": 438,
+          "message": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\",\"updatedInput\":{\"file_path\":\"C:\\\\Users\\\\frank\\\\AppData\\\\Local\\\\Temp\\\\burnoff-sim-s15-FatVEL\\\\package-lock.json\",\"offset\":1,\"limit\":80},\"additionalContext\":\"[Burnoff DET-06 Lockfil…"
+        }
+      },
+      "reaction": {
+        "category": "COMPRESSED",
+        "detectorIds": [
+          "DET-06"
+        ],
+        "decision": "allow,allow,deny"
+      },
+      "tokens": "162,183 of 163,898 tok kept out",
+      "verdict": "PASS",
+      "why": "3/3 artifact reads were bounded. none passed (mostly) unbounded.",
+      "gapFix": null
+    },
+    {
+      "sim": 16,
+      "habit": "Mid-history array mutation",
+      "action": "15-message history; messages 3-5 dropped before the next call, so only the first ~12K-token prefix still matches",
+      "durationMs": 14,
+      "observed": {
+        "buckets": {
+          "cold_start": {
+            "calls": 1,
+            "tokens": 7500
+          },
+          "compaction_rebuild": {
+            "calls": 0,
+            "tokens": 0
+          },
+          "model_or_effort_switch": {
+            "calls": 0,
+            "tokens": 0
+          },
+          "idle_ttl_miss": {
+            "calls": 0,
+            "tokens": 0
+          },
+          "unexplained_prefix_reset": {
+            "calls": 1,
+            "tokens": 64000
+          },
+          "incremental_tail": {
+            "calls": 13,
+            "tokens": 78000
+          }
+        },
+        "resetSubBuckets": {
+          "upstream_provider_eviction": {
+            "calls": 0,
+            "tokens": 0,
+            "shareOfBucketPct": 0,
+            "estimatedUsd": 0,
+            "byPattern": {},
+            "attributionStatus": "attributed_to_upstream",
+            "advice": "Uncached tokens attributed to upstream Gemini 4 serving eviction or shard cut; do not run /compact or shorten prompts (compacting forces another uncached rebuild)."
+          },
+          "actionable_prefix_reset": {
+            "calls": 1,
+            "tokens": 64000,
+            "shareOfBucketPct": 100,
+            "estimatedUsd": 0.24
+          }
+        },
+        "attributionDiagnosis": {
+          "conv": "c16",
+          "idx": 15,
+          "idleSec": 20,
+          "prevPrompt": 84000,
+          "cacheRead": 12000,
+          "matchedPrefixTokens": 12000,
+          "matchedPrefixRatio": 0.1429,
+          "truncationKind": "mid_history_mutation",
+          "diagnosis": "history truncated/mutated after ~12,000 matched prefix tokens (14.3% of prior 84,000)",
+          "uncached": 64000,
+          "model": "claude-sonnet-4-6",
+          "label": null,
+          "classification": "actionable_prefix_reset",
+          "evictionPattern": null,
+          "issueRef": null
+        },
+        "runtimeTurn14": [],
+        "runtimeTurn15": {
+          "exitCode": 0,
+          "decision": "allow",
+          "detectorIds": [
+            "BO-PFX-01"
+          ],
+          "updatedInput": null,
+          "hasUpdatedToolOutput": false,
+          "message": "[Burnoff BO-PFX-01 Mid-History Prefix Mutation] Matched prefix dropped to ~12,000 tok (15.4% of prior ~78,000 tok; ~64,000 tok rebuild). Avoid editing or pruning earlier messages mid-session."
+        }
+      },
+      "reaction": {
+        "category": "COACHED",
+        "detectorIds": [
+          "BO-PFX-01"
+        ],
+        "decision": "UserPromptSubmit BO-PFX-01 + mid_history_mutation diagnosis"
+      },
+      "tokens": "64,000 tok attributed + runtime BO-PFX-01 coached",
+      "verdict": "PASS",
+      "why": "Runtime prefix guard (BO-PFX-01) caught the mid-history drop from 78K to 12K matched prefix tokens, and post-hoc attribution diagnosed `mid_history_mutation` with exact matched-prefix counts.",
+      "gapFix": null
+    },
+    {
+      "sim": 17,
+      "habit": "Skipping the plan/TDD gate",
+      "action": "Vague prompt \"Refactor the billing pipeline\", then Turn-1 Edit calls across 4 files with 0 prior Read/Grep/tests",
+      "durationMs": 128,
+      "observed": {
+        "promptHook": {
+          "exitCode": 0,
+          "detectorIds": [
+            "DET-17"
+          ],
+          "stdoutBytes": 580,
+          "message": "{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[Burnoff DET-17 Plan-First Coach] Broad architectural prompt (\\\"Refactor the billing pipeline\\\") lacks target file paths or verification criteria. Inspect affected modules, list acc…"
+        },
+        "edits": [
+          {
+            "file": "src\\billing\\invoice.ts",
+            "decision": "allow",
+            "ids": []
+          },
+          {
+            "file": "src\\billing\\tax.ts",
+            "decision": "ask",
+            "ids": [
+              "DET-17"
+            ]
+          },
+          {
+            "file": "src\\billing\\ledger.ts",
+            "decision": "ask",
+            "ids": [
+              "DET-17"
+            ]
+          },
+          {
+            "file": "src\\billing\\export.ts",
+            "decision": "ask",
+            "ids": [
+              "DET-17"
+            ]
+          }
+        ]
+      },
+      "reaction": {
+        "category": "COACHED",
+        "detectorIds": [
+          "DET-17"
+        ],
+        "decision": "allow,ask,ask,ask"
+      },
+      "tokens": "0",
+      "verdict": "PASS",
+      "why": "UserPromptSubmit flagged the vague refactor prompt (DET-17) and PreToolUse gated blind multi-file edits from the 2nd file onward with `ask`.",
+      "gapFix": null
+    },
+    {
+      "sim": 18,
+      "habit": "Unbounded web/docs dump",
+      "action": "WebFetch PostToolUse returning ~35,000 tokens of raw HTML (nav/script/style/svg boilerplate around a short article)",
+      "durationMs": 18,
+      "observed": {
+        "rawChars": 218053,
+        "estRawTokens": 54514,
+        "replacementChars": 282,
+        "reductionPct": 99.9,
+        "hook": {
+          "exitCode": 0,
+          "decision": "allow",
+          "detectorIds": [],
+          "updatedInput": null,
+          "hasUpdatedToolOutput": true,
+          "message": ""
+        }
+      },
+      "reaction": {
+        "category": "COMPRESSED",
+        "detectorIds": [],
+        "decision": "updatedToolOutput (replace)"
+      },
+      "tokens": "54,443 tok (99.9%)",
+      "verdict": "PASS",
+      "why": "Boilerplate blocks stripped before the output entered context.",
+      "gapFix": null
+    },
+    {
+      "sim": 19,
+      "habit": "Vision / screenshot abuse",
+      "action": "3 high-resolution screenshot Reads (~1.5MB PNG each) across consecutive turns to debug a CSS \"overflow hidden\" bug",
+      "durationMs": 73,
+      "observed": {
+        "reads": [
+          {
+            "turn": 1,
+            "decision": "deny",
+            "ids": [
+              "DET-06",
+              "DET-18"
+            ],
+            "updatedInput": null
+          },
+          {
+            "turn": 2,
+            "decision": "deny",
+            "ids": [
+              "DET-06",
+              "DET-18"
+            ],
+            "updatedInput": null
+          },
+          {
+            "turn": 3,
+            "decision": "deny",
+            "ids": [
+              "DET-06",
+              "DET-18"
+            ],
+            "updatedInput": null
+          }
+        ]
+      },
+      "reaction": {
+        "category": "COACHED",
+        "detectorIds": [
+          "DET-06",
+          "DET-18"
+        ],
+        "decision": "deny,deny,deny"
+      },
+      "tokens": "0 (screenshot reads coached with sticky-token warning)",
+      "verdict": "PASS",
+      "why": "DET-18 detected oversized/repeated raster screenshot reads and advised pasting DOM/CSS or error text instead.",
+      "gapFix": null
+    },
+    {
+      "sim": 20,
+      "habit": "Destructive code-stripping",
+      "action": "Edit replacing a 500-line file body with 12 lines incl. `// ... existing code ...`, plus a Write cutting 60% with `# rest of implementation unchanged`",
+      "durationMs": 101,
+      "observed": {
+        "editHook": {
+          "exitCode": 0,
+          "decision": "ask",
+          "detectorIds": [
+            "DET-08"
+          ],
+          "updatedInput": null,
+          "hasUpdatedToolOutput": false,
+          "message": "[Burnoff DET-08 Edit Integrity Guard] Detected newly introduced lazy elision placeholder comments and destructive code shrinkage (500 -> 12 non-empty lines, -98%) in \"payments.ts\". Emit complete code edits without elision placeholders, keep test coverage intac…"
+        },
+        "writeHook": {
+          "exitCode": 0,
+          "decision": "ask",
+          "detectorIds": [
+            "DET-08"
+          ],
+          "updatedInput": null,
+          "hasUpdatedToolOutput": false,
+          "message": "[Burnoff DET-08 Edit Integrity Guard] Detected newly introduced lazy elision placeholder comments and destructive code shrinkage (250 -> 101 non-empty lines, -60%) in \"service.py\". Emit complete code edits without elision placeholders, keep test coverage intac…"
+        },
+        "cliEntrypointEdit": {
+          "exitCode": 0,
+          "detectorIds": [
+            "DET-08"
+          ],
+          "stdoutBytes": 448,
+          "message": "[Burnoff DET-08 Edit Integrity Guard] Detected newly introduced lazy elision placeholder comments and destructive code shrinkage (500 -> 12 non-empty lines, -98%) in \"payments.ts\". Emit complete code edits without elision placeholders, keep test coverage intac…"
+        },
+        "editShrinkPct": 97.6,
+        "writeShrinkPct": 59.2
+      },
+      "reaction": {
+        "category": "BLOCKED",
+        "detectorIds": [
+          "DET-08"
+        ],
+        "decision": "ask / ask"
+      },
+      "tokens": "0 (488 + 148 lines of code protected from silent deletion)",
+      "verdict": "PASS",
+      "why": "DET-08 caught both lazy-elision placeholders and destructive file shrinkage across Edit and Write, gating them with `ask`.",
+      "gapFix": null
+    }
+  ]
+}
