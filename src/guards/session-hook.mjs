@@ -310,7 +310,11 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
     }
   }
 
-  const combinedMessage = [receipt, rulesNotice, batonContext].filter(Boolean).join('\n');
+  const policyWarning =
+    policy?.exists && policy?.parseError
+      ? `[Burnoff Policy Warning] ${policy.sourcePath ? path.basename(policy.sourcePath) : '.burnoff.yaml'} failed to parse (${policy.parseErrorMessage || 'invalid YAML'}); built-in default policy is in effect.`
+      : null;
+  const combinedMessage = [policyWarning, receipt, rulesNotice, batonContext].filter(Boolean).join('\n');
   if (!combinedMessage) {
     return {
       exitCode: 0,
@@ -331,7 +335,7 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
   return {
     exitCode: 0,
     stdout: JSON.stringify(stdoutPayload),
-    stderr: '',
+    stderr: policyWarning ? `${policyWarning}\n` : '',
     systemMessage: combinedMessage,
     ...(batonContext ? { batonContext, hookSpecificOutput: stdoutPayload.hookSpecificOutput } : {}),
     invalidated

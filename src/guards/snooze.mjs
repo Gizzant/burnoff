@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { getBurnoffRuntimeDir, getWorkspaceStateDir } from '../config/paths.mjs';
+import { getBurnoffRuntimeDir, getHomeDir, getWorkspaceStateDir } from '../config/paths.mjs';
 import { atomicWriteJsonSync } from '../storage/atomic-io.mjs';
 import { withFileLockSync } from '../storage/file-lock.mjs';
 import { getBreakerStateFilePath, sanitizeBreakerSessionId } from './loop-breaker.mjs';
@@ -48,6 +48,45 @@ export function normalizeSnoozeDetectorId(raw = '*') {
   if (!s || s === '*' || s === 'ALL') return '*';
   if (/^DET-(?:0[1-47-9]|10|17)$/.test(s)) return s;
   return null;
+}
+
+function jsonFileMentionsBurnoff(filePath, { key = null } = {}) {
+  try {
+    if (!fs.existsSync(filePath)) return false;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (key) return Boolean(parsed && typeof parsed === 'object' && parsed[key]);
+    const text = JSON.stringify(parsed?.hooks || {});
+    return text.includes('pre-tool-use.mjs') || text.includes('burnoff-hook-shim.mjs');
+  } catch {
+    return false; // ignore: unreadable or malformed hook config means that client is not wired
+  }
+}
+
+/**
+ * Resolves which clients an `allow-once` / `snooze` command should write to.
+ * Explicit `claude` / `antigravity` / `both` win; `auto` (or omitted) targets every client with
+ * Burnoff hooks installed (project or global), falling back to `claude-code`.
+ */
+export function resolveSnoozeTargetClients(clientFlag = 'auto', { cwd = process.cwd(), homeDir = null } = {}) {
+  const raw = String(clientFlag ?? 'auto').trim().toLowerCase();
+  if (raw === 'claude' || raw === 'claude-code') return ['claude-code'];
+  if (raw === 'antigravity' || raw === 'ag') return ['antigravity'];
+  if (raw === 'both' || raw === 'all') return ['claude-code', 'antigravity'];
+
+  const baseCwd = path.resolve(String(cwd || process.cwd()));
+  const home = homeDir || getHomeDir();
+  const claudeActive =
+    jsonFileMentionsBurnoff(path.join(baseCwd, '.claude', 'settings.local.json')) ||
+    jsonFileMentionsBurnoff(path.join(home, '.claude', 'settings.json'));
+  const agActive =
+    jsonFileMentionsBurnoff(path.join(baseCwd, '.agents', 'hooks.json'), { key: 'burnoff' }) ||
+    jsonFileMentionsBurnoff(path.join(home, '.gemini', 'config', 'hooks.json'), { key: 'burnoff' }) ||
+    fs.existsSync(getWorkspaceStateDir(baseCwd, home));
+
+  const targets = [];
+  if (claudeActive) targets.push('claude-code');
+  if (agActive) targets.push('antigravity');
+  return targets.length > 0 ? targets : ['claude-code'];
 }
 
 /**

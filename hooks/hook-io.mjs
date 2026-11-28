@@ -8,6 +8,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getWorkspaceStateDir } from '../src/config/paths.mjs';
+import { withFileLockSync } from '../src/storage/file-lock.mjs';
+import { atomicWriteJsonSync } from '../src/storage/atomic-io.mjs';
 
 const BOUNDED_READ_TOOL_RE = /^(?:Read|read_file|view_file)$/i;
 const SENSITIVE_SEGMENT_RE =
@@ -16,19 +18,49 @@ const BINARY_OR_MULTIMODAL_EXT_RE =
   /\.(?:pem|key|pfx|p12|kdbx|keystore|jks|crt|cer|der|ipynb|pdf|png|jpe?g|gif|webp|bmp|ico|mp4|mov|wav|mp3|zip|tar|gz|7z|sqlite3?|db)$/i;
 const TRAVERSAL_SEGMENT_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
 
+/**
+ * Returns true when `importMetaUrl` is the process entrypoint. When the generated npx hook shim
+ * (`burnoff-hook-shim.mjs` / `hook-shim.mjs`) dynamically imports a hook, `argv[1]` is the shim, so the
+ * shim publishes the exact hook path via `BURNOFF_SHIM_TARGET`; only that one module matches.
+ */
 export function isCliEntrypoint(importMetaUrl, argv1 = globalThis.process?.argv?.[1]) {
-  if (!importMetaUrl || !argv1) return false;
+  if (!importMetaUrl) return false;
+  const targets = [];
+  if (argv1) targets.push(String(argv1));
+  const shimTarget = globalThis.process?.env?.BURNOFF_SHIM_TARGET;
+  if (shimTarget && argv1 === globalThis.process?.argv?.[1]) {
+    targets.push(String(shimTarget));
+  }
+  if (targets.length === 0) return false;
   try {
     const modulePath = fileURLToPath(importMetaUrl);
-    const targetPath = path.resolve(String(argv1));
+    let realModule = null;
     try {
-      return fs.realpathSync(modulePath) === fs.realpathSync(targetPath);
+      realModule = fs.realpathSync(modulePath);
     } catch {
-      return path.normalize(modulePath) === path.normalize(targetPath);
+      realModule = null; // ignore: unresolvable module path falls back to normalized compare
     }
+    for (const rawTarget of targets) {
+      const targetPath = path.resolve(rawTarget);
+      try {
+        if (realModule && realModule === fs.realpathSync(targetPath)) return true;
+      } catch {
+        if (path.normalize(modulePath) === path.normalize(targetPath)) return true;
+      }
+    }
+    return false;
   } catch {
     return false;
   }
+}
+
+/**
+ * Case-folds a POSIX-style path key only on Windows (case-insensitive FS); preserves case elsewhere
+ * so `Config.js` and `config.js` never collide on Linux/macOS.
+ */
+export function normalizePlatformPathKey(filePath = '') {
+  const posix = String(filePath || '').replace(/\\/g, '/');
+  return globalThis.process?.platform === 'win32' ? posix.toLowerCase() : posix;
 }
 
 export function readStdinJson(options = {}) {
@@ -375,6 +407,25 @@ export function recordHookTrace(eventName, payload = {}, details = {}) {
   }
 }
 
+/** Resolves the inclusive 1-based line range requested by a bounded Read/view_file call. */
+function resolveBoundedReadRange(tIn = {}) {
+  const hasSliceOffset =
+    tIn.offset !== undefined || tIn.StartLine !== undefined || tIn.start_line !== undefined;
+  const hasSliceEnd = tIn.EndLine !== undefined || tIn.end_line !== undefined;
+  const hasSliceLimit = tIn.limit !== undefined && tIn.limit !== null;
+  const reqStart = Math.max(1, Math.floor(Number(tIn.offset ?? tIn.StartLine ?? tIn.start_line ?? 1)));
+  const reqLimit = Number(tIn.limit);
+  const reqEnd =
+    Number.isFinite(reqLimit) && reqLimit > 0
+      ? reqStart + Math.floor(reqLimit) - 1
+      : hasSliceEnd
+        ? Math.max(reqStart, Math.floor(Number(tIn.EndLine ?? tIn.end_line ?? reqStart)))
+        : !hasSliceOffset && !hasSliceLimit
+          ? Number.MAX_SAFE_INTEGER
+          : reqStart;
+  return { reqStart, reqEnd };
+}
+
 /**
  * Conservative fast-path check for explicitly bounded workspace source file reads.
  * Returns `false` whenever any active guard, lock, breaker failure state, policy file,
@@ -437,6 +488,14 @@ export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null
     }
   }
 
+  // Missing or non-file targets must be handled by the core engine.
+  try {
+    const absExisting = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseCwd, rawPath);
+    if (!fs.statSync(absExisting).isFile()) return false;
+  } catch {
+    return false;
+  }
+
   if (
     fs.existsSync(path.join(baseCwd, '.burnoff.yaml')) ||
     fs.existsSync(path.join(baseCwd, '.burnoff.yml'))
@@ -470,23 +529,10 @@ export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null
     try {
       const snap = JSON.parse(fs.readFileSync(snapPath, 'utf8'));
       const absTarget = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseCwd, rawPath);
-      const normKey = absTarget.replace(/\\/g, '/').toLowerCase();
+      const normKey = normalizePlatformPathKey(absTarget);
       const entry = snap?.__readIntervals?.[normKey];
       if (entry && Array.isArray(entry.intervals) && entry.intervals.length > 0) {
-        const hasSliceOffset =
-          tIn.offset !== undefined || tIn.StartLine !== undefined || tIn.start_line !== undefined;
-        const hasSliceEnd = tIn.EndLine !== undefined || tIn.end_line !== undefined;
-        const hasSliceLimit = tIn.limit !== undefined && tIn.limit !== null;
-        const reqStart = Math.max(1, Math.floor(Number(tIn.offset ?? tIn.StartLine ?? tIn.start_line ?? 1)));
-        const reqLimit = Number(tIn.limit);
-        const reqEnd =
-          Number.isFinite(reqLimit) && reqLimit > 0
-            ? reqStart + Math.floor(reqLimit) - 1
-            : hasSliceEnd
-              ? Math.max(reqStart, Math.floor(Number(tIn.EndLine ?? tIn.end_line ?? reqStart)))
-              : !hasSliceOffset && !hasSliceLimit
-                ? Number.MAX_SAFE_INTEGER
-                : reqStart;
+        const { reqStart, reqEnd } = resolveBoundedReadRange(tIn);
         const hasOverlap = entry.intervals.some(
           (iv) => Array.isArray(iv) && iv.length >= 2 && reqStart <= iv[1] && reqEnd >= iv[0]
         );
@@ -500,6 +546,91 @@ export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null
   }
 
   return true;
+}
+
+function mergeFastIntervals(intervals = []) {
+  const sorted = intervals
+    .filter((p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && p[1] >= p[0])
+    .map((p) => [Math.max(1, Math.floor(p[0])), Math.floor(p[1])])
+    .sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]));
+  const merged = [];
+  for (const cur of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && cur[0] <= last[1] + 1) last[1] = Math.max(last[1], cur[1]);
+    else merged.push([cur[0], cur[1]]);
+  }
+  return merged;
+}
+
+/**
+ * Records a fast-allowed bounded read into `read_snapshots_<sid>.json` (same schema as
+ * `read-clamp.mjs#recordReadIntervalEntry`) so repeated reads hit DET-06 overlap dedup and later
+ * edits satisfy the DET-07/DET-08 read-before-edit checks. Best-effort: never throws.
+ */
+export function recordFastBoundedReadSnapshot(
+  payload = {},
+  { cwd = '', homeDir = null, client = 'claude-code' } = {}
+) {
+  try {
+    const tIn = payload.tool_input || payload.toolInput || payload.args || payload.toolArgs || payload.toolCall?.args || {};
+    const rawPath = String(
+      tIn.file_path || tIn.Path || tIn.AbsolutePath || tIn.path || tIn.TargetFile || ''
+    ).trim();
+    if (!rawPath) return false;
+    const rawCwd =
+      cwd ||
+      payload.cwd ||
+      (Array.isArray(payload.workspacePaths) && payload.workspacePaths[0]) ||
+      payload.workspacePath ||
+      process.cwd();
+    const baseCwd = path.resolve(String(rawCwd || process.cwd()));
+    const absTarget = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseCwd, rawPath);
+    const st = fs.statSync(absTarget);
+    if (!st.isFile()) return false;
+    const { reqStart, reqEnd } = resolveBoundedReadRange(tIn);
+    if (!(reqEnd >= reqStart) || reqEnd === Number.MAX_SAFE_INTEGER) return false;
+
+    const sessionId = String(payload.session_id || payload.sessionId || payload.conversationId || 'default');
+    const safeSid = (sessionId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'default').slice(0, 64);
+    const snapPath =
+      client === 'antigravity'
+        ? path.join(getWorkspaceStateDir(baseCwd, homeDir), `read_snapshots_${safeSid}.json`)
+        : path.join(baseCwd, '.claude', 'cache', `read_snapshots_${safeSid}.json`);
+    const normKey = normalizePlatformPathKey(absTarget);
+
+    withFileLockSync(snapPath, () => {
+      let store = {};
+      try {
+        const parsed = JSON.parse(fs.readFileSync(snapPath, 'utf8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) store = parsed;
+      } catch {
+        store = {}; // ignore: missing or corrupt snapshot store resets cleanly
+      }
+      if (!store.__readIntervals || typeof store.__readIntervals !== 'object') store.__readIntervals = {};
+      const prev = store.__readIntervals[normKey];
+      const sameStat =
+        prev && Number(prev.mtimeMs) === Number(st.mtimeMs) && Number(prev.size) === Number(st.size);
+      const existing = sameStat && Array.isArray(prev.intervals) ? prev.intervals : [];
+      store.__readIntervals[normKey] = {
+        mtimeMs: Number(st.mtimeMs),
+        size: Number(st.size),
+        recordedAt: Date.now(),
+        intervals: mergeFastIntervals([...existing, [reqStart, reqEnd]])
+      };
+      const keys = Object.keys(store.__readIntervals);
+      if (keys.length > 200) {
+        keys
+          .sort((a, b) => Number(store.__readIntervals[a]?.recordedAt || 0) - Number(store.__readIntervals[b]?.recordedAt || 0))
+          .slice(0, keys.length - 200)
+          .forEach((k) => delete store.__readIntervals[k]);
+      }
+      fs.mkdirSync(path.dirname(snapPath), { recursive: true });
+      atomicWriteJsonSync(snapPath, store);
+    });
+    return true;
+  } catch {
+    return false; // ignore: snapshot recording is best-effort and must never block a fast allow
+  }
 }
 
 const READ_ONLY_FAST_ALLOW_TOOL_RE = /^(?:Grep|Glob|WebFetch)$/i;
@@ -624,30 +755,36 @@ export function tryTier1PreToolFastPath(event = {}, options = {}) {
               `burnoff_breaker_state_${safeSid}.json`
             )
           : path.join(baseCwd, '.claude', 'cache', `burnoff_breaker_state_${safeSid}.json`);
+      let fallThroughToEngine = false;
       try {
-        let cur = {};
-        if (fs.existsSync(breakerPath)) {
-          const parsed = JSON.parse(fs.readFileSync(breakerPath, 'utf8'));
-          if (parsed && typeof parsed === 'object') cur = parsed;
-        }
-        const prevSince = Math.max(0, Number(cur.discoveryCallsSinceLastMutation || 0));
-        if (prevSince + 1 >= budgetThreshold) {
-          return null;
-        }
-        const prevTotal = Math.max(0, Number(cur.discoveryCallsTotal || 0));
-        const nextSnap = {
-          ...cur,
-          schemaVersion: cur.schemaVersion || '1.0.0',
-          sessionId: rawSid,
-          discoveryCallsTotal: prevTotal + 1,
-          discoveryCallsSinceLastMutation: prevSince + 1,
-          updatedAt: Date.now()
-        };
-        fs.mkdirSync(path.dirname(breakerPath), { recursive: true });
-        fs.writeFileSync(breakerPath, JSON.stringify(nextSnap, null, 2), 'utf8');
+        // Serialize the read-modify-write so parallel Grep/Glob hooks never lose increments.
+        withFileLockSync(breakerPath, () => {
+          let cur = {};
+          if (fs.existsSync(breakerPath)) {
+            const parsed = JSON.parse(fs.readFileSync(breakerPath, 'utf8'));
+            if (parsed && typeof parsed === 'object') cur = parsed;
+          }
+          const prevSince = Math.max(0, Number(cur.discoveryCallsSinceLastMutation || 0));
+          if (prevSince + 1 >= budgetThreshold) {
+            fallThroughToEngine = true; // DET-15 budget enforcement belongs to the core engine
+            return;
+          }
+          const prevTotal = Math.max(0, Number(cur.discoveryCallsTotal || 0));
+          const nextSnap = {
+            ...cur,
+            schemaVersion: cur.schemaVersion || '1.0.0',
+            sessionId: rawSid,
+            discoveryCallsTotal: prevTotal + 1,
+            discoveryCallsSinceLastMutation: prevSince + 1,
+            updatedAt: Date.now()
+          };
+          fs.mkdirSync(path.dirname(breakerPath), { recursive: true });
+          atomicWriteJsonSync(breakerPath, nextSnap);
+        });
       } catch {
         // ignore: fast-path discovery counter failure must fail open
       }
+      if (fallThroughToEngine) return null;
     }
   }
 

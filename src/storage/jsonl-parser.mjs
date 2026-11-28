@@ -786,6 +786,27 @@ function readSliceUtf8FromFd(filePath, startOffset, endOffset) {
   return content;
 }
 
+/**
+ * Reads at most the last `tailBytes` of a text file (default 8 MiB), aligned past the first partial line
+ * when the file is larger than the window. `tailBytes` of 0 / null / Infinity reads the whole file.
+ */
+export function readBoundedTailUtf8(filePath, tailBytes = DEFAULT_CLAUDE_TAIL_BYTES) {
+  const stat = fs.statSync(filePath);
+  const limit =
+    tailBytes === 0 || tailBytes === null || tailBytes === Infinity
+      ? 0
+      : Number.isFinite(Number(tailBytes)) && Number(tailBytes) > 0
+        ? Number(tailBytes)
+        : DEFAULT_CLAUDE_TAIL_BYTES;
+  const tailStart = limit > 0 && stat.size > limit ? Math.max(0, stat.size - limit) : 0;
+  let content = readSliceUtf8FromFd(filePath, tailStart, stat.size);
+  if (tailStart > 0) {
+    const nlIdx = content.indexOf('\n');
+    if (nlIdx !== -1) content = content.slice(nlIdx + 1);
+  }
+  return content;
+}
+
 const incrementalMemCache = new Map();
 
 function resolveJsonlTranscriptFile(targetPath) {

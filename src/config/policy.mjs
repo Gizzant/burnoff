@@ -112,6 +112,40 @@ function stripInlineComment(line) {
   return line;
 }
 
+/** Splits an inline YAML list body on commas that are outside single/double quotes. */
+function splitInlineYamlList(inner) {
+  const parts = [];
+  let cur = '';
+  let quote = null;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (quote) {
+      cur += ch;
+      if (ch === '\\' && quote === '"' && i + 1 < inner.length) {
+        cur += inner[++i];
+      } else if (ch === quote) {
+        if (quote === "'" && inner[i + 1] === "'") {
+          cur += inner[++i];
+        } else {
+          quote = null;
+        }
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+    } else if (ch === ',') {
+      parts.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  parts.push(cur);
+  return parts;
+}
+
 function parseScalar(raw) {
   const s = String(raw ?? '').trim();
   if (!s) return '';
@@ -128,7 +162,7 @@ function parseScalar(raw) {
   if (s.startsWith('[') && s.endsWith(']')) {
     const inner = s.slice(1, -1).trim();
     if (!inner) return [];
-    return inner.split(',').map((part) => parseScalar(part));
+    return splitInlineYamlList(inner).map((part) => parseScalar(part));
   }
   return s;
 }
@@ -159,12 +193,21 @@ export function parseSimpleYaml(text = '') {
     const indent = rawLine.match(/^ */)[0].length;
     const content = rawLine.trim();
 
-    while (stack.length > 1 && indent <= stack[stack.length - 1].indent) {
-      stack.pop();
+    const isListItem = content === '-' || content.startsWith('- ');
+    while (stack.length > 1) {
+      const candidate = stack[stack.length - 1];
+      if (indent < candidate.indent) {
+        stack.pop();
+      } else if (indent === candidate.indent && !(isListItem && candidate.isArray)) {
+        // A same-indent sibling closes the container, except zero-indent list items of an open list.
+        stack.pop();
+      } else {
+        break;
+      }
     }
     const top = stack[stack.length - 1];
 
-    if (content === '-' || content.startsWith('- ')) {
+    if (isListItem) {
       const itemText = content.slice(2).trim();
       if (!Array.isArray(top.container)) {
         throw new SyntaxError(`Unexpected YAML list item at line ${idx + 1}`);
@@ -191,7 +234,8 @@ export function parseSimpleYaml(text = '') {
         const peek = stripInlineComment(lines[j]);
         if (!peek.trim()) continue;
         const peekIndent = peek.match(/^ */)[0].length;
-        if (peekIndent > indent && peek.trim().startsWith('- ')) {
+        const peekTrim = peek.trim();
+        if (peekIndent >= indent && (peekTrim === '-' || peekTrim.startsWith('- '))) {
           nextIsArray = true;
         }
         break;
@@ -199,7 +243,7 @@ export function parseSimpleYaml(text = '') {
       const child = nextIsArray ? [] : {};
       if (top.container && typeof top.container === 'object' && !Array.isArray(top.container)) {
         top.container[key] = child;
-        stack.push({ indent, container: child });
+        stack.push({ indent, container: child, isArray: nextIsArray });
       }
     } else if (top.container && typeof top.container === 'object' && !Array.isArray(top.container)) {
       top.container[key] = parseScalar(rest);

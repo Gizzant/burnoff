@@ -21,6 +21,10 @@ export const LOCK_ORDER_DOC = Object.freeze([
 const DEFAULT_MAX_WAIT_MS = 2500;
 const DEFAULT_STALE_MS = 5000;
 const MIN_STALE_MS = 5000;
+// A holder whose PID is gone is only reaped once the lock is older than this grace window. Without it a
+// waiter can read a live holder's lock, lose the race to the holder's release+exit, see a dead PID, and
+// then reap the NEXT holder's fresh lock (two writers in the critical section => lost updates).
+const PID_DEAD_GRACE_MS = 1000;
 
 function isPidAlive(pid) {
   const num = Number(pid);
@@ -42,7 +46,8 @@ function inspectLockFile(lockPath, staleMs, fsMod) {
     const pid = Number(parsed?.pid || 0);
     const ageMs = createdAtMs > 0 ? Date.now() - createdAtMs : Infinity;
     const staleByAge = ageMs > staleMs;
-    const staleByPid = Number.isInteger(pid) && pid > 0 && !isPidAlive(pid);
+    const staleByPid =
+      Number.isInteger(pid) && pid > 0 && ageMs > PID_DEAD_GRACE_MS && !isPidAlive(pid);
     return {
       stale: staleByAge || staleByPid,
       pid,
@@ -61,7 +66,15 @@ function inspectLockFile(lockPath, staleMs, fsMod) {
   }
 }
 
-function tryReapStaleLock(lockPath, fsMod) {
+function tryReapStaleLock(lockPath, fsMod, expectedNonce = null) {
+  if (expectedNonce) {
+    try {
+      const current = JSON.parse(fsMod.readFileSync(lockPath, 'utf8'));
+      if (current?.nonce !== expectedNonce) return false; // lock changed hands since inspection
+    } catch {
+      // ignore: unreadable lock falls through to the rename-based reap
+    }
+  }
   const reapPath = `${lockPath}.reap.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
   try {
     fsMod.renameSync(lockPath, reapPath);
@@ -138,7 +151,7 @@ export function withFileLockSync(targetPath, fn, options = {}) {
 
       const info = inspectLockFile(lockPath, staleMs, fsMod);
       if (info.stale) {
-        if (tryReapStaleLock(lockPath, fsMod)) {
+        if (tryReapStaleLock(lockPath, fsMod, info.nonce)) {
           continue;
         }
       }

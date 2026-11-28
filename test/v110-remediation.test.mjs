@@ -390,6 +390,10 @@ test('BUG-11, BUG-12, BUG-21: offset-only Read rejected, chained/extension secre
   const cleanDir = makeTmp('burnoff-fastallow-');
   try {
     const fastOpts = { cwd: cleanDir, homeDir: cleanDir };
+    // Fast-allow requires the target to exist as a regular file (missing targets go to the core engine).
+    fs.mkdirSync(path.join(cleanDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(cleanDir, 'src', 'app.mjs'), 'export const x = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(cleanDir, 'huge.md'), '# huge\n', 'utf8');
     assert.equal(canFastAllowBoundedRead({ tool_name: 'Read', tool_input: { file_path: 'huge.md', offset: 1 } }, fastOpts), false);
     assert.equal(canFastAllowBoundedRead({ tool_name: 'Read', tool_input: { file_path: 'huge.md', offset: 1, limit: 0 } }, fastOpts), false);
     assert.equal(canFastAllowBoundedRead({ tool_name: 'Read', tool_input: { file_path: 'src/app.mjs', StartLine: 50, EndLine: 10 } }, fastOpts), false);

@@ -105,10 +105,10 @@ function formatHelp() {
     '  uninstall [--client claude|antigravity|both|auto] [--global] [--dry-run] [--cwd <dir>]  Remove Burnoff hooks',
     '  doctor [--gc] [--json]                    Run Node/SQLite/hooks/daemon/FTS5/ledger diagnostics',
     '  audit [--startup [--ci] [--strict] [--github-annotations]] [--client auto|claude|antigravity|both] [--session <file>] [--otel <path>] [--json]  Audit transcripts or Turn-0 config',
-    '  allow-once [DET-01..DET-04,DET-07..DET-09|*] [--scope <substr>] [--minutes <N>] [--session <id>] [--list|--clear]  Temporary ask-gate override',
-    '  snooze [DET-01..DET-04,DET-07..DET-09|*] [--minutes 15] [--scope <substr>] [--session <id>] [--list|--clear]  Timed ask-gate snooze',
+    '  allow-once [DET-01..DET-04,DET-07..DET-10,DET-17|*] [--scope <substr>] [--minutes <N>] [--session <id>] [--client claude|antigravity|both|auto] [--list|--clear]  Temporary ask-gate override',
+    '  snooze [DET-01..DET-04,DET-07..DET-10,DET-17|*] [--minutes 15] [--scope <substr>] [--session <id>] [--client claude|antigravity|both|auto] [--list|--clear]  Timed ask-gate snooze',
     '  pr-cost [--base main] [--client auto|claude|antigravity|both] [--json|--markdown] Attribute branch commits to AI cost',
-    '  export [--since <sha>] [--out <file>]     Export PR attribution JSON for CI budget gate',
+    '  export [--since <7d|ISO-date|sha>] [--base <ref>] [--format json|csv] [--out <file>]  Export PR attribution for CI budget gate',
     '  ci-gate [--strict] [--github-annotations] Enforce .burnoff.yaml ciBudgetGate thresholds',
     '  team-digest [--days 7] [--json]           Generate 5-line Engineering Manager spend & savings digest',
     '  search <turnId> [keyword]                 Query archived FTS5 tool outputs',
@@ -260,20 +260,36 @@ async function handlePrCost(flags, io) {
 }
 
 async function handleExport(flags, io) {
-  const { buildPrCostAttribution } = await import('../src/ci/pr-cost.mjs');
+  const { buildPrCostAttribution, formatPrAttributionCsv } = await import('../src/ci/pr-cost.mjs');
+  const format = typeof flags.format === 'string' ? flags.format.trim().toLowerCase() : 'json';
+  if (format !== 'json' && format !== 'csv') {
+    io.stderr.write(`Burnoff export error: unsupported --format "${format}" (expected json or csv)\n`);
+    return 1;
+  }
+  for (const name of ['since', 'base']) {
+    if (flags[name] !== undefined && typeof flags[name] !== 'string') {
+      io.stderr.write(`Burnoff export error: --${name} requires a value\n`);
+      return 1;
+    }
+  }
+  const since = typeof flags.since === 'string' ? flags.since : undefined;
+  const base = typeof flags.base === 'string' ? flags.base : undefined;
   const report = buildPrCostAttribution({
     cwd: flags.cwd || process.cwd(),
     homeDir: flags.home || undefined,
     client: typeof flags.client === 'string' ? flags.client : 'auto',
-    base: typeof flags.since === 'string' ? flags.since : typeof flags.base === 'string' ? flags.base : 'main',
+    base: base || 'main',
+    since,
     head: typeof flags.head === 'string' ? flags.head : 'HEAD',
+    // An explicit window or base must never silently fall back to the most recent 100 commits.
+    fallbackToRecent: !since && !base,
     providerUsagePath: typeof flags['provider-usage'] === 'string' ? flags['provider-usage'] : undefined
   });
   if (!report.ok) {
     io.stderr.write(`Burnoff export error: ${report.error || 'failed'}\n`);
     return 1;
   }
-  const text = JSON.stringify(report, null, 2) + '\n';
+  const text = format === 'csv' ? formatPrAttributionCsv(report) : JSON.stringify(report, null, 2) + '\n';
   writeOut(text, flags.out, io.stdout);
   return 0;
 }
@@ -476,6 +492,7 @@ async function handleAllowOnce(cmd, positionals, flags, io) {
     grantAskSnoozeAtomicSync,
     listActiveSnoozes,
     clearAskSnoozesAtomicSync,
+    resolveSnoozeTargetClients,
     DEFAULT_ALLOW_ONCE_TTL_MS,
     DEFAULT_SNOOZE_TTL_MS
   } = await import('../src/guards/snooze.mjs');
@@ -483,21 +500,28 @@ async function handleAllowOnce(cmd, positionals, flags, io) {
   const cwd = path.resolve(flags.cwd || process.cwd());
   const homeDir = flags.home || undefined;
   const sessionId = typeof flags.session === 'string' && flags.session.trim() ? flags.session.trim() : null;
-  const rawClient = typeof flags.client === 'string' ? flags.client.trim().toLowerCase() : 'claude';
-  const client = rawClient === 'antigravity' || rawClient === 'ag' ? 'antigravity' : 'claude-code';
-  const storeOpts = { cwd, homeDir, client };
+  // Default (auto) writes to every Burnoff-wired client so the active harness always sees the override.
+  const targetClients = resolveSnoozeTargetClients(
+    typeof flags.client === 'string' ? flags.client : 'auto',
+    { cwd, homeDir }
+  );
+  const storeOptsFor = (client) => ({ cwd, homeDir, client });
 
   const rawDetArg = positionals[1];
   const detectorId = normalizeSnoozeDetectorId(rawDetArg === undefined ? '*' : rawDetArg);
   if (!detectorId) {
-    io.stderr.write(`Invalid detector ID "${rawDetArg}". Expected DET-01..DET-04, DET-07..DET-09, all, or *.\n`);
+    io.stderr.write(`Invalid detector ID "${rawDetArg}". Expected DET-01..DET-04, DET-07..DET-10, DET-17, all, or *.\n`);
     return 1;
   }
 
   if (flags.list) {
-    const entries = listActiveSnoozes({ sessionId }, storeOpts);
+    const entries = targetClients.flatMap((client) =>
+      listActiveSnoozes({ sessionId }, storeOptsFor(client)).map((e) => ({ ...e, client }))
+    );
     if (flags.json) {
-      io.stdout.write(JSON.stringify({ ok: true, count: entries.length, snoozes: entries }, null, 2) + '\n');
+      io.stdout.write(
+        JSON.stringify({ ok: true, count: entries.length, clients: targetClients, snoozes: entries }, null, 2) + '\n'
+      );
     } else if (entries.length === 0) {
       io.stdout.write('No active Burnoff ask-gate snoozes.\n');
     } else {
@@ -512,10 +536,14 @@ async function handleAllowOnce(cmd, positionals, flags, io) {
   }
 
   if (flags.clear) {
-    const res = clearAskSnoozesAtomicSync(
-      { sessionId, detectorId: rawDetArg !== undefined ? detectorId : null },
-      storeOpts
-    );
+    let clearedCount = 0;
+    for (const client of targetClients) {
+      clearedCount += clearAskSnoozesAtomicSync(
+        { sessionId, detectorId: rawDetArg !== undefined ? detectorId : null },
+        storeOptsFor(client)
+      ).clearedCount;
+    }
+    const res = { ok: true, clearedCount, ...(targetClients.length > 1 ? { clients: targetClients } : {}) };
     if (flags.json) {
       io.stdout.write(JSON.stringify(res, null, 2) + '\n');
     } else {
@@ -541,10 +569,13 @@ async function handleAllowOnce(cmd, positionals, flags, io) {
   const scope = typeof flags.scope === 'string' && flags.scope.trim() ? flags.scope.trim() : '*';
   const reason = typeof flags.reason === 'string' ? flags.reason : '';
 
-  const res = grantAskSnoozeAtomicSync(
-    { sessionId, detectorId, scope, count, ttlMs, reason },
-    storeOpts
+  const grants = targetClients.map((client) =>
+    grantAskSnoozeAtomicSync({ sessionId, detectorId, scope, count, ttlMs, reason }, storeOptsFor(client))
   );
+  const res =
+    grants.length === 1
+      ? grants[0]
+      : { ...grants[0], clients: targetClients, paths: grants.map((g) => g.path), grants: grants.map((g) => g.grant) };
   if (flags.json) {
     io.stdout.write(JSON.stringify(res, null, 2) + '\n');
   } else {

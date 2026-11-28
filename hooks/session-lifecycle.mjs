@@ -40,6 +40,8 @@ if (isCliEntrypoint(import.meta.url)) {
   });
 }
 
+export { executeSessionLifecycleCli as main };
+
 export default {
   executeSessionLifecycleCli
 };

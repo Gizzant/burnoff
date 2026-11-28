@@ -102,7 +102,13 @@ function sendRawDaemonRpc(method, params = {}, options = {}) {
   if (!options.ipcPath && !options.homeDir && !process.env.BURNOFF_IPC_PATH && !isRealHostHomeEnv()) {
     return Promise.resolve(null);
   }
-  const derivedCwd = options.cwd || params?.event?.cwd || params?.input?.cwd || params?.cwd;
+  // Antigravity payloads carry the workspace in workspacePaths[0] / workspacePath rather than cwd.
+  const eventWs =
+    Array.isArray(params?.event?.workspacePaths) && params.event.workspacePaths[0]
+      ? String(params.event.workspacePaths[0])
+      : params?.event?.workspacePath;
+  const derivedCwd =
+    options.cwd || params?.event?.cwd || eventWs || params?.input?.cwd || params?.cwd;
   const effectiveOptions = derivedCwd ? { ...options, cwd: derivedCwd } : options;
   const pipePath = resolveFastIpcPipePath(effectiveOptions);
   if (!pipePath) {

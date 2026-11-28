@@ -8,6 +8,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getHomeDir, hasNativeNodeSqlite } from '../config/paths.mjs';
 import { getDatabaseSyncClass } from '../storage/sqlite-client.mjs';
+import { readBoundedTailUtf8 } from '../storage/jsonl-parser.mjs';
+
+const HOOK_HEALTH_MAX_TRANSCRIPT_BYTES = 4 * 1024 * 1024;
 
 export const BURNOFF_COMMAND_RE =
   /hooks[\\/](?:pre-tool-use|post-tool-use|session-lifecycle)\.mjs|burnoff-hook-shim\.mjs|hook-shim\.mjs|\bburnoff\b/i;
@@ -256,6 +259,11 @@ export function scanAntigravityHookFailures({
     let db = null;
     try {
       db = new DatabaseSyncClass(file, { readOnly: true });
+      try {
+        db.exec?.('PRAGMA busy_timeout = 3000;');
+      } catch {
+        // ignore: mock or immutable DB without PRAGMA support
+      }
       out.databases += 1;
       const rows = db.prepare('SELECT error_details FROM steps WHERE status = 7 AND error_details IS NOT NULL').all();
       for (const row of rows) {
@@ -317,7 +325,7 @@ export function checkHookHealth({
   for (const { file } of files) {
     let lines;
     try {
-      lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+      lines = readBoundedTailUtf8(file, HOOK_HEALTH_MAX_TRANSCRIPT_BYTES).split(/\r?\n/);
     } catch {
       continue; // ignore: unreadable transcript skipped
     }

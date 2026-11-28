@@ -104,29 +104,40 @@ function isVersionAtLeast(ver, minVer) {
  */
 export function normalizeCacheTokenAccounting(raw = {}, canonicalModelId = '') {
   const modelText = String(canonicalModelId || raw.model || raw.modelId || raw.rawModel || '').toLowerCase();
+  // OpenAI usage payloads are inclusive: prompt_tokens (chat) / input_tokens (responses) already contain
+  // the cached portion reported under *_tokens_details.cached_tokens.
+  const openAiCached = Number(
+    raw.prompt_tokens_details?.cached_tokens ?? raw.input_tokens_details?.cached_tokens
+  );
+  const isOpenAiInclusive =
+    raw.prompt_tokens !== undefined ||
+    raw.prompt_tokens_details?.cached_tokens !== undefined ||
+    raw.input_tokens_details?.cached_tokens !== undefined;
+  const isGeminiInclusive =
+    raw.promptTokenCount !== undefined || raw.prompt_token_count !== undefined;
   const isInclusive =
-    raw.promptTokenAccounting === 'inclusive' ||
-    raw.promptTokenCount !== undefined ||
-    raw.prompt_token_count !== undefined;
+    raw.promptTokenAccounting === 'inclusive' || isGeminiInclusive || isOpenAiInclusive;
 
   if (isInclusive) {
-    const cacheRead = readNum(raw, [
-      'cachedContentTokenCount',
-      'cached_content_token_count',
-      'cachedTokens',
-      'cached_tokens',
-      'cacheRead',
-      'cacheReadTokens',
-      'cacheReadInputTokens',
-      'cache_read_input_tokens'
-    ]);
-    const totalPrompt = Math.max(
-      cacheRead,
-      readNum(raw, ['promptTokenCount', 'prompt_token_count', 'promptTokens', 'totalPromptTokens'])
+    const cacheRead = Math.max(
+      readNum(raw, [
+        'cachedContentTokenCount',
+        'cached_content_token_count',
+        'cachedTokens',
+        'cached_tokens',
+        'cacheRead',
+        'cacheReadTokens',
+        'cacheReadInputTokens',
+        'cache_read_input_tokens'
+      ]),
+      Number.isFinite(openAiCached) ? Math.max(0, openAiCached) : 0
     );
+    const promptKeys = ['promptTokenCount', 'prompt_token_count', 'prompt_tokens', 'promptTokens', 'totalPromptTokens'];
+    if (raw.input_tokens_details?.cached_tokens !== undefined) promptKeys.push('input_tokens');
+    const totalPrompt = Math.max(cacheRead, readNum(raw, promptKeys));
     const uncached = Math.max(0, totalPrompt - cacheRead);
     return {
-      accounting: 'gemini_inclusive',
+      accounting: isOpenAiInclusive && !isGeminiInclusive ? 'openai_inclusive' : 'gemini_inclusive',
       freshInputTokens: uncached,
       cacheCreationTokens: 0,
       uncached,
@@ -230,17 +241,20 @@ function toSec(raw) {
   return null;
 }
 
+const isInclusiveAccounting = (accounting) =>
+  accounting === 'gemini_inclusive' || accounting === 'openai_inclusive';
+
 function normalizeCallRecord(raw = {}, orderIdx = 0) {
   const preAcct = normalizeCacheTokenAccounting(raw);
-  const valInput = preAcct.accounting === 'gemini_inclusive'
+  const valInput = isInclusiveAccounting(preAcct.accounting)
     ? { ...raw, uncachedTokens: preAcct.uncached, cachedTokens: preAcct.cacheRead, promptTokens: preAcct.totalPrompt }
     : raw;
   const val = valuateCall(valInput);
   const acct = normalizeCacheTokenAccounting(raw, val.card.modelId);
-  const uncached = preAcct.accounting === 'gemini_inclusive'
+  const uncached = isInclusiveAccounting(preAcct.accounting)
     ? preAcct.uncached
     : (val.uncachedTokens + val.write5mTokens + val.write1hTokens);
-  const cacheRead = preAcct.accounting === 'gemini_inclusive'
+  const cacheRead = isInclusiveAccounting(preAcct.accounting)
     ? preAcct.cacheRead
     : val.cachedTokens;
   const prompt = uncached + cacheRead;
@@ -248,7 +262,7 @@ function normalizeCallRecord(raw = {}, orderIdx = 0) {
   const endSec = (typeof raw.end === 'number' && Number.isFinite(raw.end)) ? raw.end : startSec;
   const uncachedUsd = (val.card.unmappedModel || val.inputUncachedUsd === null)
     ? null
-    : (val.inputUncachedUsd + (val.cacheWriteSurchargeUsd || 0));
+    : (val.inputUncachedUsd + (val.cacheWriteTotalUsd || 0));
   const model = raw.model || raw.modelId || val.card.rawModel || 'unknown';
   const label = raw.label || null;
   const effort = String(
@@ -402,6 +416,7 @@ export function attributeUncachedTokens(calls = [], options = {}) {
   };
   const accountingTotals = {
     gemini_inclusive: { calls: 0, promptTokens: 0, cacheReadTokens: 0 },
+    openai_inclusive: { calls: 0, promptTokens: 0, cacheReadTokens: 0 },
     anthropic_exclusive: { calls: 0, promptTokens: 0, cacheReadTokens: 0 },
     presplit_exclusive: { calls: 0, promptTokens: 0, cacheReadTokens: 0 }
   };

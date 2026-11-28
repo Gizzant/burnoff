@@ -262,6 +262,11 @@ export function readAntigravityConversationDbMetrics(dbPath) {
   let db = null;
   try {
     db = new DbCtor(resolved, { readOnly: true });
+    try {
+      db.exec?.('PRAGMA busy_timeout = 3000;');
+    } catch {
+      // ignore: mock or immutable DB without PRAGMA support
+    }
     let sessionId = path.basename(resolved, '.db');
     let trajectoryType = null;
     try {

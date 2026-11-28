@@ -18,6 +18,7 @@ import {
   matchesNeverClampExt
 } from './read-clamp.mjs';
 import { SHELL_TOOL_REGEX } from './shell-guard.mjs';
+import { normalizePlatformPathKey } from '../../hooks/hook-io.mjs';
 
 export const PHASE5_DEFAULTS = Object.freeze({
   det07Enabled: true,
@@ -93,7 +94,7 @@ export function normalizeEditThrashPath(filePath = '', cwd = '') {
   const resolved = cwd
     ? (path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(String(cwd), raw))
     : path.resolve(raw);
-  return resolved.replace(/\\/g, '/').toLowerCase();
+  return normalizePlatformPathKey(resolved);
 }
 
 function isExemptMcpConfigFile(filePath = '') {

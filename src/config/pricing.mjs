@@ -77,7 +77,7 @@ export const RATE_CARD_MODELS = Object.freeze({
     modelId: 'gemini-4-neon',
     label: 'Gemini 4 Neon',
     cachedReadWeight: 0.05,
-    // TODO(verify): https://ai.google.dev/gemini-api/docs/caching
+    // Reference: https://ai.google.dev/gemini-api/docs/caching (explicit caching minimum input size)
     minCacheableTokens: 4096,
     sharedPoolCeiling: 1048576,
     cliffThresholdTokens: null,
@@ -406,8 +406,8 @@ export const RATE_CARD_MODELS = Object.freeze({
     modelId: 'gpt-6.1-sol',
     label: 'GPT-6.1 Sol',
     cachedReadWeight: 0.05,
-    // TODO(verify): https://platform.openai.com/docs/guides/prompt-caching
-    minCacheableTokens: 512,
+    // Reference: https://platform.openai.com/docs/guides/prompt-caching (caching starts at 1024 prompt tokens, in 128-token steps)
+    minCacheableTokens: 1024,
     sharedPoolCeiling: 1048576,
     cliffThresholdTokens: null,
     outputIncludesThinking: true,
@@ -424,8 +424,8 @@ export const RATE_CARD_MODELS = Object.freeze({
     modelId: 'gpt-5.4',
     label: 'GPT-5.4',
     cachedReadWeight: 0.10,
-    // TODO(verify): https://platform.openai.com/docs/guides/prompt-caching
-    minCacheableTokens: 512,
+    // Reference: https://platform.openai.com/docs/guides/prompt-caching (caching starts at 1024 prompt tokens, in 128-token steps)
+    minCacheableTokens: 1024,
     sharedPoolCeiling: 1050000,
     cliffThresholdTokens: 272000,
     outputIncludesThinking: true,
@@ -971,11 +971,13 @@ export function valuateCall(call = {}) {
 
   const baseUncachedUnits = uncachedTokens;
   const cachedEquivalentUnits = cachedTokens * card.cachedReadWeight;
-  const writeSurchargeUnits = card.unmappedModel || !card.inputPer1M
-    ? effWrite5m * 0.25 + effWrite1h * 1.0
-    : effWrite5m * Math.max(0, (card.write5mPer1M / card.inputPer1M) - 1) +
-      effWrite1h * Math.max(0, (card.write1hPer1M / card.inputPer1M) - 1);
-  const uncachedEquivalentInputUnits = baseUncachedUnits + cachedEquivalentUnits + writeSurchargeUnits;
+  // Cache writes are billed at a multiple of the base input rate (1.25x / 2x on Anthropic), so they
+  // contribute their FULL base-input-equivalent weight, not just the premium above the input rate.
+  const writeEquivalentUnits = card.unmappedModel || !card.inputPer1M
+    ? effWrite5m * 1.25 + effWrite1h * 2.0
+    : effWrite5m * (card.write5mPer1M / card.inputPer1M) +
+      effWrite1h * (card.write1hPer1M / card.inputPer1M);
+  const uncachedEquivalentInputUnits = baseUncachedUnits + cachedEquivalentUnits + writeEquivalentUnits;
   const catalogWeightedUnits = Number(
     ((uncachedEquivalentInputUnits / 1_000_000) * quotaWeight.catalogEffortMultiplier * quotaWeight.invocationMultiplier).toFixed(6)
   );
@@ -996,6 +998,7 @@ export function valuateCall(call = {}) {
       cachedEquivalentUnits,
       inputUncachedUsd: null,
       inputCachedReadUsd: null,
+      cacheWriteTotalUsd: null,
       cacheWriteSurchargeUsd: null,
       outputUsd: null,
       totalEstimatedUsd: null,
@@ -1008,12 +1011,15 @@ export function valuateCall(call = {}) {
 
   const inputUncachedUsd = (uncachedTokens / 1_000_000) * card.inputPer1M;
   const inputCachedReadUsd = (cachedTokens / 1_000_000) * card.cachedReadPer1M;
+  // Full cost of cache writes vs. the premium paid above the base input rate.
+  const cacheWriteTotalUsd =
+    (effWrite5m / 1_000_000) * card.write5mPer1M +
+    (effWrite1h / 1_000_000) * card.write1hPer1M;
   const cacheWriteSurchargeUsd =
     (effWrite5m / 1_000_000) * Math.max(0, card.write5mPer1M - card.inputPer1M) +
-    (effWrite1h / 1_000_000) * Math.max(0, card.write1hPer1M - card.inputPer1M) +
-    ((effWrite5m + effWrite1h) / 1_000_000) * card.inputPer1M;
+    (effWrite1h / 1_000_000) * Math.max(0, card.write1hPer1M - card.inputPer1M);
   const outputUsd = (outputTokens / 1_000_000) * card.outputPer1M;
-  const totalEstimatedUsd = inputUncachedUsd + inputCachedReadUsd + cacheWriteSurchargeUsd + outputUsd;
+  const totalEstimatedUsd = inputUncachedUsd + inputCachedReadUsd + cacheWriteTotalUsd + outputUsd;
   const normalizedQuotaBurnUnits = Number((totalEstimatedUsd * quotaWeight.combinedQuotaMultiplier).toFixed(6));
 
   let cliffSurchargeUsd = 0;
@@ -1042,6 +1048,7 @@ export function valuateCall(call = {}) {
     cachedEquivalentUnits,
     inputUncachedUsd,
     inputCachedReadUsd,
+    cacheWriteTotalUsd,
     cacheWriteSurchargeUsd,
     outputUsd,
     totalEstimatedUsd,
@@ -1063,6 +1070,7 @@ export function valuateBatch(calls = [], { nowMs = Date.now(), days = 7, entrypo
 
   let inputUncachedUsd = 0;
   let inputCachedReadUsd = 0;
+  let cacheWriteTotalUsd = 0;
   let cacheWriteSurchargeUsd = 0;
   let outputUsd = 0;
   let uncachedEquivalentInputUnits = 0;
@@ -1096,6 +1104,7 @@ export function valuateBatch(calls = [], { nowMs = Date.now(), days = 7, entrypo
     } else {
       inputUncachedUsd += val.inputUncachedUsd;
       inputCachedReadUsd += val.inputCachedReadUsd;
+      cacheWriteTotalUsd += val.cacheWriteTotalUsd;
       cacheWriteSurchargeUsd += val.cacheWriteSurchargeUsd;
       outputUsd += val.outputUsd;
       if (val.normalizedQuotaBurnUnits !== null) {
@@ -1142,6 +1151,8 @@ export function valuateBatch(calls = [], { nowMs = Date.now(), days = 7, entrypo
       const postTotal =
         (val.uncachedTokens / 1_000_000) * next.inputPer1M +
         (val.cachedTokens / 1_000_000) * next.cachedReadPer1M +
+        (val.write5mTokens / 1_000_000) * (next.write5mPer1M ?? next.inputPer1M) +
+        (val.write1hTokens / 1_000_000) * (next.write1hPer1M ?? next.inputPer1M) +
         (val.outputTokens / 1_000_000) * next.outputPer1M;
       const deltaUsd = Math.max(0, postTotal - (val.totalEstimatedUsd || 0));
       const key = `${card.modelId}|${card.upcomingChange.effectiveFromUtc}`;
@@ -1156,7 +1167,7 @@ export function valuateBatch(calls = [], { nowMs = Date.now(), days = 7, entrypo
     }
   }
 
-  const totalEstimatedUsd = Number((inputUncachedUsd + inputCachedReadUsd + cacheWriteSurchargeUsd + outputUsd).toFixed(2));
+  const totalEstimatedUsd = Number((inputUncachedUsd + inputCachedReadUsd + cacheWriteTotalUsd + outputUsd).toFixed(2));
   const cachedShareOfInputSpendPct = uncachedEquivalentInputUnits > 0
     ? Number(((cachedEquivalentInputUnits / uncachedEquivalentInputUnits) * 100).toFixed(1))
     : 0;
@@ -1210,6 +1221,7 @@ export function valuateBatch(calls = [], { nowMs = Date.now(), days = 7, entrypo
     totalCatalogWeightedUnits: Number(totalCatalogWeightedUnits.toFixed(4)),
     inputUncachedUsd: Number(inputUncachedUsd.toFixed(2)),
     inputCachedReadUsd: Number(inputCachedReadUsd.toFixed(2)),
+    cacheWriteTotalUsd: Number(cacheWriteTotalUsd.toFixed(2)),
     cacheWriteSurchargeUsd: Number(cacheWriteSurchargeUsd.toFixed(2)),
     outputUsd: Number(outputUsd.toFixed(2)),
     uncachedEquivalentInputUnits: Math.round(uncachedEquivalentInputUnits),

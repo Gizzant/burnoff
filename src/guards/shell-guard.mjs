@@ -735,6 +735,8 @@ function isExplicitTempTarget(normArg = '') {
 function isProtectedRecursiveDeleteTarget(rawArg = '') {
   const norm = String(rawArg || '').trim().replace(/^["']|["']$/g, '').replace(/\\/g, '/');
   if (!norm || norm.startsWith('-')) return false;
+  // Windows CMD single-letter switches (/s /q /f) are flags, not the filesystem root.
+  if (/^\/[a-z]$/i.test(norm)) return false;
   if (isExplicitTempTarget(norm)) return false;
   if (/^(?:\/+|\/\*|\~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|[A-Za-z]:\/?)$/i.test(norm)) {
     return true;
@@ -749,10 +751,16 @@ function isProtectedRecursiveDeleteTarget(rawArg = '') {
     if (bin === 'rm' || bin === 'rm.exe' || bin === 'unlink' || bin === 'unlink.exe') {
       const rmArgs = rawTokens.slice(idx + 1);
       const hasRecursive = rmArgs.some(
-        (a) => a === '--recursive' || (/^-[a-zA-Z]+$/.test(a) && /[rR]/.test(a))
+        (a) =>
+          a === '--recursive' ||
+          /^-r(?:ecurse)?$/i.test(a) ||
+          (/^-[a-zA-Z]+$/.test(a) && /[rR]/.test(a))
       );
       const hasForce = rmArgs.some(
-        (a) => a === '--force' || (/^-[a-zA-Z]+$/.test(a) && /f/.test(a))
+        (a) =>
+          a === '--force' ||
+          /^-(?:f(?:orce)?|fo)$/i.test(a) ||
+          (/^-[a-zA-Z]+$/.test(a) && /f/.test(a))
       );
       const targetsRootOrHome = rmArgs.some((a) => isProtectedRecursiveDeleteTarget(a));
       if (hasRecursive && hasForce && targetsRootOrHome) {
@@ -807,10 +815,10 @@ function isProtectedRecursiveDeleteTarget(rawArg = '') {
       continue;
     }
 
-    if (/^(?:remove-item|ri|del|erase|rmdir)$/i.test(bin)) {
+    if (/^(?:remove-item|ri|del|erase|rmdir|rd)(?:\.exe)?$/i.test(bin)) {
       const psArgs = rawTokens.slice(idx + 1);
-      const hasRecurse = psArgs.some((a) => /^-r(?:ecurse)?$/i.test(a));
-      const hasForce = psArgs.some((a) => /^-f(?:orce)?$/i.test(a));
+      const hasRecurse = psArgs.some((a) => /^(?:-r(?:ecurse)?|\/s)$/i.test(a));
+      const hasForce = psArgs.some((a) => /^(?:-f(?:orce)?|-fo|\/q|\/f)$/i.test(a));
       const targetsRootOrHome = psArgs.some((a) => isProtectedRecursiveDeleteTarget(a));
       if (hasRecurse && hasForce && targetsRootOrHome) {
         return {

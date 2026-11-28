@@ -79,7 +79,7 @@ export async function executePostToolUseCli(cliOptions = {}) {
       const ipcRes = await tryFastDaemonRpc(
         'hook.postToolUse',
         { client, event: payload },
-        { ipcPath: cliOptions.ipcPath }
+        { ipcPath: cliOptions.ipcPath, cwd: canonical.cwd }
       );
       if (ipcRes && ipcRes.fullVerdict === true) {
         emitPostToolResult(ipcRes, payload, traceBase, 'daemon_ipc', ioOverride);
@@ -117,6 +117,8 @@ if (isCliEntrypoint(import.meta.url)) {
     exitDiagnosticZero(err?.message || String(err), 'PostToolUse');
   });
 }
+
+export { executePostToolUseCli as main };
 
 export default {
   runPostToolUseHookAsync,

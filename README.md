@@ -30,8 +30,8 @@ Burnoff runs locally via `PreToolUse` and `PostToolUse` hooks to bound oversized
 | **DET-08** (Edit-time test-weakening, empty-catch & destructive-shrinkage guard) | Yes (`ask` by default) | Yes (`decision: ask \| deny`) |
 | **DET-09** (Same-file rapid edit-thrash breaker) | Yes (`ask` after 5 edits/300s) | Yes (`decision: ask \| deny`) |
 | **DET-10** (Full-file rewrite regurgitation guard) | Yes (`ask` on >=200-line `Write` >=85% unchanged) | Yes (`decision: ask \| deny`) |
-| **DET-13 / 14 / 17 / BO-TTL-01** (`UserPromptSubmit` coach) | Yes (`hooks/user-prompt-submit.mjs` + blind multi-file edit gate) | Experimental |
-| **DET-15 / 18 / 19 / BO-MOD-01 / BO-MOD-02 / BO-MCP-11** (Runtime budget, vision, thread-rot, model/effort & idle-MCP coaching) | Yes (`PreToolUse` / `PreCompact` `BO-TTL-02` / `SessionStart` `BO-CFG-12`) | Partial |
+| **DET-13 / 14 / 17 / BO-TTL-01** (`UserPromptSubmit` coach) | Yes (`hooks/user-prompt-submit.mjs` + blind multi-file edit gate) | Not wired (Claude Code only) |
+| **DET-15 / 18 / 19 / BO-MOD-01 / BO-MOD-02 / BO-MCP-11** (Runtime budget, vision, thread-rot, model/effort & idle-MCP coaching) | Yes (`PreToolUse` / `PreCompact` `BO-TTL-02` / `SessionStart` `BO-CFG-12`) | Partial (`PreToolUse` budgets/coaching only; `SessionStart`/`PreCompact` Claude Code only) |
 | **DET-20** (Concurrent scope locks, quota brake & subagent duplicate cold-read dedup) | Yes (`active_scopes.json`) | Yes |
 | **`PostToolUse` FTS5 log archive, WebFetch budget cap & formatter coach (`BO-FMT-01`)** | Built-in/MCP output replacement + <=4,000-tok `WebFetch` / raw MCP fetch offload | **No** (`PostToolUse` returns `{}`) |
 | **Turn-0 startup audit (`burnoff audit --startup`)** | Yes | Yes (`GEMINI.md`, `AGENTS.md`, `.agents/`) |
@@ -117,7 +117,7 @@ Burnoff runs 100% locally via hook subprocesses and local CLI commands:
 | `burnoff audit --startup [--json]` | Run the Turn-0 startup config linter across `.mcp.json`, Claude Code settings, rule files, and `BO-MCP-10` proxy/meta-tool checks. |
 | `burnoff audit [--session <file>] [--otel <path>] [--json]` | Parse local JSONL transcripts, Antigravity conversation DBs, and `gen_ai.usage.*` OTel spans (`TTFT`, `tok/s`, cost, cache hit %). |
 | `burnoff pr-cost [--base main] [--provider-usage file.json]` | Correlate `git log <base>..HEAD` commits with session spend and output Markdown or `burnoff-pr-attribution/v1` JSON. |
-| `burnoff export --since <iso\|duration> [--out file.json]` | Export clean `burnoff-pr-attribution/v1` spend & violation JSON for `ci-gate` from local transcripts. |
+| `burnoff export --since <7d\|ISO-date\|sha> [--base <ref>] [--format json\|csv] [--out file]` | Export clean `burnoff-pr-attribution/v1` spend & violation JSON for `ci-gate` from local transcripts. |
 | `burnoff ci-gate --input pr-cost.json [--strict] [--github-annotations]` | Enforce `.burnoff.yaml` `ciBudgetGate` thresholds (`MAX_PR_COST_USD`, `MAX_PR_TOKENS`, `MIN_CACHE_HIT_PCT`, `MAX_WASTE_RATIO_PCT`, `MAX_RING0_VIOLATIONS`). |
 | `burnoff team-digest [--days 7]` | Output a 5-line weekly summary of local spend, cache efficiency, top cost driver, and guard savings. |
 | `burnoff search <turnId> [keyword]` | Search archived FTS5 CLI output without re-running expensive test or build commands. |
@@ -194,11 +194,14 @@ When an interactive `ask` prompt (`DET-01` soft discard, `DET-02` public-cert/ar
 npx -y burnoff@2.0.0 allow-once DET-03 --scope deploy.yml
 npx -y burnoff@2.0.0 allow-once DET-07 --scope "git log"
 npx -y burnoff@2.0.0 snooze DET-04 --minutes 15
+npx -y burnoff@2.0.0 allow-once DET-10 --client both
 npx -y burnoff@2.0.0 allow-once --list
 npx -y burnoff@2.0.0 allow-once --clear
 ```
 
 `allow-once` and `snooze` apply strictly to `ask` verdicts — Ring-0 `deny` / `exitCode: 2` hard blocks (`git push --force`, `.env`/credential reads, `strict`-mode blocks) are never bypassed.
+
+By default (`--client auto`) the override is written for every client with Burnoff hooks installed (Claude Code and/or Antigravity, project or global); pass `--client claude|antigravity|both` to target explicitly.
 
 ## Claude Code Plugin & Status Line
 

@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getHomeDir, resolveAntigravityConfigPaths } from '../config/paths.mjs';
+import { readBoundedTailUtf8 } from './jsonl-parser.mjs';
 
 function unwrapQuotedArgString(val) {
   if (typeof val !== 'string') return val;
@@ -118,7 +119,7 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
     fs.existsSync(filePathOrContent)
   ) {
     resolvedPath = path.resolve(filePathOrContent);
-    rawContent = fs.readFileSync(resolvedPath, 'utf8');
+    rawContent = readBoundedTailUtf8(resolvedPath, options.tailBytes);
   } else {
     rawContent = String(filePathOrContent || '');
   }

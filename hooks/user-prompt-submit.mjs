@@ -89,6 +89,8 @@ if (isCliEntrypoint(import.meta.url)) {
   });
 }
 
+export { executeUserPromptSubmitCli as main };
+
 export default {
   runUserPromptSubmitHookAsync,
   runUserPromptSubmitHook,

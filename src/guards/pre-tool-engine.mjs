@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getClientAdapter, normalizeHookEvent } from '../clients/detect.mjs';
-import { tryTier1PreToolFastPath } from '../../hooks/hook-io.mjs';
+import { tryTier1PreToolFastPath, normalizePlatformPathKey } from '../../hooks/hook-io.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { getHomeDir } from '../config/paths.mjs';
 import { computeTotalPromptTokens } from '../config/loader.mjs';
@@ -89,21 +89,29 @@ function countConfiguredMcpServers(baseCwd, homeDirOption) {
   return { serverCount, estSchemaTokens: serverCount * 3200 };
 }
 
-function countChangedLinesForEdit(toolName, tIn = {}) {
+export function countChangedLinesForEdit(toolName, tIn = {}) {
   const tn = String(toolName || '');
   const lineCount = (s) => (typeof s === 'string' && s.length > 0 ? s.split(/\r?\n/).length : 0);
-  if (/^Edit|edit_file|replace_file_content$/i.test(tn)) {
-    return Math.max(lineCount(tIn.old_string ?? tIn.TargetContent ?? ''), lineCount(tIn.new_string ?? tIn.ReplacementContent ?? ''));
+  if (/^(?:Edit|edit_file|replace_file_content)$/i.test(tn)) {
+    return Math.max(
+      lineCount(tIn.old_string ?? tIn.TargetContent ?? tIn.Target ?? ''),
+      lineCount(tIn.new_string ?? tIn.ReplacementContent ?? tIn.Replacement ?? '')
+    );
   }
-  if (/^MultiEdit|multi_replace_file_content$/i.test(tn) && Array.isArray(tIn.edits || tIn.ReplacementChunks)) {
+  if (/^(?:MultiEdit|multi_replace_file_content)$/i.test(tn) && Array.isArray(tIn.edits || tIn.ReplacementChunks)) {
     const edits = tIn.edits || tIn.ReplacementChunks;
     return edits.reduce(
-      (sum, e) => sum + Math.max(lineCount(e?.old_string ?? e?.TargetContent ?? ''), lineCount(e?.new_string ?? e?.ReplacementContent ?? '')),
+      (sum, e) =>
+        sum +
+        Math.max(
+          lineCount(e?.old_string ?? e?.TargetContent ?? e?.Target ?? ''),
+          lineCount(e?.new_string ?? e?.ReplacementContent ?? e?.Replacement ?? '')
+        ),
       0
     );
   }
-  if (/^Write|write_file|write_to_file$/i.test(tn)) {
-    return lineCount(tIn.content ?? tIn.CodeContent ?? '');
+  if (/^(?:Write|write_file|write_to_file)$/i.test(tn)) {
+    return lineCount(tIn.content ?? tIn.CodeContent ?? tIn.Content ?? '');
   }
   return 0;
 }
@@ -720,7 +728,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
   const isDiscoveryTool = DISCOVERY_TOOL_REGEX.test(toolName);
   const isMutationTool = EDIT_WRITE_SCOPE_LOCK_REGEX.test(toolName);
   const isMcpTool = /^mcp__/i.test(toolName);
-  const normRelTarget = rawPath ? normalizeScopePath(rawPath, baseCwd).toLowerCase() : '';
+  const normRelTarget = rawPath ? normalizePlatformPathKey(normalizeScopePath(rawPath, baseCwd)) : '';
   const normRawPath = rawPath ? rawPath.replace(/\\/g, '/') : '';
   const isRulesOrMcpTarget = Boolean(normRelTarget) && ALWAYS_ON_RULES_OR_MCP_RE.test(normRelTarget);
   const isSubagentDefinitionTarget =
@@ -1080,7 +1088,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
         if (fs.existsSync(absIntPath)) {
           const stInt = fs.statSync(absIntPath);
           if (stInt.isFile() && stInt.size > 0 && stInt.size <= 1024 * 1024) {
-            const normIntKey = absIntPath.replace(/\\/g, '/').toLowerCase();
+            const normIntKey = normalizePlatformPathKey(absIntPath);
             const { store: intStore } = loadReadSnapStore(baseCwd, sessionId, cwdOptions);
             const entry = intStore.__readIntervals?.[normIntKey];
             const entryFresh = isReadIntervalEntryFresh(entry, {
@@ -1233,7 +1241,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
               (store) => {
                 recordReadIntervalEntry(
                   store,
-                  absClampPath.replace(/\\/g, '/').toLowerCase(),
+                  normalizePlatformPathKey(absClampPath),
                   stClamp,
                   clampStart,
                   clampEnd,
@@ -1409,7 +1417,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
               (store) => {
                 recordReadIntervalEntry(
                   store,
-                  absRecPath.replace(/\\/g, '/').toLowerCase(),
+                  normalizePlatformPathKey(absRecPath),
                   stRec,
                   recStart,
                   recEnd,

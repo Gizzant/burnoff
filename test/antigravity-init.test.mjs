@@ -109,7 +109,7 @@ test('initBurnoff --client antigravity merges .agents/hooks.json safely, preserv
   }
 });
 
-test('initBurnoff project install uses unquoted relative paths when packageRoot contains whitespace and doctor probes pass with {}', async () => {
+test('initBurnoff project install uses a space-free workspace-relative shim when packageRoot, home and workspace contain whitespace and doctor probes from the workspace root', async () => {
   const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff ag space '));
   const pkgWithSpace = path.join(baseTmp, 'pkg');
   const projDir = path.join(baseTmp, 'workspace');
@@ -144,16 +144,18 @@ test('initBurnoff project install uses unquoted relative paths when packageRoot 
     const projPostCmd = projWritten.burnoff.PostToolUse[0].hooks[0].command;
     assert.equal(hasQuotedAntigravityPath(projPreCmd), false);
     assert.equal(hasQuotedAntigravityPath(projPostCmd), false);
-    assert.equal(projPreCmd.includes('../'), true, `Expected relative path from .agents/, got: ${projPreCmd}`);
-    assert.equal(projPostCmd.includes('../'), true, `Expected relative path from .agents/, got: ${projPostCmd}`);
+    // Antigravity spawns hooks from the workspace root, so the relative shim is NOT relative to .agents/.
+    assert.equal(projPreCmd, 'node .burnoff/hook-shim.mjs pre');
+    assert.equal(projPostCmd, 'node .burnoff/hook-shim.mjs post');
+    assert.equal(fs.existsSync(path.join(projDir, '.burnoff', 'hook-shim.mjs')), true);
     assert.equal(projPreCmd.includes('\\'), false);
     assert.equal(projPostCmd.includes('\\'), false);
 
-    // Direct Antigravity-style execution (whitespace split, shell: false) from .agents/
+    // Direct Antigravity-style execution (whitespace split, shell: false) from the workspace root
     const tokens = projPreCmd.trim().split(/\s+/);
     const execRun = spawnSync(tokens[0], tokens.slice(1), {
       shell: false,
-      cwd: path.join(projDir, '.agents'),
+      cwd: projDir,
       input: JSON.stringify({ conversationId: 'ag-space-proj', cwd: projDir, toolCall: { name: 'run_command', args: { CommandLine: 'git status' } } }),
       encoding: 'utf8',
       windowsHide: true
@@ -240,7 +242,7 @@ test('initBurnoff --client antigravity --global writes ~/.gemini/config/hooks.js
   }
 });
 
-test('initBurnoff --global uses unquoted relative paths when packageRoot or homeDir contains whitespace and doctor probes pass', async () => {
+test('initBurnoff --global installs a space-free absolute shim when packageRoot or homeDir contains whitespace and doctor probes pass', async () => {
   const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff ag global '));
   const pkgWithSpace = path.join(baseTmp, 'pkg');
   const projDir = path.join(baseTmp, 'workspace');
@@ -276,8 +278,9 @@ test('initBurnoff --global uses unquoted relative paths when packageRoot or home
     const globalPostCmd = globalWritten.burnoff.PostToolUse[0].hooks[0].command;
     assert.equal(hasQuotedAntigravityPath(globalPreCmd), false);
     assert.equal(hasQuotedAntigravityPath(globalPostCmd), false);
-    assert.equal(globalPreCmd.includes('../'), true, `Expected relative path from ~/.gemini/config/, got: ${globalPreCmd}`);
-    assert.equal(globalPostCmd.includes('../'), true, `Expected relative path from ~/.gemini/config/, got: ${globalPostCmd}`);
+    assert.equal(globalPreCmd.includes('../'), false, `Global command must not be relative, got: ${globalPreCmd}`);
+    assert.equal(globalPreCmd.split(/\s+/).length, 3, `Expected "node <space-free-shim> pre", got: ${globalPreCmd}`);
+    assert.equal(globalPostCmd.split(/\s+/).length, 3, `Expected "node <space-free-shim> post", got: ${globalPostCmd}`);
     assert.equal(globalPreCmd.includes('\\'), false);
     assert.equal(globalPostCmd.includes('\\'), false);
 
@@ -285,7 +288,7 @@ test('initBurnoff --global uses unquoted relative paths when packageRoot or home
     const postTokens = globalPostCmd.trim().split(/\s+/);
     const postRun = spawnSync(postTokens[0], postTokens.slice(1), {
       shell: false,
-      cwd: path.dirname(globalInit.antigravityHooksPath),
+      cwd: projDir,
       input: '{}',
       env: { ...process.env, BURNOFF_CLIENT: 'antigravity', HOME: tmpHome, USERPROFILE: tmpHome },
       encoding: 'utf8',

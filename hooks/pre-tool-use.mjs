@@ -14,6 +14,7 @@ import {
   exitWithStdoutJson,
   recordHookTrace,
   canFastAllowBoundedRead,
+  recordFastBoundedReadSnapshot,
   tryTier1PreToolFastPath
 } from './hook-io.mjs';
 import { tryFastDaemonRpc } from '../src/ipc/fast-client.mjs';
@@ -58,19 +59,25 @@ export function runPreToolUseHook(event = {}, options = {}) {
 
 function exitOnInternalFault(err, ioOverride = {}, client = 'claude-code') {
   const msg = err?.message || String(err);
+  const strict =
+    String(globalThis.process?.env?.BURNOFF_PRETOOL_FAIL_MODE || '').toLowerCase() === 'closed';
   if (client === 'antigravity') {
-    const adapter = getClientAdapter(client);
-    const failRes = adapter.renderFailOpen(msg, 'PreToolUse');
     const writeStderr =
       ioOverride.stderrWrite ||
       ioOverride.writeStderr ||
       ((s) => globalThis.process?.stderr?.write?.(s));
+    if (strict) {
+      const reason = `[Burnoff Fail-Closed] Internal pre-tool hook error: ${msg}`;
+      writeStderr(`${reason}\n`);
+      exitWithStdoutJson({ decision: 'deny', reason }, ioOverride);
+      return;
+    }
+    const adapter = getClientAdapter(client);
+    const failRes = adapter.renderFailOpen(msg, 'PreToolUse');
     writeStderr(failRes.stderr);
     exitWithStdoutJson(failRes.stdout, ioOverride);
     return;
   }
-  const strict =
-    String(globalThis.process?.env?.BURNOFF_PRETOOL_FAIL_MODE || '').toLowerCase() === 'closed';
   if (strict) {
     exitHardBlockStderr(`[Burnoff Fail-Closed] ${msg}`, 'PreToolUse', ioOverride);
     return;
@@ -126,7 +133,7 @@ export async function executePreToolUseCli(cliOptions = {}) {
       const ipcRes = await tryFastDaemonRpc(
         'hook.preToolUse',
         { client, event: payload },
-        { ipcPath: cliOptions.ipcPath }
+        { ipcPath: cliOptions.ipcPath, cwd: canonical.cwd }
       );
       if (ipcRes && ipcRes.fullVerdict === true) {
         emitPreToolResult(ipcRes, payload, traceBase, 'daemon_ipc', ioOverride);
@@ -134,6 +141,7 @@ export async function executePreToolUseCli(cliOptions = {}) {
       }
 
       if (canFastAllowBoundedRead(payload, { cwd: canonical.cwd })) {
+        recordFastBoundedReadSnapshot(payload, { cwd: canonical.cwd, client });
         const fastRes = client === 'antigravity' ? adapter.renderPre({ exitCode: 0, stdout: '', stderr: '', verdict: { decision: 'allow' } }) : { exitCode: 0, stdout: '', stderr: '' };
         emitPreToolResult(fastRes, payload, traceBase, 'bounded_read_fast', ioOverride);
         return;
@@ -144,14 +152,15 @@ export async function executePreToolUseCli(cliOptions = {}) {
     const res = runCore(payload, { persistState: true, ...(cliOptions.hookOptions || {}) });
     emitPreToolResult(res, payload, traceBase, 'core', ioOverride);
   } catch (err) {
-    const strict =
+    // Claude fail-closed exits 2; Antigravity fail-closed emits a JSON deny with exit 0.
+    const strictClaude =
       detectedClient !== 'antigravity' &&
       String(globalThis.process?.env?.BURNOFF_PRETOOL_FAIL_MODE || '').toLowerCase() === 'closed';
     recordHookTrace('PreToolUse', payload, {
       tracePath: cliOptions.tracePath,
       outcome: 'error',
       path: 'fault',
-      exitCode: strict ? 2 : 0,
+      exitCode: strictClaude ? 2 : 0,
       error: err?.message || String(err)
     });
     exitOnInternalFault(err, ioOverride, detectedClient);
@@ -163,6 +172,8 @@ if (isCliEntrypoint(import.meta.url)) {
     exitOnInternalFault(err);
   });
 }
+
+export { executePreToolUseCli as main };
 
 export default {
   runPreToolUseHookAsync,

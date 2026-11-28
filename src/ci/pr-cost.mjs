@@ -159,9 +159,45 @@ function parseGitLogNumstat(rawText = '', cwd = '') {
 /**
  * Runs local read-only `git log <base>..<head> --numstat` cleanly without shell expansion.
  */
+/**
+ * Parses an export `--since` value: a relative duration (`90m`, `12h`, `7d`, `2w`), an ISO date/datetime,
+ * or (legacy) a git revision that resolves to a commit. Anything else is `invalid`.
+ */
+export function parseSinceOption(rawSince, nowMs = Date.now(), { cwd } = {}) {
+  const raw = String(rawSince ?? '').trim();
+  if (!raw) return { kind: 'none' };
+  const rel = raw.match(/^(\d+)\s*(m|h|d|w)$/i);
+  if (rel) {
+    const unitMs = { m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 }[rel[2].toLowerCase()];
+    const sinceMs = nowMs - Number(rel[1]) * unitMs;
+    return { kind: 'time', sinceMs, sinceIso: new Date(sinceMs).toISOString() };
+  }
+  if (/^\d{4}-\d{2}-\d{2}(?:[T ].*)?$/.test(raw)) {
+    const ms = Date.parse(raw);
+    if (Number.isFinite(ms)) return { kind: 'time', sinceMs: ms, sinceIso: new Date(ms).toISOString() };
+    return { kind: 'invalid', error: `Invalid --since date "${raw}"` };
+  }
+  if (/^[\w./@^~-]+$/.test(raw) && !raw.startsWith('-')) {
+    try {
+      execFileSync('git', ['rev-parse', '--verify', '--quiet', `${raw}^{commit}`], {
+        cwd: path.resolve(cwd || process.cwd()),
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore']
+      });
+      return { kind: 'rev', rev: raw };
+    } catch {
+      // ignore: not a resolvable git revision, reported as invalid below
+    }
+  }
+  return {
+    kind: 'invalid',
+    error: `Invalid --since value "${raw}" (expected a duration like 7d or 12h, an ISO date like 2026-11-20, or a git revision)`
+  };
+}
+
 export function collectGitBranchCommits(
   cwd,
-  { base = 'main', head = 'HEAD', maxCommits = 100, fallbackToRecent = true } = {}
+  { base = 'main', head = 'HEAD', maxCommits = 100, since = null, fallbackToRecent = !since } = {}
 ) {
   const repoDir = path.resolve(cwd || process.cwd());
   const formatArg = '--format=COMMIT|%H|%aI|%an|%s';
@@ -174,11 +210,12 @@ export function collectGitBranchCommits(
     });
 
   try {
-    const raw = runGit([`${base}..${head}`]);
+    const raw = since ? runGit([head, `--since=${since}`]) : runGit([`${base}..${head}`]);
     return {
       ok: true,
       base,
       head,
+      ...(since ? { since } : {}),
       fallbackUsed: false,
       commits: parseGitLogNumstat(raw, repoDir)
     };
@@ -396,13 +433,24 @@ export function buildPrCostAttribution(options = {}) {
   const hasExplicitPriceOverride = options.pricePerMillionUsd !== undefined && options.pricePerMillionUsd !== null;
   const pricePerMillionUsd = Number(options.pricePerMillionUsd || 3.0);
 
+  const sinceInfo =
+    typeof options.since === 'string' && options.since.trim()
+      ? parseSinceOption(options.since, Date.now(), { cwd })
+      : { kind: 'none' };
+  if (sinceInfo.kind === 'invalid') {
+    return { ok: false, error: sinceInfo.error, base, head };
+  }
+  const sinceMs = sinceInfo.kind === 'time' ? sinceInfo.sinceMs : null;
+  const effectiveBase = sinceInfo.kind === 'rev' ? sinceInfo.rev : base;
+
   let commits = Array.isArray(options.commits) ? options.commits : null;
   let fallbackUsed = false;
   if (!commits) {
     const gitRes = collectGitBranchCommits(cwd, {
-      base,
+      base: effectiveBase,
       head,
-      fallbackToRecent: options.fallbackToRecent !== false
+      since: sinceInfo.kind === 'time' ? sinceInfo.sinceIso : null,
+      fallbackToRecent: options.fallbackToRecent !== false && sinceInfo.kind === 'none'
     });
     if (!gitRes.ok) {
       return { ok: false, error: gitRes.error, base, head };
@@ -480,7 +528,10 @@ export function buildPrCostAttribution(options = {}) {
       }
     }
   }
-  const normalizedSteps = rawSteps.map((s) => extractStepFields(s, cwd));
+  // When a time window is active, drop steps known to predate it (steps without timestamps are kept).
+  const normalizedSteps = rawSteps
+    .map((s) => extractStepFields(s, cwd))
+    .filter((s) => sinceMs === null || !Number.isFinite(s.tsMs) || s.tsMs >= sinceMs);
 
   const rawLedger = Array.isArray(options.ledgerEntries)
     ? options.ledgerEntries
@@ -817,8 +868,9 @@ export function buildPrCostAttribution(options = {}) {
     ok: true,
     format: PR_ATTRIBUTION_FORMAT,
     generatedAt: new Date().toISOString(),
-    base,
+    base: effectiveBase,
     head,
+    ...(sinceInfo.kind === 'time' ? { since: sinceInfo.sinceIso } : {}),
     fallbackUsed,
     summary: {
       sessionCount,
@@ -869,6 +921,32 @@ export function buildPrCostAttribution(options = {}) {
     commits: commitRows,
     topCostFiles
   };
+}
+
+function csvCell(value) {
+  const s = value === null || value === undefined ? '' : String(value);
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/**
+ * Flattens a PR attribution report into CSV: one `commit` row per commit plus a trailing `summary` row.
+ */
+export function formatPrAttributionCsv(report = {}) {
+  const isPrimitive = (v) => v === null || ['string', 'number', 'boolean'].includes(typeof v);
+  const commitRows = (Array.isArray(report.commits) ? report.commits : []).map((c) => ({ row_type: 'commit', ...c }));
+  const summaryRow = { row_type: 'summary', ...(report.summary || {}) };
+  const rows = [...commitRows, summaryRow];
+  const columns = ['row_type'];
+  for (const row of rows) {
+    for (const [key, value] of Object.entries(row)) {
+      if (isPrimitive(value) && !columns.includes(key)) columns.push(key);
+    }
+  }
+  const lines = [columns.map(csvCell).join(',')];
+  for (const row of rows) {
+    lines.push(columns.map((col) => csvCell(isPrimitive(row[col]) ? row[col] : '')).join(','));
+  }
+  return lines.join('\n') + '\n';
 }
 
 function formatUpstreamBreakdownTag(s = {}) {

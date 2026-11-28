@@ -6,6 +6,7 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getHomeDir } from '../config/paths.mjs';
@@ -182,6 +183,8 @@ if (!resolved) {
   process.exit(0);
 }
 
+// Hooks gate their CLI entrypoint on argv[1]; publish the real hook path so the dynamic import runs it.
+process.env.BURNOFF_SHIM_TARGET = resolved;
 await import(pathToFileURL(resolved).href);
 `;
 }
@@ -321,7 +324,64 @@ export function hasQuotedAntigravityPath(command = '') {
   return /["']/.test(String(command || ''));
 }
 
+/** True when a path is safe to embed unquoted in an Antigravity hook command (no whitespace, not an ephemeral mount). */
+function isSpaceFreeCommandPath(filePath) {
+  const norm = normalizeCommandPath(filePath);
+  return !/\s/.test(norm) && !/^\/(?:sessions|mnt|workspaces?)\//i.test(norm);
+}
+
+/**
+ * Chooses where the Antigravity hook shim lives so the emitted command never contains whitespace.
+ * Antigravity splits hook commands on whitespace (no shell) and spawns them from the workspace root,
+ * so relative commands are resolved from `cwd`, never from `.agents/`.
+ */
+export function planAntigravityShim({
+  useShim = false,
+  isGlobal = false,
+  cwd,
+  homeDir,
+  pkgRoot,
+  claudeShimPath = null
+} = {}) {
+  const warnings = [];
+  const hookTargets = ['pre-tool-use.mjs', 'post-tool-use.mjs'].map((f) => path.join(pkgRoot, 'hooks', f));
+  const homeShim = path.join(homeDir, '.burnoff', 'bin', 'hook-shim.mjs');
+  const cwdShim = path.join(cwd, '.burnoff', 'hook-shim.mjs');
+
+  if (!useShim && hookTargets.every(isSpaceFreeCommandPath)) {
+    return { shimPath: null, relativeShim: null, warnings };
+  }
+
+  const preferred = useShim ? claudeShimPath || (isGlobal ? homeShim : cwdShim) : null;
+  if (preferred && isSpaceFreeCommandPath(preferred)) {
+    return { shimPath: preferred, relativeShim: null, warnings };
+  }
+  if (isSpaceFreeCommandPath(homeShim)) {
+    return { shimPath: homeShim, relativeShim: null, warnings };
+  }
+  if (!isGlobal) {
+    if (isSpaceFreeCommandPath(cwdShim)) {
+      return { shimPath: cwdShim, relativeShim: null, warnings };
+    }
+    return { shimPath: cwdShim, relativeShim: '.burnoff/hook-shim.mjs', warnings };
+  }
+  const tmpShim = path.join(os.tmpdir(), 'burnoff', 'bin', 'hook-shim.mjs');
+  if (isSpaceFreeCommandPath(tmpShim)) {
+    warnings.push(
+      `Home directory contains whitespace; installed the Antigravity hook shim under ${normalizeCommandPath(tmpShim)} (space-free). Re-run "burnoff init --global" if the OS clears the temp directory.`
+    );
+    return { shimPath: tmpShim, relativeShim: null, warnings };
+  }
+  warnings.push(
+    'Home directory and temp directory both contain whitespace; Antigravity splits hook commands on whitespace, so the global hook may fail to spawn. Prefer a project-local install (burnoff init --client antigravity).'
+  );
+  return { shimPath: homeShim, relativeShim: null, warnings };
+}
+
 function resolveAntigravityHookCommand(hookFileName, shimArg, options = {}) {
+  if (options.relativeShim) {
+    return `node ${options.relativeShim} ${shimArg}`;
+  }
   const root = path.resolve(options.packageRoot || PACKAGE_ROOT);
   const absTarget = options.shimPath
     ? path.resolve(options.shimPath)
@@ -329,18 +389,16 @@ function resolveAntigravityHookCommand(hookFileName, shimArg, options = {}) {
   const suffix = options.shimPath ? ` ${shimArg}` : '';
   const normAbs = normalizeCommandPath(absTarget);
 
-  if (!/\s/.test(normAbs) && !/^\/(?:sessions|mnt|workspaces?)\//i.test(normAbs)) {
+  if (isSpaceFreeCommandPath(absTarget)) {
     return `node ${normAbs}${suffix}`;
   }
 
-  const homeDir = options.homeDir || getHomeDir();
-  const cwd = path.resolve(options.cwd || process.cwd());
-  const hooksDir = path.resolve(
-    options.hooksDir ||
-      (options.global ? path.join(homeDir, '.gemini', 'config') : path.join(cwd, '.agents'))
-  );
-  const relPath = path.relative(hooksDir, absTarget).replace(/\\/g, '/');
-  return `node ${relPath}${suffix}`;
+  // Direct callers without a planned shim: Antigravity spawns hooks from the workspace root.
+  if (!options.global && options.cwd) {
+    const relPath = path.relative(path.resolve(options.cwd), absTarget).replace(/\\/g, '/');
+    if (relPath && !/\s/.test(relPath)) return `node ${relPath}${suffix}`;
+  }
+  return `node ${normAbs}${suffix}`;
 }
 
 /**
@@ -415,11 +473,14 @@ export function initBurnoff(options = {}) {
   const installAntigravity = clients.includes('antigravity');
 
   const warnings = [];
-  const shimPath = installClaude && useShim ? path.join(cwd, '.claude', 'burnoff-hook-shim.mjs') : null;
-  const agShimPath =
-    installAntigravity && useShim
-      ? (shimPath || path.join(cwd, '.burnoff', 'hook-shim.mjs'))
-      : null;
+  // Global Claude installs live in ~/.claude (settings.json); project installs stay in <cwd>/.claude.
+  const claudeDir = isGlobal ? path.join(homeDir, '.claude') : path.join(cwd, '.claude');
+  const shimPath = installClaude && useShim ? path.join(claudeDir, 'burnoff-hook-shim.mjs') : null;
+  const agPlan = installAntigravity
+    ? planAntigravityShim({ useShim, isGlobal, cwd, homeDir, pkgRoot, claudeShimPath: shimPath })
+    : { shimPath: null, relativeShim: null, warnings: [] };
+  const agShimPath = agPlan.shimPath;
+  warnings.push(...agPlan.warnings);
 
   if (ephemeralNpx) {
     warnings.push(
@@ -427,7 +488,9 @@ export function initBurnoff(options = {}) {
     );
   }
 
-  let settingsPath = path.join(cwd, '.claude', 'settings.local.json');
+  const settingsPath = isGlobal
+    ? path.join(homeDir, '.claude', 'settings.json')
+    : path.join(cwd, '.claude', 'settings.local.json');
   let hooks = null;
   if (installClaude) {
     hooks = buildClaudeHooksConfig({
@@ -489,7 +552,8 @@ export function initBurnoff(options = {}) {
       hooksDir: path.dirname(antigravityHooksPath),
       global: isGlobal,
       packageRoot: pkgRoot,
-      ...(agShimPath ? { shimPath: agShimPath } : {})
+      ...(agShimPath ? { shimPath: agShimPath } : {}),
+      ...(agPlan.relativeShim ? { relativeShim: agPlan.relativeShim } : {})
     });
 
     const currentAg = readJsonObjectSafe(antigravityHooksPath);
@@ -508,7 +572,8 @@ export function initBurnoff(options = {}) {
 
   let excludePath = null;
   let excludeUpdated = false;
-  const gitDir = !isGlobal || installClaude ? resolveGitDir(cwd) : null;
+  // Global installs never touch a project's .git/info/exclude.
+  const gitDir = !isGlobal ? resolveGitDir(cwd) : null;
   if (gitDir) {
     excludePath = path.join(gitDir, 'info', 'exclude');
     const prevExclude = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
@@ -554,12 +619,16 @@ export function uninstallBurnoff(options = {}) {
   const uninstallClaude = clients.includes('claude');
   const uninstallAntigravity = clients.includes('antigravity');
 
-  const settingsPath = path.join(cwd, '.claude', 'settings.local.json');
+  const settingsPath = isGlobal
+    ? path.join(homeDir, '.claude', 'settings.json')
+    : path.join(cwd, '.claude', 'settings.local.json');
   let removedSettings = false;
   let updatedSettings = false;
 
   if (uninstallClaude) {
-    const shimPath = path.join(cwd, '.claude', 'burnoff-hook-shim.mjs');
+    const shimPath = isGlobal
+      ? path.join(homeDir, '.claude', 'burnoff-hook-shim.mjs')
+      : path.join(cwd, '.claude', 'burnoff-hook-shim.mjs');
     if (fs.existsSync(shimPath) && !dryRun) {
       try {
         fs.unlinkSync(shimPath);
@@ -631,7 +700,7 @@ export function uninstallBurnoff(options = {}) {
           fs.unlinkSync(settingsPath);
           const claudeDir = path.dirname(settingsPath);
           try {
-            if (fs.existsSync(claudeDir) && fs.readdirSync(claudeDir).length === 0) {
+            if (!isGlobal && fs.existsSync(claudeDir) && fs.readdirSync(claudeDir).length === 0) {
               fs.rmdirSync(claudeDir);
             }
           } catch (err) {
@@ -654,12 +723,20 @@ export function uninstallBurnoff(options = {}) {
   let updatedAntigravityHooks = false;
 
   if (uninstallAntigravity) {
-    const agShimPath = path.join(cwd, '.burnoff', 'hook-shim.mjs');
-    if (fs.existsSync(agShimPath) && !dryRun) {
-      try {
-        fs.unlinkSync(agShimPath);
-      } catch (err) {
-        void err; // ignore: Antigravity shim unlink best-effort
+    const agShimPaths = [path.join(cwd, '.burnoff', 'hook-shim.mjs')];
+    if (isGlobal) {
+      agShimPaths.push(
+        path.join(homeDir, '.burnoff', 'bin', 'hook-shim.mjs'),
+        path.join(os.tmpdir(), 'burnoff', 'bin', 'hook-shim.mjs')
+      );
+    }
+    for (const agShimPath of agShimPaths) {
+      if (fs.existsSync(agShimPath) && !dryRun) {
+        try {
+          fs.unlinkSync(agShimPath);
+        } catch (err) {
+          void err; // ignore: Antigravity shim unlink best-effort
+        }
       }
     }
 
@@ -693,7 +770,7 @@ export function uninstallBurnoff(options = {}) {
 
   let excludePath = null;
   let excludeUpdated = false;
-  const gitDir = resolveGitDir(cwd);
+  const gitDir = isGlobal ? null : resolveGitDir(cwd);
   if (gitDir) {
     excludePath = path.join(gitDir, 'info', 'exclude');
     if (fs.existsSync(excludePath)) {
@@ -734,6 +811,7 @@ export default {
   ANTIGRAVITY_POST_TOOL_MATCHER,
   buildClaudeHooksConfig,
   buildAntigravityHooksConfig,
+  planAntigravityShim,
   hasQuotedAntigravityPath,
   resolveInitClients,
   initBurnoff,

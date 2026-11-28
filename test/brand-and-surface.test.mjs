@@ -75,7 +75,21 @@ test('package.json has 0 runtime dependencies and clean ESM surface', () => {
   assert.ok(pkg.files.includes('docs/CLAUDE_CODE_PLUGIN.md'));
   assert.ok(pkg.files.includes('docs/DESIGN_PARTNER_INTAKE.md'));
   assert.equal(pkg.files.includes('hooks/'), false);
-  assert.equal(pkg.files.includes('hooks/hooks.json'), false);
+  assert.ok(pkg.files.includes('hooks/hooks.json'), 'plugin hook manifest must ship in the npm package');
+
+  const hooksJsonPath = path.join(REPO_ROOT, 'hooks', 'hooks.json');
+  const disk = JSON.parse(fs.readFileSync(hooksJsonPath, 'utf8'));
+  const commands = Object.values(disk.hooks || {})
+    .flat()
+    .flatMap((group) => group.hooks || [])
+    .map((h) => String(h.command || ''));
+  assert.ok(commands.length >= 9);
+  for (const command of commands) {
+    assert.ok(
+      command.includes('${CLAUDE_PLUGIN_ROOT}/hooks/'),
+      `hooks.json command must resolve via CLAUDE_PLUGIN_ROOT: ${command}`
+    );
+  }
 });
 
 test('hook wiring covers tool, session, model-switch, and prompt events', () => {

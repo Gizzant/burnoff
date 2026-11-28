@@ -26,8 +26,5 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
 
-      - name: Brand & surface check
-        run: npm run check:brands
-
       - name: Run test suite
         run: npm test

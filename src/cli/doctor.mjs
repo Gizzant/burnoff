@@ -237,7 +237,8 @@ function inspectAntigravityHookWiring(cwd, homeDir = getHomeDir(), options = {})
   };
   if (installed && !options.skipAntigravityProbe) {
     const active = project.installed ? project : global;
-    const probeCwd = path.dirname(active.path);
+    // Antigravity spawns hook commands from the workspace root, so probe from there (not from .agents/).
+    const probeCwd = cwd;
     const probes = [
       ...active.preCommands.map((cmd) => probeAntigravityHookCommand(cmd, probeCwd, 'PreToolUse')),
       ...active.postCommands.map((cmd) => probeAntigravityHookCommand(cmd, probeCwd, 'PostToolUse'))
@@ -275,17 +276,34 @@ function inspectAntigravityHookWiring(cwd, homeDir = getHomeDir(), options = {})
   };
 }
 
-function inspectHookWiring(cwd) {
+function claudeSettingsWireBurnoff(settingsPath) {
+  try {
+    if (!fs.existsSync(settingsPath)) return false;
+    const hooks = JSON.parse(fs.readFileSync(settingsPath, 'utf8'))?.hooks || {};
+    const text = JSON.stringify(hooks);
+    return text.includes('pre-tool-use.mjs') || text.includes('burnoff-hook-shim.mjs');
+  } catch {
+    return false; // ignore: malformed settings are reported as unwired
+  }
+}
+
+function inspectHookWiring(cwd, homeDir = getHomeDir()) {
   const settingsLocalPath = path.join(cwd, '.claude', 'settings.local.json');
+  const globalSettingsPath = path.join(homeDir, '.claude', 'settings.json');
+  // Project settings win; fall back to a global Claude install (~/.claude/settings.json).
+  const useGlobal =
+    !claudeSettingsWireBurnoff(settingsLocalPath) && claudeSettingsWireBurnoff(globalSettingsPath);
+  const activeSettingsPath = useGlobal ? globalSettingsPath : settingsLocalPath;
+  const scope = useGlobal ? 'global' : 'project';
   let preToolHook = false;
   let postToolHook = false;
   let postToolFailureHook = false;
   let sessionStartHook = false;
   let preCompactHook = false;
 
-  if (fs.existsSync(settingsLocalPath)) {
+  if (fs.existsSync(activeSettingsPath)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(settingsLocalPath, 'utf8'));
+      const parsed = JSON.parse(fs.readFileSync(activeSettingsPath, 'utf8'));
       const hooks = parsed?.hooks || {};
       const containsHook = (groups, targetName, shimToken) =>
         Array.isArray(groups) &&
@@ -333,6 +351,8 @@ function inspectHookWiring(cwd) {
 
   return {
     settingsLocalPath,
+    settingsPath: activeSettingsPath,
+    scope,
     installed: preToolHook && postToolHook,
     preToolHook,
     postToolHook,
@@ -397,7 +417,7 @@ export async function runDoctor(options = {}) {
   const nodeSupported = isSupportedNodeVersion(nodeVersion);
   const nativeSqlite = hasNativeNodeSqlite(nodeVersion);
   const policy = loadBurnoffPolicy(cwd);
-  const hooks = inspectHookWiring(cwd);
+  const hooks = inspectHookWiring(cwd, homeDir);
   const antigravityHooks = inspectAntigravityHookWiring(cwd, homeDir, options);
   const fts5DbPath = getDefaultToolLogsDbPath(explicitHomeDir);
   const fts5Stats = getFts5CompressionStats(fts5DbPath, { homeDir: explicitHomeDir });
@@ -504,6 +524,7 @@ export async function runDoctor(options = {}) {
       sourcePath: policy.sourcePath,
       exists: policy.exists,
       parseError: Boolean(policy.parseError),
+      parseErrorMessage: policy.parseErrorMessage || null,
       guardMode: policy.guards?.mode || 'guard',
       postOutputMode: resolvePostOutputMode(policy.postTool),
       strictTestIntegrity: Boolean(policy.guards?.strictTestIntegrity),
@@ -541,7 +562,7 @@ export async function runDoctor(options = {}) {
  */
 export function formatDoctorReport(report = {}) {
   const claudeLine = report.hooks?.installed
-    ? `installed (.claude/settings.local.json) [PostToolUseFailure=${report.hooks.postToolFailureHook ? 'ok' : 'missing'}]`
+    ? `installed (${report.hooks.scope === 'global' ? '~/.claude/settings.json' : '.claude/settings.local.json'}) [PostToolUseFailure=${report.hooks.postToolFailureHook ? 'ok' : 'missing'}]`
     : 'not installed';
   const agBase = report.antigravityHooks?.project?.installed
     ? 'installed (.agents/hooks.json)'
@@ -566,6 +587,11 @@ export function formatDoctorReport(report = {}) {
     `  Ledger        : $${Number(report.ledger?.avoidedWriteUSD || 0).toFixed(4)} avoided | $${Number(report.ledger?.platformCacheUSD || 0).toFixed(4)} cache discount (${report.ledger?.entryCount ?? 0} receipts)`,
     `  Atomic I/O    : ${report.atomicIo?.renameRetries ?? 0} rename retries, ${report.atomicIo?.renameExhausted ?? 0} exhausted`
   ];
+  if (report.policy?.parseError) {
+    lines.push(
+      `  Policy parse error: ${report.policy.parseErrorMessage || 'malformed .burnoff.yaml'} (policy defaults are in effect)`
+    );
+  }
   if (report.gc?.performed) {
     lines.push(
       `  GC            : pruned=${report.gc.fts5Pruned?.deletedRows ?? 0} FTS5 rows, reaped=${report.gc.reapedCacheFiles} cache files (${report.gc.reclaimedBytes} bytes), rotated=${report.gc.ledgerRotation?.rotatedCount ?? 0} ledger entries`
