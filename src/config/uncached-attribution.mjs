@@ -30,12 +30,15 @@ export const ATTRIBUTION_BUCKETS = Object.freeze([
 export const UNEXPLAINED_RESET_LIKELY_CAUSES = Object.freeze([
   'dynamic tool-list mutation or /mcp reload',
   '/reload-plugins --force mid-session',
+  'Anthropic 20-block cache lookback exceeded (likely_lookback_miss)',
   'gateway cache_control stripping or volatile system-prompt header',
   'provider implicit-cache eviction under server load'
 ]);
 
 const UPSTREAM_EVICTION_ADVICE =
   'Uncached tokens attributed to upstream Gemini 4 serving eviction or shard cut; do not run /compact or shorten prompts (compacting forces another uncached rebuild).';
+const LIKELY_LOOKBACK_MISS_ADVICE =
+  "Cold rebuild after a turn appended >=20 cache positions with no prefix change -- likely the provider's 20-block lookback, not a mutation. Not fixable from hooks; narrower per-turn tool fan-out reduces it.";
 const CLAUDE_55_COMPACT_GUIDANCE =
   'Claude 5.5 /compact missed the warm prompt cache (#99624), rewriting full history; avoid unnecessary /compact on warm <1h sessions.';
 const ORCHESTRATOR_THRASH_GUIDANCE =
@@ -290,6 +293,10 @@ function normalizeCallRecord(raw = {}, orderIdx = 0) {
       0,
       Number(raw.contentBlocksSinceBreakpoint ?? raw.content_blocks_since_breakpoint ?? raw.contentBlockCount ?? 0) || 0
     ),
+    appendedPositionsSincePrevCall: Math.max(
+      0,
+      Number(raw.appendedPositionsSincePrevCall ?? raw.appended_positions_since_prev_call ?? 0) || 0
+    ),
     disableExperimentalBetas: Boolean(
       raw.disableExperimentalBetas ||
       raw.claudeCodeDisableExperimentalBetas ||
@@ -377,6 +384,7 @@ export function attributeUncachedTokens(calls = [], options = {}) {
   const newTurnDeltaState = { calls: 0, tokens: 0, rawUsd: 0 };
   const upstreamEvictionState = { calls: 0, tokens: 0, rawUsd: 0, byPattern: {} };
   const actionableResetState = { calls: 0, tokens: 0, rawUsd: 0 };
+  const likelyLookbackMissState = { calls: 0, tokens: 0, rawUsd: 0 };
   const claude55MissState = { calls: 0, tokens: 0, cacheCreationTokens: 0, rawUsd: 0 };
   const orchestratorThrashState = { calls: 0, tokens: 0, rawUsd: 0 };
   const routerPingPongState = { events: 0, calls: 0, tokens: 0, rawUsd: 0 };
@@ -533,11 +541,18 @@ export function attributeUncachedTokens(calls = [], options = {}) {
                   (is20BlockLookback
                     ? { pattern: 'anthropic_20_block_lookback', issueRef: 'anthropic-20-block-lookback' }
                     : null);
+                const isLikelyLookbackMiss = Boolean(
+                  !effectiveEviction &&
+                    isAnthropicModel &&
+                    !hasToolsetMutation &&
+                    !(c.hadCompactionBefore || c.isCompactionBoundary || c.isCompactSummary) &&
+                    c.appendedPositionsSincePrevCall >= 20
+                );
                 const truncationKind = (c.hadCompactionBefore || c.isCompactionBoundary || c.isCompactSummary)
                   ? 'compaction_reset'
                   : hasToolsetMutation
                     ? 'toolset_or_mcp_mutation'
-                    : is20BlockLookback
+                    : (is20BlockLookback || isLikelyLookbackMiss)
                       ? 'anthropic_20_block_lookback'
                       : c.cacheRead === 0
                         ? 'front_slice'
@@ -547,7 +562,9 @@ export function attributeUncachedTokens(calls = [], options = {}) {
                   : truncationKind === 'toolset_or_mcp_mutation'
                     ? `MCP/toolset or hook mutation invalidated prefix (${matchedPrefixTokens.toLocaleString('en-US')} matched of prior ${prevAnyPrompt.toLocaleString('en-US')})`
                     : truncationKind === 'anthropic_20_block_lookback'
-                      ? `Anthropic 20-block lookback window exceeded (>=20 blocks/tool uses between cache breakpoints; ${matchedPrefixTokens.toLocaleString('en-US')} matched of prior ${prevAnyPrompt.toLocaleString('en-US')})`
+                      ? (isLikelyLookbackMiss
+                        ? `likely 20-block lookback miss (${c.appendedPositionsSincePrevCall} appended positions since prev call; ${matchedPrefixTokens.toLocaleString('en-US')} matched of prior ${prevAnyPrompt.toLocaleString('en-US')})`
+                        : `Anthropic 20-block lookback window exceeded (>=20 blocks/tool uses between cache breakpoints; ${matchedPrefixTokens.toLocaleString('en-US')} matched of prior ${prevAnyPrompt.toLocaleString('en-US')})`)
                       : truncationKind === 'front_slice'
                         ? `history sliced at the front (0 matched prefix tokens of prior ${prevAnyPrompt.toLocaleString('en-US')})`
                         : `history truncated/mutated after ~${matchedPrefixTokens.toLocaleString('en-US')} matched prefix tokens (${(matchedPrefixRatio * 100).toFixed(1)}% of prior ${prevAnyPrompt.toLocaleString('en-US')})`;
@@ -566,7 +583,16 @@ export function attributeUncachedTokens(calls = [], options = {}) {
                   uncached: c.uncached,
                   model: c.model,
                   label: c.label,
-                  classification: effectiveEviction ? 'upstream_provider_eviction' : 'actionable_prefix_reset',
+                  classification: effectiveEviction
+                    ? 'upstream_provider_eviction'
+                    : (isLikelyLookbackMiss ? 'likely_lookback_miss' : 'actionable_prefix_reset'),
+                  ...(isLikelyLookbackMiss
+                    ? {
+                        attributionStatus: 'heuristic',
+                        advice: LIKELY_LOOKBACK_MISS_ADVICE,
+                        appendedPositionsSincePrevCall: c.appendedPositionsSincePrevCall
+                      }
+                    : {}),
                   evictionPattern: effectiveEviction ? effectiveEviction.pattern : null,
                   issueRef: effectiveEviction ? effectiveEviction.issueRef : null
                 };
@@ -614,6 +640,10 @@ export function attributeUncachedTokens(calls = [], options = {}) {
           if (c.uncachedUsd !== null) upstreamEvictionState.rawUsd += c.uncachedUsd;
           upstreamEvictionState.byPattern[resetContext.evictionPattern] =
             (upstreamEvictionState.byPattern[resetContext.evictionPattern] || 0) + 1;
+        } else if (resetContext.classification === 'likely_lookback_miss') {
+          likelyLookbackMissState.calls += 1;
+          likelyLookbackMissState.tokens += c.uncached;
+          if (c.uncachedUsd !== null) likelyLookbackMissState.rawUsd += c.uncachedUsd;
         } else {
           actionableResetState.calls += 1;
           actionableResetState.tokens += c.uncached;
@@ -783,6 +813,15 @@ export function attributeUncachedTokens(calls = [], options = {}) {
           tokens: actionableResetState.tokens,
           shareOfBucketPct: b.tokens > 0 ? Number(((actionableResetState.tokens / b.tokens) * 100).toFixed(1)) : 0,
           estimatedUsd: Number(actionableResetState.rawUsd.toFixed(2))
+        },
+        likely_lookback_miss: {
+          calls: likelyLookbackMissState.calls,
+          tokens: likelyLookbackMissState.tokens,
+          shareOfBucketPct: b.tokens > 0 ? Number(((likelyLookbackMissState.tokens / b.tokens) * 100).toFixed(1)) : 0,
+          estimatedUsd: Number(likelyLookbackMissState.rawUsd.toFixed(2)),
+          classification: 'likely_lookback_miss',
+          attributionStatus: 'heuristic',
+          advice: LIKELY_LOOKBACK_MISS_ADVICE
         }
       };
       outBucket.truncationSummary = truncationSummary;
@@ -809,7 +848,8 @@ export function attributeUncachedTokens(calls = [], options = {}) {
   const actionableWasteTokens =
     bucketState.idle_ttl_miss.tokens +
     bucketState.model_or_effort_switch.tokens +
-    actionableResetState.tokens;
+    actionableResetState.tokens +
+    likelyLookbackMissState.tokens;
   const grossWasteTokens = actionableWasteTokens + excludedUpstreamTokens;
   const excludedUpstreamSharePct =
     totalUncachedTokens > 0 ? Number(((excludedUpstreamTokens / totalUncachedTokens) * 100).toFixed(1)) : 0;

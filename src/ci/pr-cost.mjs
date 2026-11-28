@@ -629,6 +629,7 @@ export function buildPrCostAttribution(options = {}) {
       hadToolsetChange: st.hadToolsetChange,
       hadMcpReload: st.hadMcpReload,
       hadHookEdit: st.hadHookEdit,
+      appendedPositionsSincePrevCall: Number(st.appendedPositionsSincePrevCall ?? 0),
       disableExperimentalBetas: st.disableExperimentalBetas,
       cacheTtlTier: st.cacheTtlTier
     }));

@@ -40,6 +40,9 @@
       "sourceUrl": "https://openrouter.ai/api/v1/models",
       "verifiedAt": "2026-11-15",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 512,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "claude-fable-5-1": {
@@ -66,6 +69,9 @@
       "sourceUrl": "https://openrouter.ai/api/v1/models",
       "verifiedAt": "2026-11-15",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 512,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "claude-fable-5": {
@@ -90,6 +96,9 @@
       },
       "source": "OpenRouter /api/v1/models & Claude Code 2.1.325 bakedCatalog (tier_10_50)",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 512,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "claude-opus-5-5": {
@@ -116,6 +125,9 @@
       "sourceUrl": "https://openrouter.ai/api/v1/models",
       "verifiedAt": "2026-11-15",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 512,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "claude-sonnet-5-5": {
@@ -142,6 +154,9 @@
       "sourceUrl": "https://openrouter.ai/api/v1/models",
       "verifiedAt": "2026-11-15",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 512,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "claude-haiku-5-5": {
@@ -166,6 +181,9 @@
       },
       "source": "OpenRouter /api/v1/models & Claude Code 2.1.325 bakedCatalog (haiku_55)",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 512,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": {
         "thresholdTokens": 100000,
         "preCliffWarningTokens": 90000,
@@ -547,6 +565,9 @@
       },
       "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 512,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "claude-sonnet-5": {
@@ -571,6 +592,9 @@
       },
       "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 1024,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "claude-opus-4-8": {
@@ -595,6 +619,9 @@
       },
       "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 1024,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": {
         "thresholdTokens": 200000,
         "preCliffWarningTokens": 180000,
@@ -632,6 +659,9 @@
       },
       "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 2048,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": {
         "thresholdTokens": 200000,
         "preCliffWarningTokens": 180000,
@@ -669,6 +699,9 @@
       },
       "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 4096,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": {
         "thresholdTokens": 200000,
         "preCliffWarningTokens": 180000,
@@ -706,6 +739,9 @@
       },
       "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 4096,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "claude-opus-4-1": {
@@ -730,6 +766,9 @@
       },
       "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 1024,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "claude-opus-4-0": {
@@ -754,6 +793,9 @@
       },
       "source": "Claude Code 2.1.325 bakedCatalog (tier_15_75) & OpenRouter /api/v1/models (anthropic/claude-opus-4)",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 1024,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "claude-sonnet-4-6": {
@@ -778,6 +820,9 @@
       },
       "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 1024,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": {
         "thresholdTokens": 200000,
         "preCliffWarningTokens": 180000,
@@ -815,6 +860,9 @@
       },
       "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 1024,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "claude-sonnet-4-0": {
@@ -839,6 +887,9 @@
       },
       "source": "Claude Code 2.1.325 bakedCatalog (tier_3_15) & OpenRouter /api/v1/models (anthropic/claude-sonnet-4)",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 1024,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "claude-haiku-4-5": {
@@ -863,6 +914,9 @@
       },
       "source": "OpenRouter /api/v1/models",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 4096,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "claude-3-7-sonnet": {
@@ -959,6 +1013,9 @@
       },
       "source": "Claude Code 2.1.325 bakedCatalog (tier_10_50; OpenRouter price unverified)",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 512,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "claude-mythos-5-1": {
@@ -983,6 +1040,9 @@
       },
       "source": "Claude Code 2.1.325 bakedCatalog (tier_10_50_cache_read_0_25; OpenRouter price unverified)",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 512,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "claude-mythos-5-2": {
@@ -1007,6 +1067,9 @@
       },
       "source": "Claude Code 2.1.325 bakedCatalog (tier_8_40_cache_read_0_20; OpenRouter price unverified)",
       "dateRead": "2026-11-15",
+      "minCacheableTokens": 512,
+      "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "gpt-6-1-sol": {

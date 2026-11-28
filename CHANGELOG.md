@@ -3,6 +3,9 @@
 ## [Unreleased] - Phase 8 post-review hardening
 
 ### Added
+- **Per-model `minCacheableTokens` coverage** (`src/config/catalog.json`, `src/config/pricing.mjs`): populated documented Anthropic minimum cacheable prompt lengths (512 / 1024 / 2048 / 4096) with `minCacheableSourceUrl` and `minCacheableCheckedOn: '2026-11-28'` metadata across catalog entries and rate cards, and wired `resolveModelRateCard` to read catalog thresholds (keeping 4096 as the unmapped default).
+- **`likely_lookback_miss` uncached attribution sub-bucket** (`src/storage/jsonl-parser.mjs`, `src/config/uncached-attribution.mjs`, `src/cli/audit.mjs`): tracks `appendedPositionsSincePrevCall` on main-thread API calls (deduped by `message.id`, collapsing consecutive `tool_use` and `tool_result` runs to 1 position each) and surfaces heuristic `likely_lookback_miss` resets (`>=20` positions on Anthropic models, still inside `actionableWasteTokens`) in `formatAuditReport`.
+- **Mid-session subagent definition guards** (`src/guards/pre-tool-engine.mjs`, `src/cli/startup-audit.mjs`): added `BO-MOD-02` `SUBAGENT_DEFINITION_EDIT` advisory when editing `.claude/agents/*.md` or `~/.claude/agents/*.md` after turn 1, and extended `BO-CFG-11` to flag `SessionStart` hook commands that write into `.claude/agents/`.
 - **`PreModelSwitch` / `PostModelSwitch` hooks**: routed through `hooks/session-lifecycle.mjs` to `src/guards/model-switch-hook.mjs`. Pre warns on warm-prefix model switches and A->B->A ping-pong; `guards.modelSwitchAction: 'deny'` (default `'allow'`) blocks via exit 2. Post is observational and records `lastModel` / `recentModels`. Read snapshots are not cleared on a model switch. New policy keys: `guards.modelSwitchAction`, `guards.modelSwitchWarmMinTokens` (default `10000`).
 - **`resolveEffortLevel` / `effortChangePreservesCache`** (`src/config/effort.mjs`): shared effort normalization (object `{ level }` payloads, `$CLAUDE_EFFORT` fallback on `UserPromptSubmit`, prior-state and transcript fallback) and a model/provider cache-safety check (5.5-generation and Fable 5.1+ on first-party API; Bedrock/Vertex/Foundry excluded).
 - **`resolveHostShellOutputCap`**: honors `bashOutputMaxChars` (clamped to 4,000-128,000; precedence local -> project -> user settings) before `BASH_MAX_OUTPUT_LENGTH`.
@@ -16,6 +19,7 @@
 - `DET-17` is unchanged: `ask` only fires for vague refactor prompts with no discovery calls; otherwise advisory.
 
 ### Fixed
+- **Thinking-token fallback estimation** (`src/storage/jsonl-parser.mjs`, `src/guards/prefix-guard.mjs`, `src/config/loader.mjs`, `src/cli/audit.mjs`): read provider-reported `usage.output_tokens_details.thinking_tokens` / `reasoning_tokens` when present, and replaced the `thinkingText.length / 4` fallback (which undercounted or zeroed out summarized/omitted reasoning blocks) with a labeled `output_tokens - visible_output` upper-bound estimate (`thinkingTokensEstimated: true`, `thinkingTokensSource: 'output_minus_visible_upper_bound'`) surfaced in `BO-THK-01` and `formatAuditReport`.
 - Claude Code's `{ level: "max" }` effort payload no longer coerces to `"[object Object]"`, which had silently disabled `BO-MOD-01` and `BO-MOD-02`.
 - `isHostTruncatedShellOutput` no longer skips compression of complete 30K-128K inline Bash output on modern hosts. The legacy length-based skip applies only when `claudeCodeVersion` is below `2.1.2` (`LEGACY_INLINE_TRUNC_CUTOFF`) or `legacyInlineTruncation: true`.
 

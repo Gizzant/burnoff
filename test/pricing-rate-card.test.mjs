@@ -174,8 +174,10 @@ test('BUG-10: outputIncludesThinking: true prevents double-counting thinking tok
   });
   const parsed = parseClaudeCodeJsonl(jsonl);
   assert.equal(parsed.steps.length, 1);
-  assert.equal(parsed.steps[0].thinkingTokens, 400);
+  // Output minus visible upper bound: output_tokens (1000) - ceil("Done.".length / 4) (2) = 998
+  assert.equal(parsed.steps[0].thinkingTokens, 998);
   assert.equal(parsed.steps[0].thinkingTokensEstimated, true);
+  assert.equal(parsed.steps[0].thinkingTokensSource, 'output_minus_visible_upper_bound');
   assert.equal(parsed.steps[0].outputIncludesThinking, true);
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-bug10-'));
@@ -185,7 +187,8 @@ test('BUG-10: outputIncludesThinking: true prevents double-counting thinking tok
     const audit = auditClaudeSessions({ sessionPath: sessPath, homeDir: tmpDir });
     assert.equal(audit.totals.inputTokens, 1000);
     assert.equal(audit.totals.outputTokens, 1000);
-    assert.equal(audit.totals.thinkingTokens, 400);
+    assert.equal(audit.totals.thinkingTokens, 998);
+    assert.equal(audit.totals.thinkingTokensEstimated, true);
     // Total tokens = 1000 input + 1000 output (not 2400)
     assert.equal(audit.totals.totalTokens, 2000);
     // Spend: 1000 in ($0.003) + 1000 out ($0.015) = $0.0180

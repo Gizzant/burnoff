@@ -4,9 +4,24 @@
  * Gemini, and OpenAI telemetry in burnoff.
  */
 
+import fs from 'node:fs';
+
 export const RATE_CARD_VERSION = '2026-11-27';
 export const DEFAULT_UNMAPPED_CACHED_WEIGHT = 0.05;
 const UPCOMING_NOTICE_WINDOW_MS = 14 * 86_400_000;
+const ANTHROPIC_MIN_CACHEABLE_SOURCE_URL =
+  'https://platform.claude.com/docs/en/build-with-claude/prompt-caching';
+const ANTHROPIC_MIN_CACHEABLE_CHECKED_ON = '2026-11-28';
+
+let CATALOG_MODELS = Object.freeze({});
+try {
+  const parsed = JSON.parse(fs.readFileSync(new URL('./catalog.json', import.meta.url), 'utf8'));
+  if (parsed?.models && typeof parsed.models === 'object') {
+    CATALOG_MODELS = Object.freeze(parsed.models);
+  }
+} catch {
+  // ignore: fallback to built-in RATE_CARD_MODELS if catalog.json is unreadable
+}
 
 export const SUBSCRIPTION_QUOTA_CONSTANTS = Object.freeze({
   ARGON_CARBON_PER_USD_WEIGHT: 3.0,
@@ -61,6 +76,7 @@ export const RATE_CARD_MODELS = Object.freeze({
     modelId: 'gemini-4-neon',
     label: 'Gemini 4 Neon',
     cachedReadWeight: 0.05,
+    // TODO(verify): https://ai.google.dev/gemini-api/docs/caching
     minCacheableTokens: 4096,
     sharedPoolCeiling: 1048576,
     cliffThresholdTokens: null,
@@ -211,6 +227,8 @@ export const RATE_CARD_MODELS = Object.freeze({
     label: 'Claude Opus 5.5',
     cachedReadWeight: 0.05,
     minCacheableTokens: 512,
+    minCacheableSourceUrl: ANTHROPIC_MIN_CACHEABLE_SOURCE_URL,
+    minCacheableCheckedOn: ANTHROPIC_MIN_CACHEABLE_CHECKED_ON,
     sharedPoolCeiling: 1000000,
     cliffThresholdTokens: null,
     outputIncludesThinking: true,
@@ -228,6 +246,8 @@ export const RATE_CARD_MODELS = Object.freeze({
     label: 'Claude Sonnet 5.5',
     cachedReadWeight: 0.05,
     minCacheableTokens: 512,
+    minCacheableSourceUrl: ANTHROPIC_MIN_CACHEABLE_SOURCE_URL,
+    minCacheableCheckedOn: ANTHROPIC_MIN_CACHEABLE_CHECKED_ON,
     sharedPoolCeiling: 1000000,
     cliffThresholdTokens: null,
     outputIncludesThinking: true,
@@ -244,7 +264,9 @@ export const RATE_CARD_MODELS = Object.freeze({
     modelId: 'claude-fable-5-1',
     label: 'Claude Fable 5.1',
     cachedReadWeight: 0.025,
-    minCacheableTokens: 1024,
+    minCacheableTokens: 512,
+    minCacheableSourceUrl: ANTHROPIC_MIN_CACHEABLE_SOURCE_URL,
+    minCacheableCheckedOn: ANTHROPIC_MIN_CACHEABLE_CHECKED_ON,
     sharedPoolCeiling: 1000000,
     cliffThresholdTokens: null,
     outputIncludesThinking: true,
@@ -261,7 +283,9 @@ export const RATE_CARD_MODELS = Object.freeze({
     modelId: 'claude-fable-5-2',
     label: 'Claude Fable 5.2',
     cachedReadWeight: 0.025,
-    minCacheableTokens: 1024,
+    minCacheableTokens: 512,
+    minCacheableSourceUrl: ANTHROPIC_MIN_CACHEABLE_SOURCE_URL,
+    minCacheableCheckedOn: ANTHROPIC_MIN_CACHEABLE_CHECKED_ON,
     sharedPoolCeiling: 1000000,
     cliffThresholdTokens: null,
     outputIncludesThinking: true,
@@ -279,6 +303,8 @@ export const RATE_CARD_MODELS = Object.freeze({
     label: 'Claude Haiku 5.5',
     cachedReadWeight: 0.10,
     minCacheableTokens: 512,
+    minCacheableSourceUrl: ANTHROPIC_MIN_CACHEABLE_SOURCE_URL,
+    minCacheableCheckedOn: ANTHROPIC_MIN_CACHEABLE_CHECKED_ON,
     sharedPoolCeiling: 1000000,
     cliffThresholdTokens: 100000,
     outputIncludesThinking: true,
@@ -297,7 +323,9 @@ export const RATE_CARD_MODELS = Object.freeze({
     modelId: 'claude-opus-4-6',
     label: 'Claude Opus 4.6',
     cachedReadWeight: 0.10,
-    minCacheableTokens: 1024,
+    minCacheableTokens: 4096,
+    minCacheableSourceUrl: ANTHROPIC_MIN_CACHEABLE_SOURCE_URL,
+    minCacheableCheckedOn: ANTHROPIC_MIN_CACHEABLE_CHECKED_ON,
     sharedPoolCeiling: 200000,
     cliffThresholdTokens: 200000,
     outputIncludesThinking: true,
@@ -317,6 +345,8 @@ export const RATE_CARD_MODELS = Object.freeze({
     label: 'Claude Sonnet 4.6',
     cachedReadWeight: 0.10,
     minCacheableTokens: 1024,
+    minCacheableSourceUrl: ANTHROPIC_MIN_CACHEABLE_SOURCE_URL,
+    minCacheableCheckedOn: ANTHROPIC_MIN_CACHEABLE_CHECKED_ON,
     sharedPoolCeiling: 200000,
     cliffThresholdTokens: 200000,
     outputIncludesThinking: true,
@@ -335,7 +365,9 @@ export const RATE_CARD_MODELS = Object.freeze({
     modelId: 'claude-haiku-4-5',
     label: 'Claude Haiku 4.5',
     cachedReadWeight: 0.10,
-    minCacheableTokens: 1024,
+    minCacheableTokens: 4096,
+    minCacheableSourceUrl: ANTHROPIC_MIN_CACHEABLE_SOURCE_URL,
+    minCacheableCheckedOn: ANTHROPIC_MIN_CACHEABLE_CHECKED_ON,
     sharedPoolCeiling: 200000,
     cliffThresholdTokens: null,
     outputIncludesThinking: true,
@@ -352,6 +384,7 @@ export const RATE_CARD_MODELS = Object.freeze({
     modelId: 'gpt-6.1-sol',
     label: 'GPT-6.1 Sol',
     cachedReadWeight: 0.05,
+    // TODO(verify): https://platform.openai.com/docs/guides/prompt-caching
     minCacheableTokens: 512,
     sharedPoolCeiling: 1048576,
     cliffThresholdTokens: null,
@@ -369,6 +402,7 @@ export const RATE_CARD_MODELS = Object.freeze({
     modelId: 'gpt-5.4',
     label: 'GPT-5.4',
     cachedReadWeight: 0.10,
+    // TODO(verify): https://platform.openai.com/docs/guides/prompt-caching
     minCacheableTokens: 512,
     sharedPoolCeiling: 1050000,
     cliffThresholdTokens: 272000,
@@ -536,6 +570,34 @@ function resolveCanonicalModelId(model, label) {
   return null;
 }
 
+function lookupCatalogEntry(model = '', label = '') {
+  for (const rawCandidate of [model, label]) {
+    let cleaned = cleanModelString(rawCandidate);
+    if (!cleaned) continue;
+    const bedrockMatch = cleaned.match(/^(?:[a-z-]+\.)?anthropic\.(claude-.*)$/);
+    if (bedrockMatch) cleaned = bedrockMatch[1];
+    cleaned = cleaned.replace(/\./g, '-').replace(/-v\d+(?::\d+)?$/i, '');
+    const altOrder = cleaned.match(/^claude-([4-9]\d*-\d+)-(opus|sonnet|haiku|fable|mythos)$/);
+    if (altOrder) cleaned = `claude-${altOrder[2]}-${altOrder[1]}`;
+    const withPrefix = /^(?:opus|sonnet|haiku|fable|mythos)-/.test(cleaned) ? `claude-${cleaned}` : cleaned;
+    const expanded = withPrefix === 'claude-opus-4'
+      ? 'claude-opus-4-0'
+      : (withPrefix === 'claude-sonnet-4' ? 'claude-sonnet-4-0' : withPrefix);
+    const aliased = DIRECT_ALIASES[expanded] || expanded;
+    if (aliased === 'mythos-preview' || aliased === 'claude-mythos-preview') {
+      return {
+        minCacheableTokens: 2048,
+        minCacheableSourceUrl: ANTHROPIC_MIN_CACHEABLE_SOURCE_URL,
+        minCacheableCheckedOn: ANTHROPIC_MIN_CACHEABLE_CHECKED_ON
+      };
+    }
+    if (CATALOG_MODELS[aliased]) return CATALOG_MODELS[aliased];
+    if (CATALOG_MODELS[expanded]) return CATALOG_MODELS[expanded];
+    if (CATALOG_MODELS[cleaned]) return CATALOG_MODELS[cleaned];
+  }
+  return null;
+}
+
 /**
  * Resolves the date-aware rate card entry for a call given `{ model, label, timestampMs, promptTokens, serviceTier }`.
  */
@@ -549,6 +611,7 @@ export function resolveModelRateCard({
   const rawModel = String(model || label || '').trim() || 'unknown';
   const canonicalId = resolveCanonicalModelId(model, label);
   const entry = canonicalId ? RATE_CARD_MODELS[canonicalId] : null;
+  const catalogEntry = lookupCatalogEntry(canonicalId || model, label) || lookupCatalogEntry(model, label);
   const evalTsMs = toEpochMs(timestampMs, Date.now());
   const prompt = Math.max(0, Number(promptTokens || 0));
 
@@ -574,7 +637,9 @@ export function resolveModelRateCard({
       cliffThresholdTokens: null,
       inLongContextCliff: false,
       cliffTriggered: false,
-      minCacheableTokens: 4096,
+      minCacheableTokens: catalogEntry?.minCacheableTokens ?? 4096,
+      minCacheableSourceUrl: catalogEntry?.minCacheableSourceUrl ?? null,
+      minCacheableCheckedOn: catalogEntry?.minCacheableCheckedOn ?? null,
       sharedPoolCeiling: null,
       outputIncludesThinking: true,
       scheduleId: 'unmapped',
@@ -621,7 +686,9 @@ export function resolveModelRateCard({
     cliffThresholdTokens: entry.cliffThresholdTokens,
     inLongContextCliff: cliffActive,
     cliffTriggered: cliffActive,
-    minCacheableTokens: entry.minCacheableTokens,
+    minCacheableTokens: catalogEntry?.minCacheableTokens ?? entry.minCacheableTokens ?? 4096,
+    minCacheableSourceUrl: catalogEntry?.minCacheableSourceUrl ?? entry.minCacheableSourceUrl ?? null,
+    minCacheableCheckedOn: catalogEntry?.minCacheableCheckedOn ?? entry.minCacheableCheckedOn ?? null,
     sharedPoolCeiling: entry.sharedPoolCeiling,
     outputIncludesThinking: entry.outputIncludesThinking,
     scheduleId: sched.id,

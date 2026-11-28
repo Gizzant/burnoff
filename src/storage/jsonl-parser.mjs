@@ -387,6 +387,33 @@ export function parseClaudeCodeJsonl(rawContent = '') {
   let latestShapeHash = null;
   let latestEntrypoint = dag.sessionEntrypoint || null;
   let latestToolsUsed = Array.isArray(dag.toolsUsed) ? [...dag.toolsUsed] : [];
+  let seenFirstMainThreadCall = false;
+  let pendingAppendedPositions = 0;
+  let lastAppendedBlockType = null;
+
+  const accumulateContentPositions = (rawMsgContent) => {
+    if (typeof rawMsgContent === 'string') {
+      if (rawMsgContent.trim()) {
+        pendingAppendedPositions += 1;
+        lastAppendedBlockType = 'text';
+      }
+      return;
+    }
+    if (!Array.isArray(rawMsgContent)) return;
+    for (const block of rawMsgContent) {
+      if (!block || typeof block !== 'object') continue;
+      const bType = String(block.type || 'text').toLowerCase();
+      if (bType === 'tool_use' || bType === 'tool_result') {
+        if (lastAppendedBlockType !== bType) {
+          pendingAppendedPositions += 1;
+          lastAppendedBlockType = bType;
+        }
+      } else {
+        pendingAppendedPositions += 1;
+        lastAppendedBlockType = bType;
+      }
+    }
+  };
 
   for (let i = 0; i < dag.activeBranchSteps.length; i++) {
     const node = dag.activeBranchSteps[i];
@@ -415,6 +442,8 @@ export function parseClaudeCodeJsonl(rawContent = '') {
       (node.type === 'system' && node.subtype === 'compact_boundary');
     if (isCompactionMarker) {
       pendingCompaction = true;
+      pendingAppendedPositions = 0;
+      lastAppendedBlockType = null;
     }
 
     const toolCalls = Array.isArray(node.tool_calls)
@@ -422,20 +451,38 @@ export function parseClaudeCodeJsonl(rawContent = '') {
       : (Array.isArray(node.toolCalls) ? [...node.toolCalls] : []);
     const textParts = [];
     let thinkingText = String(node.thinking || '');
+    let hasThinkingBlock = Boolean(node.thinking);
+    let visibleOutputChars = 0;
 
     const rawMsgContent = msg?.content ?? node.content;
     if (typeof rawMsgContent === 'string') {
       textParts.push(rawMsgContent);
+      visibleOutputChars += rawMsgContent.length;
     } else if (Array.isArray(rawMsgContent)) {
       for (const block of rawMsgContent) {
         if (!block || typeof block !== 'object') continue;
         if (block.type === 'text' && block.text) {
-          textParts.push(String(block.text));
-        } else if (block.type === 'thinking' && block.thinking) {
-          thinkingText += (thinkingText ? '\n' : '') + String(block.thinking);
+          const textStr = String(block.text);
+          textParts.push(textStr);
+          visibleOutputChars += textStr.length;
+        } else if (block.type === 'thinking') {
+          hasThinkingBlock = true;
+          if (block.thinking) {
+            thinkingText += (thinkingText ? '\n' : '') + String(block.thinking);
+          }
+        } else if (block.type === 'redacted_thinking') {
+          hasThinkingBlock = true;
         } else if (block.type === 'tool_use') {
+          const toolName = block.name || 'tool_use';
+          let serializedInputLen = 2;
+          try {
+            serializedInputLen = JSON.stringify(block.input || block.args || {}).length;
+          } catch {
+            // ignore: circular tool input
+          }
+          visibleOutputChars += String(block.name || '').length + serializedInputLen;
           toolCalls.push({
-            name: block.name || 'tool_use',
+            name: toolName,
             args: block.input || block.args || {}
           });
         } else if (block.type === 'tool_result') {
@@ -492,16 +539,31 @@ export function parseClaudeCodeJsonl(rawContent = '') {
       ? flatCacheCreationTokens
       : (cacheCreationEphemeral5mInputTokens + cacheCreationEphemeral1hInputTokens);
     const totalPromptTokens = inputTokens + cacheReadTokens + cacheCreationTokens;
-    const hasExplicitThinkingTokens =
-      node.thinking_tokens != null ||
-      node.thinkingTokens != null ||
-      usage.thinking_tokens != null;
-    const thinkingTokens = Math.max(0, Number(
+    const explicitThinkingTokensRaw =
       node.thinking_tokens ??
       node.thinkingTokens ??
       usage.thinking_tokens ??
-      (thinkingText ? Math.ceil(thinkingText.length / 4) : 0)
-    ) || 0);
+      usage.thinkingTokens ??
+      usage.output_tokens_details?.thinking_tokens ??
+      usage.output_tokens_details?.reasoning_tokens ??
+      usage.completion_tokens_details?.reasoning_tokens ??
+      usage.reasoning_tokens ??
+      usage.reasoningTokens ??
+      null;
+    const hasExplicitThinkingTokens = explicitThinkingTokensRaw != null;
+    const isAssistantTurn = role === 'assistant' || node.type === 'assistant';
+    let thinkingTokens = 0;
+    let thinkingTokensEstimated = false;
+    let thinkingTokensSource = 'none';
+    if (hasExplicitThinkingTokens) {
+      thinkingTokens = Math.max(0, Number(explicitThinkingTokensRaw) || 0);
+      thinkingTokensSource = 'reported';
+    } else if (hasThinkingBlock && isAssistantTurn && outputTokens > 0) {
+      const visibleOutputTokensEst = Math.ceil(visibleOutputChars / 4);
+      thinkingTokens = Math.max(0, outputTokens - visibleOutputTokensEst);
+      thinkingTokensEstimated = thinkingTokens > 0;
+      thinkingTokensSource = thinkingTokens > 0 ? 'output_minus_visible_upper_bound' : 'none';
+    }
     const model = msg?.model || node.model || null;
     if (model) latestModel = model;
     const createdAt = node.firstChunkAt || node.timestamp || node.created_at || node.createdAt || null;
@@ -534,6 +596,18 @@ export function parseClaudeCodeJsonl(rawContent = '') {
     const systemSubtype = node.type === 'system' ? (node.subtype || null) : null;
     const stepToolsUsed = node.type === 'tools-used' && Array.isArray(node.tools) ? [...node.tools] : null;
     const stepEntrypoint = node.entrypoint ? String(node.entrypoint) : latestEntrypoint;
+    const isMainThread = !node.isSidechain;
+    let appendedPositionsSincePrevCall = 0;
+
+    if (hasUsage && isMainThread) {
+      appendedPositionsSincePrevCall = seenFirstMainThreadCall ? pendingAppendedPositions : 0;
+      pendingAppendedPositions = 0;
+      lastAppendedBlockType = null;
+      seenFirstMainThreadCall = true;
+      accumulateContentPositions(rawMsgContent);
+    } else if (!hasUsage && isMainThread && seenFirstMainThreadCall) {
+      accumulateContentPositions(rawMsgContent);
+    }
 
     if (hasUsage) {
       usageTurns.push({
@@ -554,7 +628,8 @@ export function parseClaudeCodeJsonl(rawContent = '') {
         isSidechain: Boolean(node.isSidechain),
         shapeHash: latestShapeHash || null,
         entrypoint: stepEntrypoint,
-        cacheTtlTier
+        cacheTtlTier,
+        appendedPositionsSincePrevCall
       });
     }
 
@@ -585,7 +660,8 @@ export function parseClaudeCodeJsonl(rawContent = '') {
       totalPromptTokens,
       totalPromptEnvelopeTokens: totalPromptTokens,
       thinkingTokens,
-      thinkingTokensEstimated: !hasExplicitThinkingTokens && thinkingTokens > 0,
+      thinkingTokensEstimated,
+      thinkingTokensSource,
       outputIncludesThinking: true,
       untruncatedLength: content.length,
       isTruncated: false,
@@ -597,7 +673,8 @@ export function parseClaudeCodeJsonl(rawContent = '') {
       shapeHash: latestShapeHash || null,
       toolsUsed: stepToolsUsed,
       entrypoint: stepEntrypoint,
-      cacheTtlTier
+      cacheTtlTier,
+      appendedPositionsSincePrevCall
     });
   }
 

@@ -134,8 +134,18 @@ export function extractUsageMetrics(event = {}) {
   const thinkingTokens = Math.max(
     0,
     Number(
-      u.thinking_tokens ?? u.thinkingTokens ?? u.reasoning_tokens ?? u.reasoningTokens ?? 0
+      u.thinking_tokens ??
+        u.thinkingTokens ??
+        u.output_tokens_details?.thinking_tokens ??
+        u.output_tokens_details?.reasoning_tokens ??
+        u.completion_tokens_details?.reasoning_tokens ??
+        u.reasoning_tokens ??
+        u.reasoningTokens ??
+        0
     ) || 0
+  );
+  const thinkingTokensEstimated = Boolean(
+    u.thinkingTokensEstimated ?? event.thinkingTokensEstimated ?? false
   );
   const outputTokens = Math.max(
     0,
@@ -148,6 +158,7 @@ export function extractUsageMetrics(event = {}) {
     uncached,
     promptTokens,
     thinkingTokens,
+    thinkingTokensEstimated,
     outputTokens,
     messageCount
   };
@@ -464,9 +475,11 @@ export function evaluatePrefixIntegrity({
     findings.push({
       detectorId: 'BO-THK-01',
       subType: 'HIGH_THINKING_SPEND',
-      reason:
-        `[Burnoff BO-THK-01 Thinking Spend Advisory] Turn consumed ${u.thinkingTokens.toLocaleString('en-US')} thinking tokens ` +
-        `(billed at full uncached output rates). ${thinkGuidance}`
+      reason: u.thinkingTokensEstimated
+        ? `[Burnoff BO-THK-01 Thinking Spend Advisory] Turn consumed ~${u.thinkingTokens.toLocaleString('en-US')} est. thinking tokens ` +
+          `(upper bound from output minus visible text; billed at full uncached output rates). ${thinkGuidance}`
+        : `[Burnoff BO-THK-01 Thinking Spend Advisory] Turn consumed ${u.thinkingTokens.toLocaleString('en-US')} thinking tokens ` +
+          `(billed at full uncached output rates). ${thinkGuidance}`
     });
   }
 

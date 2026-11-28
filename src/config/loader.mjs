@@ -420,7 +420,17 @@ export function extractNormalizedTokenBreakdown(usage = {}) {
   const outputTokens = Math.max(0, Number(usage.outputTokens ?? usage.output_tokens ?? usage.lastOutputTokens ?? 0));
   const thinkingTokens = Math.max(
     0,
-    Number(usage.thinkingTokens ?? usage.thinking_tokens ?? usage.reasoning_tokens ?? nestedCreation?.thinking_tokens ?? usage.lastThinkingTokens ?? 0)
+    Number(
+      usage.thinkingTokens ??
+        usage.thinking_tokens ??
+        usage.output_tokens_details?.thinking_tokens ??
+        usage.output_tokens_details?.reasoning_tokens ??
+        usage.completion_tokens_details?.reasoning_tokens ??
+        usage.reasoning_tokens ??
+        nestedCreation?.thinking_tokens ??
+        usage.lastThinkingTokens ??
+        0
+    )
   );
 
   return {

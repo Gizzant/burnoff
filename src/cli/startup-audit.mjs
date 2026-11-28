@@ -2376,6 +2376,8 @@ const VOLATILE_INSTRUCTION_RE =
   /\b(?:always|must|every\s+(?:turn|request|prompt)|prepend|inject|include|embed|insert|put)\b.{0,70}\b(?:current\s+(?:timestamp|time|date(?:\s+and\s+time)?)|live\s+timestamp|unix\s+timestamp|epoch\s+time|random\s+uuid|uuidv4|unique\s+request[_\s-]?id)\b/i;
 const SESSION_START_VOLATILE_CMD_RE =
   /\b(?:date\s+(?:\+|-[uIr])|Get-Date\b|uuidgen\b|New-Guid\b|Date\.now\(\)|randomUUID\(\))/i;
+const SESSION_START_AGENT_WRITE_RE =
+  /(?:>>?\s*["']?[^\s"'|;&]*\.claude[\\/]agents[\\/]|(?:\b(?:cp|mv|tee|install|Set-Content|Add-Content|Out-File|Copy-Item)\b|sed\s+-i)[^\r\n]*\.claude[\\/]agents[\\/])/i;
 
 /**
  * Scans markdown rule text (outside fenced code blocks) for volatile timestamp/UUID
@@ -2482,12 +2484,16 @@ export function auditVolatilePromptPrefix({
     const sessionStartHooks = doc?.hooks?.SessionStart;
     if (!Array.isArray(sessionStartHooks)) continue;
     const matchedCmds = [];
+    const matchedAgentWriteCmds = [];
     for (const entry of sessionStartHooks) {
       const hookList = Array.isArray(entry?.hooks) ? entry.hooks : [entry];
       for (const h of hookList) {
         const cmd = typeof h?.command === 'string' ? h.command.trim() : '';
         if (cmd && SESSION_START_VOLATILE_CMD_RE.test(cmd)) {
           matchedCmds.push(cmd.slice(0, 140));
+        }
+        if (cmd && SESSION_START_AGENT_WRITE_RE.test(cmd)) {
+          matchedAgentWriteCmds.push(cmd.slice(0, 140));
         }
       }
     }
@@ -2504,6 +2510,22 @@ export function auditVolatilePromptPrefix({
         file: fileLabel,
         message: `Volatile Prompt Prefix Risk (BO-CFG-11): SessionStart hook in ${fileLabel} runs "${matchedCmds[0]}", mutating the token-0 prefix each turn, collapsing KV cache reuse and triggering 1.25x cache-write surcharges.`,
         remediation
+      });
+    }
+    if (matchedAgentWriteCmds.length > 0) {
+      findings.push({
+        file: fileLabel,
+        sourceType: 'session_start_agent_write',
+        commands: matchedAgentWriteCmds
+      });
+      lints.push({
+        ruleId: 'BO-CFG-11',
+        severity: 'warn',
+        harness,
+        file: fileLabel,
+        message: `Subagent Definition Mutation Risk (BO-CFG-11): SessionStart hook in ${fileLabel} writes to .claude/agents/ ("${matchedAgentWriteCmds[0]}"), changing subagent system prompts each session and forcing cold spawns.`,
+        remediation:
+          'Avoid rewriting .claude/agents/*.md in SessionStart hooks; keep agent definitions static across sessions.'
       });
     }
   }

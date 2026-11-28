@@ -38,6 +38,7 @@ function summarizeParsedSession(meta, parsed, options = {}) {
   let cacheReadTokens = 0;
   let outputTokens = 0;
   let thinkingTokens = 0;
+  let thinkingTokensEstimated = false;
   let billedOutputTokens = 0;
   let estimatedCostUsd = 0;
   let thinkingCostUsd = 0;
@@ -92,6 +93,7 @@ function summarizeParsedSession(meta, parsed, options = {}) {
       contentBlocksSinceBreakpoint: Number(
         step.contentBlocksSinceBreakpoint ?? step.contentBlockCount ?? 0
       ),
+      appendedPositionsSincePrevCall: Number(step.appendedPositionsSincePrevCall ?? 0),
       cacheTtlTier: step.cacheTtlTier || (w1h > 0 ? '1h' : '5m')
     });
     const costRes = calculateTurnCostUSD(
@@ -116,6 +118,7 @@ function summarizeParsedSession(meta, parsed, options = {}) {
     cacheReadTokens += crTok;
     outputTokens += outTok;
     thinkingTokens += thinkTok;
+    if (step.thinkingTokensEstimated) thinkingTokensEstimated = true;
     billedOutputTokens += Number(costRes?.tokens?.totalOutput ?? outTok);
 
     if (costRes.unknownModel) {
@@ -155,6 +158,7 @@ function summarizeParsedSession(meta, parsed, options = {}) {
     cacheReadTokens,
     outputTokens,
     thinkingTokens,
+    thinkingTokensEstimated,
     totalTokens,
     cacheHitPct,
     estimatedCostUsd: Number(estimatedCostUsd.toFixed(4)),
@@ -285,6 +289,7 @@ export function auditClaudeSessions(options = {}) {
       acc.cacheReadTokens += s.cacheReadTokens;
       acc.outputTokens += s.outputTokens;
       acc.thinkingTokens += s.thinkingTokens;
+      acc.thinkingTokensEstimated = Boolean(acc.thinkingTokensEstimated || s.thinkingTokensEstimated);
       acc.totalTokens += s.totalTokens;
       acc.estimatedCostUsd = Number((acc.estimatedCostUsd + s.estimatedCostUsd).toFixed(4));
       acc.thinkingCostUsd = Number((acc.thinkingCostUsd + (s.thinkingCostUsd || 0)).toFixed(4));
@@ -300,6 +305,7 @@ export function auditClaudeSessions(options = {}) {
       cacheReadTokens: 0,
       outputTokens: 0,
       thinkingTokens: 0,
+      thinkingTokensEstimated: false,
       totalTokens: 0,
       cacheHitPct: 0,
       estimatedCostUsd: 0,
@@ -415,8 +421,10 @@ export function formatAuditReport(report = {}) {
     `  Guard Savings  : $${Number(report.ledger?.avoidedWriteUSD || 0).toFixed(4)} avoided (${(report.ledger?.avoidedWriteTokens || 0).toLocaleString('en-US')} tok)`
   ];
   if (Number(t.thinkingTokens || 0) > 0) {
+    const estSuffix = t.thinkingTokensEstimated ? 'est. upper bound; ' : '';
+    const prefixTilde = t.thinkingTokensEstimated ? '~' : '';
     lines.push(
-      `  Thinking Spend : ${Number(t.thinkingTokens || 0).toLocaleString('en-US')} tok (~$${Number(t.thinkingCostUsd || 0).toFixed(4)}, ${Number(t.thinkingCostSharePct || 0)}% of est. cost at output rate)`
+      `  Thinking Spend : ${prefixTilde}${Number(t.thinkingTokens || 0).toLocaleString('en-US')} tok (${estSuffix}~$${Number(t.thinkingCostUsd || 0).toFixed(4)}, ${Number(t.thinkingCostSharePct || 0)}% of est. cost at output rate)`
     );
   }
   const cs = report.counterSources;
@@ -495,6 +503,7 @@ export function formatAuditReport(report = {}) {
     const unexplained = buckets.unexplained_prefix_reset;
     if (unexplained && unexplained.tokens > 0) {
       const act = unexplained.subBuckets?.actionable_prefix_reset;
+      const lookbackMiss = unexplained.subBuckets?.likely_lookback_miss;
       const up = unexplained.subBuckets?.upstream_provider_eviction;
       let emittedSub = false;
       if (act && act.tokens > 0) {
@@ -506,6 +515,13 @@ export function formatAuditReport(report = {}) {
             : '';
         driverLines.push(
           `    - unexplained_prefix_reset (actionable): ${act.calls} calls, ${act.tokens.toLocaleString('en-US')} tok (${act.shareOfBucketPct ?? unexplained.sharePct}%, ~$${Number(act.estimatedUsd || 0).toFixed(2)})${likelyHint}`
+        );
+        emittedSub = true;
+      }
+      if (lookbackMiss && lookbackMiss.tokens > 0) {
+        const adviceHint = lookbackMiss.advice ? ` -- ${lookbackMiss.advice}` : '';
+        driverLines.push(
+          `    - unexplained_prefix_reset (likely_lookback_miss, heuristic): ${lookbackMiss.calls} calls, ${lookbackMiss.tokens.toLocaleString('en-US')} tok (${lookbackMiss.shareOfBucketPct ?? unexplained.sharePct}%, ~$${Number(lookbackMiss.estimatedUsd || 0).toFixed(2)})${adviceHint}`
         );
         emittedSub = true;
       }

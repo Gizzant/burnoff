@@ -126,6 +126,9 @@ export function effortChangePreservesCache({ model = '', env, provider = '' } = 
   const activeEnv = isPlainObject(env) ? env : globalThis.process?.env || {};
   const rawModel = String(model || '').trim().toLowerCase();
   if (!rawModel) return false;
+  if (TRUTHY_ENV_RE.test(String(activeEnv?.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS ?? '').trim())) {
+    return false;
+  }
   if (isThirdPartyProviderActive(activeEnv, provider, rawModel)) return false;
   if (/(?:^|[^a-z])(?:opus|sonnet|haiku)-5[-.]5(?!\d)/.test(rawModel)) return true;
   if (/(?:^|[^a-z])fable-(?:5[-.](?:[1-9]\d*)|(?:[6-9]|[1-9]\d+)(?:[-.]\d+)*)(?!\d)/.test(rawModel)) {

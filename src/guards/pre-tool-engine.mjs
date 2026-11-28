@@ -61,6 +61,7 @@ const EDIT_WRITE_OR_READ_REGEX = /^(?:Edit|Write|MultiEdit|NotebookEdit|Read|Gre
 const EDIT_WRITE_SCOPE_LOCK_REGEX = /^(?:Edit|Write|MultiEdit|NotebookEdit)$/i;
 const RASTER_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|tiff)$/i;
 const ALWAYS_ON_RULES_OR_MCP_RE = /(?:^|\/)(?:claude\.md|agents\.md|gemini\.md|\.mcp\.json)$/i;
+const SUBAGENT_DEFINITION_FILE_RE = /(?:^|\/)\.claude\/agents\/[^/]+\.md$/i;
 
 function countConfiguredMcpServers(baseCwd, homeDirOption) {
   const names = new Set();
@@ -710,7 +711,19 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
   const isMutationTool = EDIT_WRITE_SCOPE_LOCK_REGEX.test(toolName);
   const isMcpTool = /^mcp__/i.test(toolName);
   const normRelTarget = rawPath ? normalizeScopePath(rawPath, baseCwd).toLowerCase() : '';
+  const normRawPath = rawPath ? rawPath.replace(/\\/g, '/') : '';
   const isRulesOrMcpTarget = Boolean(normRelTarget) && ALWAYS_ON_RULES_OR_MCP_RE.test(normRelTarget);
+  const isSubagentDefinitionTarget =
+    Boolean(normRelTarget || normRawPath) &&
+    (SUBAGENT_DEFINITION_FILE_RE.test(normRelTarget) || SUBAGENT_DEFINITION_FILE_RE.test(normRawPath));
+  const explicitTurnNum = Number(event.turnCount ?? event.turn_count ?? event.turn ?? 0) || 0;
+  const promptTurnNum = Number(priorSnap?.promptCount || 0);
+  const hadPriorActivity =
+    Number(priorSnap?.discoveryCallsTotal || 0) + Number(priorSnap?.mutationCallsTotal || 0) > 0;
+  const isAfterTurnOne =
+    explicitTurnNum > 1 ||
+    promptTurnNum > 1 ||
+    (explicitTurnNum === 0 && promptTurnNum === 0 && hadPriorActivity);
   const isRasterImageRead = isReadTool && Boolean(rawPath) && RASTER_IMAGE_EXT_RE.test(rawPath);
 
   let sightseeingMode = false;
@@ -887,7 +900,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     }
   }
 
-  // BO-MOD-02 & BO-PFX-01: Non-blocking advisory on rules/.mcp.json edits OR mid-session prefix integrity
+  // BO-MOD-02 & BO-PFX-01: Non-blocking advisory on rules/.mcp.json or .claude/agents/*.md edits OR mid-session prefix integrity
   if (isMutationTool && isRulesOrMcpTarget) {
     advisoryNotice = appendAdvisory(advisoryNotice, {
       detectorId: 'BO-MOD-02',
@@ -895,8 +908,19 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       decision: 'allow',
       subType: 'STATIC_PREFIX_FILE_MUTATION',
       reason:
-        `[Burnoff BO-MOD-02 Static Prefix Advisory] Editing "${normRelTarget}" mid-session does not invalidate the current cached prefix; ` +
-        `the change stays inert until /clear, /compact, or a session restart reloads static Turn-0 instructions or MCP tool schemas.`
+        `[Burnoff BO-MOD-02 Static Prefix Advisory] Editing "${normRelTarget}" mid-session ` +
+        `(takes effect after /clear, /compact, or restart; the current session keeps the version loaded at start).`
+    });
+  }
+  if (isMutationTool && isSubagentDefinitionTarget && isAfterTurnOne) {
+    const agentName = path.basename(rawPath, path.extname(rawPath));
+    advisoryNotice = appendAdvisory(advisoryNotice, {
+      detectorId: 'BO-MOD-02',
+      triggered: true,
+      decision: 'allow',
+      subType: 'SUBAGENT_DEFINITION_EDIT',
+      reason:
+        `[Burnoff BO-MOD-02 Static Prefix Advisory] Editing agent ${agentName} mid-session changes its system prompt for the next delegation; that spawn starts cold. Batch agent-definition edits between tasks.`
     });
   }
   const telemetryNowMs = options.nowMs ?? Date.now();
