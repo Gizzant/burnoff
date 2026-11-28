@@ -534,7 +534,7 @@ test('DET-09: enforces same-file edit thrash limit, avoids scope-lock leak on as
       filePath: 'src/foo.mjs',
       cwd: tmpDir,
       editThrashHistory: {
-        [targetFile.replace(/\\/g, '/').toLowerCase()]: [nowMs - 400_000, nowMs - 350_000, nowMs - 340_000, nowMs - 330_000, nowMs - 320_000]
+        [normalizeEditThrashPath('src/foo.mjs', tmpDir)]: [nowMs - 400_000, nowMs - 350_000, nowMs - 340_000, nowMs - 330_000, nowMs - 320_000]
       },
       maxEditsPerFile: 5,
       windowSec: 300,
@@ -562,7 +562,7 @@ test('DET-09: enforces same-file edit thrash limit, avoids scope-lock leak on as
           args: { Path: 'src/foo.mjs', TargetContent: 'a', ReplacementContent: 'b' }
         },
         editThrashHistory: {
-          [targetFile.replace(/\\/g, '/').toLowerCase()]: [nowMs - 5000, nowMs - 4000, nowMs - 3000, nowMs - 2000, nowMs - 1000]
+          [normalizeEditThrashPath('src/foo.mjs', tmpDir)]: [nowMs - 5000, nowMs - 4000, nowMs - 3000, nowMs - 2000, nowMs - 1000]
         }
       },
       { cwd: tmpDir, homeDir: tmpDir, nowMs, det09Action: 'ask' }
