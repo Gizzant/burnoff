@@ -32,8 +32,8 @@ export function normalize(payload = {}, options = {}) {
     return payload;
   }
   const hookEventName = String(payload.hook_event_name || payload.hookEventName || '');
-  const rawToolName = String(payload.tool_name || payload.toolName || '');
-  const toolInput =
+  let rawToolName = String(payload.tool_name || payload.toolName || '');
+  let toolInput =
     payload.tool_input && typeof payload.tool_input === 'object'
       ? payload.tool_input
       : payload.toolInput && typeof payload.toolInput === 'object'
@@ -41,6 +41,17 @@ export function normalize(payload = {}, options = {}) {
         : payload.args && typeof payload.args === 'object'
           ? payload.args
           : {};
+  if (hookEventName === 'PreSkillShellCommand') {
+    const skillCommand =
+      payload.command ?? payload.shell_command ?? payload.command_name ?? toolInput.command ?? '';
+    if (!rawToolName) {
+      rawToolName = 'Bash';
+    }
+    toolInput = {
+      ...toolInput,
+      ...(skillCommand ? { command: String(skillCommand) } : {})
+    };
+  }
   const model =
     typeof payload.model === 'string'
       ? payload.model
@@ -72,10 +83,31 @@ export function normalize(payload = {}, options = {}) {
 }
 
 /**
- * Renders a `PreToolUse` engine result into Claude Code's stdout/stderr/exitCode contract.
+ * Renders a `PreToolUse` or `PreSkillShellCommand` engine result into Claude Code's stdout/stderr/exitCode contract.
  */
-export function renderPre(engineResult = {}) {
+export function renderPre(engineResult = {}, options = {}) {
   const verdict = engineResult.verdict || null;
+  const hookEventName = String(options.hookEventName || engineResult.hookEventName || '');
+  if (hookEventName === 'PreSkillShellCommand') {
+    const detectorId = String(verdict?.detectorId || verdict?.ruleId || '');
+    const isRing0Ask = verdict?.decision === 'ask' && /^(?:DET-01|DET-02)$/i.test(detectorId);
+    if (engineResult.exitCode === 2 || verdict?.decision === 'deny' || isRing0Ask) {
+      const reason = String(engineResult.stderr || verdict?.reason || 'Blocked by Burnoff guardrail').trim();
+      return {
+        ...engineResult,
+        exitCode: 2,
+        stdout: '',
+        stderr: reason
+      };
+    }
+    return {
+      ...engineResult,
+      exitCode: 0,
+      stdout: '',
+      stderr: ''
+    };
+  }
+
   if (engineResult.exitCode === 2 || verdict?.decision === 'deny') {
     const reason = String(engineResult.stderr || verdict?.reason || 'Blocked by Burnoff guardrail').trim();
     return {

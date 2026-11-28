@@ -186,7 +186,7 @@ test('BO-MCP-09 (#104791): enforces >5 servers + subagent guard, custom agent na
   }
 });
 
-test('Antigravity Turn-0 parity: BO-CFG-01 harness, BO-MCP-05, BO-MCP-06, BO-MCP-07 (#1530), and BO-CFG-12 (#1890)', () => {
+test('Antigravity Turn-0 parity: BO-CFG-01 harness, BO-MCP-05, BO-MCP-06, BO-MCP-07 (#1530), and BO-CFG-19 (#1890)', () => {
   const home = makeTmp('burnoff-ag-parity-home-');
   const ws = makeTmp('burnoff-ag-parity-ws-');
   try {
@@ -218,7 +218,7 @@ test('Antigravity Turn-0 parity: BO-CFG-01 harness, BO-MCP-05, BO-MCP-06, BO-MCP
     const mcp05 = agReport.lints.find((l) => l.ruleId === 'BO-MCP-05');
     const mcp06 = agReport.lints.find((l) => l.ruleId === 'BO-MCP-06');
     const mcp07 = agReport.lints.find((l) => l.ruleId === 'BO-MCP-07');
-    const cfg12 = agReport.lints.find((l) => l.ruleId === 'BO-CFG-12');
+    const cfg19 = agReport.lints.find((l) => l.ruleId === 'BO-CFG-19');
 
     assert.ok(cfg01 && cfg01.harness === 'antigravity');
     assert.ok(mcp05 && mcp05.harness === 'antigravity');
@@ -226,8 +226,8 @@ test('Antigravity Turn-0 parity: BO-CFG-01 harness, BO-MCP-05, BO-MCP-06, BO-MCP
     assert.ok(mcp07 && mcp07.harness === 'antigravity' && mcp07.severity === 'warn');
     assert.match(mcp07.message, /16,384 bytes/);
     assert.match(mcp07.message, /1 plugin\(s\)/);
-    assert.ok(cfg12 && cfg12.harness === 'antigravity' && cfg12.severity === 'warn');
-    assert.match(cfg12.message, /4\.0x \(est\.\)/);
+    assert.ok(cfg19 && cfg19.harness === 'antigravity' && cfg19.severity === 'warn');
+    assert.match(cfg19.message, /4\.0x \(est\.\)/);
     assert.equal(agReport.antigravity.checks.mcpCheck.acpStdioDetected, true);
     assert.equal(agReport.antigravity.checks.mcpCheck.eagerGateActive, true);
     assert.equal(agReport.antigravity.checks.acpStdioManifest.status, 'warn');

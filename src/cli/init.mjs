@@ -219,6 +219,17 @@ export function buildClaudeHooksConfig(options = {}) {
         ]
       }
     ],
+    PreSkillShellCommand: [
+      {
+        hooks: [
+          {
+            type: 'command',
+            command: preCmd,
+            timeout
+          }
+        ]
+      }
+    ],
     PostToolUse: [
       {
         matcher: options.postMatcher || POST_TOOL_MATCHER,
@@ -432,6 +443,7 @@ export function initBurnoff(options = {}) {
         : {};
 
     const prevPre = filterOutBurnoffMatcherGroups(existingHooks.PreToolUse);
+    const prevPreSkillShell = filterOutBurnoffMatcherGroups(existingHooks.PreSkillShellCommand);
     const prevPost = filterOutBurnoffMatcherGroups(existingHooks.PostToolUse);
     const prevPostFail = filterOutBurnoffMatcherGroups(existingHooks.PostToolUseFailure);
     const prevSessionStart = filterOutBurnoffMatcherGroups(existingHooks.SessionStart);
@@ -445,6 +457,7 @@ export function initBurnoff(options = {}) {
       hooks: {
         ...existingHooks,
         PreToolUse: [...prevPre, ...hooks.PreToolUse],
+        PreSkillShellCommand: [...prevPreSkillShell, ...hooks.PreSkillShellCommand],
         PostToolUse: [...prevPost, ...hooks.PostToolUse],
         PostToolUseFailure: [...prevPostFail, ...hooks.PostToolUseFailure],
         SessionStart: [...prevSessionStart, ...hooks.SessionStart],
@@ -566,6 +579,11 @@ export function uninstallBurnoff(options = {}) {
         const keptPre = filterOutBurnoffMatcherGroups(nextHooks.PreToolUse);
         if (keptPre.length > 0) nextHooks.PreToolUse = keptPre;
         else delete nextHooks.PreToolUse;
+      }
+      if (nextHooks.PreSkillShellCommand) {
+        const keptPreSkillShell = filterOutBurnoffMatcherGroups(nextHooks.PreSkillShellCommand);
+        if (keptPreSkillShell.length > 0) nextHooks.PreSkillShellCommand = keptPreSkillShell;
+        else delete nextHooks.PreSkillShellCommand;
       }
       if (nextHooks.PostToolUse) {
         const keptPost = filterOutBurnoffMatcherGroups(nextHooks.PostToolUse);

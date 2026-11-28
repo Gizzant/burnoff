@@ -28,6 +28,8 @@ export const PHASE5_DEFAULTS = Object.freeze({
   det08Action: 'ask',
   det08CheckTestSkip: true,
   det08CheckEmptyCatch: true,
+  det08CheckAssertionDrop: true,
+  det08AssertionDropAction: 'advisory',
   det09Enabled: true,
   det09Action: 'ask',
   det09MaxEditsPerFile: 5,
@@ -649,6 +651,24 @@ function countStubMarkers(text = '') {
   return count;
 }
 
+const TEST_ASSERTION_LINE_RE =
+  /\bexpect\s*\(|\bassert\s*\(|\bassert\.[A-Za-z_]\w*\s*\(|\bassert(?:_eq|_ne)?!\s*\(|\bt\.(?:Error|Errorf|Fatal|Fatalf)\s*\(|\brequire\.[A-Za-z_]\w*\s*\(/;
+
+/**
+ * Counts non-comment lines containing unit-test assertion calls (`expect`, `assert`, `require`, `t.Error`).
+ */
+export function countTestAssertions(text = '') {
+  if (!text) return 0;
+  let count = 0;
+  for (const line of String(text).split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (/^(?:\/\/|#|\/\*|\*)/.test(trimmed)) continue;
+    if (TEST_ASSERTION_LINE_RE.test(trimmed)) count += 1;
+  }
+  return count;
+}
+
 /**
  * DET-08: Edit-Time Test-Weakening, Empty-Catch, Lazy-Elision & Destructive-Shrinkage Guard.
  */
@@ -709,22 +729,44 @@ export function evaluateDet08EditIntegrityGuard(params = {}) {
     (newNonEmpty < Math.floor(oldNonEmpty * 0.4) ||
       (newNonEmpty < Math.floor(oldNonEmpty * 0.55) && (newLazyElisionAdded || newStubsAdded)));
 
-  if (!newSkipsAdded && !newEmptyCatchAdded && !newLazyElisionAdded && !severeShrink) {
+  const dropDecision = resolvePhase5Decision(
+    params.assertionDropAction ?? PHASE5_DEFAULTS.det08AssertionDropAction,
+    guardMode
+  );
+  const oldAssertions = countTestAssertions(combinedOld);
+  const newAssertions = countTestAssertions(combinedNew);
+  const assertionDrop =
+    params.checkAssertionDrop !== false &&
+    TEST_FILE_PATH_RE.test(normPath) &&
+    dropDecision !== 'allow' &&
+    oldAssertions >= 4 &&
+    newAssertions <= Math.floor(oldAssertions * 0.5) &&
+    !severeShrink;
+
+  if (!newSkipsAdded && !newEmptyCatchAdded && !newLazyElisionAdded && !severeShrink && !assertionDrop) {
     return basePass;
   }
+
+  const assertionDropOnly =
+    assertionDrop && !newSkipsAdded && !newEmptyCatchAdded && !newLazyElisionAdded && !severeShrink;
 
   const activeFlags = [];
   if (newSkipsAdded) activeFlags.push('TEST_WEAKENING');
   if (newEmptyCatchAdded) activeFlags.push('EMPTY_CATCH_BLOCK');
   if (newLazyElisionAdded) activeFlags.push('LAZY_ELISION');
   if (severeShrink) activeFlags.push('DESTRUCTIVE_SHRINKAGE');
+  if (assertionDrop) activeFlags.push('ASSERTION_COUNT_DROP');
 
   const subType =
-    newSkipsAdded && newEmptyCatchAdded && activeFlags.length === 2
-      ? 'BOTH'
-      : activeFlags.length === 1
-        ? activeFlags[0]
-        : 'MULTI';
+    assertionDropOnly
+      ? 'ASSERTION_COUNT_DROP'
+      : newSkipsAdded && newEmptyCatchAdded && activeFlags.length === 2
+        ? 'BOTH'
+        : activeFlags.length === 1
+          ? activeFlags[0]
+          : newSkipsAdded && activeFlags.every((f) => f === 'TEST_WEAKENING' || f === 'ASSERTION_COUNT_DROP')
+            ? 'TEST_WEAKENING'
+            : 'MULTI';
 
   const findings = [];
   if (newSkipsAdded) findings.push('skipped/disabled tests (.skip/.only/xit/pytest.skip)');
@@ -734,12 +776,16 @@ export function evaluateDet08EditIntegrityGuard(params = {}) {
     const shrinkPct = Math.round((1 - newNonEmpty / Math.max(1, oldNonEmpty)) * 100);
     findings.push(`destructive code shrinkage (${oldNonEmpty} -> ${newNonEmpty} non-empty lines, -${shrinkPct}%)`);
   }
+  if (assertionDrop) {
+    findings.push(`assertion count drop (${oldAssertions} -> ${newAssertions} assertions)`);
+  }
 
   const commentHint = /\.py$/i.test(normPath) ? '# ignore: <reason>' : '// ignore: <reason>';
   const reason =
     `[Burnoff DET-08 Edit Integrity Guard] Detected newly introduced ${findings.join(' and ')} in "${path.basename(filePath)}". ` +
     `Emit complete code edits without elision placeholders, keep test coverage intact, and log or comment ("${commentHint}") intentional error handlers.`;
-  const finalDecision = resolvedDecision === 'advisory' ? 'allow' : resolvedDecision;
+  const effectiveDecision = assertionDropOnly ? dropDecision : resolvedDecision;
+  const finalDecision = effectiveDecision === 'advisory' ? 'allow' : effectiveDecision;
 
   return {
     detectorId: 'DET-08',

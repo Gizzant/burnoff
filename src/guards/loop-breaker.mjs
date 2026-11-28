@@ -11,8 +11,11 @@ import { atomicWriteJsonSync, sleepSync } from '../storage/atomic-io.mjs';
 import { getBurnoffRuntimeDir, getHomeDir, getWorkspaceStateDir } from '../config/paths.mjs';
 import { isVerificationShellCommand, normalizeEditThrashPath } from './phase5-detectors.mjs';
 import { isOpenAiModel } from './prefix-guard.mjs';
+import { redactSecretsPure } from './credential-scrubber.mjs';
 
 export const DEFAULT_MAX_CONSECUTIVE_FAILURES = 3;
+export const RECENT_COMMANDS_MAX = 8;
+export const RECENT_COMMAND_MAX_CHARS = 140;
 export const DEFAULT_SCOPE_LOCK_TTL_MS = 15 * 60 * 1000;
 export const DEFAULT_READ_SCOPE_TTL_MS = 120 * 1000;
 export const SUBAGENT_TOOL_REGEX = /^(?:Task|Agent|invoke_subagent)$/i;
@@ -252,6 +255,34 @@ export function recordToolOutcomeAtomicSync(
         next.lastGitCommitAtMs = nowMs;
         next.preCommitModuleDirs = [...prevEditedModules];
         next.det19WarnedCommitTs = null;
+      }
+
+      // BO-CMP-01: Maintain bounded ring buffer of recent scrubbed shell commands with pass/fail status.
+      const prevCommands = Array.isArray(base.recentCommands) ? [...base.recentCommands] : [];
+      if (typeof command === 'string' && command.trim().length > 0) {
+        const collapsedCmd = String(command).replace(/\s+/g, ' ').trim();
+        const scrubbedRaw = redactSecretsPure(collapsedCmd).sanitized;
+        const scrubbedCmd =
+          scrubbedRaw.length > RECENT_COMMAND_MAX_CHARS
+            ? `${scrubbedRaw.slice(0, RECENT_COMMAND_MAX_CHARS - 3)}...`
+            : scrubbedRaw;
+        if (scrubbedCmd) {
+          const nextStatus = failed ? 'failed' : 'passed';
+          const lastEntry = prevCommands[prevCommands.length - 1];
+          if (!lastEntry || lastEntry.status !== nextStatus || lastEntry.command !== scrubbedCmd) {
+            prevCommands.push({
+              status: nextStatus,
+              command: scrubbedCmd,
+              ts: nowMs
+            });
+          } else {
+            prevCommands[prevCommands.length - 1] = {
+              ...lastEntry,
+              ts: nowMs
+            };
+          }
+          next.recentCommands = prevCommands.slice(-RECENT_COMMANDS_MAX);
+        }
       }
 
       // DET-09 & DET-19: Track successful same-file edits and edited module directories.

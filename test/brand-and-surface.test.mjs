@@ -82,7 +82,7 @@ test('hook wiring covers tool, session, model-switch, and prompt events', () => 
   const generated = buildClaudeHooksConfig();
   assert.deepEqual(
     Object.keys(generated).sort(),
-    ['PostModelSwitch', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreModelSwitch', 'PreToolUse', 'SessionStart', 'UserPromptSubmit']
+    ['PostModelSwitch', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreModelSwitch', 'PreSkillShellCommand', 'PreToolUse', 'SessionStart', 'UserPromptSubmit']
   );
   const postMatcher = generated.PostToolUse?.[0]?.matcher || '';
   assert.equal(/\bGrep\b|\bGlob\b/.test(postMatcher), false, 'POST_TOOL_MATCHER should exclude Grep|Glob');
@@ -92,7 +92,17 @@ test('hook wiring covers tool, session, model-switch, and prompt events', () => 
     const disk = JSON.parse(fs.readFileSync(hooksJsonPath, 'utf8'));
     assert.deepEqual(
       Object.keys(disk.hooks || {}).sort(),
-      ['PostModelSwitch', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreModelSwitch', 'PreToolUse', 'SessionStart', 'UserPromptSubmit']
+      ['PostModelSwitch', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreModelSwitch', 'PreSkillShellCommand', 'PreToolUse', 'SessionStart', 'UserPromptSubmit']
+    );
+    for (const eventName of Object.keys(generated)) {
+      const genMatchers = (generated[eventName] || []).map((g) => g.matcher ?? null);
+      const diskMatchers = (disk.hooks?.[eventName] || []).map((g) => g.matcher ?? null);
+      assert.deepEqual(diskMatchers, genMatchers, `hooks manifest matcher drift for ${eventName}`);
+    }
+    assert.equal(
+      /\bGrep\b|\bGlob\b/.test(disk.hooks?.PostToolUse?.[0]?.matcher || ''),
+      false,
+      'hooks manifest PostToolUse matcher should exclude Grep|Glob'
     );
   }
 });

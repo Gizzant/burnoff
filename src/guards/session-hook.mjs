@@ -215,6 +215,10 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
         : Array.isArray(event.constraints)
           ? event.constraints
           : [];
+      const mergedCommands = [
+        ...(Array.isArray(snap?.recentCommands) ? snap.recentCommands : []),
+        ...(Array.isArray(event.recentCommands) ? event.recentCommands : [])
+      ];
       batonRes = writeCompactionBatonAtomicSync(
         cwd,
         sessionId,
@@ -224,6 +228,7 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
           cacheTtlTier: event.cacheTtlTier || snap?.cacheTtlTier || policy.guards?.cacheTtlTier || '5m',
           promptTokens: event.promptTokens ?? event.context_window?.total_input_tokens ?? snap?.lastPromptTokens ?? 0,
           recentEditedFiles: mergedFiles,
+          recentCommands: mergedCommands,
           recentErrorSignature: event.recentErrorSignature || snap?.lastFailedToolKey || '',
           activeConstraints: explicitConstraints,
           nowMs

@@ -147,7 +147,20 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
     const freshInputTokens = Math.max(0, Number(entry.input_tokens ?? entry.inputTokens ?? 0));
     const cacheReadTokens = Math.max(0, Number(entry.cache_read_tokens ?? entry.cacheReadTokens ?? 0));
     const outputTokens = Math.max(0, Number(entry.output_tokens ?? entry.outputTokens ?? 0));
-    const thinkingTokens = Math.max(0, Number(entry.thinking_tokens ?? entry.thinkingTokens ?? 0));
+    const thinkingTokens = Math.max(
+      0,
+      Number(
+        entry.thinking_tokens ??
+          entry.thinkingTokens ??
+          entry.thoughtsTokenCount ??
+          entry.thoughts_token_count ??
+          entry.usageMetadata?.thoughtsTokenCount ??
+          entry.usageMetadata?.thoughts_token_count ??
+          entry.usage?.thoughtsTokenCount ??
+          entry.usage?.thoughts_token_count ??
+          0
+      ) || 0
+    );
     const totalPromptTokens = freshInputTokens + cacheReadTokens;
     const model = entry.model ? String(entry.model) : lastModel;
     if (model) lastModel = model;

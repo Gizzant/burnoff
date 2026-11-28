@@ -781,6 +781,32 @@ function isProtectedRecursiveDeleteTarget(rawArg = '') {
       continue;
     }
 
+    if (
+      bin === 'trash' ||
+      bin === 'trash.exe' ||
+      bin === 'trash-put' ||
+      (bin === 'gio' && rawTokens[idx + 1] === 'trash')
+    ) {
+      const trashArgs = rawTokens.slice(bin === 'gio' ? idx + 2 : idx + 1);
+      const targetsProtectedGitOrWorktree = trashArgs.some((arg) => {
+        if (!arg || arg.startsWith('-')) return false;
+        const unquoted = String(arg).trim().replace(/^['"]|['"]$/g, '');
+        return /(?:^|[\\/])\.git(?:[\\/]|$)/i.test(unquoted) ||
+          /(?:^|[\\/])\.claude[\\/]worktrees(?:[\\/]|$)/i.test(unquoted);
+      });
+      if (targetsProtectedGitOrWorktree) {
+        return {
+          detectorId: 'DET-01',
+          triggered: true,
+          decision: isStrictAutoMode ? 'deny' : 'ask',
+          subType: 'TRASH_PROTECTED_GIT_TARGET',
+          reason:
+            '[Burnoff DET-01 Worktree Destructive Guard] Moving protected .git or .claude/worktrees path to trash requires confirmation.'
+        };
+      }
+      continue;
+    }
+
     if (/^(?:remove-item|ri|del|erase|rmdir)$/i.test(bin)) {
       const psArgs = rawTokens.slice(idx + 1);
       const hasRecurse = psArgs.some((a) => /^-r(?:ecurse)?$/i.test(a));
@@ -1092,6 +1118,23 @@ function isProtectedRecursiveDeleteTarget(rawArg = '') {
     }
 
     const discardDecision = isStrictAutoMode ? 'deny' : 'ask';
+    if (subcommand === 'worktree' && subArgs[0] === 'remove') {
+      const removeArgs = subArgs.slice(1).filter((a) => a !== '-h' && a !== '--help');
+      const hasForce = removeArgs.some(
+        (a) => a === '--force' || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(a)
+      );
+      if (hasForce) {
+        return {
+          detectorId: 'DET-01',
+          triggered: true,
+          decision: discardDecision,
+          subType: 'GIT_WORKTREE_FORCE_REMOVE',
+          reason:
+            '[Burnoff DET-01 Worktree Destructive Guard] "git worktree remove --force" deletes uncommitted worktree changes (including .claude/worktrees). Commit/stash or remove --force first.'
+        };
+      }
+    }
+
     if (!recentStashActive && !sawGitStashInCommand) {
       if (subcommand === 'checkout') {
         const isBranchCreation = subArgs.some((a) => a === '-b' || a === '-B' || a === '--orphan');

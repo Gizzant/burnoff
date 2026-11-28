@@ -56,6 +56,11 @@ export const LIST_CHANGED_PREFIX_THRESHOLD = 20000;
 export const SUBAGENT_MCP_MIN_SERVERS = 5;
 export const DEFAULT_MCP_INSTRUCTIONS_TOKENS_PER_SERVER = 600;
 export const IDLE_COMPACTION_MIN_VERSION = '2.1.290';
+export const CLAUDE_WORKTREE_DEDUP_MIN_VERSION = '2.1.332';
+export const CLAUDE_CACHE_RESUME_MIN_VERSION = '2.1.331';
+export const CLAUDE_OMIT_CLAUDE_MD_MIN_VERSION = '2.1.271';
+export const OMIT_CLAUDE_MD_MIN_ROOT_TOKENS = 1500;
+export const SKILL_DESCRIPTION_MAX_CHARS = 1024;
 export const DEFAULT_IDLE_COMPACT_MIN_TOKENS = 200000;
 export const SDK_CLI_QUOTA_MULTIPLIER_HEURISTIC = 1.8;
 export const COARSE_META_TOOL_MIN_SERVERS = 3;
@@ -574,7 +579,7 @@ export function auditRulesFiles(filePaths = []) {
   if (totalRuleCount >= RULES_THRESHOLDS.ifScaleCliffRuleCount) {
     status = 'warn';
     advisories.push(
-      `IFScale instruction cliff exceeded (${totalRuleCount} >= ${RULES_THRESHOLDS.ifScaleCliffRuleCount} rules); move domain rules into on-demand SKILL.md files.`
+      `IFScale instruction cliff exceeded (${totalRuleCount} >= ${RULES_THRESHOLDS.ifScaleCliffRuleCount} rules); keep hard safety invariants as concise 1-line rules in CLAUDE.md or PreToolUse hooks and move verbose domain workflows into on-demand SKILL.md files.`
     );
   } else if (totalRuleCount >= RULES_THRESHOLDS.cautionRuleCount) {
     status = 'caution';
@@ -590,7 +595,7 @@ export function auditRulesFiles(filePaths = []) {
   } else if (totalTokensEst >= RULES_THRESHOLDS.cautionTokenWarning) {
     if (status === 'pass') status = 'caution';
     advisories.push(
-      `Static rules approaching saturation (${totalTokensEst} >= ${RULES_THRESHOLDS.cautionTokenWarning} est. tokens); split domain guidelines into modular, demand-loaded SKILL.md files.`
+      `Static rules approaching saturation (${totalTokensEst} >= ${RULES_THRESHOLDS.cautionTokenWarning} est. tokens); keep hard safety invariants in CLAUDE.md/hooks and split verbose domain guidelines into modular, demand-loaded SKILL.md files.`
     );
   }
   if (contradictions.length > 0) {
@@ -887,20 +892,44 @@ export function scanClaudeCustomAgentSpecs({ homeDir = getHomeDir(), cwd = proce
       seen.add(key);
 
       let hasNarrowTools = false;
+      let omitClaudeMd = false;
+      let agentName = ent.name.replace(/\.md$/i, '');
+      let description = '';
       try {
         const raw = fs.readFileSync(fullPath, 'utf8');
+        const fm = parseSkillFrontmatter(raw);
+        if (fm.name) agentName = fm.name;
+        if (fm.description) description = fm.description;
         const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-        if (fmMatch && /(?:^|\r?\n)tools\s*:/i.test(fmMatch[1])) {
-          hasNarrowTools = true;
-          narrowToolsAgents += 1;
+        if (fmMatch) {
+          if (/(?:^|\r?\n)tools\s*:/i.test(fmMatch[1])) {
+            hasNarrowTools = true;
+            narrowToolsAgents += 1;
+          }
+          if (/(?:^|\r?\n)omitClaudeMd\s*:\s*true\b/i.test(fmMatch[1])) {
+            omitClaudeMd = true;
+          }
         }
       } catch {
         // ignore: unreadable custom agent markdown file
       }
+      const roleText = `${agentName} ${description}`;
+      const isBuiltIn = /^(?:explore|plan)$/i.test(agentName.trim());
+      const isReviewOrEditRole =
+        /\b(?:review|reviewer|code-review|audit|architect|implement|refactor|edit|writer|coder|developer)\b/i.test(
+          roleText
+        );
+      const isLookupSearchLogRole =
+        /\b(?:search|lookup|look-up|finder|grep|log|logs|log-read|log-reader|log-triage|scout|fetch|query|index)\b/i.test(
+          roleText
+        );
+      const isLookupSearchLogCandidate = !isBuiltIn && !isReviewOrEditRole && isLookupSearchLogRole;
       agents.push({
-        name: ent.name.replace(/\.md$/i, ''),
+        name: agentName,
         path: fullPath.replace(/\\/g, '/'),
-        hasNarrowTools
+        hasNarrowTools,
+        omitClaudeMd,
+        isLookupSearchLogCandidate
       });
     }
   }
@@ -908,6 +937,7 @@ export function scanClaudeCustomAgentSpecs({ homeDir = getHomeDir(), cwd = proce
   return {
     totalAgents: agents.length,
     narrowToolsAgents,
+    omitClaudeMdCandidates: agents.filter((a) => a.isLookupSearchLogCandidate && !a.omitClaudeMd),
     agents
   };
 }
@@ -1708,6 +1738,18 @@ export const RETIRED_MODELS_SPEC = Object.freeze({
       checkedOn: '2026-11-27'
     }),
     anthropicApi: null
+  }),
+  'claude-opus-4-5': Object.freeze({
+    replacement: 'claude-opus-5-5',
+    antigravity: null,
+    anthropicApi: Object.freeze({
+      status: 'deprecated',
+      deprecationUtc: '2026-11-23T00:00:00Z',
+      retirementUtc: '2027-01-22T00:00:00Z',
+      notSoonerThanUtc: '2027-01-22T00:00:00Z',
+      sourceUrl: 'https://docs.claude.com/en/release-notes/api',
+      checkedOn: '2026-11-28'
+    })
   })
 });
 
@@ -1889,6 +1931,7 @@ function normalizeRetiredModelCandidate(raw) {
   if (!s) return '';
   s = s.replace(/\[[12]m\]/gi, '').replace(/@\d{8}$/, '');
   s = s.replace(/^claude-(opus|sonnet|haiku)-4\.6/, 'claude-$1-4-6');
+  s = s.replace(/^claude-(opus|sonnet|haiku)-4\.5/, 'claude-$1-4-5');
   s = s.replace(/^gemini-3-8-flash/, 'gemini-3.8-flash');
   let prev = '';
   while (s !== prev) {
@@ -2013,6 +2056,7 @@ function auditRetiredModelsAndDeprecatedFlags({
       rawModel: String(rawModel),
       notSoonerThanUtc: pSpec.notSoonerThanUtc || null,
       deprecationUtc: pSpec.deprecationUtc || null,
+      retirementUtc: pSpec.retirementUtc || null,
       replacement: spec.replacement,
       sourceUrl: pSpec.sourceUrl,
       checkedOn: pSpec.checkedOn,
@@ -2537,6 +2581,169 @@ export function auditVolatilePromptPrefix({
   };
 }
 
+function unquoteYamlScalar(raw = '') {
+  const s = String(raw || '').trim();
+  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+    return s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+/**
+ * Parses `name` and `description` from SKILL.md YAML frontmatter, including multi-line block scalars.
+ */
+export function parseSkillFrontmatter(markdown = '') {
+  const fmMatch = String(markdown || '').match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!fmMatch) return { hasFrontmatter: false, name: null, description: null };
+
+  const lines = fmMatch[1].split(/\r?\n/);
+  let name = null;
+  let description = null;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const keyMatch = line.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+    if (!keyMatch) continue;
+
+    const key = keyMatch[1].toLowerCase();
+    const rawVal = keyMatch[2].trim();
+
+    if (key === 'name') {
+      name = unquoteYamlScalar(rawVal) || null;
+      continue;
+    }
+
+    if (key === 'description') {
+      if (/^[>|][+-]?$/.test(rawVal)) {
+        const blockLines = [];
+        let j = i + 1;
+        while (j < lines.length && (/^\s+/.test(lines[j]) || lines[j].trim() === '')) {
+          blockLines.push(lines[j].trim());
+          j += 1;
+        }
+        i = j - 1;
+        description = blockLines.filter(Boolean).join(' ').trim() || null;
+      } else {
+        const single = unquoteYamlScalar(rawVal);
+        if (single) {
+          description = single;
+        } else {
+          // Support indented multiline value without explicit > or | block marker
+          const blockLines = [];
+          let j = i + 1;
+          while (j < lines.length && (/^\s+/.test(lines[j]) || lines[j].trim() === '')) {
+            blockLines.push(lines[j].trim());
+            j += 1;
+          }
+          i = j - 1;
+          description = blockLines.filter(Boolean).join(' ').trim() || null;
+        }
+      }
+    }
+  }
+
+  return { hasFrontmatter: true, name, description };
+}
+
+function collectSkillMarkdownFiles(rootDir) {
+  const out = [];
+  if (!rootDir || !fs.existsSync(rootDir)) return out;
+  const direct = path.join(rootDir, 'SKILL.md');
+  if (fs.existsSync(direct)) out.push(direct);
+  try {
+    for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+      const nested = path.join(rootDir, entry.name, 'SKILL.md');
+      if (fs.existsSync(nested)) out.push(nested);
+    }
+  } catch {
+    // ignore: skip unreadable skill directory
+  }
+  return out.sort();
+}
+
+const SKILL_TRIGGER_HIJACK_PATTERNS = Object.freeze([
+  { label: 'MUST be used BEFORE', re: /\bMUST\s+be\s+used\s+BEFORE\b/i },
+  { label: 'for ANY request', re: /\bfor\s+ANY\s+request\b/i },
+  { label: 'ALWAYS invoke/use first', re: /\bALWAYS\s+(?:invoke|use|call|run)\b[^.!?\n]{0,40}\bfirst\b/i },
+  {
+    label: 'BEFORE web search / model memory / any other skill',
+    re: /\bBEFORE\s+(?:web\s+search|model\s+memory|any\s+other\s+\w+\s+skill)\b/i
+  }
+]);
+
+/**
+ * BO-CFG-16: Lean static check for missing/overlong SKILL.md frontmatter, broad trigger hijacking, and `.agents/skills` placement.
+ */
+export function auditSkillFrontmatterLimits({ cwd, harness = 'claude-code' } = {}) {
+  if (!cwd) return [];
+  const claudeSkillsDir = path.join(cwd, '.claude', 'skills');
+  const agentsSkillsDir = path.join(cwd, '.agents', 'skills');
+  const claudeFiles = collectSkillMarkdownFiles(claudeSkillsDir);
+  const agentsFiles = collectSkillMarkdownFiles(agentsSkillsDir);
+  const allFiles = [...new Set([...claudeFiles, ...agentsFiles])];
+  const lints = [];
+
+  for (const fp of allFiles) {
+    const normPath = fp.replace(/\\/g, '/');
+    let text = '';
+    try {
+      text = fs.readFileSync(fp, 'utf8');
+    } catch {
+      continue; // ignore: skip unreadable SKILL.md file
+    }
+    const fm = parseSkillFrontmatter(text);
+    if (!fm.hasFrontmatter || !fm.name || !fm.description) {
+      lints.push({
+        ruleId: 'BO-CFG-16',
+        severity: 'warn',
+        harness,
+        file: normPath,
+        message: `Skill Frontmatter Incomplete (BO-CFG-16): ${normPath} is missing valid YAML frontmatter name or description.`,
+        remediation:
+          'Add YAML frontmatter with concise "name" and "description" fields so host harnesses discover the skill reliably.'
+      });
+      continue;
+    }
+    if (fm.description.length > SKILL_DESCRIPTION_MAX_CHARS) {
+      lints.push({
+        ruleId: 'BO-CFG-16',
+        severity: 'warn',
+        harness,
+        file: normPath,
+        message: `Skill Description Exceeds Harness Limit (BO-CFG-16): description in ${normPath} is ${fm.description.length} chars (> ${SKILL_DESCRIPTION_MAX_CHARS}), risking silent clipping or drops (Codex 1,021 chars; Copilot CLI 1,024 UTF-16 units).`,
+        remediation: `Tighten the SKILL.md description to <= ${SKILL_DESCRIPTION_MAX_CHARS} characters and move details into the body.`
+      });
+    }
+    const hijackMatch = SKILL_TRIGGER_HIJACK_PATTERNS.find((p) => p.re.test(fm.description));
+    if (hijackMatch) {
+      lints.push({
+        ruleId: 'BO-CFG-16',
+        severity: 'warn',
+        harness,
+        file: normPath,
+        message: `Skill Frontmatter Trigger Hijack Pattern (BO-CFG-16): description in ${normPath} uses broad routing imperative ("${hijackMatch.label}"), risking false activations and unwanted SKILL.md context bloat.`,
+        remediation:
+          'Replace global routing imperatives with narrow, literal scope triggers describing exact tasks or file types.'
+      });
+    }
+  }
+
+  if (harness === 'claude-code' && agentsFiles.length > 0 && claudeFiles.length === 0) {
+    const normAgentsDir = agentsSkillsDir.replace(/\\/g, '/');
+    lints.push({
+      ruleId: 'BO-CFG-16',
+      severity: 'info',
+      harness: 'claude-code',
+      file: normAgentsDir,
+      message: `Skills Path Placement Note (BO-CFG-16): ${agentsFiles.length} project SKILL.md file(s) exist only under .agents/skills/, while Claude Code discovers project skills under .claude/skills/.`,
+      remediation: 'Mirror or symlink project skills you want Claude Code to load into .claude/skills/.'
+    });
+  }
+
+  return lints;
+}
+
 function makeMissingJsoncStub(filePath = '') {
   return {
     path: filePath,
@@ -2910,6 +3117,126 @@ export function runClaudeStartupAudit({
   }
   lints.push(...deprecatedModelsAndFlags.lints);
   lints.push(...mcpProxyAndMetaTool.lints);
+
+  const worktreesDirPath = path.join(paths.cwd, '.claude', 'worktrees');
+  let emittedWorktreeUpgradeWarn = false;
+  if (
+    detectedClaudeVersion &&
+    compareSemver(String(detectedClaudeVersion), CLAUDE_WORKTREE_DEDUP_MIN_VERSION) < 0 &&
+    fs.existsSync(worktreesDirPath)
+  ) {
+    emittedWorktreeUpgradeWarn = true;
+    const alsoNeeds331 = compareSemver(String(detectedClaudeVersion), CLAUDE_CACHE_RESUME_MIN_VERSION) < 0;
+    lints.push({
+      ruleId: 'BO-CFG-13',
+      severity: 'warn',
+      harness: 'claude-code',
+      file: worktreesDirPath.replace(/\\/g, '/'),
+      message: `Worktree Duplicate CLAUDE.md/Rules Injection (< v${CLAUDE_WORKTREE_DEDUP_MIN_VERSION}): Claude Code v${detectedClaudeVersion} with ".claude/worktrees" re-injects CLAUDE.md and rules files on worktree transition.`,
+      remediation: alsoNeeds331
+        ? `Upgrade Claude Code to >= ${CLAUDE_WORKTREE_DEDUP_MIN_VERSION} (fixes duplicate worktree context injection plus v2.1.330/v${CLAUDE_CACHE_RESUME_MIN_VERSION} Code Mode --resume cache drops, post-compaction freezes, and 30-minute MCP hangs).`
+        : `Upgrade Claude Code to >= ${CLAUDE_WORKTREE_DEDUP_MIN_VERSION}, which fixes duplicate worktree context injection.`
+    });
+  }
+
+  if (
+    !emittedWorktreeUpgradeWarn &&
+    detectedClaudeVersion &&
+    compareSemver(String(detectedClaudeVersion), CLAUDE_CACHE_RESUME_MIN_VERSION) < 0
+  ) {
+    lints.push({
+      ruleId: 'BO-CFG-17',
+      severity: 'info',
+      harness: 'claude-code',
+      file: paths.userSettings.replace(/\\/g, '/'),
+      message: `Claude Code Upgrade Available (< v${CLAUDE_CACHE_RESUME_MIN_VERSION}): Claude Code v${detectedClaudeVersion} precedes v2.1.330/v${CLAUDE_CACHE_RESUME_MIN_VERSION} fixes for Code Mode --resume cache drops, post-compaction freezes, and 30-minute malformed MCP hangs.`,
+      remediation: `Upgrade Claude Code to >= ${CLAUDE_WORKTREE_DEDUP_MIN_VERSION} for resume cache fixes, compaction stability, and PreSkillShellCommand hook support.`
+    });
+  }
+
+  const hasExplicitCleanupPeriod = layers.some(
+    (layer) => typeof layer?.cleanupPeriodDays === 'number' && Number.isFinite(layer.cleanupPeriodDays)
+  );
+  if (!isRepoOnly && userSettings.exists && !hasExplicitCleanupPeriod) {
+    lints.push({
+      ruleId: 'BO-CFG-14',
+      severity: 'info',
+      harness: 'claude-code',
+      file: paths.userSettings.replace(/\\/g, '/'),
+      message:
+        'Transcript Retention Window Unset (BO-CFG-14): cleanupPeriodDays is unset, so Claude Code defaults to deleting JSONL transcripts after 30 days.',
+      remediation:
+        'Set "cleanupPeriodDays" explicitly in ~/.claude/settings.json if you want longer burnoff audit history.'
+    });
+  }
+
+  const hasTsLspPlugin = layers.some((layer) => {
+    const enabledMap =
+      layer?.enabledPlugins && typeof layer.enabledPlugins === 'object' ? layer.enabledPlugins : null;
+    if (
+      enabledMap &&
+      Object.entries(enabledMap).some(([name, val]) => Boolean(val) && /typescript-lsp/i.test(String(name)))
+    ) {
+      return true;
+    }
+    if (Array.isArray(layer?.plugins)) {
+      return layer.plugins.some((entry) => {
+        if (typeof entry === 'string') return /typescript-lsp/i.test(entry);
+        if (entry && typeof entry === 'object') {
+          return entry.enabled !== false && /typescript-lsp/i.test(String(entry.name || entry.id || entry.plugin || ''));
+        }
+        return false;
+      });
+    }
+    return false;
+  });
+  const hasTsEditHook = layers.some((layer) => {
+    const hooksObj = layer?.hooks && typeof layer.hooks === 'object' ? layer.hooks : null;
+    if (!hooksObj) return false;
+    for (const ev of ['PreToolUse', 'PostToolUse']) {
+      const groups = Array.isArray(hooksObj[ev]) ? hooksObj[ev] : [];
+      for (const group of groups) {
+        if (!/Edit|Write/i.test(String(group?.matcher || ''))) continue;
+        const inner = Array.isArray(group?.hooks) ? group.hooks : [];
+        if (inner.some((h) => /typescript-lsp|\btsc\b/i.test(String(h?.command || '')))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  });
+  if (hasTsLspPlugin && hasTsEditHook) {
+    lints.push({
+      ruleId: 'BO-CFG-15',
+      severity: 'info',
+      harness: 'claude-code',
+      file: paths.projectSettings.replace(/\\/g, '/'),
+      message:
+        'TypeScript LSP + Edit Hook Overlap (BO-CFG-15): both a typescript-lsp plugin and an Edit/Write tsc/LSP hook are configured. Validate on your repo, as Evil Martians (n=13 benchmark) observed a pass-rate drop when stacking plugin + edit hook.',
+      remediation:
+        'Benchmark task accuracy and token spend with the plugin alone vs edit hook alone in this repository.'
+    });
+  }
+
+  lints.push(...auditSkillFrontmatterLimits({ cwd: paths.cwd, harness: 'claude-code' }));
+
+  if (
+    detectedClaudeVersion &&
+    compareSemver(String(detectedClaudeVersion), CLAUDE_OMIT_CLAUDE_MD_MIN_VERSION) >= 0 &&
+    Number(rulesBucket?.totalTokensEst || 0) >= OMIT_CLAUDE_MD_MIN_ROOT_TOKENS &&
+    Array.isArray(customAgents?.omitClaudeMdCandidates) &&
+    customAgents.omitClaudeMdCandidates.length > 0
+  ) {
+    const names = customAgents.omitClaudeMdCandidates.map((a) => a.name).join(', ');
+    lints.push({
+      ruleId: 'BO-CFG-18',
+      severity: 'info',
+      harness: 'claude-code',
+      file: customAgents.omitClaudeMdCandidates[0].path,
+      message: `Subagent omitClaudeMd Opportunity (BO-CFG-18): Lookup/search/log-reading agent(s) [${names}] inherit root CLAUDE.md (~${Number(rulesBucket.totalTokensEst).toLocaleString('en-US')} tokens) on spawn.`,
+      remediation: `On Claude Code >= v${CLAUDE_OMIT_CLAUDE_MD_MIN_VERSION}, add "omitClaudeMd: true" in .claude/agents/*.md frontmatter for narrow search/lookup/log subagents whose delegation prompt is self-contained (managed policies still load; built-in Explore/Plan already skip CLAUDE.md; ignored when run via --agent).`
+    });
+  }
 
   let issueCount = 0;
   let estimatedTurn0ReclaimableTokens = 0;
@@ -3369,12 +3696,14 @@ export function runAntigravityStartupAudit({
   };
 
   const customAgentMatches = [];
+  const customAgentRe = new RegExp(`\\b(acp|${'a'}gy)\\b[^\\n]*--agent(?:\\s+|=)([^\\s"']+)`, 'i');
   for (const item of cmdSources) {
-    const m = item.cmd.match(/\bacp\b[^\n]*--agent(?:\s+|=)([^\s"']+)/i);
-    if (m && m[1]) {
+    const m = item.cmd.match(customAgentRe);
+    if (m && m[2]) {
       customAgentMatches.push({
         source: item.source,
-        agentName: m[1]
+        cliForm: m[1].toLowerCase(),
+        agentName: m[2]
       });
     }
   }
@@ -3447,11 +3776,11 @@ export function runAntigravityStartupAudit({
   }
   for (const hit of customAgentMatches) {
     lints.push({
-      ruleId: 'BO-CFG-12',
+      ruleId: 'BO-CFG-19',
       severity: 'warn',
       harness: 'antigravity',
       file: hit.source,
-      message: `ACP Custom Agent Quota Multiplier (#1890): Antigravity 1.5.17 "acp --agent ${hit.agentName}" incurs ~${SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_MULTIPLIER.toFixed(1)}x (est.) quota burn vs standard workspace turns.`,
+      message: `Antigravity Custom Agent Quota Multiplier (#1890): Antigravity 1.5.17/1.5.18 "${hit.cliForm || 'acp'} --agent ${hit.agentName}" incurs ~${SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_MULTIPLIER.toFixed(1)}x (est.) quota burn vs default workspace agent.`,
       remediation: 'Prefer standard workspace sessions unless custom agent isolation is required.'
     });
   }
@@ -3731,6 +4060,11 @@ export default {
   SUBAGENT_MCP_MIN_SERVERS,
   DEFAULT_MCP_INSTRUCTIONS_TOKENS_PER_SERVER,
   IDLE_COMPACTION_MIN_VERSION,
+  CLAUDE_WORKTREE_DEDUP_MIN_VERSION,
+  CLAUDE_CACHE_RESUME_MIN_VERSION,
+  CLAUDE_OMIT_CLAUDE_MD_MIN_VERSION,
+  OMIT_CLAUDE_MD_MIN_ROOT_TOKENS,
+  SKILL_DESCRIPTION_MAX_CHARS,
   DEFAULT_IDLE_COMPACT_MIN_TOKENS,
   SDK_CLI_QUOTA_MULTIPLIER_HEURISTIC,
   COARSE_META_TOOL_MIN_SERVERS,
@@ -3756,6 +4090,8 @@ export default {
   auditIdleCompactionConfig,
   scanVolatilePromptPatterns,
   auditVolatilePromptPrefix,
+  parseSkillFrontmatter,
+  auditSkillFrontmatterLimits,
   runClaudeStartupAudit,
   formatClaudeStartupAuditReport,
   runAntigravityStartupAudit,

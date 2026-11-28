@@ -6,9 +6,12 @@
         "hooks": [{ "type": "command", "command": "node \"hooks/pre-tool-use.mjs\"", "timeout": 5 }]
       }
     ],
+    "PreSkillShellCommand": [
+      { "hooks": [{ "type": "command", "command": "node \"hooks/pre-tool-use.mjs\"", "timeout": 5 }] }
+    ],
     "PostToolUse": [
       {
-        "matcher": "Bash|PowerShell|Edit|MultiEdit|Write|NotebookEdit|Grep|Glob|Task|Agent|WebFetch|mcp__.*",
+        "matcher": "Bash|PowerShell|Edit|MultiEdit|Write|NotebookEdit|Task|Agent|WebFetch|mcp__.*",
         "hooks": [{ "type": "command", "command": "node \"hooks/post-tool-use.mjs\"", "timeout": 5 }]
       }
     ],

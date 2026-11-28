@@ -114,7 +114,13 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       ? { client: event.client || 'claude-code', adapter: getClientAdapter(event.client || 'claude-code'), canonical: event }
       : normalizeHookEvent(event, options);
 
-  const finalize = (res) => (client === 'antigravity' ? adapter.renderPre(res) : res);
+  const finalize = (res) => {
+    if (client === 'antigravity') return adapter.renderPre(res);
+    if (client === 'claude-code' && canonical.hookEventName === 'PreSkillShellCommand') {
+      return adapter.renderPre(res, { hookEventName: canonical.hookEventName });
+    }
+    return res;
+  };
 
   const toolName = String(canonical.toolName || '');
   const fastAllowRes = tryTier1PreToolFastPath(
@@ -652,7 +658,11 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       checkTestSkip:
         options.det08CheckTestSkip ?? guardsCfg.det08CheckTestSkip ?? PHASE5_DEFAULTS.det08CheckTestSkip,
       checkEmptyCatch:
-        options.det08CheckEmptyCatch ?? guardsCfg.det08CheckEmptyCatch ?? PHASE5_DEFAULTS.det08CheckEmptyCatch
+        options.det08CheckEmptyCatch ?? guardsCfg.det08CheckEmptyCatch ?? PHASE5_DEFAULTS.det08CheckEmptyCatch,
+      checkAssertionDrop:
+        options.det08CheckAssertionDrop ?? guardsCfg.det08CheckAssertionDrop ?? PHASE5_DEFAULTS.det08CheckAssertionDrop,
+      assertionDropAction:
+        options.det08AssertionDropAction ?? guardsCfg.det08AssertionDropAction ?? PHASE5_DEFAULTS.det08AssertionDropAction
     });
     const det08Response = handlePhase5Verdict(det08, rawPath, 'EDIT_INTEGRITY_GUARDED');
     if (det08Response) return det08Response;

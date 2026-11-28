@@ -29,7 +29,8 @@ export const SUBSCRIPTION_QUOTA_CONSTANTS = Object.freeze({
   SDK_CLI_HEADLESS_MULTIPLIER: 1.8,
   SDK_CLI_IS_HEURISTIC: true,
   ACP_CUSTOM_AGENT_MULTIPLIER: 4.0,
-  ACP_CUSTOM_AGENT_AFFECTED_VERSION: '1.5.17'
+  ACP_CUSTOM_AGENT_AFFECTED_VERSION: '1.5.17',
+  ACP_CUSTOM_AGENT_AFFECTED_VERSIONS: Object.freeze(['1.5.17', '1.5.18'])
 });
 
 export const CATALOG_QUOTA_MULTIPLIERS = Object.freeze({
@@ -340,6 +341,27 @@ export const RATE_CARD_MODELS = Object.freeze({
       )
     ])
   }),
+  'claude-opus-4-5': Object.freeze({
+    modelId: 'claude-opus-4-5',
+    label: 'Claude Opus 4.5',
+    cachedReadWeight: 0.10,
+    minCacheableTokens: 4096,
+    minCacheableSourceUrl: ANTHROPIC_MIN_CACHEABLE_SOURCE_URL,
+    minCacheableCheckedOn: ANTHROPIC_MIN_CACHEABLE_CHECKED_ON,
+    sharedPoolCeiling: 200000,
+    cliffThresholdTokens: null,
+    outputIncludesThinking: true,
+    schedules: Object.freeze([
+      freezeSchedule(
+        'claude-opus-4-5-standard',
+        null,
+        null,
+        freezeRates(5.0, 0.50, 25.0, 6.25, 10.0),
+        freezeRates(5.0, 0.50, 25.0, 6.25, 10.0),
+        freezeRates(5.0, 0.50, 25.0, 6.25, 10.0)
+      )
+    ])
+  }),
   'claude-sonnet-4-6': Object.freeze({
     modelId: 'claude-sonnet-4-6',
     label: 'Claude Sonnet 4.6',
@@ -415,6 +437,101 @@ export const RATE_CARD_MODELS = Object.freeze({
         freezeRates(2.5, 0.25, 15.0),
         freezeRates(2.5, 0.25, 15.0),
         freezeRates(5.0, 0.50, 22.5)
+      )
+    ])
+  }),
+  'gpt-6.2-astra': Object.freeze({
+    modelId: 'gpt-6.2-astra',
+    label: 'GPT-6.2 Astra',
+    cachedReadWeight: 0.05,
+    minCacheableTokens: 512,
+    sharedPoolCeiling: 1050000,
+    cliffThresholdTokens: 272000,
+    outputIncludesThinking: true,
+    schedules: Object.freeze([
+      freezeSchedule(
+        'gpt-6-2-astra-standard',
+        null,
+        null,
+        freezeRates(8.0, 0.40, 40.0, 10.0, 20.0),
+        freezeRates(8.0, 0.40, 40.0, 10.0, 20.0),
+        freezeRates(16.0, 0.80, 60.0, 20.0, 40.0)
+      )
+    ])
+  }),
+  'gpt-6.2-sol': Object.freeze({
+    modelId: 'gpt-6.2-sol',
+    label: 'GPT-6.2 Sol',
+    cachedReadWeight: 0.05,
+    minCacheableTokens: 512,
+    sharedPoolCeiling: 1050000,
+    cliffThresholdTokens: 272000,
+    outputIncludesThinking: true,
+    schedules: Object.freeze([
+      freezeSchedule(
+        'gpt-6-2-sol-standard',
+        null,
+        null,
+        freezeRates(2.0, 0.10, 10.0, 2.5, 5.0),
+        freezeRates(2.0, 0.10, 10.0, 2.5, 5.0),
+        freezeRates(4.0, 0.20, 15.0, 5.0, 10.0)
+      )
+    ])
+  }),
+  'gpt-6.1-terra': Object.freeze({
+    modelId: 'gpt-6.1-terra',
+    label: 'GPT-6.1 Terra',
+    cachedReadWeight: 0.05,
+    minCacheableTokens: 512,
+    sharedPoolCeiling: 1050000,
+    cliffThresholdTokens: 272000,
+    outputIncludesThinking: true,
+    schedules: Object.freeze([
+      freezeSchedule(
+        'gpt-6-1-terra-standard',
+        null,
+        null,
+        freezeRates(1.0, 0.05, 5.0, 1.25, 2.50),
+        freezeRates(1.0, 0.05, 5.0, 1.25, 2.50),
+        freezeRates(2.0, 0.10, 7.5, 2.50, 5.0)
+      )
+    ])
+  }),
+  'gpt-6-astra': Object.freeze({
+    modelId: 'gpt-6-astra',
+    label: 'GPT-6 Astra',
+    cachedReadWeight: 0.10,
+    minCacheableTokens: 512,
+    sharedPoolCeiling: 1050000,
+    cliffThresholdTokens: 272000,
+    outputIncludesThinking: true,
+    schedules: Object.freeze([
+      freezeSchedule(
+        'gpt-6-astra-standard',
+        null,
+        null,
+        freezeRates(10.0, 1.0, 50.0, 12.5, 25.0),
+        freezeRates(10.0, 1.0, 50.0, 12.5, 25.0),
+        freezeRates(20.0, 2.0, 75.0, 25.0, 50.0)
+      )
+    ])
+  }),
+  'gpt-6-luna': Object.freeze({
+    modelId: 'gpt-6-luna',
+    label: 'GPT-6 Luna',
+    cachedReadWeight: 0.10,
+    minCacheableTokens: 512,
+    sharedPoolCeiling: 1050000,
+    cliffThresholdTokens: 272000,
+    outputIncludesThinking: true,
+    schedules: Object.freeze([
+      freezeSchedule(
+        'gpt-6-luna-standard',
+        null,
+        null,
+        freezeRates(0.10, 0.01, 0.50, 0.125, 0.25),
+        freezeRates(0.10, 0.01, 0.50, 0.125, 0.25),
+        freezeRates(0.20, 0.02, 0.75, 0.25, 0.50)
       )
     ])
   })
@@ -513,8 +630,31 @@ const DIRECT_ALIASES = Object.freeze({
   'haiku-5-5': 'claude-haiku-5-5',
   'haiku-5.5': 'claude-haiku-5-5',
   haiku: 'claude-haiku-5-5',
+  'claude-opus-4-5': 'claude-opus-4-5',
+  'claude-opus-4.5': 'claude-opus-4-5',
+  'claude-opus-4-5-20251101': 'claude-opus-4-5',
+  'opus-4-5': 'claude-opus-4-5',
+  'opus-4.5': 'claude-opus-4-5',
   'gpt-6-1-sol': 'gpt-6.1-sol',
   'gpt-6.1-sol': 'gpt-6.1-sol',
+  'gpt-6-1-terra': 'gpt-6.1-terra',
+  'gpt-6.1-terra': 'gpt-6.1-terra',
+  'openai/gpt-6-1-terra': 'gpt-6.1-terra',
+  'openai/gpt-6.1-terra': 'gpt-6.1-terra',
+  'gpt-6-astra': 'gpt-6-astra',
+  'gpt-6.astra': 'gpt-6-astra',
+  'openai/gpt-6-astra': 'gpt-6-astra',
+  'gpt-6-luna': 'gpt-6-luna',
+  'gpt-6.luna': 'gpt-6-luna',
+  'openai/gpt-6-luna': 'gpt-6-luna',
+  'gpt-6-2-astra': 'gpt-6.2-astra',
+  'gpt-6.2-astra': 'gpt-6.2-astra',
+  'openai/gpt-6-2-astra': 'gpt-6.2-astra',
+  'openai/gpt-6.2-astra': 'gpt-6.2-astra',
+  'gpt-6-2-sol': 'gpt-6.2-sol',
+  'gpt-6.2-sol': 'gpt-6.2-sol',
+  'openai/gpt-6-2-sol': 'gpt-6.2-sol',
+  'openai/gpt-6.2-sol': 'gpt-6.2-sol',
   'gpt-5-4': 'gpt-5.4',
   'gpt-5.4': 'gpt-5.4'
 });
@@ -534,9 +674,15 @@ function detectFamilyFromText(cleanedText) {
   if (cleanedText.includes('fable-5-1') || cleanedText.includes('fable-5.1')) return 'claude-fable-5-1';
   if (cleanedText.includes('haiku-5-5') || cleanedText.includes('haiku-5.5')) return 'claude-haiku-5-5';
   if (cleanedText.includes('opus-4-6') || cleanedText.includes('opus-4.6')) return 'claude-opus-4-6';
+  if (cleanedText.includes('opus-4-5') || cleanedText.includes('opus-4.5')) return 'claude-opus-4-5';
   if (cleanedText.includes('sonnet-4-6') || cleanedText.includes('sonnet-4.6')) return 'claude-sonnet-4-6';
   if (cleanedText.includes('haiku-4-5') || cleanedText.includes('haiku-4.5')) return 'claude-haiku-4-5';
+  if (cleanedText.includes('gpt-6-2-astra') || cleanedText.includes('gpt-6.2-astra')) return 'gpt-6.2-astra';
+  if (cleanedText.includes('gpt-6-2-sol') || cleanedText.includes('gpt-6.2-sol')) return 'gpt-6.2-sol';
+  if (cleanedText.includes('gpt-6-1-terra') || cleanedText.includes('gpt-6.1-terra')) return 'gpt-6.1-terra';
   if (cleanedText.includes('gpt-6-1-sol') || cleanedText.includes('gpt-6.1-sol')) return 'gpt-6.1-sol';
+  if (cleanedText.includes('gpt-6-astra')) return 'gpt-6-astra';
+  if (cleanedText.includes('gpt-6-luna')) return 'gpt-6-luna';
   if (cleanedText.includes('gpt-5-4') || cleanedText.includes('gpt-5.4')) return 'gpt-5.4';
   return null;
 }
@@ -749,8 +895,11 @@ export function resolveSubscriptionQuotaWeight({
   let isHeuristic = false;
 
   const trimmedVer = clientVersion ? String(clientVersion).trim() : '';
+  const affectedVersions = SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_AFFECTED_VERSIONS || [
+    SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_AFFECTED_VERSION
+  ];
   const acpVersionAffected =
-    !trimmedVer || trimmedVer === SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_AFFECTED_VERSION || trimmedVer.startsWith(SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_AFFECTED_VERSION);
+    !trimmedVer || affectedVersions.some((v) => trimmedVer === v || trimmedVer.startsWith(v));
   if (acpCustomAgent === true && acpVersionAffected) {
     invocationMultiplier *= SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_MULTIPLIER;
     invocationTags.push('acp_custom_agent_4x');

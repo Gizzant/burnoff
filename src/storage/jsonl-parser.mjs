@@ -542,8 +542,16 @@ export function parseClaudeCodeJsonl(rawContent = '') {
     const explicitThinkingTokensRaw =
       node.thinking_tokens ??
       node.thinkingTokens ??
+      node.thoughtsTokenCount ??
+      node.thoughts_token_count ??
       usage.thinking_tokens ??
       usage.thinkingTokens ??
+      usage.thoughtsTokenCount ??
+      usage.thoughts_token_count ??
+      node.usageMetadata?.thoughtsTokenCount ??
+      node.usageMetadata?.thoughts_token_count ??
+      usage.usageMetadata?.thoughtsTokenCount ??
+      usage.usageMetadata?.thoughts_token_count ??
       usage.output_tokens_details?.thinking_tokens ??
       usage.output_tokens_details?.reasoning_tokens ??
       usage.completion_tokens_details?.reasoning_tokens ??

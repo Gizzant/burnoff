@@ -1099,6 +1099,214 @@
       "source": "config/modelCatalog.json",
       "dateRead": "2026-11-27",
       "pricingCliff": null
+    },
+    "gpt-6-2-astra": {
+      "id": "gpt-6-2-astra",
+      "label": "GPT-6.2 Astra",
+      "shortLabel": "GPT-6.2 Astra",
+      "family": "openai-gpt6",
+      "generation": "6.2",
+      "aliases": [
+        "gpt-6.2-astra",
+        "openai/gpt-6.2-astra",
+        "openai/gpt-6-2-astra"
+      ],
+      "contextCeiling": 1050000,
+      "operationalSoftCeiling": 245000,
+      "ratesPer1M": {
+        "input": 8,
+        "output": 40,
+        "write5m": 10,
+        "write1h": 20,
+        "read": 0.4
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2.5,
+        "read": 0.05
+      },
+      "source": "openai.com/api/pricing (verified 2026-11-26)",
+      "dateRead": "2026-11-26",
+      "pricingCliff": {
+        "thresholdTokens": 272000,
+        "preCliffWarningTokens": 245000,
+        "multiplier": 2,
+        "cachedReadMultiplier": 2,
+        "outputMultiplier": 1.5,
+        "ratesPer1MAboveCliff": {
+          "input": 16,
+          "output": 60,
+          "write5m": 20,
+          "write1h": 40,
+          "read": 0.8
+        }
+      }
+    },
+    "gpt-6-2-sol": {
+      "id": "gpt-6-2-sol",
+      "label": "GPT-6.2 Sol",
+      "shortLabel": "GPT-6.2 Sol",
+      "family": "openai-gpt6",
+      "generation": "6.2",
+      "aliases": [
+        "gpt-6.2-sol",
+        "openai/gpt-6.2-sol",
+        "openai/gpt-6-2-sol"
+      ],
+      "contextCeiling": 1050000,
+      "operationalSoftCeiling": 245000,
+      "ratesPer1M": {
+        "input": 2,
+        "output": 10,
+        "write5m": 2.5,
+        "write1h": 5,
+        "read": 0.1
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2.5,
+        "read": 0.05
+      },
+      "source": "openai.com/api/pricing (verified 2026-11-26)",
+      "dateRead": "2026-11-26",
+      "pricingCliff": {
+        "thresholdTokens": 272000,
+        "preCliffWarningTokens": 245000,
+        "multiplier": 2,
+        "cachedReadMultiplier": 2,
+        "outputMultiplier": 1.5,
+        "ratesPer1MAboveCliff": {
+          "input": 4,
+          "output": 15,
+          "write5m": 5,
+          "write1h": 10,
+          "read": 0.2
+        }
+      }
+    },
+    "gpt-6-1-terra": {
+      "id": "gpt-6-1-terra",
+      "label": "GPT-6.1 Terra",
+      "shortLabel": "GPT-6.1 Terra",
+      "family": "openai-gpt6",
+      "generation": "6.1",
+      "aliases": [
+        "gpt-6.1-terra",
+        "openai/gpt-6.1-terra",
+        "openai/gpt-6-1-terra"
+      ],
+      "contextCeiling": 1050000,
+      "operationalSoftCeiling": 245000,
+      "ratesPer1M": {
+        "input": 1,
+        "output": 5,
+        "write5m": 1.25,
+        "write1h": 2.5,
+        "read": 0.05
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2.5,
+        "read": 0.05
+      },
+      "source": "openai.com/api/pricing (verified 2026-11-28)",
+      "dateRead": "2026-11-28",
+      "pricingCliff": {
+        "thresholdTokens": 272000,
+        "preCliffWarningTokens": 245000,
+        "multiplier": 2,
+        "cachedReadMultiplier": 2,
+        "outputMultiplier": 1.5,
+        "ratesPer1MAboveCliff": {
+          "input": 2,
+          "output": 7.5,
+          "write5m": 2.5,
+          "write1h": 5,
+          "read": 0.1
+        }
+      }
+    },
+    "gpt-6-astra": {
+      "id": "gpt-6-astra",
+      "label": "GPT-6 Astra",
+      "shortLabel": "GPT-6 Astra",
+      "family": "openai-gpt6",
+      "generation": "6",
+      "aliases": [
+        "gpt-6-astra",
+        "openai/gpt-6-astra"
+      ],
+      "contextCeiling": 1050000,
+      "operationalSoftCeiling": 245000,
+      "ratesPer1M": {
+        "input": 10,
+        "output": 50,
+        "write5m": 12.5,
+        "write1h": 25,
+        "read": 1
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2.5,
+        "read": 0.1
+      },
+      "source": "openai.com/api/pricing (verified 2026-11-28)",
+      "dateRead": "2026-11-28",
+      "pricingCliff": {
+        "thresholdTokens": 272000,
+        "preCliffWarningTokens": 245000,
+        "multiplier": 2,
+        "cachedReadMultiplier": 2,
+        "outputMultiplier": 1.5,
+        "ratesPer1MAboveCliff": {
+          "input": 20,
+          "output": 75,
+          "write5m": 25,
+          "write1h": 50,
+          "read": 2
+        }
+      }
+    },
+    "gpt-6-luna": {
+      "id": "gpt-6-luna",
+      "label": "GPT-6 Luna",
+      "shortLabel": "GPT-6 Luna",
+      "family": "openai-gpt6",
+      "generation": "6",
+      "aliases": [
+        "gpt-6-luna",
+        "openai/gpt-6-luna"
+      ],
+      "contextCeiling": 1050000,
+      "operationalSoftCeiling": 245000,
+      "ratesPer1M": {
+        "input": 0.1,
+        "output": 0.5,
+        "write5m": 0.125,
+        "write1h": 0.25,
+        "read": 0.01
+      },
+      "multipliers": {
+        "write5m": 1.25,
+        "write1h": 2.5,
+        "read": 0.1
+      },
+      "source": "openai.com/api/pricing (verified 2026-11-28)",
+      "dateRead": "2026-11-28",
+      "pricingCliff": {
+        "thresholdTokens": 272000,
+        "preCliffWarningTokens": 245000,
+        "multiplier": 2,
+        "cachedReadMultiplier": 2,
+        "outputMultiplier": 1.5,
+        "ratesPer1MAboveCliff": {
+          "input": 0.2,
+          "output": 0.75,
+          "write5m": 0.25,
+          "write1h": 0.5,
+          "read": 0.02
+        }
+      }
     }
   }
 }
