@@ -1,13 +1,23 @@
 # Changelog
 
-## [Unreleased] - Phase 8 post-review hardening
+## [2.0.0] - 2026-11-28
+
+### Summary
+Major `v2.0.0` release delivering zero-commitment 3-second onboarding (`npx burnoff`), sub-15 ms auto-managed warm daemon IPC, quiet Friction defaults with `pause`/`bypass` escape hatches, cross-OS `npm pack` E2E verification, Turn-0 startup linting, modularized audit architecture, and automated PR cost gates.
 
 ### Added
+- **Zero-Commitment 3-Second Preview (`npx burnoff` / `burnoff preview`)** (`src/cli/preview.mjs`, `src/storage/jsonl-parser.mjs`, `bin/burnoff.mjs`): running bare `npx burnoff` scans recent local Claude Code and Antigravity sessions strictly read-only (zero disk writes, cache writes bypassed via `readOnly: true`) and prints a <=72-col savings & top-waste receipt in under 3 seconds.
+- **Auto-Managed Warm IPC Daemon (`<15 ms` hot path)** (`src/ipc/daemon.mjs`, `src/ipc/fast-client.mjs`, `hooks/session-lifecycle.mjs`, `src/guards/loop-breaker.mjs`): `SessionStart` lazily spawns a workspace-scoped background daemon (`15m` idle auto-reap, `30s` lock cooldown, `BURNOFF_NO_AUTO_DAEMON=1` opt-out) and removes redundant `fsyncSync` on ephemeral read/breaker snapshots (`skipFsync: true`).
+- **Workspace Escape Hatches (`burnoff pause` & `burnoff bypass`)** (`src/guards/snooze.mjs`, `src/guards/pre-tool-engine.mjs`, `bin/burnoff.mjs`): `burnoff pause [15m|1h|status|off]` soft-pauses interactive `ask` gates, read clamps, and non-Ring-0 advisories while keeping Ring-0 `deny` / `exitCode: 2` hard blocks (`DET-01`, `DET-02`, `DET-20`) enforced; `burnoff bypass [--grant <substr> | -- <cmd...>]` grants 1-use `DET-07` overrides or runs commands directly outside hook clamps.
+- **Auto-Wired Status Line & PAUSED / Compact USD Display** (`scripts/burnoff-statusline.mjs`, `src/cli/init.mjs`): `burnoff init` automatically wires `statusLine` when no custom user footer exists (`--no-statusline` to skip; cleanly removed on `uninstall`); displays `7d saved: X tok`, suppresses `<$0.10` USD clutter, and appends `PAUSED Nm` during workspace pause windows.
+- **Modularized Turn-0 Auditor & Security Disclosure** (`src/cli/startup-audit.mjs`, `src/cli/startup-audit/*.mjs`, `SECURITY.md`): split `startup-audit` into 5 focused acyclic submodules (`jsonc.mjs`, `rules-hygiene.mjs`, `mcp-audit.mjs`, `telemetry-scan.mjs`, `formatter.mjs`) preserving 100% public exports, and added `SECURITY.md` documenting local-only execution, secret/path scrubbing, and fail-closed Ring-0 guarantees.
+- **Cross-OS `npm pack` E2E & Pricing Regression Locks** (`test/e2e-pack-npx.test.mjs`, `.github/workflows/ci.yml`, `test/prelaunch-bugfixes.test.mjs`): added `macos-latest` to the CI matrix and packed-tarball E2E tests covering Windows/macOS/Linux space-containing paths, real hook execution, global isolation, and zero `TODO(verify)` pricing entries.
+- **Reproducible Benchmarks & Launch Kit** (`scripts/bench-savings.mjs`, `docs/BENCHMARKS.md`, `SPONSORS.md`, `.github/FUNDING.yml`): added reproducible 4-workload savings & latency benchmarks alongside MIT Core pledge and sponsorship docs.
 - **Phase 11 (`omitClaudeMd`, trigger-hijack, GPT-6.x pricing, `#1890` split, `BO-CMP-01` laundering & `DET-01` worktree/`trash`)**:
   - **Subagent `omitClaudeMd: true` coaching (`BO-CFG-18`)** (`src/cli/startup-audit.mjs`): `scanClaudeCustomAgentSpecs` parses `omitClaudeMd` and role hints, emitting an `info` advisory when lookup/search/log-reading custom subagents spawn on Claude Code `>= v2.1.271` with large root `CLAUDE.md` (`>= 1,500` tokens), excluding `Explore`/`Plan` and code reviewers/writers.
   - **`SKILL.md` frontmatter trigger-hijack detection (`BO-CFG-16`)** (`src/cli/startup-audit.mjs`): warns on global over-trigger routing imperatives (`MUST be used BEFORE`, `for ANY request`, `ALWAYS invoke ... first`, `BEFORE web search / model memory / any other skill`) without matching generic `overrides the default ...` phrases.
-  - **OpenAI GPT-6.x pricing cards (`gpt-6.1-terra`, `gpt-6-astra`, `gpt-6-luna`)** (`src/config/pricing.mjs`, `src/config/catalog.json`): added rate cards, aliases, family detection, and 272K long-context cliff schedules alongside Antigravity `1.5.18` `agy --agent` `#1890` support.
-  - **Antigravity `#1890` rule split (`BO-CFG-19`)** (`src/cli/startup-audit.mjs`, `test/startup-audit-rank2.test.mjs`): separated `#1890` (`acp --agent` and `agy --agent` 4x quota multiplier) from `BO-CFG-12` (Always/NEVER contradictions).
+  - **OpenAI GPT-6.x pricing cards (`gpt-6.1-terra`, `gpt-6-astra`, `gpt-6-luna`)** (`src/config/pricing.mjs`, `src/config/catalog.json`): added rate cards, aliases, family detection, and 272K long-context cliff schedules alongside Antigravity `1.5.18` `#1890` support.
+  - **Antigravity `#1890` rule split (`BO-CFG-19`)** (`src/cli/startup-audit.mjs`, `test/startup-audit-rank2.test.mjs`): separated `#1890` (`acp --agent` 4x quota multiplier) from `BO-CFG-12` (Always/NEVER contradictions).
   - **Compaction-laundering hardening (`BO-CMP-01`)** (`src/guards/compaction-baton.mjs`): `sanitizeBatonText` neutralizes forged `[User]:`/`[Assistant]:`/`[System]:` markers and approval-laundering phrases across baton inputs/rendering and adds an explicit untrusted-state provenance line.
   - **Worktree force-remove & protected `trash` guards (`DET-01`)** (`src/guards/shell-guard.mjs`): guards `git worktree remove --force` / `-f` (`GIT_WORKTREE_FORCE_REMOVE`) and `trash` targeting `.git` or `.claude/worktrees` (`TRASH_PROTECTED_GIT_TARGET`).
 - **Matcher-level hook parity enforcement** (`test/brand-and-surface.test.mjs`, `test/phase9-brief-updates.test.mjs`): extends hook manifest parity checks beyond event names to verify per-event `matcher` equality against `buildClaudeHooksConfig()` (ensuring `PostToolUse` / `PostToolUseFailure` exclude `Grep|Glob`).
@@ -27,23 +37,22 @@
 - **`isFetchLikeTool`**: `WebFetch` budgeting now also covers raw MCP fetch/scrape/get_page/read_url tools.
 
 ### Changed
+- **Quiet Friction Defaults (`DET-09` & Prompt Coaching)** (`src/config/policy.mjs`, `src/guards/phase5-detectors.mjs`, `src/guards/prompt-guard.mjs`): lowered `guards.det09Action` to `'advisory'`, set `guards.promptCoachEnabled` to `false` by default (gating `DET-13`/`14`/`17` prompt coaching cleanly as opt-in), and moved `guards.det13Enabled`/`det14Enabled`/`det17Enabled` to tri-state `null` auto-inheritance while preserving explicit overrides.
 - `BO-MOD-01`, `BO-MOD-02` and `BO-THK-01` guidance is model/provider-aware; effort-only switches on cache-safe models no longer raise `BO-MOD-02`.
 - The root `CLAUDE.md` / `.mcp.json` mid-session edit message no longer claims the cache is rebuilt; edits stay inert until `/clear`, `/compact`, or restart.
 - `postTool.webFetchMaxTokens` default raised `1800` -> `4000`; the digest keeps heading outlines plus code-fence signatures.
 - Read-dedup entries now also expire after a 15-turn gap (`DEFAULT_READ_INTERVAL_MAX_TURN_GAP`) in addition to the existing 30-minute age limit.
-- `DET-17` is unchanged: `ask` only fires for vague refactor prompts with no discovery calls; otherwise advisory.
+- `DET-17` is unchanged: `ask` only fires for vague refactor prompts with no discovery calls when prompt coaching is enabled; otherwise advisory.
 
 ### Fixed
 - **Thinking-token fallback estimation** (`src/storage/jsonl-parser.mjs`, `src/guards/prefix-guard.mjs`, `src/config/loader.mjs`, `src/cli/audit.mjs`): read provider-reported `usage.output_tokens_details.thinking_tokens` / `reasoning_tokens` when present, and replaced the `thinkingText.length / 4` fallback (which undercounted or zeroed out summarized/omitted reasoning blocks) with a labeled `output_tokens - visible_output` upper-bound estimate (`thinkingTokensEstimated: true`, `thinkingTokensSource: 'output_minus_visible_upper_bound'`) surfaced in `BO-THK-01` and `formatAuditReport`.
 - Claude Code's `{ level: "max" }` effort payload no longer coerces to `"[object Object]"`, which had silently disabled `BO-MOD-01` and `BO-MOD-02`.
 - `isHostTruncatedShellOutput` no longer skips compression of complete 30K-128K inline Bash output on modern hosts. The legacy length-based skip applies only when `claudeCodeVersion` is below `2.1.2` (`LEGACY_INLINE_TRUNC_CUTOFF`) or `legacyInlineTruncation: true`.
 
-## [2.0.0] - 2026-11-27
-
-### Breaking Changes
+### Breaking Changes (v2.0.0)
 - **CI Budget Gate (`ciBudgetGate.wasteRatioBasis`)**: `ciBudgetGate` and `burnoff pr-cost` now default to `wasteRatioBasis: 'actionable'` instead of gross uncached waste. Heuristic upstream Gemini 4 eviction patterns (`<=60s`, `150-260s`, `701+/-25`, `prefix_shard_cut`) and the `2,050`-token append floor are labeled as `"attributed to upstream"` and excluded from `actionableWasteTokens`, while `grossWasteTokens` and `actionableWasteTokens` are reported side-by-side in PR and CI gate Markdown. Pure Claude Code sessions remain identical (`grossWasteTokens === actionableWasteTokens`). Set `ciBudgetGate.wasteRatioBasis: gross` in `.burnoff.yaml` (or pass `--waste-basis gross`) to restore the legacy gross waste ratio threshold.
 
-### Added
+### Earlier [2.0.0] Additions & Fixes (2026-11-27)
 - **Source-Backed Platform-Scoped Lifecycles (`BO-CFG-09`)**: Added per-harness lifecycle specs with `sourceUrl` and `checkedOn` metadata (`antigravity.sunsetUtc: '2026-11-30T00:00:00Z'`; Anthropic API `claude-opus-4-6` and `claude-sonnet-4-6` active `info` advisories with `notSoonerThanUtc: '2027-02-05T00:00:00Z'`).
 - **Antigravity Turn-0 Parity**: Added `BO-MCP-07` (`#1530` ACP `--stdio` eager >16KB MCP manifest & skill eviction check), `BO-CFG-12` (`#1890` Antigravity `1.5.17` `acp --agent` 4.0x est. quota alert), and Antigravity `BO-CFG-01`, `BO-MCP-05`, and `BO-MCP-06` checks.
 - **Safe `<uuid>.db` + `transcript.jsonl` Merge**: Added `validateAntigravityDbCounters` and `mergeAntigravitySessionSources` with warm-cache sanity guardrails (`SQLITE_SANITY_FALLBACK`) and `counterSource` provenance wired into `audit` and `pr-cost`.

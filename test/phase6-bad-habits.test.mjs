@@ -30,31 +30,44 @@ function makeLines(count, fn) {
 test('Phase 6: UserPromptSubmit coaches DET-13, DET-14, DET-17, BO-TTL-01, BO-MOD-02, and DET-04 retry cues', () => {
   const dir = makeTmpDir('burnoff-p6-prompt-');
   try {
-    // 1. DET-13: pasted code + format-only intent
+    const coachOpts = { cwd: dir, homeDir: dir, policy: { guards: { mode: 'coach' } } };
+
+    // 0. Rank 4: DET-13 / DET-14 / DET-17 stay silent under default guard mode
     const pasted = makeLines(30, (i) => `  const val_${i} = ${i};`);
+    const quietDet13 = runUserPromptSubmitHook(
+      {
+        session_id: 'p6-prompt-quiet',
+        cwd: dir,
+        prompt: `Please fix the indentation and sort imports:\n\`\`\`ts\n${pasted}\n\`\`\``
+      },
+      { cwd: dir, homeDir: dir }
+    );
+    assert.equal(quietDet13.detectorIds.includes('DET-13'), false);
+
+    // 1. DET-13: pasted code + format-only intent (coach mode)
     const det13 = runUserPromptSubmitHook(
       {
         session_id: 'p6-prompt-13',
         cwd: dir,
         prompt: `Please fix the indentation and sort imports:\n\`\`\`ts\n${pasted}\n\`\`\``
       },
-      { cwd: dir, homeDir: dir }
+      coachOpts
     );
     assert.ok(det13.detectorIds.includes('DET-13'));
 
-    // 2. DET-14: >=4 micro-prompts <=15 words in 120s
+    // 2. DET-14: >=4 micro-prompts <=15 words in 120s (coach mode)
     const sid = 'p6-prompt-14';
     const baseTs = 1_700_000_000_000;
     for (let i = 0; i < 3; i += 1) {
       const early = runUserPromptSubmitHook(
         { session_id: sid, cwd: dir, prompt: `make button step ${i}`, timestamp: baseTs + i * 5000 },
-        { cwd: dir, homeDir: dir }
+        coachOpts
       );
       assert.equal(early.detectorIds.includes('DET-14'), false);
     }
     const fourth = runUserPromptSubmitHook(
       { session_id: sid, cwd: dir, prompt: 'now round the corners', timestamp: baseTs + 20_000 },
-      { cwd: dir, homeDir: dir }
+      coachOpts
     );
     assert.ok(fourth.detectorIds.includes('DET-14'));
 
@@ -69,7 +82,7 @@ test('Phase 6: UserPromptSubmit coaches DET-13, DET-14, DET-17, BO-TTL-01, BO-MO
         prompt: 'Inspect src/billing/tax.ts first',
         timestamp: baseTs
       },
-      { cwd: dir, homeDir: dir }
+      coachOpts
     );
     const coldSwitch = runUserPromptSubmitHook(
       {
@@ -80,7 +93,7 @@ test('Phase 6: UserPromptSubmit coaches DET-13, DET-14, DET-17, BO-TTL-01, BO-MO
         prompt: 'Refactor the billing pipeline',
         timestamp: baseTs + 420_000
       },
-      { cwd: dir, homeDir: dir }
+      coachOpts
     );
     assert.ok(coldSwitch.detectorIds.includes('BO-TTL-01'));
     assert.ok(coldSwitch.detectorIds.includes('BO-MOD-02'));
@@ -292,7 +305,7 @@ test('Phase 6: PreToolUse DET-05 swarm scope, DET-20 dup cold read, DET-15, DET-
 
     runUserPromptSubmitHook(
       { session_id: 'p6-d17', cwd: dir, prompt: 'Refactor the billing pipeline' },
-      { cwd: dir, homeDir: dir }
+      { cwd: dir, homeDir: dir, policy: { guards: { mode: 'coach' } } }
     );
     const b1 = path.join(dir, 'src', 'b1.ts');
     const b2 = path.join(dir, 'src', 'b2.ts');

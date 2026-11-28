@@ -43,7 +43,8 @@
     "docs/DESIGN_PARTNER_INTAKE.md",
     "CHANGELOG.md",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "SECURITY.md"
   ],
   "dependencies": {},
   "scripts": {

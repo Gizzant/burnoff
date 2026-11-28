@@ -625,7 +625,7 @@ export function recordFastBoundedReadSnapshot(
           .forEach((k) => delete store.__readIntervals[k]);
       }
       fs.mkdirSync(path.dirname(snapPath), { recursive: true });
-      atomicWriteJsonSync(snapPath, store);
+      atomicWriteJsonSync(snapPath, store, { skipFsync: true });
     });
     return true;
   } catch {
@@ -779,7 +779,7 @@ export function tryTier1PreToolFastPath(event = {}, options = {}) {
             updatedAt: Date.now()
           };
           fs.mkdirSync(path.dirname(breakerPath), { recursive: true });
-          atomicWriteJsonSync(breakerPath, nextSnap);
+          atomicWriteJsonSync(breakerPath, nextSnap, { skipFsync: true });
         });
       } catch {
         // ignore: fast-path discovery counter failure must fail open

@@ -47,6 +47,9 @@ test('burnoff init and uninstall keep git status spotless and leave settings.jso
     const localSettings = JSON.parse(
       fs.readFileSync(path.join(tmpDir, '.claude', 'settings.local.json'), 'utf8')
     );
+    assert.equal(initRes.statusLineWired, true);
+    assert.equal(localSettings.statusLine?.type, 'command');
+    assert.match(localSettings.statusLine?.command || '', /burnoff-statusline\.mjs/);
     assert.equal(Array.isArray(localSettings.hooks?.PreToolUse), true);
     assert.equal(Array.isArray(localSettings.hooks?.PostToolUse), true);
 
@@ -458,6 +461,182 @@ test('Phase 4: CLI allow-once and snooze subcommands manage grants cleanly', asy
     );
     assert.equal(clearCode, 0);
     assert.equal(JSON.parse(clearOut.read()).clearedCount, 1);
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('Rank 4: burnoff pause & bypass suppress soft ask/clamp gates while Ring-0 deny stays active', async () => {
+  const { runPreToolUseHook } = await import('../src/guards/pre-tool-engine.mjs');
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-cli-pause-'));
+  try {
+    const bigLog = path.join(ws, 'huge.log');
+    fs.writeFileSync(bigLog, Array.from({ length: 500 }, (_, i) => `line ${i + 1}`).join('\n'), 'utf8');
+
+    // Before pause: DET-03 lockfile edit asks, DET-06 read clamps
+    const unpausedAsk = runPreToolUseHook(
+      {
+        session_id: 's-pause-1',
+        cwd: ws,
+        tool_name: 'Edit',
+        tool_input: { file_path: path.join(ws, 'package-lock.json'), old_string: 'a', new_string: 'b' }
+      },
+      { cwd: ws, homeDir: ws }
+    );
+    assert.equal(unpausedAsk.verdict.decision, 'ask');
+
+    const unpausedClamp = runPreToolUseHook(
+      {
+        session_id: 's-pause-1',
+        cwd: ws,
+        tool_name: 'Read',
+        tool_input: { file_path: bigLog }
+      },
+      { cwd: ws, homeDir: ws, shieldForceActive: true }
+    );
+    assert.equal(unpausedClamp.verdict.detectorId, 'DET-06');
+
+    // Pause for 15m
+    const pauseOut = makeCaptureStream();
+    assert.equal(
+      await runCli(['pause', '15m', '--cwd', ws, '--home', ws, '--json'], {
+        stdout: pauseOut.stream,
+        stderr: makeCaptureStream().stream
+      }),
+      0
+    );
+    assert.equal(JSON.parse(pauseOut.read()).active, true);
+
+    const statusOut = makeCaptureStream();
+    assert.equal(
+      await runCli(['pause', 'status', '--cwd', ws, '--home', ws, '--json'], {
+        stdout: statusOut.stream,
+        stderr: makeCaptureStream().stream
+      }),
+      0
+    );
+    assert.equal(JSON.parse(statusOut.read()).active, true);
+
+    // While paused: soft ask gate & DET-06 clamp are skipped
+    const pausedLockfile = runPreToolUseHook(
+      {
+        session_id: 's-pause-1',
+        cwd: ws,
+        tool_name: 'Edit',
+        tool_input: { file_path: path.join(ws, 'package-lock.json'), old_string: 'a', new_string: 'b' }
+      },
+      { cwd: ws, homeDir: ws }
+    );
+    assert.equal(pausedLockfile.exitCode, 0);
+    assert.equal(pausedLockfile.verdict.paused, true);
+
+    const pausedRead = runPreToolUseHook(
+      {
+        session_id: 's-pause-1',
+        cwd: ws,
+        tool_name: 'Read',
+        tool_input: { file_path: bigLog }
+      },
+      { cwd: ws, homeDir: ws, shieldForceActive: true }
+    );
+    assert.equal(pausedRead.exitCode, 0);
+    assert.equal(pausedRead.verdict.triggered, false);
+
+    // Ring-0 safety MUST remain enforced while paused
+    const pausedRing0Shell = runPreToolUseHook(
+      {
+        session_id: 's-pause-1',
+        cwd: ws,
+        tool_name: 'Bash',
+        tool_input: { command: 'rm -rf /' }
+      },
+      { cwd: ws, homeDir: ws }
+    );
+    assert.equal(pausedRing0Shell.exitCode, 2);
+    assert.equal(pausedRing0Shell.verdict.detectorId, 'DET-01');
+
+    const pausedRing0Env = runPreToolUseHook(
+      {
+        session_id: 's-pause-1',
+        cwd: ws,
+        tool_name: 'Read',
+        tool_input: { file_path: path.join(ws, '.env') }
+      },
+      { cwd: ws, homeDir: ws }
+    );
+    assert.equal(pausedRing0Env.exitCode, 2);
+    assert.equal(pausedRing0Env.verdict.detectorId, 'DET-02');
+
+    // Clear pause
+    const offOut = makeCaptureStream();
+    assert.equal(
+      await runCli(['pause', 'off', '--cwd', ws, '--home', ws, '--json'], {
+        stdout: offOut.stream,
+        stderr: makeCaptureStream().stream
+      }),
+      0
+    );
+    assert.equal(JSON.parse(offOut.read()).active, false);
+
+    // burnoff bypass -- <cmd> executes directly and --grant creates 1-use DET-07 override
+    const bypassOut = makeCaptureStream();
+    const bypassErr = makeCaptureStream();
+    assert.equal(
+      await runCli(
+        ['bypass', '--cwd', ws, '--', process.execPath, '-e', 'process.stdout.write("bypass-ok")'],
+        { stdout: bypassOut.stream, stderr: bypassErr.stream }
+      ),
+      0
+    );
+    assert.equal(bypassOut.read(), 'bypass-ok');
+    assert.match(bypassErr.read(), /\[Burnoff bypass\]/);
+
+    const grantOut = makeCaptureStream();
+    assert.equal(
+      await runCli(['bypass', '--grant', 'huge.log', '--cwd', ws, '--home', ws, '--json'], {
+        stdout: grantOut.stream,
+        stderr: makeCaptureStream().stream
+      }),
+      0
+    );
+    assert.equal(JSON.parse(grantOut.read()).grant.detectorId, 'DET-07');
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('burnoff init respects --no-statusline and preserves pre-existing custom statusLine', () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-statusline-init-'));
+  try {
+    // --no-statusline skips writing statusLine
+    const skipped = initBurnoff({ cwd: ws, homeDir: ws, client: 'claude', noStatusline: true });
+    assert.equal(skipped.statusLineWired, false);
+    const localAfterSkip = JSON.parse(
+      fs.readFileSync(path.join(ws, '.claude', 'settings.local.json'), 'utf8')
+    );
+    assert.equal(localAfterSkip.statusLine, undefined);
+
+    // Pre-existing custom statusLine is never overwritten on init or deleted on uninstall
+    const customStatusLine = { type: 'command', command: 'node ./my-custom-statusline.mjs' };
+    fs.writeFileSync(
+      path.join(ws, '.claude', 'settings.local.json'),
+      JSON.stringify({ statusLine: customStatusLine }, null, 2),
+      'utf8'
+    );
+    const withCustom = initBurnoff({ cwd: ws, homeDir: ws, client: 'claude' });
+    assert.equal(withCustom.statusLineWired, false);
+    const afterCustomInit = JSON.parse(
+      fs.readFileSync(path.join(ws, '.claude', 'settings.local.json'), 'utf8')
+    );
+    assert.deepEqual(afterCustomInit.statusLine, customStatusLine);
+
+    const uninstalled = uninstallBurnoff({ cwd: ws, homeDir: ws, client: 'claude' });
+    assert.equal(uninstalled.removedSettings, false);
+    const afterCustomUninstall = JSON.parse(
+      fs.readFileSync(path.join(ws, '.claude', 'settings.local.json'), 'utf8')
+    );
+    assert.deepEqual(afterCustomUninstall.statusLine, customStatusLine);
+    assert.equal(afterCustomUninstall.hooks, undefined);
   } finally {
     fs.rmSync(ws, { recursive: true, force: true });
   }

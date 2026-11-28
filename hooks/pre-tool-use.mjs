@@ -17,7 +17,7 @@ import {
   recordFastBoundedReadSnapshot,
   tryTier1PreToolFastPath
 } from './hook-io.mjs';
-import { tryFastDaemonRpc } from '../src/ipc/fast-client.mjs';
+import { tryFastDaemonRpc, maybeSpawnAutoDaemon } from '../src/ipc/fast-client.mjs';
 import { getClientAdapter, normalizeHookEvent } from '../src/clients/detect.mjs';
 
 let _engineMod = null;
@@ -138,6 +138,14 @@ export async function executePreToolUseCli(cliOptions = {}) {
       if (ipcRes && ipcRes.fullVerdict === true) {
         emitPreToolResult(ipcRes, payload, traceBase, 'daemon_ipc', ioOverride);
         return;
+      }
+
+      if (canonical.cwd) {
+        try {
+          maybeSpawnAutoDaemon({ cwd: canonical.cwd, ipcPath: cliOptions.ipcPath });
+        } catch {
+          // ignore: best-effort background daemon warmup on cold miss
+        }
       }
 
       if (canFastAllowBoundedRead(payload, { cwd: canonical.cwd })) {

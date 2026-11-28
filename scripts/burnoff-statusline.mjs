@@ -12,6 +12,7 @@ import { normalizeCacheTokenAccounting } from '../src/config/uncached-attributio
 import { HARNESS_QUIRK_CONSTANTS } from '../src/config/harness-quirks.mjs';
 import { resolveModelRateCard } from '../src/config/pricing.mjs';
 import { isOpenAiModel } from '../src/guards/prefix-guard.mjs';
+import { getWorkspacePauseStatus } from '../src/guards/snooze.mjs';
 import { isCliEntrypoint } from '../hooks/hook-io.mjs';
 
 function formatCompactTokens(tokens = 0) {
@@ -49,12 +50,12 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
   const savedTokens = Number(summary?.totalSavedTokens || 0);
   const savedUsd = Number(summary?.totalSavedUSD || 0);
   const guardCount = Number(summary?.categories?.loopAndReadGuarded?.count || 0);
+  const savedSeg =
+    savedUsd >= 0.10
+      ? `7d saved: ${formatCompactTokens(savedTokens)} tok (${formatUsd(savedUsd)})`
+      : `7d saved: ${formatCompactTokens(savedTokens)} tok`;
 
-  const parts = [
-    `burnoff`,
-    `saved: ${formatCompactTokens(savedTokens)} tok (${formatUsd(savedUsd)})`,
-    `guards: ${guardCount}`
-  ];
+  const parts = [`burnoff`, savedSeg, `guards: ${guardCount}`];
 
   const usedPct = Number(payload.context_window?.used_percentage);
   if (Number.isFinite(usedPct) && usedPct >= 0) {
@@ -201,6 +202,15 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
   );
   if (Number.isFinite(thinkTok) && thinkTok >= 4000) {
     parts.push(`think: ${formatCompactTokens(thinkTok)}`);
+  }
+
+  try {
+    const pause = getWorkspacePauseStatus({ nowMs }, { cwd, homeDir, client: options.client });
+    if (pause?.active && pause.remainingMs > 0) {
+      parts.push(`PAUSED ${Math.max(1, Math.ceil(pause.remainingMs / 60000))}m`);
+    }
+  } catch {
+    // ignore: unreadable pause state omits PAUSED badge
   }
 
   return parts.join(' | ');

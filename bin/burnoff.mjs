@@ -6,7 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   suppressSqliteExperimentalWarning,
@@ -43,6 +43,7 @@ const BOOLEAN_FLAGS = new Set([
   'clear',
   'foreground',
   'skip-daemon',
+  'no-statusline',
   'global',
   'help',
   'version'
@@ -53,6 +54,12 @@ function parseCliArgs(argv = []) {
   const flags = {};
   for (let i = 0; i < argv.length; i++) {
     const arg = String(argv[i] ?? '');
+    if (arg === '--') {
+      const trailing = argv.slice(i + 1).map((a) => String(a ?? ''));
+      positionals.push(...trailing);
+      flags.__rest = trailing;
+      break;
+    }
     if (!arg.startsWith('-')) {
       positionals.push(arg);
       continue;
@@ -101,12 +108,15 @@ function formatHelp() {
     '  burnoff <command> [options]',
     '',
     'Commands:',
-    '  init [--client claude|antigravity|both|auto] [--global] [--dry-run] [--cwd <dir>]  Install Burnoff hooks',
+    '  preview [--days 7] [--client auto|claude|antigravity|both] [--json]  3s read-only preview receipt (default)',
+    '  init [--client claude|antigravity|both|auto] [--global] [--no-statusline] [--dry-run] [--cwd <dir>]  Install Burnoff hooks & statusline',
     '  uninstall [--client claude|antigravity|both|auto] [--global] [--dry-run] [--cwd <dir>]  Remove Burnoff hooks',
     '  doctor [--gc] [--json]                    Run Node/SQLite/hooks/daemon/FTS5/ledger diagnostics',
     '  audit [--startup [--ci] [--strict] [--github-annotations]] [--client auto|claude|antigravity|both] [--session <file>] [--otel <path>] [--json]  Audit transcripts or Turn-0 config',
     '  allow-once [DET-01..DET-04,DET-07..DET-10,DET-17|*] [--scope <substr>] [--minutes <N>] [--session <id>] [--client claude|antigravity|both|auto] [--list|--clear]  Temporary ask-gate override',
     '  snooze [DET-01..DET-04,DET-07..DET-10,DET-17|*] [--minutes 15] [--scope <substr>] [--session <id>] [--client claude|antigravity|both|auto] [--list|--clear]  Timed ask-gate snooze',
+    '  pause [15m|1h|status|off] [--client claude|antigravity|both|auto] [--json]  Soft-pause ask gates & read clamps (Ring-0 denies stay active)',
+    '  bypass [--grant <substr> | --] <cmd...>  Grant a 1-use DET-07 override or run a command outside hook read clamps',
     '  pr-cost [--base main] [--client auto|claude|antigravity|both] [--json|--markdown] Attribute branch commits to AI cost',
     '  export [--since <7d|ISO-date|sha>] [--base <ref>] [--format json|csv] [--out <file>]  Export PR attribution for CI budget gate',
     '  ci-gate [--strict] [--github-annotations] Enforce .burnoff.yaml ciBudgetGate thresholds',
@@ -128,6 +138,7 @@ async function handleInit(flags, io) {
     homeDir: flags.home || undefined,
     client: typeof flags.client === 'string' ? flags.client : 'claude',
     global: Boolean(flags.global),
+    noStatusline: Boolean(flags['no-statusline']),
     dryRun: Boolean(flags['dry-run'])
   });
   if (flags.json) {
@@ -140,6 +151,7 @@ async function handleInit(flags, io) {
     }
     io.stdout.write(
       `Burnoff hooks ${res.dryRun ? '[DRY RUN] ' : ''}installed in ${targets.join(' and ')}\n` +
+        (res.statusLineWired ? '  statusLine: wired (burnoff-statusline.mjs)\n' : '') +
         (res.excludePath ? `  git exclude: ${res.excludePath}\n` : '') +
         (Array.isArray(res.warnings) && res.warnings.length > 0
           ? res.warnings.map((w) => `  warning: ${w}\n`).join('')
@@ -417,9 +429,13 @@ async function handleDaemon(positionals, flags, io) {
     if (flags.json) {
       io.stdout.write(JSON.stringify(statusObj, null, 2) + '\n');
     } else {
+      const idleLabel =
+        Number(statusObj.idleTimeoutMs) > 0
+          ? `, idleTtl=${Math.round(Number(statusObj.idleTimeoutMs) / 60000)}m`
+          : '';
       io.stdout.write(
         statusObj.running
-          ? `Burnoff daemon running (pid=${statusObj.pid}, ipc=${statusObj.ipcPath}, requests=${statusObj.requestCount})\n`
+          ? `Burnoff daemon running (pid=${statusObj.pid}, ipc=${statusObj.ipcPath}, requests=${statusObj.requestCount}${idleLabel})\n`
           : `Burnoff daemon stopped (ipc=${ipcPath})\n`
       );
     }
@@ -443,9 +459,14 @@ async function handleDaemon(positionals, flags, io) {
       return 0;
     }
 
+    const idleTimeoutMs =
+      flags['idle-ms'] !== undefined && Number.isFinite(Number(flags['idle-ms']))
+        ? Math.max(0, Number(flags['idle-ms']))
+        : undefined;
+
     if (flags.foreground) {
       const { BurnoffDaemon } = await import('../src/ipc/daemon.mjs');
-      const daemon = new BurnoffDaemon({ cwd, homeDir, ipcPath });
+      const daemon = new BurnoffDaemon({ cwd, homeDir, ipcPath, ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}) });
       await daemon.listen();
       io.stdout.write(`Burnoff daemon listening on ${daemon.ipcPath} (pid=${process.pid})\n`);
       await new Promise((resolve) => {
@@ -459,6 +480,7 @@ async function handleDaemon(positionals, flags, io) {
     const cliEntry = path.join(PACKAGE_ROOT, 'bin', 'burnoff.mjs');
     const spawnArgs = [cliEntry, 'daemon', 'start', '--foreground', '--cwd', cwd, '--ipc', ipcPath];
     if (homeDir) spawnArgs.push('--home', homeDir);
+    if (idleTimeoutMs !== undefined) spawnArgs.push('--idle-ms', String(idleTimeoutMs));
     const child = spawn(
       process.execPath,
       spawnArgs,
@@ -587,6 +609,183 @@ async function handleAllowOnce(cmd, positionals, flags, io) {
   return 0;
 }
 
+async function handlePause(positionals, flags, io) {
+  const {
+    parseDurationMs,
+    setWorkspacePauseAtomicSync,
+    getWorkspacePauseStatus,
+    clearWorkspacePauseAtomicSync,
+    resolveSnoozeTargetClients
+  } = await import('../src/guards/snooze.mjs');
+
+  const cwd = path.resolve(flags.cwd || process.cwd());
+  const homeDir = flags.home || undefined;
+  const targetClients = resolveSnoozeTargetClients(
+    typeof flags.client === 'string' ? flags.client : 'auto',
+    { cwd, homeDir }
+  );
+  const storeOptsFor = (client) => ({ cwd, homeDir, client });
+  const rawArg = String(positionals[1] ?? '').trim().toLowerCase();
+
+  if (flags.clear || rawArg === 'off' || rawArg === 'resume' || rawArg === 'clear') {
+    const results = targetClients.map((client) => ({
+      client,
+      ...clearWorkspacePauseAtomicSync(storeOptsFor(client))
+    }));
+    const clearedAny = results.some((r) => r.cleared);
+    const payload = { ok: true, active: false, cleared: clearedAny, clients: targetClients, results };
+    if (flags.json) {
+      io.stdout.write(JSON.stringify(payload, null, 2) + '\n');
+    } else {
+      io.stdout.write(
+        clearedAny
+          ? `Burnoff soft pause cleared (${targetClients.join(', ')}).\n`
+          : 'No active Burnoff soft pause.\n'
+      );
+    }
+    return 0;
+  }
+
+  if (rawArg === 'status') {
+    const statuses = targetClients.map((client) => ({
+      client,
+      ...getWorkspacePauseStatus({}, storeOptsFor(client))
+    }));
+    const activeEntry = statuses.find((s) => s.active) || statuses[0];
+    if (flags.json) {
+      io.stdout.write(
+        JSON.stringify({ ok: true, active: Boolean(activeEntry?.active), statuses }, null, 2) + '\n'
+      );
+    } else if (activeEntry?.active) {
+      const remMins = Math.max(1, Math.ceil((activeEntry.remainingMs || 0) / 60_000));
+      io.stdout.write(
+        `Burnoff soft-paused (${remMins}m remaining, expires=${new Date(activeEntry.expiresAtMs).toISOString()}; Ring-0 blocks remain active).\n`
+      );
+    } else {
+      io.stdout.write('Burnoff pause status: active protection (not paused).\n');
+    }
+    return 0;
+  }
+
+  const durationInput = rawArg || (flags.minutes !== undefined ? Number(flags.minutes) : '15m');
+  const durationMs = parseDurationMs(durationInput);
+  if (!durationMs) {
+    io.stderr.write(
+      `Invalid pause argument "${positionals[1]}". Expected duration (e.g. 15m, 1h), "status", or "off".\n`
+    );
+    return 1;
+  }
+
+  const reason = typeof flags.reason === 'string' ? flags.reason : '';
+  const grants = targetClients.map((client) => ({
+    client,
+    ...setWorkspacePauseAtomicSync({ durationMs, reason }, storeOptsFor(client))
+  }));
+  const first = grants[0];
+  const payload = {
+    ok: true,
+    active: true,
+    durationMs,
+    expiresAtMs: first.pause.expiresAtMs,
+    clients: targetClients,
+    grants
+  };
+  if (flags.json) {
+    io.stdout.write(JSON.stringify(payload, null, 2) + '\n');
+  } else {
+    const mins = Math.max(1, Math.round(durationMs / 60_000));
+    io.stdout.write(
+      `Burnoff soft-paused for ${mins}m (expires=${new Date(first.pause.expiresAtMs).toISOString()}; Ring-0 DET-01/DET-02/DET-20 hard blocks remain active).\n`
+    );
+  }
+  return 0;
+}
+
+async function handleBypass(positionals, flags, io) {
+  const cwd = path.resolve(flags.cwd || process.cwd());
+  const homeDir = flags.home || undefined;
+
+  if (typeof flags.grant === 'string' && flags.grant.trim()) {
+    const {
+      grantAskSnoozeAtomicSync,
+      resolveSnoozeTargetClients,
+      DEFAULT_ALLOW_ONCE_TTL_MS
+    } = await import('../src/guards/snooze.mjs');
+    const sessionId = typeof flags.session === 'string' && flags.session.trim() ? flags.session.trim() : null;
+    const scope = flags.grant.trim();
+    const targetClients = resolveSnoozeTargetClients(
+      typeof flags.client === 'string' ? flags.client : 'auto',
+      { cwd, homeDir }
+    );
+    const grants = targetClients.map((client) =>
+      grantAskSnoozeAtomicSync(
+        {
+          sessionId,
+          detectorId: 'DET-07',
+          scope,
+          count: 1,
+          ttlMs: DEFAULT_ALLOW_ONCE_TTL_MS,
+          reason: typeof flags.reason === 'string' && flags.reason ? flags.reason : 'CLI bypass --grant'
+        },
+        { cwd, homeDir, client }
+      )
+    );
+    const res =
+      grants.length === 1
+        ? grants[0]
+        : { ...grants[0], clients: targetClients, grants: grants.map((g) => g.grant) };
+    if (flags.json) {
+      io.stdout.write(JSON.stringify(res, null, 2) + '\n');
+    } else {
+      io.stdout.write(
+        `Granted 1-use DET-07 bypass (scope="${res.grant.scope}", expires=${new Date(res.grant.expiresAtMs).toISOString()}).\n`
+      );
+    }
+    return 0;
+  }
+
+  const cmdArgs = Array.isArray(flags.__rest) && flags.__rest.length > 0
+    ? flags.__rest
+    : positionals.slice(1);
+  if (cmdArgs.length === 0) {
+    io.stderr.write('Usage: burnoff bypass [--grant <substr> | -- <cmd...>]\n');
+    return 1;
+  }
+
+  io.stderr.write(
+    `[Burnoff bypass] Running directly outside hook read clamps: ${cmdArgs.join(' ')}\n`
+  );
+  const run = spawnSync(cmdArgs[0], cmdArgs.slice(1), {
+    cwd,
+    encoding: 'utf8',
+    windowsHide: true
+  });
+  if (run.stdout) io.stdout.write(run.stdout);
+  if (run.stderr) io.stderr.write(run.stderr);
+  if (run.error) {
+    io.stderr.write(`Burnoff bypass execution failed: ${run.error.message}\n`);
+    return 1;
+  }
+  return Number.isInteger(run.status) ? run.status : 1;
+}
+
+async function handlePreview(flags, io) {
+  const { runQuickPreview, formatPreviewReceipt } = await import('../src/cli/preview.mjs');
+  const report = runQuickPreview({
+    cwd: flags.cwd || process.cwd(),
+    homeDir: flags.home || undefined,
+    days: Number(flags.days || 7),
+    maxFiles: Number(flags.limit || 10),
+    client: flags.client || 'auto'
+  });
+  if (flags.json) {
+    io.stdout.write(JSON.stringify(report, null, 2) + '\n');
+  } else {
+    io.stdout.write(formatPreviewReceipt(report));
+  }
+  return 0;
+}
+
 /**
  * Dispatches Burnoff CLI commands and returns an exit code.
  */
@@ -598,7 +797,7 @@ export async function runCli(argv = process.argv.slice(2), io = { stdout: proces
     io.stdout.write(`${getPackageVersion()}\n`);
     return 0;
   }
-  if (!cmd || flags.help || cmd === 'help') {
+  if (flags.help || cmd === 'help') {
     io.stdout.write(formatHelp());
     return 0;
   }
@@ -610,6 +809,10 @@ export async function runCli(argv = process.argv.slice(2), io = { stdout: proces
   });
   if (!nodeStatus.supported) {
     return 1;
+  }
+
+  if (!cmd || cmd === 'preview') {
+    return handlePreview(flags, io);
   }
 
   switch (cmd) {
@@ -624,6 +827,10 @@ export async function runCli(argv = process.argv.slice(2), io = { stdout: proces
     case 'allow-once':
     case 'snooze':
       return handleAllowOnce(cmd, positionals, flags, io);
+    case 'pause':
+      return handlePause(positionals, flags, io);
+    case 'bypass':
+      return handleBypass(positionals, flags, io);
     case 'pr-cost':
       return handlePrCost(flags, io);
     case 'export':

@@ -389,6 +389,125 @@ export function consumeMatchingAskSnoozeAtomicSync(
   return { matched: false };
 }
 
+/**
+ * Parses a human-readable duration (`15m`, `1h`, `30s`, or bare minutes `15`) into milliseconds.
+ * Returns `null` when invalid or non-positive.
+ */
+export function parseDurationMs(raw = '15m') {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? Math.round(raw * 60 * 1000) : null;
+  }
+  const str = String(raw || '').trim().toLowerCase();
+  if (!str) return null;
+  const m = str.match(/^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)?$/);
+  if (!m) return null;
+  const val = Number(m[1]);
+  if (!Number.isFinite(val) || val <= 0) return null;
+  const unit = m[2] || 'm';
+  const mult =
+    unit === 'ms'
+      ? 1
+      : unit === 's'
+        ? 1000
+        : unit === 'm'
+          ? 60_000
+          : unit === 'h'
+            ? 3_600_000
+            : 86_400_000;
+  return Math.round(val * mult);
+}
+
+/**
+ * Sets a timed soft pause on non-Ring-0 `ask` gates, read clamps, and coaches for a workspace.
+ * Ring-0 hard blocks (`DET-01`/`DET-02` `deny` / `exitCode: 2`) are NEVER paused.
+ */
+export function setWorkspacePauseAtomicSync(
+  { durationMs = DEFAULT_SNOOZE_TTL_MS, reason = '', nowMs = Date.now() } = {},
+  options = {}
+) {
+  const safeMs = Number.isFinite(Number(durationMs)) && Number(durationMs) > 0
+    ? Math.round(Number(durationMs))
+    : DEFAULT_SNOOZE_TTL_MS;
+  const targetPath = getWorkspaceSnoozeFilePath(options);
+  const pauseRecord = {
+    createdAtMs: nowMs,
+    expiresAtMs: nowMs + safeMs,
+    durationMs: safeMs,
+    reason: String(reason || '').trim()
+  };
+
+  withFileLockSync(
+    targetPath,
+    () => {
+      const prior = readJsonSafe(targetPath, null);
+      const base = prior && typeof prior === 'object' ? { ...prior } : {};
+      atomicWriteJsonSync(
+        targetPath,
+        {
+          schemaVersion: '1.0.0',
+          ...base,
+          softPause: pauseRecord,
+          updatedAt: nowMs
+        },
+        { ...options, maxRetries: Math.max(10, Number(options?.maxRetries || 10)) }
+      );
+    },
+    options
+  );
+
+  return { ok: true, path: targetPath, pause: pauseRecord };
+}
+
+/**
+ * Returns the active workspace soft-pause status (`{ active: false }` if absent or expired).
+ */
+export function getWorkspacePauseStatus({ nowMs = Date.now() } = {}, options = {}) {
+  const targetPath = getWorkspaceSnoozeFilePath(options);
+  const doc = readJsonSafe(targetPath, null);
+  const p = doc?.softPause;
+  if (!p || typeof p !== 'object') {
+    return { active: false, path: targetPath, expiresAtMs: null, remainingMs: 0 };
+  }
+  const expiresAtMs = Number(p.expiresAtMs || 0);
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= nowMs) {
+    return { active: false, path: targetPath, expiresAtMs: null, remainingMs: 0 };
+  }
+  return {
+    active: true,
+    path: targetPath,
+    expiresAtMs,
+    remainingMs: expiresAtMs - nowMs,
+    reason: p.reason || ''
+  };
+}
+
+/**
+ * Clears any active workspace soft pause immediately.
+ */
+export function clearWorkspacePauseAtomicSync(options = {}) {
+  const targetPath = getWorkspaceSnoozeFilePath(options);
+  if (!fs.existsSync(targetPath)) {
+    return { ok: true, cleared: false, path: targetPath };
+  }
+  let cleared = false;
+  withFileLockSync(
+    targetPath,
+    () => {
+      const prior = readJsonSafe(targetPath, null);
+      if (!prior || !prior.softPause) return;
+      cleared = true;
+      const next = { ...prior, updatedAt: Date.now() };
+      delete next.softPause;
+      atomicWriteJsonSync(targetPath, next, {
+        ...options,
+        maxRetries: Math.max(10, Number(options?.maxRetries || 10))
+      });
+    },
+    options
+  );
+  return { ok: true, cleared, path: targetPath };
+}
+
 export default {
   ALLOWED_SNOOZE_DETECTORS,
   DEFAULT_ALLOW_ONCE_TTL_MS,
@@ -400,5 +519,9 @@ export default {
   grantAskSnoozeAtomicSync,
   listActiveSnoozes,
   clearAskSnoozesAtomicSync,
-  consumeMatchingAskSnoozeAtomicSync
+  consumeMatchingAskSnoozeAtomicSync,
+  parseDurationMs,
+  setWorkspacePauseAtomicSync,
+  getWorkspacePauseStatus,
+  clearWorkspacePauseAtomicSync
 };

@@ -20,6 +20,18 @@ import { runPostToolUseHook } from '../guards/post-tool-engine.mjs';
 import { runUserPromptSubmitHook } from '../guards/prompt-guard.mjs';
 import { resolveFastDaemonMarkerPath } from './fast-client.mjs';
 
+const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+
+function resolveIdleTimeoutMs(options = {}) {
+  const raw =
+    options.idleTimeoutMs ??
+    (process.env.BURNOFF_DAEMON_IDLE_MS !== undefined ? Number(process.env.BURNOFF_DAEMON_IDLE_MS) : undefined);
+  if (raw === undefined || raw === null || Number.isNaN(Number(raw))) {
+    return DEFAULT_IDLE_TIMEOUT_MS;
+  }
+  return Math.max(0, Number(raw));
+}
+
 export class BurnoffDaemon {
   constructor(options = {}) {
     this.options = options;
@@ -30,9 +42,43 @@ export class BurnoffDaemon {
     this.activeSockets = new Set();
     this.sessionQueues = new Map();
     this.startedAt = null;
+    this.lastActivityAt = null;
+    this.idleTimeoutMs = resolveIdleTimeoutMs(options);
+    this._idleTimer = null;
     this.requestCount = 0;
 
     this._registerDefaultMethods();
+  }
+
+  _armIdleTimer() {
+    if (this._idleTimer) {
+      clearTimeout(this._idleTimer);
+      this._idleTimer = null;
+    }
+    if (!this.server || !Number.isFinite(this.idleTimeoutMs) || this.idleTimeoutMs <= 0) {
+      return;
+    }
+    const checkDelay = Math.max(50, Math.min(this.idleTimeoutMs, 60_000));
+    this._idleTimer = setTimeout(() => {
+      this._idleTimer = null;
+      if (!this.server) return;
+      const idleElapsed = Date.now() - Number(this.lastActivityAt || this.startedAt || Date.now());
+      if (idleElapsed >= this.idleTimeoutMs && this.sessionQueues.size === 0) {
+        this.close().catch((err) => {
+          void err; // ignore: best-effort idle daemon shutdown
+        });
+        return;
+      }
+      this._armIdleTimer();
+    }, checkDelay);
+    if (typeof this._idleTimer.unref === 'function') {
+      this._idleTimer.unref();
+    }
+  }
+
+  _touchActivity() {
+    this.lastActivityAt = Date.now();
+    this._armIdleTimer();
   }
 
   /**
@@ -62,6 +108,8 @@ export class BurnoffDaemon {
       pong: true,
       timestamp: Date.now(),
       startedAt: this.startedAt,
+      lastActivityAt: this.lastActivityAt,
+      idleTimeoutMs: this.idleTimeoutMs,
       requestCount: this.requestCount,
       platform: process.platform,
       pid: process.pid,
@@ -221,6 +269,7 @@ export class BurnoffDaemon {
             }
 
             this.requestCount += 1;
+            this._touchActivity();
             try {
               const result = await handler(msg.params || {}, socket, id);
               if (!socket.destroyed && id !== null) {
@@ -252,6 +301,8 @@ export class BurnoffDaemon {
       this.server.once('error', (err) => reject(err));
       this.server.listen(this.ipcPath, () => {
         this.startedAt = Date.now();
+        this.lastActivityAt = this.startedAt;
+        this._armIdleTimer();
         if (process.platform === 'win32' && !this.options.ipcPath && !process.env.BURNOFF_IPC_PATH) {
           try {
             const markerPath = resolveFastDaemonMarkerPath({
@@ -282,6 +333,10 @@ export class BurnoffDaemon {
   }
 
   async close() {
+    if (this._idleTimer) {
+      clearTimeout(this._idleTimer);
+      this._idleTimer = null;
+    }
     for (const socket of this.activeSockets) {
       try {
         socket.destroy();

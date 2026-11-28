@@ -376,6 +376,25 @@ test('DET-09: enforces same-file edit thrash limit, avoids scope-lock leak on as
     const otherFile = path.join(tmpDir, 'src', 'bar.mjs');
     let nowMs = 1_700_000_000_000;
 
+    // Default DET-09 action is advisory so standard workflows are never blocked by ask gates
+    const defaultThrash = evaluateDet09EditThrash({
+      toolName: 'Edit',
+      filePath: 'src/default-advisory.mjs',
+      cwd: tmpDir,
+      editThrashHistory: {
+        [path.join(tmpDir, 'src', 'default-advisory.mjs').replace(/\\/g, '/').toLowerCase()]: [
+          nowMs - 5000,
+          nowMs - 4000,
+          nowMs - 3000,
+          nowMs - 2000,
+          nowMs - 1000
+        ]
+      },
+      nowMs
+    });
+    assert.equal(defaultThrash.triggered, true);
+    assert.equal(defaultThrash.decision, 'allow');
+
     // Perform 5 Edit cycles on src/foo.mjs -> all allowed
     for (let i = 1; i <= 5; i += 1) {
       nowMs += 1000;
@@ -386,7 +405,7 @@ test('DET-09: enforces same-file edit thrash limit, avoids scope-lock leak on as
           tool_name: 'Edit',
           tool_input: { file_path: targetFile, old_string: `v${i - 1}`, new_string: `v${i}` }
         },
-        { cwd: tmpDir, homeDir: tmpDir, nowMs }
+        { cwd: tmpDir, homeDir: tmpDir, nowMs, det09Action: 'ask' }
       );
       assert.equal(pre.exitCode, 0);
       assert.equal(pre.verdict.triggered, false);
@@ -412,7 +431,7 @@ test('DET-09: enforces same-file edit thrash limit, avoids scope-lock leak on as
         tool_name: 'Edit',
         tool_input: { file_path: targetFile, old_string: 'v5', new_string: 'v6' }
       },
-      { cwd: tmpDir, homeDir: tmpDir, nowMs }
+      { cwd: tmpDir, homeDir: tmpDir, nowMs, det09Action: 'ask' }
     );
     assert.equal(sixth.exitCode, 0);
     assert.equal(sixth.verdict.detectorId, 'DET-09');
@@ -464,7 +483,7 @@ test('DET-09: enforces same-file edit thrash limit, avoids scope-lock leak on as
         tool_name: 'Edit',
         tool_input: { file_path: targetFile, old_string: 'v5', new_string: 'v6' }
       },
-      { cwd: tmpDir, homeDir: tmpDir, nowMs: nowMs + 500 }
+      { cwd: tmpDir, homeDir: tmpDir, nowMs: nowMs + 500, det09Action: 'ask' }
     );
     assert.equal(stillThrashed.verdict.detectorId, 'DET-09');
 
@@ -480,7 +499,7 @@ test('DET-09: enforces same-file edit thrash limit, avoids scope-lock leak on as
         tool_name: 'Edit',
         tool_input: { file_path: targetFile, old_string: 'v5', new_string: 'v6' }
       },
-      { cwd: tmpDir, homeDir: tmpDir, nowMs: nowMs + 600 }
+      { cwd: tmpDir, homeDir: tmpDir, nowMs: nowMs + 600, det09Action: 'ask' }
     );
     assert.equal(snoozed.verdict.snoozed, true);
 
@@ -545,7 +564,7 @@ test('DET-09: enforces same-file edit thrash limit, avoids scope-lock leak on as
           [targetFile.replace(/\\/g, '/').toLowerCase()]: [nowMs - 5000, nowMs - 4000, nowMs - 3000, nowMs - 2000, nowMs - 1000]
         }
       },
-      { cwd: tmpDir, homeDir: tmpDir, nowMs }
+      { cwd: tmpDir, homeDir: tmpDir, nowMs, det09Action: 'ask' }
     );
     assert.equal(agThrash.exitCode, 0);
     assert.equal(JSON.parse(agThrash.stdout).decision, 'ask');

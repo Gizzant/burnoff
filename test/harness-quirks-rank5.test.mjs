@@ -96,7 +96,7 @@ test('P1 Rank 5 statusline: renders normalized hit% and Antigravity 256K clamp d
     // Baseline unchanged
     assert.equal(
       renderBurnoffStatusLine({}, { cwd: tmpDir, homeDir: tmpDir }),
-      'burnoff | saved: 0 tok ($0.00) | guards: 0'
+      'burnoff | 7d saved: 0 tok | guards: 0'
     );
 
     // Anthropic exclusive schema -> 75% hit
@@ -114,7 +114,7 @@ test('P1 Rank 5 statusline: renders normalized hit% and Antigravity 256K clamp d
       },
       { cwd: tmpDir, homeDir: tmpDir }
     );
-    assert.equal(claudeLine, 'burnoff | saved: 0 tok ($0.00) | guards: 0 | ctx: 42% | hit: 75%');
+    assert.equal(claudeLine, 'burnoff | 7d saved: 0 tok | guards: 0 | ctx: 42% | hit: 75%');
 
     // Gemini inclusive schema on Antigravity >= 80% of 256K -> shows hit% and clamp: 238k/256k
     const agNearClamp = renderBurnoffStatusLine(
@@ -130,7 +130,7 @@ test('P1 Rank 5 statusline: renders normalized hit% and Antigravity 256K clamp d
       },
       { cwd: tmpDir, homeDir: tmpDir }
     );
-    assert.equal(agNearClamp, 'burnoff | saved: 0 tok ($0.00) | guards: 0 | hit: 80% | clamp: 238k/256k');
+    assert.equal(agNearClamp, 'burnoff | 7d saved: 0 tok | guards: 0 | hit: 80% | clamp: 238k/256k');
 
     // Below 80% clamp threshold (180k < 204.8k) -> omits clamp
     const agBelowClamp = renderBurnoffStatusLine(
@@ -146,7 +146,7 @@ test('P1 Rank 5 statusline: renders normalized hit% and Antigravity 256K clamp d
       },
       { cwd: tmpDir, homeDir: tmpDir }
     );
-    assert.equal(agBelowClamp, 'burnoff | saved: 0 tok ($0.00) | guards: 0 | hit: 80%');
+    assert.equal(agBelowClamp, 'burnoff | 7d saved: 0 tok | guards: 0 | hit: 80%');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

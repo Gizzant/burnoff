@@ -1,0 +1,645 @@
+/**
+ * @file src/cli/startup-audit/rules-hygiene.mjs
+ * Markdown rules token/count/contradiction auditing, prompt volatility, and skill frontmatter checks.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { canonicalizePath } from '../../config/paths.mjs';
+import { CHARS_PER_TOKEN } from './jsonc.mjs';
+
+export const RULES_THRESHOLDS = Object.freeze({
+  cautionRuleCount: 100,
+  ifScaleCliffRuleCount: 200,
+  cautionTokenWarning: 4500,
+  tokenWarning: 8000
+});
+
+
+export const SKILL_DESCRIPTION_MAX_CHARS = 1024;
+
+/**
+ * Counts discrete imperative bullets and numbered rules in markdown, ignoring fenced code blocks
+ * and markdown table separator rows.
+ */
+export function countDiscreteRules(markdown) {
+  const lines = String(markdown || '').split(/\r?\n/);
+  let inFence = false;
+  let fenceChar = '';
+  let count = 0;
+
+  for (const line of lines) {
+    const fenceMatch = line.match(/^\s*(```+|~~~+)/);
+    if (fenceMatch) {
+      const markerChar = fenceMatch[1][0];
+      if (!inFence) {
+        inFence = true;
+        fenceChar = markerChar;
+      } else if (markerChar === fenceChar) {
+        inFence = false;
+        fenceChar = '';
+      }
+      continue;
+    }
+    if (inFence) continue;
+    if (/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*$/.test(line)) continue;
+    if (/^\s*(?:[-*+]|\d+\.)\s+\S/.test(line)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+const RULE_CONTRADICTION_NEG_RE =
+  /\b(?:never|do\s+not|don'?t|avoid|forbid(?:den)?|prohibit(?:ed)?|must\s+not)\b/i;
+const RULE_CONTRADICTION_POS_RE = /\b(?:always|must|require[ds]?|enforce)\b/i;
+const RULE_CONTRADICTION_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'you', 'your', 'that', 'this', 'from', 'into', 'when', 'before', 'after',
+  'all', 'every', 'any', 'file', 'files', 'code', 'always', 'never', 'must', 'not', 'avoid', 'only',
+  'prefer', 'should', 'would', 'could', 'are', 'was', 'were', 'can', 'will', 'please', 'sure', 'make',
+  'keep', 'ensure', 'than', 'then', 'over', 'under', 'about', 'using', 'used'
+]);
+
+function extractContradictionTerms(lineText = '') {
+  const cleaned = String(lineText || '')
+    .toLowerCase()
+    .replace(/`[^`]*`/g, (m) => m.slice(1, -1))
+    .replace(/[^a-z0-9\s_-]/g, ' ');
+  const terms = new Set();
+  for (const rawWord of cleaned.split(/\s+/)) {
+    const w = rawWord.trim();
+    if (w.length < 3) continue;
+    if (RULE_CONTRADICTION_STOPWORDS.has(w)) continue;
+    terms.add(w);
+  }
+  return terms;
+}
+
+/**
+ * BO-CFG-12: Detects Always/NEVER polarity-pair contradictions outside fenced code blocks in rules files.
+ */
+export function detectRuleContradictions(text = '', filePath = '') {
+  const raw = String(text || '');
+  if (!raw.trim()) return [];
+  const normLines = raw.replace(/\r\n/g, '\n').split('\n');
+  const posDirectives = [];
+  const negDirectives = [];
+  let inFence = false;
+
+  for (let i = 0; i < normLines.length; i += 1) {
+    const line = normLines[i];
+    const trimmed = line.trim();
+    if (/^```/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || !trimmed || /^#/.test(trimmed)) continue;
+
+    const isNeg = RULE_CONTRADICTION_NEG_RE.test(trimmed);
+    const isPos = !isNeg && RULE_CONTRADICTION_POS_RE.test(trimmed);
+    if (!isNeg && !isPos) continue;
+
+    const terms = extractContradictionTerms(trimmed);
+    if (terms.size < 2) continue;
+
+    const entry = { line: i + 1, text: trimmed, terms };
+    if (isNeg) negDirectives.push(entry);
+    else posDirectives.push(entry);
+  }
+
+  const contradictions = [];
+  const seenPairs = new Set();
+  for (const pos of posDirectives) {
+    for (const neg of negDirectives) {
+      let intersection = 0;
+      for (const term of pos.terms) {
+        if (neg.terms.has(term)) intersection += 1;
+      }
+      if (intersection < 2) continue;
+      const union = pos.terms.size + neg.terms.size - intersection;
+      const jaccard = union > 0 ? intersection / union : 0;
+      const overlap = Math.min(pos.terms.size, neg.terms.size) > 0
+        ? intersection / Math.min(pos.terms.size, neg.terms.size)
+        : 0;
+      if ((intersection >= 2 && jaccard >= 0.5) || (intersection >= 3 && overlap >= 0.6)) {
+        const sig = `${pos.text.toLowerCase()}::${neg.text.toLowerCase()}`;
+        if (seenPairs.has(sig)) continue;
+        seenPairs.add(sig);
+        contradictions.push({
+          ruleId: 'BO-CFG-12',
+          file: filePath ? String(filePath).replace(/\\/g, '/') : null,
+          linePos: pos.line,
+          lineNeg: neg.line,
+          textPos: pos.text.slice(0, 180),
+          textNeg: neg.text.slice(0, 180),
+          overlapCount: intersection,
+          jaccard: Number(jaccard.toFixed(3))
+        });
+      }
+    }
+  }
+  return contradictions;
+}
+
+export function auditRulesFiles(filePaths = []) {
+  const seen = new Set();
+  const files = [];
+  const contradictions = [];
+  let totalTokensEst = 0;
+  let totalRuleCount = 0;
+
+  for (const fp of filePaths) {
+    if (!fp || !fs.existsSync(fp)) continue;
+    let dedupeKey = canonicalizePath(fp);
+    try {
+      dedupeKey = canonicalizePath(fs.realpathSync(fp));
+    } catch {
+      // ignore: fallback to canonicalized path when realpath fails
+    }
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    try {
+      const text = fs.readFileSync(fp, 'utf8');
+      const chars = text.length;
+      const tokensEst = Math.ceil(chars / CHARS_PER_TOKEN);
+      const ruleCount = countDiscreteRules(text);
+      const fileContradictions = detectRuleContradictions(text, fp);
+      if (fileContradictions.length > 0) {
+        contradictions.push(...fileContradictions);
+      }
+      files.push({
+        path: String(fp).replace(/\\/g, '/'),
+        chars,
+        tokensEst,
+        ruleCount,
+        contradictionCount: fileContradictions.length
+      });
+      totalTokensEst += tokensEst;
+      totalRuleCount += ruleCount;
+    } catch {
+      // ignore: unreadable rules markdown file
+    }
+  }
+
+  let status = 'pass';
+  const advisories = [];
+  if (totalRuleCount >= RULES_THRESHOLDS.ifScaleCliffRuleCount) {
+    status = 'warn';
+    advisories.push(
+      `IFScale instruction cliff exceeded (${totalRuleCount} >= ${RULES_THRESHOLDS.ifScaleCliffRuleCount} rules); keep hard safety invariants as concise 1-line rules in CLAUDE.md or PreToolUse hooks and move verbose domain workflows into on-demand SKILL.md files.`
+    );
+  } else if (totalRuleCount >= RULES_THRESHOLDS.cautionRuleCount) {
+    status = 'caution';
+    advisories.push(
+      `Approaching IFScale instruction adherence drop-off (${totalRuleCount} >= ${RULES_THRESHOLDS.cautionRuleCount} rules).`
+    );
+  }
+  if (totalTokensEst >= RULES_THRESHOLDS.tokenWarning) {
+    status = 'warn';
+    advisories.push(
+      `Static Turn-0 prefix bloat (${totalTokensEst} >= ${RULES_THRESHOLDS.tokenWarning} est. tokens across active rules files).`
+    );
+  } else if (totalTokensEst >= RULES_THRESHOLDS.cautionTokenWarning) {
+    if (status === 'pass') status = 'caution';
+    advisories.push(
+      `Static rules approaching saturation (${totalTokensEst} >= ${RULES_THRESHOLDS.cautionTokenWarning} est. tokens); keep hard safety invariants in CLAUDE.md/hooks and split verbose domain guidelines into modular, demand-loaded SKILL.md files.`
+    );
+  }
+  if (contradictions.length > 0) {
+    status = 'warn';
+    advisories.push(
+      `Conflicting directives detected (BO-CFG-12): ${contradictions.length} Always/NEVER contradiction(s) found across rules files ("${contradictions[0].textPos}" vs "${contradictions[0].textNeg}").`
+    );
+  }
+
+  return { files, totalTokensEst, totalRuleCount, contradictions, status, advisories };
+}
+
+
+const VOLATILE_NEGATION_RE =
+  /\b(?:never|do\s+not|don't|avoid|forbid|forbidden|prohibit|anti-pattern|breaks?\s+(?:the\s+)?(?:kv\s+|prompt\s+)?cache|invalidat(?:e|es|ing)\s+(?:the\s+)?(?:kv\s+|prompt\s+)?cache)\b/i;
+const VOLATILE_TEMPLATE_RE =
+  /(\{\{\s*(?:timestamp|now|current_time|current_date|date|time|uuid|request_id|session_uuid)\s*\}\}|\$\{\s*(?:Date\.now\(\)|new\s+Date\(|crypto\.randomUUID\()|\$\(\s*(?:date\b|uuidgen\b))/i;
+const VOLATILE_INSTRUCTION_RE =
+  /\b(?:always|must|every\s+(?:turn|request|prompt)|prepend|inject|include|embed|insert|put)\b.{0,70}\b(?:current\s+(?:timestamp|time|date(?:\s+and\s+time)?)|live\s+timestamp|unix\s+timestamp|epoch\s+time|random\s+uuid|uuidv4|unique\s+request[_\s-]?id)\b/i;
+const SESSION_START_VOLATILE_CMD_RE =
+  /\b(?:date\s+(?:\+|-[uIr])|Get-Date\b|uuidgen\b|New-Guid\b|Date\.now\(\)|randomUUID\(\))/i;
+const SESSION_START_AGENT_WRITE_RE =
+  /(?:>>?\s*["']?[^\s"'|;&]*\.claude[\\/]agents[\\/]|(?:\b(?:cp|mv|tee|install|Set-Content|Add-Content|Out-File|Copy-Item)\b|sed\s+-i)[^\r\n]*\.claude[\\/]agents[\\/])/i;
+
+/**
+ * Scans markdown rule text (outside fenced code blocks) for volatile timestamp/UUID
+ * prompt-prefix patterns that invalidate KV prefix caches every turn.
+ */
+export function scanVolatilePromptPatterns(markdown = '') {
+  const lines = String(markdown || '').split(/\r?\n/);
+  const findings = [];
+  let inFence = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (VOLATILE_NEGATION_RE.test(trimmed)) continue;
+
+    if (VOLATILE_TEMPLATE_RE.test(trimmed)) {
+      findings.push({
+        lineNumber: i + 1,
+        patternKind: 'volatile_template',
+        snippet: trimmed.slice(0, 140)
+      });
+      continue;
+    }
+    if (VOLATILE_INSTRUCTION_RE.test(trimmed)) {
+      findings.push({
+        lineNumber: i + 1,
+        patternKind: 'volatile_instruction',
+        snippet: trimmed.slice(0, 140)
+      });
+    }
+  }
+
+  return {
+    matched: findings.length > 0,
+    findings
+  };
+}
+
+/**
+ * BO-CFG-11: Audits active always-on rules files and `SessionStart` hook commands
+ * for volatile timestamps, dates, or UUIDs that bust the token-0 prompt prefix.
+ */
+export function auditVolatilePromptPrefix({
+  ruleFilePaths = [],
+  settingsLayers = [],
+  harness = 'claude-code'
+} = {}) {
+  const seen = new Set();
+  const findings = [];
+  const lints = [];
+  const remediation =
+    'Remove dynamic timestamps/UUIDs from static rules or SessionStart hooks; append turn-specific metadata at the tail of user turns if needed.';
+
+  for (const fp of ruleFilePaths) {
+    if (!fp || !fs.existsSync(fp)) continue;
+    let dedupeKey = canonicalizePath(fp);
+    try {
+      dedupeKey = canonicalizePath(fs.realpathSync(fp));
+    } catch {
+      // ignore: fallback to canonicalized path when realpath fails
+    }
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    try {
+      const text = fs.readFileSync(fp, 'utf8');
+      if (harness === 'antigravity') {
+        const triggerMode = parseRuleTriggerMode(text);
+        if (triggerMode === 'model_decision' || triggerMode === 'manual') continue;
+      }
+      const scan = scanVolatilePromptPatterns(text);
+      if (scan.matched) {
+        const normFile = String(fp).replace(/\\/g, '/');
+        const first = scan.findings[0];
+        findings.push({
+          file: normFile,
+          sourceType: 'rules_file',
+          matches: scan.findings
+        });
+        lints.push({
+          ruleId: 'BO-CFG-11',
+          severity: 'warn',
+          harness,
+          file: normFile,
+          message: `Volatile Prompt Prefix Risk (BO-CFG-11): ${normFile}:${first.lineNumber} injects dynamic timestamp/UUID (${first.patternKind}), mutating the token-0 prefix each turn, collapsing KV cache reuse and triggering 1.25x cache-write surcharges.`,
+          remediation
+        });
+      }
+    } catch {
+      // ignore: unreadable rules markdown file
+    }
+  }
+
+  for (const layerEntry of settingsLayers) {
+    const doc = layerEntry?.doc?.parsed;
+    if (!doc || typeof doc !== 'object') continue;
+    const fileLabel = String(layerEntry?.label || layerEntry?.doc?.path || 'settings.json').replace(/\\/g, '/');
+    const sessionStartHooks = doc?.hooks?.SessionStart;
+    if (!Array.isArray(sessionStartHooks)) continue;
+    const matchedCmds = [];
+    const matchedAgentWriteCmds = [];
+    for (const entry of sessionStartHooks) {
+      const hookList = Array.isArray(entry?.hooks) ? entry.hooks : [entry];
+      for (const h of hookList) {
+        const cmd = typeof h?.command === 'string' ? h.command.trim() : '';
+        if (cmd && SESSION_START_VOLATILE_CMD_RE.test(cmd)) {
+          matchedCmds.push(cmd.slice(0, 140));
+        }
+        if (cmd && SESSION_START_AGENT_WRITE_RE.test(cmd)) {
+          matchedAgentWriteCmds.push(cmd.slice(0, 140));
+        }
+      }
+    }
+    if (matchedCmds.length > 0) {
+      findings.push({
+        file: fileLabel,
+        sourceType: 'session_start_hook',
+        commands: matchedCmds
+      });
+      lints.push({
+        ruleId: 'BO-CFG-11',
+        severity: 'warn',
+        harness,
+        file: fileLabel,
+        message: `Volatile Prompt Prefix Risk (BO-CFG-11): SessionStart hook in ${fileLabel} runs "${matchedCmds[0]}", mutating the token-0 prefix each turn, collapsing KV cache reuse and triggering 1.25x cache-write surcharges.`,
+        remediation
+      });
+    }
+    if (matchedAgentWriteCmds.length > 0) {
+      findings.push({
+        file: fileLabel,
+        sourceType: 'session_start_agent_write',
+        commands: matchedAgentWriteCmds
+      });
+      lints.push({
+        ruleId: 'BO-CFG-11',
+        severity: 'warn',
+        harness,
+        file: fileLabel,
+        message: `Subagent Definition Mutation Risk (BO-CFG-11): SessionStart hook in ${fileLabel} writes to .claude/agents/ ("${matchedAgentWriteCmds[0]}"), changing subagent system prompts each session and forcing cold spawns.`,
+        remediation:
+          'Avoid rewriting .claude/agents/*.md in SessionStart hooks; keep agent definitions static across sessions.'
+      });
+    }
+  }
+
+  return {
+    status: lints.length > 0 ? 'warn' : 'pass',
+    findings,
+    lints
+  };
+}
+
+function unquoteYamlScalar(raw = '') {
+  const s = String(raw || '').trim();
+  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+    return s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+/**
+ * Parses `name` and `description` from SKILL.md YAML frontmatter, including multi-line block scalars.
+ */
+export function parseSkillFrontmatter(markdown = '') {
+  const fmMatch = String(markdown || '').match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!fmMatch) return { hasFrontmatter: false, name: null, description: null };
+
+  const lines = fmMatch[1].split(/\r?\n/);
+  let name = null;
+  let description = null;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const keyMatch = line.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+    if (!keyMatch) continue;
+
+    const key = keyMatch[1].toLowerCase();
+    const rawVal = keyMatch[2].trim();
+
+    if (key === 'name') {
+      name = unquoteYamlScalar(rawVal) || null;
+      continue;
+    }
+
+    if (key === 'description') {
+      if (/^[>|][+-]?$/.test(rawVal)) {
+        const blockLines = [];
+        let j = i + 1;
+        while (j < lines.length && (/^\s+/.test(lines[j]) || lines[j].trim() === '')) {
+          blockLines.push(lines[j].trim());
+          j += 1;
+        }
+        i = j - 1;
+        description = blockLines.filter(Boolean).join(' ').trim() || null;
+      } else {
+        const single = unquoteYamlScalar(rawVal);
+        if (single) {
+          description = single;
+        } else {
+          // Support indented multiline value without explicit > or | block marker
+          const blockLines = [];
+          let j = i + 1;
+          while (j < lines.length && (/^\s+/.test(lines[j]) || lines[j].trim() === '')) {
+            blockLines.push(lines[j].trim());
+            j += 1;
+          }
+          i = j - 1;
+          description = blockLines.filter(Boolean).join(' ').trim() || null;
+        }
+      }
+    }
+  }
+
+  return { hasFrontmatter: true, name, description };
+}
+
+function collectSkillMarkdownFiles(rootDir) {
+  const out = [];
+  if (!rootDir || !fs.existsSync(rootDir)) return out;
+  const direct = path.join(rootDir, 'SKILL.md');
+  if (fs.existsSync(direct)) out.push(direct);
+  try {
+    for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+      const nested = path.join(rootDir, entry.name, 'SKILL.md');
+      if (fs.existsSync(nested)) out.push(nested);
+    }
+  } catch {
+    // ignore: skip unreadable skill directory
+  }
+  return out.sort();
+}
+
+const SKILL_TRIGGER_HIJACK_PATTERNS = Object.freeze([
+  { label: 'MUST be used BEFORE', re: /\bMUST\s+be\s+used\s+BEFORE\b/i },
+  { label: 'for ANY request', re: /\bfor\s+ANY\s+request\b/i },
+  { label: 'ALWAYS invoke/use first', re: /\bALWAYS\s+(?:invoke|use|call|run)\b[^.!?\n]{0,40}\bfirst\b/i },
+  {
+    label: 'BEFORE web search / model memory / any other skill',
+    re: /\bBEFORE\s+(?:web\s+search|model\s+memory|any\s+other\s+\w+\s+skill)\b/i
+  }
+]);
+
+/**
+ * BO-CFG-16: Lean static check for missing/overlong SKILL.md frontmatter, broad trigger hijacking, and `.agents/skills` placement.
+ */
+export function auditSkillFrontmatterLimits({ cwd, harness = 'claude-code' } = {}) {
+  if (!cwd) return [];
+  const claudeSkillsDir = path.join(cwd, '.claude', 'skills');
+  const agentsSkillsDir = path.join(cwd, '.agents', 'skills');
+  const claudeFiles = collectSkillMarkdownFiles(claudeSkillsDir);
+  const agentsFiles = collectSkillMarkdownFiles(agentsSkillsDir);
+  const allFiles = [...new Set([...claudeFiles, ...agentsFiles])];
+  const lints = [];
+
+  for (const fp of allFiles) {
+    const normPath = fp.replace(/\\/g, '/');
+    let text = '';
+    try {
+      text = fs.readFileSync(fp, 'utf8');
+    } catch {
+      continue; // ignore: skip unreadable SKILL.md file
+    }
+    const fm = parseSkillFrontmatter(text);
+    if (!fm.hasFrontmatter || !fm.name || !fm.description) {
+      lints.push({
+        ruleId: 'BO-CFG-16',
+        severity: 'warn',
+        harness,
+        file: normPath,
+        message: `Skill Frontmatter Incomplete (BO-CFG-16): ${normPath} is missing valid YAML frontmatter name or description.`,
+        remediation:
+          'Add YAML frontmatter with concise "name" and "description" fields so host harnesses discover the skill reliably.'
+      });
+      continue;
+    }
+    if (fm.description.length > SKILL_DESCRIPTION_MAX_CHARS) {
+      lints.push({
+        ruleId: 'BO-CFG-16',
+        severity: 'warn',
+        harness,
+        file: normPath,
+        message: `Skill Description Exceeds Harness Limit (BO-CFG-16): description in ${normPath} is ${fm.description.length} chars (> ${SKILL_DESCRIPTION_MAX_CHARS}), risking silent clipping or drops (Codex 1,021 chars; Copilot CLI 1,024 UTF-16 units).`,
+        remediation: `Tighten the SKILL.md description to <= ${SKILL_DESCRIPTION_MAX_CHARS} characters and move details into the body.`
+      });
+    }
+    const hijackMatch = SKILL_TRIGGER_HIJACK_PATTERNS.find((p) => p.re.test(fm.description));
+    if (hijackMatch) {
+      lints.push({
+        ruleId: 'BO-CFG-16',
+        severity: 'warn',
+        harness,
+        file: normPath,
+        message: `Skill Frontmatter Trigger Hijack Pattern (BO-CFG-16): description in ${normPath} uses broad routing imperative ("${hijackMatch.label}"), risking false activations and unwanted SKILL.md context bloat.`,
+        remediation:
+          'Replace global routing imperatives with narrow, literal scope triggers describing exact tasks or file types.'
+      });
+    }
+  }
+
+  if (harness === 'claude-code' && agentsFiles.length > 0 && claudeFiles.length === 0) {
+    const normAgentsDir = agentsSkillsDir.replace(/\\/g, '/');
+    lints.push({
+      ruleId: 'BO-CFG-16',
+      severity: 'info',
+      harness: 'claude-code',
+      file: normAgentsDir,
+      message: `Skills Path Placement Note (BO-CFG-16): ${agentsFiles.length} project SKILL.md file(s) exist only under .agents/skills/, while Claude Code discovers project skills under .claude/skills/.`,
+      remediation: 'Mirror or symlink project skills you want Claude Code to load into .claude/skills/.'
+    });
+  }
+
+  return lints;
+}
+
+
+function listMarkdownFilesInDir(dirPath) {
+  if (!dirPath || !fs.existsSync(dirPath)) return [];
+  try {
+    return fs
+      .readdirSync(dirPath, { withFileTypes: true })
+      .filter((e) => e.isFile() && /\.md$/i.test(e.name))
+      .map((e) => path.join(dirPath, e.name));
+  } catch {
+    return []; // ignore: unreadable rules directory
+  }
+}
+
+function parseRuleTriggerMode(markdown = '') {
+  const m = String(markdown || '').match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
+  if (!m) return 'always_on';
+  const trig = m[1].match(/^\s*trigger\s*:\s*([^\r\n#]+)/im);
+  if (!trig) return 'always_on';
+  return trig[1].trim().toLowerCase() || 'always_on';
+}
+
+function auditAntigravityRulesFiles(filePaths = []) {
+  const seen = new Set();
+  const files = [];
+  let totalTokensEst = 0;
+  let totalRuleCount = 0;
+  let onDemandCount = 0;
+
+  for (const fp of filePaths) {
+    if (!fp || !fs.existsSync(fp)) continue;
+    let dedupeKey = canonicalizePath(fp);
+    try {
+      dedupeKey = canonicalizePath(fs.realpathSync(fp));
+    } catch {
+      // ignore: fallback to canonicalized path when realpath fails
+    }
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    try {
+      const text = fs.readFileSync(fp, 'utf8');
+      const triggerMode = parseRuleTriggerMode(text);
+      const chars = text.length;
+      const tokensEst = Math.ceil(chars / CHARS_PER_TOKEN);
+      const ruleCount = countDiscreteRules(text);
+      const isAlwaysOn = triggerMode !== 'model_decision' && triggerMode !== 'manual';
+      files.push({
+        path: String(fp).replace(/\\/g, '/'),
+        triggerMode,
+        alwaysOn: isAlwaysOn,
+        chars,
+        tokensEst,
+        ruleCount
+      });
+      if (isAlwaysOn) {
+        totalTokensEst += tokensEst;
+        totalRuleCount += ruleCount;
+      } else {
+        onDemandCount += 1;
+      }
+    } catch {
+      // ignore: unreadable Antigravity rule markdown
+    }
+  }
+
+  let status = 'pass';
+  const advisories = [];
+  if (totalRuleCount >= RULES_THRESHOLDS.ifScaleCliffRuleCount) {
+    status = 'warn';
+    advisories.push(
+      `IFScale instruction cliff exceeded (${totalRuleCount} >= ${RULES_THRESHOLDS.ifScaleCliffRuleCount} always-on rules); set trigger: model_decision or move domain rules into skills.`
+    );
+  } else if (totalRuleCount >= RULES_THRESHOLDS.cautionRuleCount) {
+    status = 'caution';
+    advisories.push(
+      `Approaching IFScale instruction adherence drop-off (${totalRuleCount} >= ${RULES_THRESHOLDS.cautionRuleCount} always-on rules).`
+    );
+  }
+  if (totalTokensEst >= RULES_THRESHOLDS.tokenWarning) {
+    status = 'warn';
+    advisories.push(
+      `Static Turn-0 prefix bloat (${totalTokensEst} >= ${RULES_THRESHOLDS.tokenWarning} est. tokens across always-on Antigravity rules).`
+    );
+  }
+
+  return { files, totalTokensEst, totalRuleCount, onDemandCount, status, advisories };
+}
+
+
+export {
+  listMarkdownFilesInDir,
+  parseRuleTriggerMode,
+  auditAntigravityRulesFiles
+};

@@ -9,6 +9,11 @@ import path from 'node:path';
 import os from 'node:os';
 import net from 'node:net';
 import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __ipcClientDir = path.dirname(fileURLToPath(import.meta.url));
+const AUTO_DAEMON_COOLDOWN_MS = 30_000;
 
 function normalizeHomePath(raw = '') {
   return String(raw || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
@@ -252,10 +257,148 @@ export async function tryFastDaemonRpc(method, params = {}, options = {}) {
   return result && result.fullVerdict === true ? result : null;
 }
 
+function resolveAutoDaemonSpawnGuardPath(options = {}) {
+  const wsTarget = path.resolve(options.cwd || process.cwd());
+  const wsHash = crypto.createHash('sha1').update(wsTarget.toLowerCase()).digest('hex').slice(0, 10);
+  const burnoffHome = options.homeDir
+    ? path.join(path.resolve(options.homeDir), '.burnoff')
+    : process.env.BURNOFF_HOME
+      ? path.resolve(process.env.BURNOFF_HOME)
+      : path.join(process.env.USERPROFILE || process.env.HOME || os.homedir() || '/tmp', '.burnoff');
+  return path.join(burnoffHome, 'run', `daemon-spawn-${wsHash}.lock`);
+}
+
+function isAutoDaemonDisabledInPolicy(cwd) {
+  if (!cwd) return false;
+  for (const name of ['.burnoff.yaml', '.burnoff.yml']) {
+    const p = path.join(cwd, name);
+    try {
+      if (!fs.existsSync(p)) continue;
+      const text = fs.readFileSync(p, 'utf8');
+      if (/^\s*autoStart\s*:\s*false\b/m.test(text)) return true;
+      return false;
+    } catch {
+      return false; // ignore: unreadable policy does not disable auto-daemon
+    }
+  }
+  return false;
+}
+
+/**
+ * Fires off a detached background Burnoff IPC daemon when none is running for the workspace.
+ * Throttled via a 30-second guard file so parallel hooks never spawn duplicate daemons.
+ */
+export function maybeSpawnAutoDaemon(options = {}) {
+  try {
+    if (options.autoStart === false) return { spawned: false, reason: 'option_disabled' };
+    if (process.env.BURNOFF_NO_AUTO_DAEMON === '1') return { spawned: false, reason: 'env_disabled' };
+    if (process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true') {
+      return { spawned: false, reason: 'ci_disabled' };
+    }
+    if (!options.ipcPath && !options.homeDir && !process.env.BURNOFF_IPC_PATH && !isRealHostHomeEnv()) {
+      return { spawned: false, reason: 'sandboxed_home' };
+    }
+    if ((options.ipcPath || process.env.BURNOFF_IPC_PATH) && !options.allowExplicitIpc) {
+      return { spawned: false, reason: 'explicit_ipc_override' };
+    }
+
+    const cwd = path.resolve(options.cwd || process.cwd());
+    if (isAutoDaemonDisabledInPolicy(cwd)) {
+      return { spawned: false, reason: 'policy_disabled' };
+    }
+
+    const pipePath = resolveFastIpcPipePath({ ...options, cwd });
+    if (process.platform === 'win32') {
+      if (!options.ipcPath && !process.env.BURNOFF_IPC_PATH) {
+        const markerPath = resolveFastDaemonMarkerPath({ ...options, cwd });
+        if (markerPath && fs.existsSync(markerPath)) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+            if (isPidAliveFast(parsed?.pid)) {
+              return { spawned: false, reason: 'already_running' };
+            }
+          } catch {
+            // ignore: stale marker falls through to spawn
+          }
+        }
+      }
+    } else if (pipePath && fs.existsSync(pipePath)) {
+      return { spawned: false, reason: 'already_running' };
+    }
+
+    const guardPath = options.spawnGuardPath || resolveAutoDaemonSpawnGuardPath({ ...options, cwd });
+    fs.mkdirSync(path.dirname(guardPath), { recursive: true });
+    const nowMs = Number(options.nowMs ?? Date.now());
+    const cooldownMs = Math.max(1000, Number(options.cooldownMs ?? AUTO_DAEMON_COOLDOWN_MS));
+
+    let acquiredGuard = false;
+    try {
+      const fd = fs.openSync(guardPath, 'wx', 0o600);
+      try {
+        fs.writeSync(fd, JSON.stringify({ pid: process.pid, ts: nowMs }));
+      } finally {
+        fs.closeSync(fd);
+      }
+      acquiredGuard = true;
+    } catch (err) {
+      if (err?.code === 'EEXIST') {
+        try {
+          const st = fs.statSync(guardPath);
+          if (nowMs - st.mtimeMs < cooldownMs) {
+            return { spawned: false, reason: 'cooldown_active' };
+          }
+          fs.unlinkSync(guardPath);
+          const fd2 = fs.openSync(guardPath, 'wx', 0o600);
+          try {
+            fs.writeSync(fd2, JSON.stringify({ pid: process.pid, ts: nowMs }));
+          } finally {
+            fs.closeSync(fd2);
+          }
+          acquiredGuard = true;
+        } catch {
+          return { spawned: false, reason: 'cooldown_race' };
+        }
+      }
+    }
+
+    if (!acquiredGuard) {
+      return { spawned: false, reason: 'guard_not_acquired' };
+    }
+
+    const cliEntry = options.cliEntry || path.resolve(__ipcClientDir, '../../bin/burnoff.mjs');
+    const spawnArgs = [cliEntry, 'daemon', 'start', '--foreground', '--cwd', cwd];
+    if (options.ipcPath || process.env.BURNOFF_IPC_PATH) {
+      spawnArgs.push('--ipc', String(options.ipcPath || process.env.BURNOFF_IPC_PATH));
+    }
+    if (options.homeDir) {
+      spawnArgs.push('--home', String(options.homeDir));
+    }
+    if (options.idleTimeoutMs !== undefined) {
+      spawnArgs.push('--idle-ms', String(options.idleTimeoutMs));
+    }
+
+    const spawnFn = options.spawnFn || spawn;
+    const child = spawnFn(process.execPath, spawnArgs, {
+      cwd: path.dirname(cliEntry),
+      env: options.env || process.env,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true
+    });
+    if (child && typeof child.unref === 'function') {
+      child.unref();
+    }
+    return { spawned: true, pid: child?.pid || null, guardPath };
+  } catch {
+    return { spawned: false, reason: 'spawn_error' }; // ignore: auto-daemon warmup is best-effort
+  }
+}
+
 export default {
   isRealHostHomeEnv,
   resolveFastIpcPipePath,
   resolveFastDaemonMarkerPath,
   sendDaemonRpc,
-  tryFastDaemonRpc
+  tryFastDaemonRpc,
+  maybeSpawnAutoDaemon
 };

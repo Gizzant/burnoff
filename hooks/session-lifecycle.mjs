@@ -13,6 +13,7 @@ import {
   exitHardBlockStderr
 } from './hook-io.mjs';
 import { runSessionLifecycleHook } from '../src/guards/session-hook.mjs';
+import { maybeSpawnAutoDaemon } from '../src/ipc/fast-client.mjs';
 
 export async function executeSessionLifecycleCli(cliOptions = {}) {
   const readPayload = cliOptions.readPayload || readStdinJsonAsync;
@@ -21,6 +22,19 @@ export async function executeSessionLifecycleCli(cliOptions = {}) {
   try {
     const payload = await readPayload(cliOptions.timeoutMs);
     eventName = String(payload?.hook_event_name || payload?.hookEventName || 'SessionStart');
+    if (eventName.toLowerCase() === 'sessionstart' && !cliOptions.hookOptions) {
+      try {
+        const ws =
+          payload?.cwd ||
+          (Array.isArray(payload?.workspacePaths) && payload.workspacePaths[0]) ||
+          payload?.workspacePath;
+        if (ws) {
+          maybeSpawnAutoDaemon({ cwd: ws, ipcPath: cliOptions.ipcPath });
+        }
+      } catch {
+        // ignore: best-effort background daemon warmup
+      }
+    }
     const res = runSessionLifecycleHook(payload, cliOptions.hookOptions || {});
     if (res.exitCode === 2) {
       exitHardBlockStderr(res.stderr, eventName, ioOverride);

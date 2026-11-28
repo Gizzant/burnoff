@@ -10,7 +10,8 @@ import { BurnoffDaemon } from '../src/ipc/daemon.mjs';
 import {
   resolveFastDaemonMarkerPath,
   sendDaemonRpc,
-  tryFastDaemonRpc
+  tryFastDaemonRpc,
+  maybeSpawnAutoDaemon
 } from '../src/ipc/fast-client.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -177,7 +178,7 @@ test('BurnoffDaemon enforces FIFO enqueueSessionTask ordering, handles PreToolUs
     assert.ok(warmRpcP50 < 25, `Expected warm RPC p50 < 25 ms, got ${warmRpcP50.toFixed(2)} ms`);
   } finally {
     await daemon.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -224,6 +225,74 @@ test('BUG-22: cold daemon probe bails immediately without connectTimeoutMs stall
     }
   } finally {
     if (prevIpc !== undefined) process.env.BURNOFF_IPC_PATH = prevIpc;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('Rank 3: BurnoffDaemon auto-reaps after idleTimeoutMs and maybeSpawnAutoDaemon throttles spawns', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-idle-reap-'));
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-idle-home-'));
+  const prevNoAuto = process.env.BURNOFF_NO_AUTO_DAEMON;
+  const prevCi = process.env.CI;
+  delete process.env.BURNOFF_NO_AUTO_DAEMON;
+  delete process.env.CI;
+
+  try {
+    const ipcPath =
+      process.platform === 'win32'
+        ? `\\\\.\\pipe\\burnoff-idle-${process.pid}-${Date.now()}`
+        : path.join(tmpDir, 'idle.sock');
+    const daemon = new BurnoffDaemon({ cwd: tmpDir, homeDir: tmpHome, ipcPath, idleTimeoutMs: 120 });
+    await daemon.listen();
+    const ping = await sendDaemonRpc('daemon.ping', {}, { cwd: tmpDir, homeDir: tmpHome, ipcPath });
+    assert.equal(ping?.pong, true);
+    assert.equal(ping?.idleTimeoutMs, 120);
+
+    await new Promise((r) => setTimeout(r, 260));
+    assert.equal(daemon.server, null, 'Daemon should auto-reap after idleTimeoutMs');
+    const postPing = await sendDaemonRpc('daemon.ping', {}, { cwd: tmpDir, homeDir: tmpHome, ipcPath, connectTimeoutMs: 25 });
+    assert.equal(postPing, null);
+
+    // Throttled auto-daemon spawn: only 1 spawn occurs within cooldown window
+    let spawnCount = 0;
+    const guardPath = path.join(tmpHome, '.burnoff', 'run', 'test-spawn.lock');
+    const fakeSpawn = () => {
+      spawnCount += 1;
+      return { pid: 42424, unref() {} };
+    };
+    const r1 = maybeSpawnAutoDaemon({
+      cwd: tmpDir,
+      homeDir: tmpHome,
+      ipcPath: path.join(tmpDir, 'never.sock'),
+      allowExplicitIpc: true,
+      spawnGuardPath: guardPath,
+      spawnFn: fakeSpawn,
+      cooldownMs: 30_000
+    });
+    const r2 = maybeSpawnAutoDaemon({
+      cwd: tmpDir,
+      homeDir: tmpHome,
+      ipcPath: path.join(tmpDir, 'never.sock'),
+      allowExplicitIpc: true,
+      spawnGuardPath: guardPath,
+      spawnFn: fakeSpawn,
+      cooldownMs: 30_000
+    });
+    assert.equal(r1.spawned, true);
+    assert.equal(r2.spawned, false);
+    assert.equal(r2.reason, 'cooldown_active');
+    assert.equal(spawnCount, 1);
+
+    process.env.BURNOFF_NO_AUTO_DAEMON = '1';
+    const r3 = maybeSpawnAutoDaemon({ cwd: tmpDir, homeDir: tmpHome, spawnFn: fakeSpawn });
+    assert.equal(r3.spawned, false);
+    assert.equal(r3.reason, 'env_disabled');
+  } finally {
+    if (prevNoAuto !== undefined) process.env.BURNOFF_NO_AUTO_DAEMON = prevNoAuto;
+    else delete process.env.BURNOFF_NO_AUTO_DAEMON;
+    if (prevCi !== undefined) process.env.CI = prevCi;
+    else delete process.env.CI;
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }

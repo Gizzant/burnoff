@@ -1,22 +1,21 @@
 # Burnoff Claude Code Plugin & Status Line
 
-Burnoff ships a lightweight Claude Code plugin manifest (`.claude-plugin/plugin.json`), the `/burnoff` slash command (`commands/burnoff.md`), and a zero-dependency status-line snippet (`scripts/burnoff-statusline.mjs`).
+Burnoff ships a lightweight Claude Code plugin manifest (`.claude-plugin/plugin.json`), the `/burnoff` slash command (`commands/burnoff.md`), and a zero-dependency fail-silent status-line renderer (`scripts/burnoff-statusline.mjs`).
 
-## 1. Install Deterministic Hooks
+## 1. Install Deterministic Hooks & Status Line
 
 Run the CLI installer in your repository (or pass `--global` for user-wide defaults):
 
 ```bash
-npx -y burnoff@2.0.0 init --client claude
+npx burnoff init --client claude
 ```
 
-Why hooks are installed via `burnoff init` instead of a static hook file:
+Pass `--no-statusline` if you prefer to keep your terminal footer untouched. When no custom `"statusLine"` already exists in `.claude/settings.local.json` (or `~/.claude/settings.json` for `--global`), `burnoff init` auto-wires `scripts/burnoff-statusline.mjs` alongside `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `SessionStart`, `PreCompact`, `PreModelSwitch`, `PostModelSwitch`, and `UserPromptSubmit`. Existing custom user `statusLine` entries are never overwritten or deleted on `uninstall`.
 
-- `burnoff init` resolves node paths cleanly across Windows, macOS, and Linux and configures `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `SessionStart`, and `PreCompact`.
-- Verify installation anytime with:
+Verify installation anytime with:
 
 ```bash
-npx -y burnoff@2.0.0 doctor
+npx burnoff doctor
 ```
 
 ## 2. Enable `/burnoff` Slash Command
@@ -31,37 +30,39 @@ Or copy `commands/burnoff.md` into your project's `.claude/commands/` folder so 
 
 - `/burnoff` — run `doctor` + `team-digest --days 7`
 - `/burnoff startup` — run Turn-0 repo-local linter (`audit --startup --ci`)
+- `/burnoff pause 15m` — soft-pause ask gates & read clamps for 15 minutes (Ring-0 denies stay active)
+- `/burnoff bypass --grant deploy.log` — grant a 1-use `DET-07` override
 - `/burnoff allow-once DET-03 --scope deploy.yml` — grant a single-use `ask` override
 - `/burnoff pr-cost` — inspect branch spend attribution
 
-## 3. Add Status-Line Telemetry Snippet
+## 3. Status-Line Telemetry Output
 
-Add a `"statusLine"` entry to `.claude/settings.local.json` or `~/.claude/settings.json`:
-
-```json
-{
-  "statusLine": {
-    "type": "command",
-    "command": "node /abs/path/to/burnoff/scripts/burnoff-statusline.mjs"
-  }
-}
-```
-
-Example terminal output (`<50 ms`, zero network calls, fail-silent):
+`scripts/burnoff-statusline.mjs` renders in `<50 ms` locally with zero network calls and fail-silent stdin parsing:
 
 ```text
-burnoff | saved: 14.2k tok ($0.04) | guards: 2 | ctx: 38%
+burnoff | 7d saved: 14.2k tok | guards: 2 | ctx: 38%
 ```
 
-## 4. Temporary Overrides for `ask` Prompts
+- Sub-`$0.10` estimated savings suppress the `($0.XX)` badge to reduce noise; once `7d saved >= $0.10`, the formatted USD amount renders automatically: `7d saved: 34.2k tok ($0.14)`.
+- When `burnoff pause <duration>` is active, a live countdown badge renders at the end: `| PAUSED 15m`.
+- Optional live telemetry segments appear automatically when supplied by the host or local breaker snapshot: `ctx:`, `hit:`, `clamp:`, `cliff:`, `sess:`, `ttft:`, `tok/s`, `ttl:`, `mcp: idle`, `tpm:`, `hint: /clear`, and `think:`.
 
-When interactive `ask` gates pause an intentional edit or command (`DET-01`, `DET-02`, `DET-03`, or `DET-04`), grant a scoped single-use or timed snooze from your terminal:
+## 4. Temporary Overrides, Pause & Bypass
+
+Pause non-blocking Friction gates (`ask` prompts and `DET-06` read clamps) across your workspace, grant a scoped bypass, or issue a targeted `DET-*` override:
 
 ```bash
-npx -y burnoff@2.0.0 allow-once DET-03 --scope deploy.yml
-npx -y burnoff@2.0.0 snooze DET-04 --minutes 15
-npx -y burnoff@2.0.0 allow-once --list
-npx -y burnoff@2.0.0 allow-once --clear
+npx burnoff pause 15m
+npx burnoff pause status
+npx burnoff pause off
+
+npx burnoff bypass --grant huge.log
+npx burnoff bypass -- npm test
+
+npx burnoff allow-once DET-03 --scope deploy.yml
+npx burnoff snooze DET-04 --minutes 15
+npx burnoff allow-once --list
+npx burnoff allow-once --clear
 ```
 
-Security invariant: `allow-once` and `snooze` apply **only** to `ask` decisions. Ring-0 `deny` / `exitCode: 2` hard blocks (`git push --force`, `.env`/credential reads, strict-mode blocks) are never bypassed.
+Security invariant: `pause`, `bypass`, `allow-once`, and `snooze` never weaken Ring-0 `deny` / `exitCode: 2` hard blocks (`git push --force`, `--no-verify`, `rm -rf`, `.env`/credential reads, or `strict`-mode blocks).

@@ -43,6 +43,7 @@ import {
 } from './read-clamp.mjs';
 import {
   consumeMatchingAskSnoozeAtomicSync,
+  getWorkspacePauseStatus,
   matchesSnoozeEntry
 } from './snooze.mjs';
 import {
@@ -161,6 +162,9 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
   const priorSnap = shouldPersistState
     ? readBreakerStateSnapshot(sessionId, cwdOptions)
     : null;
+  const softPause = shouldPersistState
+    ? getWorkspacePauseStatus({ nowMs: options.nowMs ?? Date.now() }, cwdOptions)
+    : { active: false };
 
   if (policy?.exists && policy?.parseError && !priorSnap?.policyParseErrorWarned) {
     const writeStderr =
@@ -230,10 +234,31 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     eventUsage ? computeTotalPromptTokens(eventUsage) : 0
   );
 
-  // Resolves interactive `ask` verdicts against active session/workspace snoozes.
+  // Resolves interactive `ask` verdicts against active workspace soft pause & session/workspace snoozes.
   // Security invariant: NEVER invoke for `deny` / `exitCode: 2` verdicts.
   const evaluateAskWithSnooze = (verdict, targetText = '') => {
     const evalNowMs = options.nowMs ?? Date.now();
+    if (softPause?.active) {
+      const remMins = Math.max(1, Math.ceil((softPause.remainingMs || 0) / 60_000));
+      return {
+        snoozed: true,
+        paused: true,
+        response: finalize({
+          exitCode: 0,
+          stdout: '',
+          stderr: '',
+          snoozed: true,
+          paused: true,
+          verdict: {
+            ...verdict,
+            decision: 'allow',
+            snoozed: true,
+            paused: true,
+            reason: `[Burnoff Paused] Soft gate ${verdict.detectorId} paused (${remMins}m left).`
+          }
+        })
+      };
+    }
     let match = null;
     if (Array.isArray(options.snoozes)) {
       const memHit = options.snoozes.find((entry) =>
@@ -296,6 +321,8 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
 
   let advisoryNotice = null;
   const appendAdvisory = (existing, nextVerdict) => {
+    if (!nextVerdict) return existing;
+    if (softPause?.active && !nextVerdict.ring0) return existing;
     if (!existing) return nextVerdict;
     return {
       ...existing,
@@ -1082,7 +1109,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
 
     let trimmedByInterval = null;
     let fullCoverByInterval = null;
-    if (!isSubagent && shouldPersistState && rawCwd) {
+    if (!softPause?.active && !isSubagent && shouldPersistState && rawCwd) {
       try {
         const absIntPath = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseCwd, rawPath);
         if (fs.existsSync(absIntPath)) {
@@ -1227,7 +1254,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       ledgerPath: options.ledgerPath
     });
 
-    if (shieldVerdict.action === 'clamp') {
+    if (!softPause?.active && shieldVerdict.action === 'clamp') {
       if (!isSubagent && shouldPersistState && rawCwd && !shieldVerdict.hugeFileFastClamp) {
         try {
           const absClampPath = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseCwd, rawPath);

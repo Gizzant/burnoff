@@ -12,6 +12,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { BurnoffDaemon } from '../src/ipc/daemon.mjs';
+import { tryFastDaemonRpc } from '../src/ipc/fast-client.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(SCRIPT_DIR, '..');
@@ -71,13 +73,20 @@ function runColdHookSpawn(hookScript, payloadJson, env, cwd) {
  *
  * @param {{ runs?: number }} [options={}]
  */
-export function runHookBenchmarks(options = {}) {
+export async function runHookBenchmarks(options = {}) {
   const runs = Math.max(1, Math.floor(Number(options.runs) || 7));
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-bench-'));
   const homeDir = path.join(tmpRoot, 'home');
   const wsDir = path.join(tmpRoot, 'workspace');
   fs.mkdirSync(path.join(wsDir, 'src'), { recursive: true });
   fs.mkdirSync(homeDir, { recursive: true });
+
+  const warmIpcPath =
+    process.platform === 'win32'
+      ? `\\\\.\\pipe\\burnoff-bench-${process.pid}-${Date.now()}`
+      : path.join(tmpRoot, 'bench-daemon.sock');
+  const daemon = new BurnoffDaemon({ cwd: wsDir, homeDir, ipcPath: warmIpcPath, idleTimeoutMs: 0 });
+  await daemon.listen();
 
   try {
     const sampleLines = Array.from({ length: 100 }, (_, i) => `export const line_${i} = ${i};`).join('\n');
@@ -86,7 +95,8 @@ export function runHookBenchmarks(options = {}) {
     const baseEnv = {
       ...process.env,
       HOME: homeDir,
-      USERPROFILE: homeDir
+      USERPROFILE: homeDir,
+      BURNOFF_NO_AUTO_DAEMON: '1'
     };
     delete baseEnv.BURNOFF_HOME;
     delete baseEnv.BURNOFF_CLIENT;
@@ -188,6 +198,26 @@ export function runHookBenchmarks(options = {}) {
       };
     });
 
+    // Warm IPC daemon RPC benchmarks (what Turn 2+ hits after auto-daemon start)
+    const warmRpcSamples = [];
+    const warmPayload = {
+      session_id: 'bench-warm-rpc',
+      cwd: wsDir,
+      tool_name: 'Bash',
+      tool_input: { command: 'git status --short' }
+    };
+    await tryFastDaemonRpc('hook.claude.preToolUse', { event: warmPayload }, { ipcPath: warmIpcPath, cwd: wsDir });
+    for (let i = 0; i < runs; i += 1) {
+      const t0 = performance.now();
+      await tryFastDaemonRpc('hook.claude.preToolUse', { event: warmPayload }, { ipcPath: warmIpcPath, cwd: wsDir });
+      warmRpcSamples.push(performance.now() - t0);
+    }
+    results.push({
+      id: 'warm_daemon_rpc_pre_bash',
+      label: 'Warm Auto-Daemon IPC (`PreToolUse` `Bash`)',
+      stats: summarizeDurationsMs(warmRpcSamples)
+    });
+
     const cpus = os.cpus();
     return {
       runs,
@@ -201,6 +231,7 @@ export function runHookBenchmarks(options = {}) {
       results
     };
   } finally {
+    await daemon.close();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 }
@@ -243,7 +274,7 @@ const isEntry =
 
 if (isEntry) {
   const args = parseArgs();
-  const report = runHookBenchmarks({ runs: args.runs });
+  const report = await runHookBenchmarks({ runs: args.runs });
   if (args.json) {
     console.log(JSON.stringify(report, null, 2));
   } else {

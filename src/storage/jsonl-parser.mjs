@@ -847,6 +847,7 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
   }
 
   const actualCacheDir = actualCacheDirArg || getBurnoffCacheDir(actualOpts.homeDir || null);
+  const isReadOnly = actualOpts?.readOnly === true || actualOpts?.persistCache === false;
   const stat = fs.statSync(filePath);
   const currentPrefixSha256 = computeFilePrefixSha256(filePath, stat.size);
   const pathHash = crypto.createHash('sha1').update(path.resolve(filePath)).digest('hex').slice(0, 10);
@@ -975,10 +976,12 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
       };
       if (incrementalMemCache.size > 24) incrementalMemCache.clear();
       incrementalMemCache.set(cacheFile, updatedCachePayload);
-      try {
-        atomicWriteFileSync(cacheFile, JSON.stringify(updatedCachePayload), { encoding: 'utf8' });
-      } catch (err) {
-        void err; // ignore: non-fatal cache write failure
+      if (!isReadOnly) {
+        try {
+          atomicWriteFileSync(cacheFile, JSON.stringify(updatedCachePayload), { encoding: 'utf8' });
+        } catch (err) {
+          void err; // ignore: non-fatal cache write failure
+        }
       }
       return {
         schemaRev: SCHEMA_REV,
@@ -1049,10 +1052,12 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
   };
   if (incrementalMemCache.size > 24) incrementalMemCache.clear();
   incrementalMemCache.set(cacheFile, updatedCachePayload);
-  try {
-    atomicWriteFileSync(cacheFile, JSON.stringify(updatedCachePayload), { encoding: 'utf8' });
-  } catch (err) {
-    void err; // ignore: non-fatal cache write failure
+  if (!isReadOnly) {
+    try {
+      atomicWriteFileSync(cacheFile, JSON.stringify(updatedCachePayload), { encoding: 'utf8' });
+    } catch (err) {
+      void err; // ignore: non-fatal cache write failure
+    }
   }
 
   return {

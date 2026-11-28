@@ -127,8 +127,14 @@ export function evaluateUserPromptSubmit(event = {}, options = {}) {
     }
   }
 
-  // 1. DET-13: LLM as linter / formatter
-  if (promptText) {
+  // 1. DET-13: LLM as linter / formatter (opt-in via mode: coach or promptCoachEnabled/det13Enabled)
+  const coachActive =
+    String(guardsCfg.mode || '').toLowerCase() === 'coach' || guardsCfg.promptCoachEnabled === true;
+  const det13Active = guardsCfg.det13Enabled ?? coachActive;
+  const det14Active = guardsCfg.det14Enabled ?? coachActive;
+  const det17Active = guardsCfg.det17Enabled ?? coachActive;
+
+  if (det13Active && promptText) {
     const codeStats = countCodeLinesInPrompt(promptText);
     if (
       FORMAT_ONLY_INTENT_RE.test(promptText) &&
@@ -156,7 +162,7 @@ export function evaluateUserPromptSubmit(event = {}, options = {}) {
     (entry) => Number(entry.wordCount) > 0 && Number(entry.wordCount) <= DRIP_FEED_MAX_WORDS
   );
   const dripFeedActive = recentShortPrompts.length >= DRIP_FEED_MIN_PROMPTS;
-  if (dripFeedActive) {
+  if (det14Active && dripFeedActive) {
     addFinding(
       'DET-14',
       `[Burnoff DET-14 Micro-Prompt Batching Coach] Detected ${recentShortPrompts.length} micro-prompts (<=${DRIP_FEED_MAX_WORDS} words) within 120s. Each incremental follow-up replays the full thread prefix; batch related UI/code changes into one numbered specification.`
@@ -166,6 +172,7 @@ export function evaluateUserPromptSubmit(event = {}, options = {}) {
   // 3. DET-17: Vague architectural / refactor prompt gate
   let unplannedRefactorFlag = Boolean(prior?.unplannedRefactorFlag);
   if (
+    det17Active &&
     promptText &&
     instructionWords > 0 &&
     instructionWords <= 20 &&

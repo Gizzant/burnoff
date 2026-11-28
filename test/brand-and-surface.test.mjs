@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildClaudeHooksConfig } from '../src/cli/init.mjs';
 import { recordSavingsReceipt } from '../src/storage/ledger.mjs';
+import { setWorkspacePauseAtomicSync } from '../src/guards/snooze.mjs';
 import { renderBurnoffStatusLine } from '../scripts/burnoff-statusline.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -168,7 +169,7 @@ test('Phase 4: Turn-0 CI lint workflow, Claude plugin manifest, statusline, and 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-statusline-'));
   try {
     const emptyLine = renderBurnoffStatusLine({}, { cwd: tmpDir, homeDir: tmpDir });
-    assert.match(emptyLine, /^burnoff \| saved: 0 tok \(\$0\.00\) \| guards: 0$/);
+    assert.match(emptyLine, /^burnoff \| 7d saved: 0 tok \| guards: 0$/);
 
     recordSavingsReceipt(
       {
@@ -194,10 +195,29 @@ test('Phase 4: Turn-0 CI lint workflow, Claude plugin manifest, statusline, and 
       { context_window: { used_percentage: 38 }, cost: { total_cost_usd: 0.12 } },
       { cwd: tmpDir, homeDir: tmpDir }
     );
-    assert.match(activeLine, /saved: 14\.2k tok \(\$0\.04\)/);
+    // Suppresses <$0.10 clutter
+    assert.match(activeLine, /7d saved: 14\.2k tok \|/);
+    assert.equal(/\(\$0\.04\)/.test(activeLine), false);
     assert.match(activeLine, /guards: 2/);
     assert.match(activeLine, /ctx: 38%/);
     assert.match(activeLine, /sess: \$0\.12/);
+
+    // Once >=$0.10 saved, displays USD + PAUSED Nm when workspace pause is active
+    recordSavingsReceipt(
+      {
+        sessionId: 'sl-sess',
+        cwd: tmpDir,
+        category: 'BOUNDED_READ_ENFORCED',
+        savedTokens: 20000,
+        savedUSD: 0.10
+      },
+      { cwd: tmpDir, homeDir: tmpDir }
+    );
+    const nowMs = Date.now();
+    setWorkspacePauseAtomicSync({ durationMs: 15 * 60 * 1000, nowMs }, { cwd: tmpDir, homeDir: tmpDir });
+    const pausedLine = renderBurnoffStatusLine({}, { cwd: tmpDir, homeDir: tmpDir, nowMs });
+    assert.match(pausedLine, /7d saved: 34\.2k tok \(\$0\.14\)/);
+    assert.match(pausedLine, /\| PAUSED 15m$/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

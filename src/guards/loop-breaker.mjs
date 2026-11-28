@@ -168,7 +168,7 @@ export function readBreakerStateSnapshot(sessionId = 'default', options = {}) {
 
 export function writeBreakerStateSnapshot(sessionId = 'default', snapshot = {}, options = {}) {
   const filePath = getBreakerStateFilePath(sessionId, options);
-  atomicWriteJsonSync(filePath, snapshot, options);
+  atomicWriteJsonSync(filePath, snapshot, { skipFsync: true, ...options });
   return true;
 }
 
@@ -187,6 +187,7 @@ export function updateBreakerStateAtomicSync(sessionId = 'default', mutatorFn, o
       const next = mutatorFn(prior);
       if (next && typeof next === 'object') {
         atomicWriteJsonSync(filePath, next, {
+          skipFsync: true,
           ...options,
           maxRetries: Math.max(10, Number(options?.maxRetries || 10))
         });
@@ -576,7 +577,7 @@ export function acquireScopeLock(params = {}, options = {}) {
           locks: nextLocks,
           ...(Object.keys(readScopes).length > 0 ? { readScopes } : {})
         },
-        options
+        { skipFsync: true, ...options }
       );
       return { acquired: true, lock: nextRecord, conflict: null };
     },
@@ -641,7 +642,7 @@ export function releaseScopeLock(ownerId, options = {}) {
           locks: nextLocks,
           ...(Object.keys(readScopes).length > 0 ? { readScopes } : {})
         },
-        options
+        { skipFsync: true, ...options }
       );
       return { released: true, remainingLocks: nextLocks.length };
     },
@@ -769,7 +770,7 @@ export function evaluateScopeAndQuotaBrake(params = {}, options = {}) {
               locks,
               readScopes
             },
-            options
+            { skipFsync: true, ...options }
           );
           return otherReader || null;
         },

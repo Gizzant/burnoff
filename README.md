@@ -1,24 +1,110 @@
 # Burnoff
 
-**Burnoff** — Deterministic circuit breakers, bounded file-read guards, and Turn-0 config linting for Claude Code (with experimental Google Antigravity CLI support).
+**Burnoff** — The local safety and token firewall for Claude Code and Google Antigravity. Zero dependencies, 100% MIT.
 
-Burnoff runs locally via `PreToolUse` and `PostToolUse` hooks to bound oversized file reads (`updatedInput`), stop runaway command failure loops, block destructive shell/git operations and credential reads, and statically lint Turn-0 repository config bloat (`CLAUDE.md`/`AGENTS.md`, `.mcp.json`, volatile prompt-prefix instructions `BO-CFG-11`). Zero runtime dependencies, MIT licensed, 100% local, and no proxy or daemon required.
+Deterministic circuit breakers, bounded file-read guards, and CI spend gates that stop runaway test loops, oversized log reads, secret leaks, and Turn-0 context bloat before they hit your API bill.
 
-## Why Burnoff?
+[![CI](https://github.com/Gizzant/burnoff/actions/workflows/ci.yml/badge.svg)](https://github.com/Gizzant/burnoff/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/burnoff.svg)](https://www.npmjs.com/package/burnoff)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](package.json)
+[![Socket Security](https://socket.dev/api/badge/npm/package/burnoff)](https://socket.dev/npm/package/burnoff)
 
-- **Bounded File-Read Guards (`DET-06`):** Clamps oversized non-code reads (`250 lines / 16 KB`) via `updatedInput`, skips overlapping re-reads, and leaves active source files unclamped.
-- **Deterministic Runaway Loop Breaker (`DET-04`):** Halts repeating tool or command failure loops after 3 consecutive failures using cross-process state locking, exempting read-only recovery steps and resetting cleanly on success or `git stash`.
-- **Destructive Shell & Credential Guards (`DET-01` / `DET-02` / `DET-03`):** Blocks high-risk shell/git commands (`git push --force`, `--no-verify`, `rm -rf`) and sensitive credential/env paths (allowing `.env.example`/`.env.sample` templates), while routing reversible git resets and lockfile/workflow edits through interactive confirmation.
-- **Turn-0 Startup Config Linter (`audit --startup`):** Audits `.mcp.json`, Claude Code settings, `.agents/mcp_config.json`, `GEMINI.md`/`AGENTS.md`/`.agents/rules/*.md`, volatile prompt-prefix instructions (`BO-CFG-11`), and tool bloat before a session starts.
-- **Repo Policy & Local FinOps (`pr-cost` / `ci-gate`):** Correlates branch commits with local Claude Code and Google Antigravity CLI session transcripts, optionally reconciles against `.burnoff-ci/provider-usage.json`, and evaluates `.burnoff.yaml` thresholds via `ci-gate`.
+Burnoff intercepts tool calls locally via `PreToolUse` and `PostToolUse` hooks with a warm local IPC daemon (`p50 8.0 ms, p95 12.1 ms`), keeping oversized reads bounded (`updatedInput`), breaking 3x failing command loops, and blocking destructive shell commands and `.env` credential reads before execution. It also audits Turn-0 config bloat (`CLAUDE.md`, `GEMINI.md`, `.mcp.json`) and reconciles branch spend in GitHub Actions without proxies, MITM, or outbound telemetry.
 
-## Requirements & Scope
+![Burnoff DET-06 Read-clamp demo](docs/assets/read-clamp-demo.gif)
 
-- **Supported Agents:** **Claude Code** and **Google Antigravity CLI (experimental)**.
-- **Runtime:** **Node.js `>=20.19.0`** (`Node.js >=22.13.0` recommended for built-in `node:sqlite` FTS5 indexing; older supported Node.js versions automatically run in local JSON fallback mode).
-- **Dependencies:** **Zero runtime npm dependencies.**
+*One intercepted `Read` on an 800-line log file (`APP_SERVER.log`): clamped from `800` lines / `72,000` B (`~18,000` est. tok) to `182` lines / `16,379` B (`~4,095` est. tok) — `~13,905` tokens (`77.3%`) saved cleanly.*
 
-### Client Capability Matrix
+## Zero-Commitment Quickstart (`< 30 Seconds`)
+
+Preview your last 7 days of local Claude Code & Antigravity transcripts without installing anything or writing a single file:
+
+```bash
+npx burnoff
+```
+
+Install deterministic hooks + auto-wired status line (no `npm i -D` required):
+
+```bash
+npx burnoff init                             # Claude Code (.claude/settings.local.json + statusLine)
+npx burnoff init --no-statusline             # Hooks only (keep your existing footer)
+npx burnoff init --client antigravity        # Google Antigravity CLI (experimental, .agents/hooks.json)
+npx burnoff doctor                           # Verify Node, SQLite FTS5, hooks, warm daemon & ledger
+```
+
+Escape hatches when you need full speed on an intentional task:
+
+```bash
+npx burnoff pause 15m                        # Soft-pause ask gates & read clamps (Ring-0 blocks stay active!)
+npx burnoff pause off                        # Resume normal guardrails immediately
+npx burnoff bypass -- npm test               # Run one command directly outside read clamps
+npx burnoff bypass --grant huge.log          # Grant a single-use DET-07 override
+npx burnoff uninstall                        # Cleanly removes hooks, statusLine & git exclude entries
+```
+
+### Smoke Test (`PreToolUse` Exit `2` Hard Block)
+
+<details>
+<summary>Bash (macOS / Linux / Git Bash) and Windows PowerShell smoke tests</summary>
+
+**Bash:**
+```bash
+echo '{"session_id":"smoke-1","tool_name":"Bash","tool_input":{"command":"cat .env;echo ok"}}' | npx --no-install burnoff hook pre; echo "exit=$?"
+```
+
+**Windows PowerShell:**
+```powershell
+'{"session_id":"smoke-1","tool_name":"Bash","tool_input":{"command":"cat .env;echo ok"}}' | node "$env:APPDATA\npm\node_modules\burnoff\hooks\pre-tool-use.mjs"; "exit=$LASTEXITCODE"
+```
+
+Expected:
+```text
+[Burnoff DET-02 Secret & Credential Boundary] Access to sensitive credential path ".env" is blocked. (.env.example / .env.sample are permitted.)
+exit=2
+```
+
+</details>
+
+## Measured Latency & Workload Savings
+
+Burnoff auto-spawns a workspace-scoped local IPC daemon (`~/.burnoff/run/` on POSIX, Windows named pipe) on `SessionStart` with a 15-minute idle timeout (`BURNOFF_NO_AUTO_DAEMON=1` disables). Measured on **Windows (`win32 10.0.26300`, x64, Node `v25.6.0`)** — see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) to reproduce locally:
+
+| Path | Mode | Median (`p50`) | `p95` | Notes |
+| :--- | :--- | :---: | :---: | :--- |
+| `PreToolUse` (`DET-01`..`20` IPC) | **Warm auto-daemon** | **`8.0 ms`** | **`12.1 ms`** | Auto-managed IPC (`node scripts/bench-hooks.mjs --runs 5`) |
+| `PreToolUse` (`Grep` Tier-1 fast allow) | Cold CLI subprocess | `95.7 ms` | `103.3 ms` | Regex bypass without full engine load |
+| `SessionStart` (Claude) | Cold CLI subprocess | `121.8 ms` | `124.5 ms` | Spawns warm daemon asynchronously |
+| `PreToolUse` (Claude `Bash`) | Cold CLI subprocess | `128.8 ms` | `140.0 ms` | Fallback when daemon stopped |
+| `PostToolUse` (Claude `Bash`) | Cold CLI subprocess | `143.5 ms` | `159.2 ms` | Includes SQLite FTS5 archive |
+| `PreToolUse` (Claude `Read` bounded) | Cold CLI subprocess | `146.6 ms` | `165.4 ms` | Bounded read firewall cold spawn |
+
+Single-pass reproducible workload benchmark (`node scripts/bench-savings.mjs`, `claude-sonnet-5-5` ref rate): **`65,825` tokens saved** across `DET-06` log clamp (`14,625`), `DET-04` loop break + FTS5 offload (`38,400`), Turn-0 config audit (`12,800`), and `3/3` Ring-0 security blocks — `$0.1573` uncached / `$0.0355` at `0.27x` cache-read weight.
+
+## How Burnoff Compares
+
+| Feature | **Burnoff (`v2.0.0`)** | Cloud API Proxies | CLI Output Compressors (RTK, etc.) | Usage Viewers (`ccusage`) | Hand-Rolled Shell Hooks |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **100% Local (Zero MITM / Zero Network)** | Yes | No (proxy server) | Yes | Yes | Yes |
+| **Ring-0 Secret & Destructive Shell Hard Blocks** | Yes (`DET-01`/`02`/`03`) | Partial | No | No | Fragile regexes |
+| **3x Failure Loop Breaker + FTS5 Search** | Yes (`DET-04`) | No | Partial | No | Rarely |
+| **Non-Code `Read` Clamping (`16 KB` cap)** | Yes (`DET-06`) | No | Bash stdout only | No | Rarely |
+| **Sub-15 ms Warm IPC Daemon + 0 deps** | Yes (`0` npm deps) | Network RTT | Native binary | Read-only CLI | Node cold start |
+| **Turn-0 Config Lint & GitHub PR Cost Gate** | Yes | Cloud dashboard | No | Reports only | No |
+
+## Permanent MIT Core & Privacy Audit
+
+- **Permanent MIT Core & Zero-Telemetry Pledge:** Burnoff's core CLI, deterministic hooks (`DET-01`..`20`), Turn-0 linter, and CI budget gate will remain **100% MIT-licensed forever** with **zero outbound network requests** and **zero runtime npm dependencies**.
+- **Security & Trust Documentation:** See [`SECURITY.md`](SECURITY.md) for credential scrubbing rules, fail-closed Ring-0 guarantees, exact file permissions (`0600`/`0700`), and vulnerability reporting. See [`SPONSORS.md`](SPONSORS.md) for sustainable open-source backing.
+
+| Data / Path | Purpose | Outbound Network? | Ignored by Git? |
+| :--- | :--- | :---: | :---: |
+| `~/.burnoff/ledger.db` (or `.json`) | Local token savings & guard counts | **Never** | Yes (home dir) |
+| `~/.burnoff/fts/` & `~/.burnoff/snooze/` | Archived long test logs & active `pause`/`bypass` state | **Never** | Yes (home dir) |
+| `.claude/settings.local.json` & `.claude/burnoff-hook-shim.mjs` | Hook & `statusLine` wiring | **Never** | Yes (`.git/info/exclude`) |
+
+<details>
+<summary>Full Client Capability Matrix (Claude Code & Google Antigravity CLI)</summary>
 
 | Capability | Claude Code | Google Antigravity CLI (experimental) |
 | :--- | :---: | :---: |
@@ -26,195 +112,74 @@ Burnoff runs locally via `PreToolUse` and `PostToolUse` hooks to bound oversized
 | **DET-04** (Runaway loop breaker) | Yes (`PostToolUse` / `PostToolUseFailure`) | Yes (`PostToolUse.error`) |
 | **DET-05** (Subagent fan-out & prompt-bloat guard) | Yes (`Task` / `Agent`, advisory by default) | Yes (`invoke_subagent`, advisory by default) |
 | **DET-06** (Bounded file-read clamp & overlap trim) | Yes (`updatedInput`) | Yes (`overwrite: { StartLine, EndLine }`) |
-| **DET-07** (Bash stdout-flood & `Read`-clamp bypass guard) | Yes (`ask` by default) | Yes (`decision: ask \| deny`) |
-| **DET-08** (Edit-time test-weakening, empty-catch & destructive-shrinkage guard) | Yes (`ask` by default) | Yes (`decision: ask \| deny`) |
-| **DET-09** (Same-file rapid edit-thrash breaker) | Yes (`ask` after 5 edits/300s) | Yes (`decision: ask \| deny`) |
-| **DET-10** (Full-file rewrite regurgitation guard) | Yes (`ask` on >=200-line `Write` >=85% unchanged) | Yes (`decision: ask \| deny`) |
-| **DET-13 / 14 / 17 / BO-TTL-01** (`UserPromptSubmit` coach) | Yes (`hooks/user-prompt-submit.mjs` + blind multi-file edit gate) | Not wired (Claude Code only) |
-| **DET-15 / 18 / 19 / BO-MOD-01 / BO-MOD-02 / BO-MCP-11** (Runtime budget, vision, thread-rot, model/effort & idle-MCP coaching) | Yes (`PreToolUse` / `PreCompact` `BO-TTL-02` / `SessionStart` `BO-CFG-12`) | Partial (`PreToolUse` budgets/coaching only; `SessionStart`/`PreCompact` Claude Code only) |
-| **DET-20** (Concurrent scope locks, quota brake & subagent duplicate cold-read dedup) | Yes (`active_scopes.json`) | Yes |
-| **`PostToolUse` FTS5 log archive, WebFetch budget cap & formatter coach (`BO-FMT-01`)** | Built-in/MCP output replacement + <=4,000-tok `WebFetch` / raw MCP fetch offload | **No** (`PostToolUse` returns `{}`) |
+| **DET-07 / 08 / 09 / 10** (Flood bypass, test integrity, edit thrash, rewrite guards) | Yes (`ask` / quiet defaults) | Yes (`decision: ask \| deny`) |
+| **DET-13 / 14 / 17 / BO-TTL-01** (`UserPromptSubmit` coach — opt-in) | Opt-in (`promptCoachEnabled: true`) | Not wired (Claude Code only) |
+| **DET-15 / 18 / 19 / BO-MOD-01..02 / BO-MCP-11** (Budgets, thread-rot, model/effort) | Yes | Partial (`PreToolUse` only) |
+| **DET-20** (Concurrent scope locks, quota brake & cold-read dedup) | Yes (`active_scopes.json`) | Yes |
+| **`PostToolUse` FTS5 log archive & `WebFetch` <=4k cap** | Yes | No (`PostToolUse` returns `{}`) |
 | **Turn-0 startup audit (`burnoff audit --startup`)** | Yes | Yes (`GEMINI.md`, `AGENTS.md`, `.agents/`) |
 | **Local FinOps (`audit`, `pr-cost`, `ci-gate`)** | Yes | Yes (Gemini rate cards & `transcript.jsonl`) |
 
-## Quickstart
+</details>
 
-Install Burnoff in your project, preview changes, wire hooks, and run your Turn-0 health & startup audit:
+<details>
+<summary>CLI Command Reference</summary>
 
-```bash
-npm i -D burnoff
-npx burnoff init --dry-run
-npx burnoff init                              # Claude Code (.claude/settings.local.json)
-npx burnoff init --client antigravity         # Google Antigravity CLI (.agents/hooks.json)
-npx burnoff init --client antigravity --global # Global (~/.gemini/config/hooks.json)
-npx burnoff init --client both                # Wire both clients
-npx burnoff audit --startup
-npx burnoff doctor
-npx burnoff doctor --gc                       # Prune >14d caches & rotate prior-month ledger
-```
-
-Remove hooks cleanly at any time:
-
-```bash
-npx burnoff uninstall
-npx burnoff uninstall --client antigravity [--global]
-```
-
-## Smoke Test (`PreToolUse` exit `2`)
-
-Verify that the `PreToolUse` guard blocks secret reads before execution:
-
-```bash
-echo '{"session_id":"smoke-1","tool_name":"Bash","tool_input":{"command":"cat .env;echo ok"}}' | node node_modules/burnoff/hooks/pre-tool-use.mjs; echo "exit=$?"
-```
-
-Expected output:
-
-```text
-[Burnoff DET-02 Secret & Credential Boundary] Access to sensitive credential path ".env" is blocked. (.env.example / .env.sample are permitted.)
-exit=2
-```
-
-## Measured Hook Latency & `Read`-Clamp Savings
-
-Measured directly on **Windows (`win32 10.0.26300`, x64)**, CPU **AMD Ryzen 5 7535U with Radeon Graphics**, **Node `v25.6.0`** (cold-spawn CLI hook runs `n=7` after 1 warmup; reproduce locally with `node scripts/bench-hooks.mjs --runs 7`, or run `npm run test:bench` for warm daemon RPC benchmarks):
-
-| Hook / Path | Median (`p50`) | `p95` | Min | Max |
-| :--- | :---: | :---: | :---: | :---: |
-| `PreToolUse` (Claude `Bash`) | `105.8 ms` | `108.3 ms` | `100.1 ms` | `108.3 ms` |
-| `PreToolUse` (Claude `Read` bounded) | `90.9 ms` | `92.8 ms` | `87.2 ms` | `92.8 ms` |
-| `PreToolUse` (Claude `Grep` Tier-1 fast allow) | `95.9 ms` | `130.5 ms` | `87.7 ms` | `130.5 ms` |
-| `PreToolUse` (Antigravity `run_command`) | `109.6 ms` | `110.8 ms` | `107.5 ms` | `110.8 ms` |
-| `PostToolUse` (Claude `Bash`) | `119.7 ms` | `138.5 ms` | `107.5 ms` | `138.5 ms` |
-| `SessionStart` (Claude) | `90.7 ms` | `93.4 ms` | `88.8 ms` | `93.4 ms` |
-
-Example measured `Read`-clamp (`DET-06`) run on an 800-line, `72,000`-byte (`~18,000` est. tokens) log file (`APP_SERVER.log`):
-
-![Burnoff DET-06 Read-clamp demo](docs/assets/read-clamp-demo.gif)
-
-- **Before clamp:** `800` lines / `72,000` bytes (`~18,000` est. tokens).
-- **After `PreToolUse` `updatedInput` (`offset: 1, limit: 182`):** `182` lines / `16,379` bytes (`~4,095` est. tokens) — **`~13,905` est. tokens (`77.3%`) saved** in a single intercepted `Read` while respecting the `16 KB` (`16,384` B) ceiling.
-
-## Local-Only Trust & Privacy
-
-Burnoff runs 100% locally via hook subprocesses and local CLI commands:
-
-- **Zero outbound network calls & zero proxy/MITM:** Your prompts, source code, and credentials never leave your machine.
-- **Exact paths touched:**
-  - `~/.burnoff/` (or `$BURNOFF_HOME`): savings ledger, FTS5/JSON CLI log archive, and optional local warm daemon socket/pipe.
-  - `.claude/settings.local.json`: repo-local Claude Code hook wiring only (never modifies shared `.claude/settings.json`).
-  - `.claude/cache/` and `.claude/locks/`: session loop-breaker state, read-interval snapshots, lockfiles, and offloaded `>=4k`-token tool output artifacts (`.claude/cache/artifacts/burnoff_<sha256>.txt`, pruned via `npx burnoff doctor --gc`).
-  - `.agents/hooks.json` (project) or `~/.gemini/config/hooks.json` (global): written only when `--client antigravity` or `--client both` is passed.
-  - `.git/info/exclude`: privately ignores Burnoff's local files so `git status` stays spotless without touching `.gitignore`.
-
-## CLI Commands
-
-| Command | Purpose |
+| Command | Description |
 | :--- | :--- |
-| `burnoff init [--dry-run]` | Wire `PreToolUse`, `PostToolUse`, and `PostToolUseFailure` hooks and update `.git/info/exclude`. |
-| `burnoff uninstall [--dry-run]` | Remove Burnoff hooks and `.git/info/exclude` block. |
-| `burnoff doctor [--gc] [--json]` | Inspect Node/SQLite FTS5, `.burnoff.yaml`, hook wiring, warm daemon, ledger, and prune >14d caches with `--gc`. |
-| `burnoff audit --startup [--json]` | Run the Turn-0 startup config linter across `.mcp.json`, Claude Code settings, rule files, and `BO-MCP-10` proxy/meta-tool checks. |
-| `burnoff audit [--session <file>] [--otel <path>] [--json]` | Parse local JSONL transcripts, Antigravity conversation DBs, and `gen_ai.usage.*` OTel spans (`TTFT`, `tok/s`, cost, cache hit %). |
-| `burnoff pr-cost [--base main] [--provider-usage file.json]` | Correlate `git log <base>..HEAD` commits with session spend and output Markdown or `burnoff-pr-attribution/v1` JSON. |
-| `burnoff export --since <7d\|ISO-date\|sha> [--base <ref>] [--format json\|csv] [--out file]` | Export clean `burnoff-pr-attribution/v1` spend & violation JSON for `ci-gate` from local transcripts. |
-| `burnoff ci-gate --input pr-cost.json [--strict] [--github-annotations]` | Enforce `.burnoff.yaml` `ciBudgetGate` thresholds (`MAX_PR_COST_USD`, `MAX_PR_TOKENS`, `MIN_CACHE_HIT_PCT`, `MAX_WASTE_RATIO_PCT`, `MAX_RING0_VIOLATIONS`). |
-| `burnoff team-digest [--days 7]` | Output a 5-line weekly summary of local spend, cache efficiency, top cost driver, and guard savings. |
-| `burnoff search <turnId> [keyword]` | Search archived FTS5 CLI output without re-running expensive test or build commands. |
-| `burnoff daemon <start\|stop\|status>` | Manage the workspace-scoped warm IPC daemon (`~/.burnoff/run/` or Windows named pipe). |
+| `burnoff` / `burnoff preview [--days 7]` | Run the 3-second zero-mutation read-only transcript preview receipt. |
+| `burnoff init [--client auto\|claude\|antigravity\|both] [--no-statusline] [--global]` | Install hooks, auto-wire `statusLine`, and keep `git status` clean. |
+| `burnoff pause [15m\|1h\|status\|off]` | Temporarily silence ask gates & read clamps while Ring-0 denies stay active. |
+| `burnoff bypass [--grant <substr> \| -- <cmd...>]` | Grant a 1-use `DET-07` override or run a command directly outside clamps. |
+| `burnoff allow-once <DET-ID> --scope <substr>` | Single-use scoped `ask` override (`snooze` for timed overrides). |
+| `burnoff doctor [--gc] [--json]` | Run Node, SQLite FTS5, hook, warm daemon, and ledger diagnostics. |
+| `burnoff audit [--startup [--ci] [--strict] [--github-annotations]]` | Audit local sessions or lint Turn-0 `CLAUDE.md`/`GEMINI.md`/`.mcp.json` bloat. |
+| `burnoff pr-cost [--base main]` / `burnoff ci-gate` | Attribute branch spend & enforce `.burnoff.yaml` CI thresholds. |
+| `burnoff team-digest [--days 7]` / `burnoff search <turnId> [kw]` | 5-line EM spend summary & FTS5 log search. |
+| `burnoff daemon <start\|stop\|status>` | Manually inspect or manage the auto-spawned workspace IPC daemon. |
 
-## For Teams: Repo Policy & GitHub Actions
+</details>
 
-Commit an optional `.burnoff.yaml` in your repository root so every developer shares the same deterministic guardrails, read bounds, and CI gate thresholds:
+<details>
+<summary>Team Policy (`.burnoff.yaml`), GitHub Actions CI Gates & Environment Variables</summary>
+
+Commit `.burnoff.yaml` in your repo root to enforce shared policy across Claude Code and GitHub Actions (see [`.github/workflows/burnoff-pr-gate.yml`](.github/workflows/burnoff-pr-gate.yml) and [`.github/workflows/burnoff-startup-lint.yml`](.github/workflows/burnoff-startup-lint.yml)):
 
 ```yaml
 guards:
   mode: guard
   det04Threshold: 3
-  strictTestIntegrity: false
-  scopeLockEnabled: true
-  subagentFanoutEnabled: true
-  subagentFanoutAction: advisory
-  subagentMaxBurstCount: 4
-  subagentBurstWindowSec: 60
-  subagentMaxPromptChars: 8000
-  det07Enabled: true
-  det07Action: ask
-  det08Enabled: true
-  det08Action: ask
-  det09Enabled: true
-  det09Action: ask
-  det09MaxEditsPerFile: 5
-  det09WindowSec: 300
-
+  det09Action: advisory
+  promptCoachEnabled: false
 readClamp:
   enabled: true
   maxLines: 250
   maxBytes: 16384
   neverClampCodeOffCliff: true
-
 postTool:
   fts5Enabled: true
   minBytesToCompress: 6144
-  retentionDays: 30
-
+  webFetchMaxTokens: 4000
 ciBudgetGate:
   maxPrCostUsd: 15
   maxPrTokens: 1500000
   minCacheHitPct: 50
   maxWasteRatioPct: 35
+  wasteRatioBasis: actionable
   maxRing0Violations: 0
-  mode: enforce
-  failOnMissingTranscripts: false
 ```
 
-See [`.github/workflows/burnoff-pr-gate.yml`](.github/workflows/burnoff-pr-gate.yml) for a SHA-pinned, least-privilege (`permissions: contents: read`) workflow built for `burnoff@2.0.0`:
+**Environment Variables:**
+- `BURNOFF_HOME` — Override `~/.burnoff/` state directory.
+- `BURNOFF_IPC_PATH` — Override daemon pipe / socket path (disables auto-daemon spawn).
+- `BURNOFF_NO_AUTO_DAEMON` — Set `1` to disable automatic background daemon launch on `SessionStart`.
+- `BURNOFF_PRETOOL_FAIL_MODE` — Set `closed` to fail-closed on internal hook faults (`exitCode: 2` Ring-0 blocks always fail-closed).
+- `BURNOFF_POST_OUTPUT_MODE` — Override `PostToolUse` output mode (`auto`, `updatedToolOutput`, `additionalContext`).
 
-- Runs `npx -y burnoff@2.0.0 pr-cost` (automatically passing `--provider-usage .burnoff-ci/provider-usage.json` when present) to produce `.burnoff-ci/pr-cost.json` and `.burnoff-ci/pr-cost.md`.
-- Runs `npx -y burnoff@2.0.0 ci-gate --input .burnoff-ci/pr-cost.json --strict --github-annotations`.
-- Appends the Markdown breakdown to `$GITHUB_STEP_SUMMARY` and posts non-fork PR summary comments.
+</details>
 
-> **Note on CI runners:** Ephemeral GitHub Actions runners do not have access to developers' local `~/.claude/projects/` transcripts. `failOnMissingTranscripts` automatically defaults to `true` when `CI` or `GITHUB_ACTIONS` is set (unless explicitly overridden in `.burnoff.yaml`), so upload `.burnoff-ci/provider-usage.json` or session transcripts before running `pr-cost` to enforce budgets cleanly.
+## Requirements, Plugin & License
 
-## Turn-0 CI Config Linting (`audit --startup --ci`)
-
-See [`.github/workflows/burnoff-startup-lint.yml`](.github/workflows/burnoff-startup-lint.yml) for a SHA-pinned, repo-local workflow that lints `CLAUDE.md`, `GEMINI.md`, `.claude/**`, `.agents/**`, `.mcp.json`, and `.burnoff.yaml` on PRs without touching runner home directories:
-
-```bash
-npx -y burnoff@2.0.0 audit --startup --ci --github-annotations --client auto
-```
-
-Pass `--strict` to fail the workflow on warn-level lints as well as error-level secret/deprecated-model findings.
-
-## Temporary `ask` Overrides (`allow-once` & `snooze`)
-
-When an interactive `ask` prompt (`DET-01` soft discard, `DET-02` public-cert/arg check, `DET-03` lockfile/workflow edit, `DET-04` loop pause, `DET-07` stdout-flood guard, `DET-08` edit-integrity guard, `DET-09` edit-thrash breaker, `DET-10` full-file rewrite guard, or `DET-17` blind multi-file refactor gate) blocks an intentional action:
-
-```bash
-npx -y burnoff@2.0.0 allow-once DET-03 --scope deploy.yml
-npx -y burnoff@2.0.0 allow-once DET-07 --scope "git log"
-npx -y burnoff@2.0.0 snooze DET-04 --minutes 15
-npx -y burnoff@2.0.0 allow-once DET-10 --client both
-npx -y burnoff@2.0.0 allow-once --list
-npx -y burnoff@2.0.0 allow-once --clear
-```
-
-`allow-once` and `snooze` apply strictly to `ask` verdicts — Ring-0 `deny` / `exitCode: 2` hard blocks (`git push --force`, `.env`/credential reads, `strict`-mode blocks) are never bypassed.
-
-By default (`--client auto`) the override is written for every client with Burnoff hooks installed (Claude Code and/or Antigravity, project or global); pass `--client claude|antigravity|both` to target explicitly.
-
-## Claude Code Plugin & Status Line
-
-Burnoff includes `.claude-plugin/plugin.json`, the `/burnoff` slash command (`commands/burnoff.md`), and a fail-silent terminal status-line script (`scripts/burnoff-statusline.mjs`). See [`docs/CLAUDE_CODE_PLUGIN.md`](docs/CLAUDE_CODE_PLUGIN.md) for setup and [`docs/DESIGN_PARTNER_INTAKE.md`](docs/DESIGN_PARTNER_INTAKE.md) for the private MIT design-partner intake form.
-
-## Environment Variables
-
-- `BURNOFF_HOME`: Override `~/.burnoff/` state directory.
-- `BURNOFF_IPC_PATH`: Override daemon named pipe / Unix domain socket path.
-- `BURNOFF_PRETOOL_FAIL_MODE`: Set to `closed` to fail-closed on internal hook faults (guard `exitCode: 2` blocks always fail-closed).
-- `BURNOFF_POST_OUTPUT_MODE`: Override `PostToolUse` output mode (`auto`, `updatedToolOutput`, `additionalContext`).
-- `BURNOFF_TIER1_ACTIVE`: Set to `1` to enable Tier-1 `Grep`/`Glob` fast-path pass-through.
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+- **Node.js `>=20.19.0`** (`Node.js >=22.13.0` recommended for built-in `node:sqlite` FTS5 indexing; JSON fallback runs automatically on earlier `>=20.19` releases).
+- **Plugin & Status Line Docs:** [`docs/CLAUDE_CODE_PLUGIN.md`](docs/CLAUDE_CODE_PLUGIN.md) · [`docs/DESIGN_PARTNER_INTAKE.md`](docs/DESIGN_PARTNER_INTAKE.md)
+- **License:** MIT — see [LICENSE](LICENSE).

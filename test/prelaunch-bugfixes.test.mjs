@@ -646,3 +646,11 @@ test('BUG-17: BURNOFF_PRETOOL_FAIL_MODE=closed emits an Antigravity JSON deny wi
     rmTmp(tmp);
   }
 });
+
+// ---------------------------------------------------------------------------------------------
+// BUG-18 / Rank 2: pricing.mjs has zero unverified TODO(verify) entries
+// ---------------------------------------------------------------------------------------------
+test('Rank 2: pricing.mjs contains zero TODO(verify) entries', () => {
+  const pricingSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'config', 'pricing.mjs'), 'utf8');
+  assert.equal(/TODO\s*\(verify\)/i.test(pricingSrc), false);
+});

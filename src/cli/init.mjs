@@ -51,6 +51,12 @@ function isBurnoffCommand(command = '') {
   const cmd = String(command || '').replace(/\\/g, '/');
   if (!cmd) return false;
   if (/\.claude\/burnoff-hook-shim\.mjs/i.test(cmd)) return true;
+  if (
+    /(?:^|[/"'\s])scripts\/burnoff-statusline\.mjs(?:["'\s]|$)/i.test(cmd) &&
+    (/burnoff/i.test(cmd) || cmd.includes(normalizeCommandPath(path.join(PACKAGE_ROOT, 'scripts'))))
+  ) {
+    return true;
+  }
   return (
     /(?:^|[/"'\s])hooks\/(?:(?:pre|post)-tool-use|session-lifecycle|user-prompt-submit)\.mjs(?:["'\s]|$)/i.test(cmd) &&
     (/burnoff/i.test(cmd) ||
@@ -141,32 +147,33 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const hookArgMap = {
-  post: 'post-tool-use.mjs',
-  session: 'session-lifecycle.mjs',
-  prompt: 'user-prompt-submit.mjs',
-  pre: 'pre-tool-use.mjs'
+  post: ['hooks', 'post-tool-use.mjs'],
+  session: ['hooks', 'session-lifecycle.mjs'],
+  prompt: ['hooks', 'user-prompt-submit.mjs'],
+  statusline: ['scripts', 'burnoff-statusline.mjs'],
+  pre: ['hooks', 'pre-tool-use.mjs']
 };
-const hookArg = hookArgMap[process.argv[2]] || 'pre-tool-use.mjs';
+const targetParts = hookArgMap[process.argv[2]] || hookArgMap.pre;
 const cwd = process.cwd();
 const parentDir = path.dirname(cwd);
 const shimDir = path.dirname(fileURLToPath(import.meta.url));
 const candidates = [
-  path.join(cwd, 'node_modules', 'burnoff', 'hooks', hookArg),
-  path.join(parentDir, 'node_modules', 'burnoff', 'hooks', hookArg),
-  path.join(shimDir, '..', 'node_modules', 'burnoff', 'hooks', hookArg)
+  path.join(cwd, 'node_modules', 'burnoff', ...targetParts),
+  path.join(parentDir, 'node_modules', 'burnoff', ...targetParts),
+  path.join(shimDir, '..', 'node_modules', 'burnoff', ...targetParts)
 ];
 
 for (const baseDir of [cwd, parentDir, path.join(shimDir, '..')]) {
   try {
     const req = createRequire(path.join(baseDir, 'package.json'));
     const pkgPath = req.resolve('burnoff/package.json');
-    candidates.push(path.join(path.dirname(pkgPath), 'hooks', hookArg));
+    candidates.push(path.join(path.dirname(pkgPath), ...targetParts));
   } catch {
     // ignore: local/global resolution miss falls back to bundled path
   }
 }
 
-candidates.push(path.join(${JSON.stringify(fallback)}, 'hooks', hookArg));
+candidates.push(path.join(${JSON.stringify(fallback)}, ...targetParts));
 
 const resolved = candidates.find((p) => {
   try {
@@ -187,6 +194,18 @@ if (!resolved) {
 process.env.BURNOFF_SHIM_TARGET = resolved;
 await import(pathToFileURL(resolved).href);
 `;
+}
+
+/**
+ * Builds the Claude Code `"statusLine"` shell command pointing to Burnoff's
+ * zero-dependency status-line script (or hook shim when installed from npx).
+ */
+export function buildBurnoffStatuslineCommand({ packageRoot = PACKAGE_ROOT, shimPath = null } = {}) {
+  if (shimPath) {
+    return `node "${normalizeCommandPath(shimPath)}" statusline`;
+  }
+  const root = path.resolve(packageRoot || PACKAGE_ROOT);
+  return `node "${normalizeCommandPath(path.join(root, 'scripts', 'burnoff-statusline.mjs'))}"`;
 }
 
 /**
@@ -492,6 +511,7 @@ export function initBurnoff(options = {}) {
     ? path.join(homeDir, '.claude', 'settings.json')
     : path.join(cwd, '.claude', 'settings.local.json');
   let hooks = null;
+  let statusLineWired = false;
   if (installClaude) {
     hooks = buildClaudeHooksConfig({
       ...options,
@@ -530,6 +550,13 @@ export function initBurnoff(options = {}) {
         UserPromptSubmit: [...prevUserPrompt, ...hooks.UserPromptSubmit]
       }
     };
+    if (!current.statusLine && !options.noStatusline) {
+      nextSettings.statusLine = {
+        type: 'command',
+        command: buildBurnoffStatuslineCommand({ packageRoot: pkgRoot, shimPath })
+      };
+      statusLineWired = true;
+    }
 
     if (!dryRun) {
       if (shimPath) {
@@ -594,6 +621,7 @@ export function initBurnoff(options = {}) {
     clients,
     global: isGlobal,
     settingsPath,
+    statusLineWired,
     antigravityHooksPath,
     shimPath: shimPath || agShimPath,
     ephemeralNpx,
@@ -692,6 +720,13 @@ export function uninstallBurnoff(options = {}) {
         nextSettings.hooks = nextHooks;
       } else {
         delete nextSettings.hooks;
+      }
+      if (
+        nextSettings.statusLine &&
+        typeof nextSettings.statusLine === 'object' &&
+        isBurnoffCommand(nextSettings.statusLine.command)
+      ) {
+        delete nextSettings.statusLine;
       }
 
       if (Object.keys(nextSettings).length === 0) {
@@ -809,6 +844,7 @@ export default {
   SESSION_START_MATCHER,
   ANTIGRAVITY_PRE_TOOL_MATCHER,
   ANTIGRAVITY_POST_TOOL_MATCHER,
+  buildBurnoffStatuslineCommand,
   buildClaudeHooksConfig,
   buildAntigravityHooksConfig,
   planAntigravityShim,

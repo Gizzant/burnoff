@@ -32,7 +32,7 @@ export const PHASE5_DEFAULTS = Object.freeze({
   det08CheckAssertionDrop: true,
   det08AssertionDropAction: 'advisory',
   det09Enabled: true,
-  det09Action: 'ask',
+  det09Action: 'advisory',
   det09MaxEditsPerFile: 5,
   det09WindowSec: 300,
   det10Enabled: true,

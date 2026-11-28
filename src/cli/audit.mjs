@@ -246,7 +246,8 @@ export function auditClaudeSessions(options = {}) {
       ? parseAntigravityTranscript(meta.filePath, { sessionId: meta.sessionId })
       : parseTranscriptIncremental(meta.filePath, {
           homeDir: explicitHomeDir,
-          tailBytes: options.tailBytes
+          tailBytes: options.tailBytes,
+          readOnly: Boolean(options.readOnly)
         });
     if (useAg) {
       const resolvedSid = parsed?.sessionId || meta.sessionId;
