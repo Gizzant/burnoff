@@ -28,7 +28,8 @@ export const DEFAULT_POLICY = Object.freeze({
     det09Enabled: true,
     det09Action: 'ask',
     det09MaxEditsPerFile: 5,
-    det09WindowSec: 300
+    det09WindowSec: 300,
+    inspectReadOnlyTools: false
   }),
   readClamp: Object.freeze({
     enabled: true,
