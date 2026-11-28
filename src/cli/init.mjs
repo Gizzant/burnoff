@@ -265,15 +265,34 @@ export function buildClaudeHooksConfig(options = {}) {
   };
 }
 
+/**
+ * Returns true if an Antigravity hook command contains single or double quotes.
+ * Antigravity splits hook commands on whitespace without a shell, passing quotes literally.
+ */
+export function hasQuotedAntigravityPath(command = '') {
+  return /["']/.test(String(command || ''));
+}
+
 function resolveAntigravityHookCommand(hookFileName, shimArg, options = {}) {
   const root = path.resolve(options.packageRoot || PACKAGE_ROOT);
+  const absTarget = options.shimPath
+    ? path.resolve(options.shimPath)
+    : path.join(root, 'hooks', hookFileName);
+  const suffix = options.shimPath ? ` ${shimArg}` : '';
+  const normAbs = normalizeCommandPath(absTarget);
 
-  if (options.shimPath) {
-    const shimAbs = path.resolve(options.shimPath);
-    return `node "${normalizeCommandPath(shimAbs)}" ${shimArg}`;
+  if (!/\s/.test(normAbs) && !/^\/(?:sessions|mnt|workspaces?)\//i.test(normAbs)) {
+    return `node ${normAbs}${suffix}`;
   }
 
-  return `node "${normalizeCommandPath(path.join(root, 'hooks', hookFileName))}"`;
+  const homeDir = options.homeDir || getHomeDir();
+  const cwd = path.resolve(options.cwd || process.cwd());
+  const hooksDir = path.resolve(
+    options.hooksDir ||
+      (options.global ? path.join(homeDir, '.gemini', 'config') : path.join(cwd, '.agents'))
+  );
+  const relPath = path.relative(hooksDir, absTarget).replace(/\\/g, '/');
+  return `node ${relPath}${suffix}`;
 }
 
 /**
@@ -410,6 +429,8 @@ export function initBurnoff(options = {}) {
     antigravityHooks = buildAntigravityHooksConfig({
       ...options,
       cwd,
+      homeDir,
+      hooksDir: path.dirname(antigravityHooksPath),
       global: isGlobal,
       packageRoot: pkgRoot,
       ...(agShimPath ? { shimPath: agShimPath } : {})
@@ -640,6 +661,7 @@ export default {
   ANTIGRAVITY_POST_TOOL_MATCHER,
   buildClaudeHooksConfig,
   buildAntigravityHooksConfig,
+  hasQuotedAntigravityPath,
   resolveInitClients,
   initBurnoff,
   uninstallBurnoff

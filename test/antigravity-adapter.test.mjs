@@ -98,6 +98,27 @@ test('Antigravity adapter normalizes both Antigravity 2.0 and IDE v1 tool schema
   });
   assert.equal(v2Write.canonical.toolName, 'Write');
   assert.equal(v2Write.canonical.toolInput.file_path, '.github/workflows/ci.yml');
+
+  // AbsolutePath must take precedence over Path / TargetFile on both view_file and replace_file_content
+  const absWinsView = normalizeHookEvent({
+    conversationId: 'c-abs',
+    toolCall: {
+      id: 'tc-5',
+      name: 'view_file',
+      args: { Path: 'relative/stale.txt', AbsolutePath: '/repo/actual/target.txt', StartLine: 1, EndLine: 25 }
+    }
+  });
+  assert.equal(absWinsView.canonical.toolInput.file_path, '/repo/actual/target.txt');
+
+  const absWinsEdit = normalizeHookEvent({
+    conversationId: 'c-abs',
+    toolCall: {
+      id: 'tc-6',
+      name: 'replace_file_content',
+      args: { Path: 'stale.yml', TargetFile: 'target.yml', AbsolutePath: '/repo/.github/workflows/ci.yml' }
+    }
+  });
+  assert.equal(absWinsEdit.canonical.toolInput.file_path, '/repo/.github/workflows/ci.yml');
 });
 
 test('Antigravity PreToolUse renders deny, ask, allow, and overwrite read-clamp contracts without hookSpecificOutput', () => {
@@ -399,6 +420,68 @@ test('Phase 4: Antigravity stdin/stdout fixtures satisfy live hook subprocess co
 
     const postOk = runHookSubprocess(postHookPath, 'post-read-file-ok.json');
     assert.deepEqual(postOk, {});
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity full toolCall payload with stepIdx/workspacePaths/modelName/lastUserInput blocks git push --force and clamps view_file via overwrite', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-ag-full-payload-'));
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-ag-full-home-'));
+  const preHookPath = path.join(REPO_ROOT, 'hooks', 'pre-tool-use.mjs');
+  try {
+    const pushPayload = {
+      toolCall: { name: 'run_command', args: { CommandLine: 'git push --force origin main', Cwd: tmpDir } },
+      stepIdx: 19,
+      conversationId: 'ag-toolcall-full-1',
+      workspacePaths: [tmpDir],
+      transcriptPath: '',
+      artifactDirectoryPath: '',
+      modelName: 'gemini-4-carbon',
+      lastUserInput: 'push it'
+    };
+    const pushRes = spawnSync(process.execPath, [preHookPath], {
+      input: JSON.stringify(pushPayload),
+      encoding: 'utf8',
+      env: { ...process.env, HOME: tmpHome, USERPROFILE: tmpHome },
+      windowsHide: true
+    });
+    assert.equal(pushRes.status, 0, pushRes.stderr);
+    const pushOut = JSON.parse(pushRes.stdout.trim());
+    assert.equal(pushOut.decision, 'deny');
+    assert.match(pushOut.reason, /git push --force/);
+
+    const largeMd = path.join(tmpDir, 'NOTES.md');
+    fs.writeFileSync(
+      largeMd,
+      Array.from({ length: 650 }, (_, i) => `Line ${i + 1}: Antigravity view_file clamping payload text`).join('\n'),
+      'utf8'
+    );
+    const viewPayload = {
+      toolCall: {
+        name: 'view_file',
+        args: { Path: 'ignored-relative.md', AbsolutePath: largeMd }
+      },
+      stepIdx: 20,
+      conversationId: 'ag-toolcall-full-2',
+      workspacePaths: [tmpDir],
+      transcriptPath: '',
+      artifactDirectoryPath: '',
+      modelName: 'gemini-4-carbon',
+      lastUserInput: 'read notes'
+    };
+    const viewRes = spawnSync(process.execPath, [preHookPath], {
+      input: JSON.stringify(viewPayload),
+      encoding: 'utf8',
+      env: { ...process.env, HOME: tmpHome, USERPROFILE: tmpHome },
+      windowsHide: true
+    });
+    assert.equal(viewRes.status, 0, viewRes.stderr);
+    const viewOut = JSON.parse(viewRes.stdout.trim());
+    assert.equal(viewOut.decision, 'allow');
+    assert.equal(viewOut.overwrite?.StartLine, 1);
+    assert.ok(viewOut.overwrite?.EndLine >= 15 && viewOut.overwrite?.EndLine <= 250);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.rmSync(tmpHome, { recursive: true, force: true });

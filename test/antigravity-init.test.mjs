@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initBurnoff, uninstallBurnoff } from '../src/cli/init.mjs';
+import { initBurnoff, uninstallBurnoff, hasQuotedAntigravityPath } from '../src/cli/init.mjs';
 import { runDoctor, formatDoctorReport } from '../src/cli/doctor.mjs';
 import { runStartupAudit, formatStartupAuditReport } from '../src/cli/startup-audit.mjs';
 import { hasNativeNodeSqlite } from '../src/config/paths.mjs';
@@ -46,16 +46,19 @@ test('initBurnoff --client antigravity merges .agents/hooks.json safely, preserv
     assert.equal(excludeContent.includes('.agents/'), false);
     assert.equal(excludeContent.includes('.burnoff/'), true);
 
-    // Execute the exact PreToolUse hook command from `<repo>/.agents/` cwd (matching Antigravity runtime)
+    // Execute the exact PreToolUse hook command from `<repo>/.agents/` cwd (matching Antigravity runtime: shell:false whitespace split)
     const preCmd = written.burnoff.PreToolUse[0].hooks[0].command;
     const postCmd = written.burnoff.PostToolUse[0].hooks[0].command;
-    assert.equal(preCmd.includes('..\\') || preCmd.includes('../'), false, 'Antigravity hook command must be absolute');
-    assert.equal(postCmd.includes('..\\') || postCmd.includes('../'), false, 'Antigravity hook command must be absolute');
+    assert.equal(hasQuotedAntigravityPath(preCmd), false, 'Antigravity PreToolUse command must be unquoted');
+    assert.equal(hasQuotedAntigravityPath(postCmd), false, 'Antigravity PostToolUse command must be unquoted');
+    assert.equal(preCmd.includes('..\\') || preCmd.includes('../'), false, 'Antigravity hook command must be absolute when no whitespace');
+    assert.equal(postCmd.includes('..\\') || postCmd.includes('../'), false, 'Antigravity hook command must be absolute when no whitespace');
     assert.equal(preCmd.includes('\\'), false, 'Antigravity hook command must use forward slashes');
     assert.equal(postCmd.includes('\\'), false, 'Antigravity hook command must use forward slashes');
 
-    const run = spawnSync(preCmd, {
-      shell: true,
+    const preTokens = preCmd.trim().split(/\s+/);
+    const run = spawnSync(preTokens[0], preTokens.slice(1), {
+      shell: false,
       cwd: path.join(tmpDir, '.agents'),
       input: JSON.stringify({
         conversationId: 'init-smoke',
@@ -70,8 +73,8 @@ test('initBurnoff --client antigravity merges .agents/hooks.json safely, preserv
     assert.equal(out.decision, 'deny');
 
     // Verify AbsolutePath mapping for Antigravity read_file and live doctor spawn probe (BUG-15)
-    const readRun = spawnSync(preCmd, {
-      shell: true,
+    const readRun = spawnSync(preTokens[0], preTokens.slice(1), {
+      shell: false,
       cwd: path.join(tmpDir, '.agents'),
       input: JSON.stringify({
         conversationId: 'init-smoke-read',
@@ -92,6 +95,7 @@ test('initBurnoff --client antigravity merges .agents/hooks.json safely, preserv
     const projDoctor = await runDoctor({ cwd: tmpDir, homeDir: tmpHome, skipDaemonCheck: true });
     assert.equal(projDoctor.antigravityHooks?.healthCheck?.checked, true);
     assert.equal(projDoctor.antigravityHooks?.healthCheck?.ok, true);
+    assert.equal(projDoctor.antigravityHooks?.healthCheck?.probes?.length, 2);
 
     // Uninstall removes only burnoff key and keeps sibling hook intact
     const un = uninstallBurnoff({ cwd: tmpDir, homeDir: tmpHome, client: 'antigravity' });
@@ -102,6 +106,74 @@ test('initBurnoff --client antigravity merges .agents/hooks.json safely, preserv
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('initBurnoff project install uses unquoted relative paths when packageRoot contains whitespace and doctor probes pass with {}', async () => {
+  const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff ag space '));
+  const pkgWithSpace = path.join(baseTmp, 'pkg');
+  const projDir = path.join(baseTmp, 'workspace');
+  const tmpHome = path.join(baseTmp, 'home');
+  try {
+    fs.mkdirSync(path.join(pkgWithSpace, 'hooks'), { recursive: true });
+    fs.mkdirSync(path.join(projDir, '.agents'), { recursive: true });
+    fs.mkdirSync(tmpHome, { recursive: true });
+
+    const preUrl = new URL('../hooks/pre-tool-use.mjs', import.meta.url).href;
+    const postUrl = new URL('../hooks/post-tool-use.mjs', import.meta.url).href;
+    fs.writeFileSync(
+      path.join(pkgWithSpace, 'hooks', 'pre-tool-use.mjs'),
+      `import { executePreToolUseCli } from '${preUrl}';\nawait executePreToolUseCli();\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(pkgWithSpace, 'hooks', 'post-tool-use.mjs'),
+      `import { executePostToolUseCli } from '${postUrl}';\nawait executePostToolUseCli();\n`,
+      'utf8'
+    );
+
+    const projInit = initBurnoff({
+      cwd: projDir,
+      homeDir: tmpHome,
+      client: 'antigravity',
+      packageRoot: pkgWithSpace
+    });
+    assert.equal(projInit.ok, true);
+    const projWritten = JSON.parse(fs.readFileSync(projInit.antigravityHooksPath, 'utf8'));
+    const projPreCmd = projWritten.burnoff.PreToolUse[0].hooks[0].command;
+    const projPostCmd = projWritten.burnoff.PostToolUse[0].hooks[0].command;
+    assert.equal(hasQuotedAntigravityPath(projPreCmd), false);
+    assert.equal(hasQuotedAntigravityPath(projPostCmd), false);
+    assert.equal(projPreCmd.includes('../'), true, `Expected relative path from .agents/, got: ${projPreCmd}`);
+    assert.equal(projPostCmd.includes('../'), true, `Expected relative path from .agents/, got: ${projPostCmd}`);
+    assert.equal(projPreCmd.includes('\\'), false);
+    assert.equal(projPostCmd.includes('\\'), false);
+
+    // Direct Antigravity-style execution (whitespace split, shell: false) from .agents/
+    const tokens = projPreCmd.trim().split(/\s+/);
+    const execRun = spawnSync(tokens[0], tokens.slice(1), {
+      shell: false,
+      cwd: path.join(projDir, '.agents'),
+      input: JSON.stringify({ conversationId: 'ag-space-proj', cwd: projDir, toolCall: { name: 'run_command', args: { CommandLine: 'git status' } } }),
+      encoding: 'utf8',
+      windowsHide: true
+    });
+    assert.equal(execRun.status, 0, execRun.stderr);
+    assert.equal(JSON.parse(execRun.stdout.trim()).decision, 'allow');
+
+    const projDoctor = await runDoctor({ cwd: projDir, homeDir: tmpHome, skipDaemonCheck: true });
+    assert.equal(projDoctor.antigravityHooks?.healthCheck?.checked, true);
+    assert.equal(projDoctor.antigravityHooks?.healthCheck?.ok, true, projDoctor.antigravityHooks?.healthCheck?.error);
+    assert.equal(projDoctor.antigravityHooks?.healthCheck?.probes?.length, 2);
+
+    // Quoted command must fail doctor even when the underlying script path exists
+    projWritten.burnoff.PreToolUse[0].hooks[0].command = `node "${path.join(pkgWithSpace, 'hooks', 'pre-tool-use.mjs').replace(/\\/g, '/')}"`;
+    fs.writeFileSync(projInit.antigravityHooksPath, JSON.stringify(projWritten, null, 2), 'utf8');
+    const quotedDoc = await runDoctor({ cwd: projDir, homeDir: tmpHome, skipDaemonCheck: true });
+    assert.equal(quotedDoc.antigravityHooks?.healthCheck?.ok, false);
+    assert.match(quotedDoc.antigravityHooks?.healthCheck?.error || '', /Quoted path/);
+  } finally {
+    fs.rmSync(baseTmp, { recursive: true, force: true });
   }
 });
 
@@ -137,16 +209,18 @@ test('initBurnoff --client antigravity --global writes ~/.gemini/config/hooks.js
     assert.equal(doc.antigravityHooks?.global?.installed, true);
     assert.equal(doc.antigravityHooks?.healthCheck?.checked, true);
     assert.equal(doc.antigravityHooks?.healthCheck?.ok, true);
+    assert.equal(doc.antigravityHooks?.healthCheck?.probes?.length, 2);
     assert.equal(doc.status, hasNativeNodeSqlite(process.versions.node) ? 'OK' : 'WARN');
     assert.match(formatDoctorReport(doc), /Antigravity\s*: installed.*\[probe=ok\]/);
 
-    // Broken Antigravity hook command must fail spawn JSON probe and downgrade doctor status to WARN (BUG-15)
+    // Quoted or broken Antigravity hook command must fail spawn JSON probe and downgrade doctor status to WARN (BUG-15)
     const brokenConfig = JSON.parse(fs.readFileSync(expectedGlobal, 'utf8'));
     brokenConfig.burnoff.PreToolUse[0].hooks[0].command = 'node "/nonexistent-burnoff-dir/hooks/pre-tool-use.mjs"';
     fs.writeFileSync(expectedGlobal, JSON.stringify(brokenConfig, null, 2), 'utf8');
     const brokenDoc = await runDoctor({ cwd: tmpDir, homeDir: tmpHome, skipDaemonCheck: true });
     assert.equal(brokenDoc.antigravityHooks?.healthCheck?.checked, true);
     assert.equal(brokenDoc.antigravityHooks?.healthCheck?.ok, false);
+    assert.match(brokenDoc.antigravityHooks?.healthCheck?.error || '', /Quoted path/);
     assert.equal(brokenDoc.status, 'WARN');
     assert.match(formatDoctorReport(brokenDoc), /Antigravity\s*: installed.*\[probe=failed:/);
 
@@ -163,5 +237,75 @@ test('initBurnoff --client antigravity --global writes ~/.gemini/config/hooks.js
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('initBurnoff --global uses unquoted relative paths when packageRoot or homeDir contains whitespace and doctor probes pass', async () => {
+  const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff ag global '));
+  const pkgWithSpace = path.join(baseTmp, 'pkg');
+  const projDir = path.join(baseTmp, 'workspace');
+  const tmpHome = path.join(baseTmp, 'home');
+  try {
+    fs.mkdirSync(path.join(pkgWithSpace, 'hooks'), { recursive: true });
+    fs.mkdirSync(projDir, { recursive: true });
+    fs.mkdirSync(tmpHome, { recursive: true });
+
+    const preUrl = new URL('../hooks/pre-tool-use.mjs', import.meta.url).href;
+    const postUrl = new URL('../hooks/post-tool-use.mjs', import.meta.url).href;
+    fs.writeFileSync(
+      path.join(pkgWithSpace, 'hooks', 'pre-tool-use.mjs'),
+      `import { executePreToolUseCli } from '${preUrl}';\nawait executePreToolUseCli();\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(pkgWithSpace, 'hooks', 'post-tool-use.mjs'),
+      `import { executePostToolUseCli } from '${postUrl}';\nawait executePostToolUseCli();\n`,
+      'utf8'
+    );
+
+    const globalInit = initBurnoff({
+      cwd: projDir,
+      homeDir: tmpHome,
+      client: 'antigravity',
+      global: true,
+      packageRoot: pkgWithSpace
+    });
+    assert.equal(globalInit.ok, true);
+    const globalWritten = JSON.parse(fs.readFileSync(globalInit.antigravityHooksPath, 'utf8'));
+    const globalPreCmd = globalWritten.burnoff.PreToolUse[0].hooks[0].command;
+    const globalPostCmd = globalWritten.burnoff.PostToolUse[0].hooks[0].command;
+    assert.equal(hasQuotedAntigravityPath(globalPreCmd), false);
+    assert.equal(hasQuotedAntigravityPath(globalPostCmd), false);
+    assert.equal(globalPreCmd.includes('../'), true, `Expected relative path from ~/.gemini/config/, got: ${globalPreCmd}`);
+    assert.equal(globalPostCmd.includes('../'), true, `Expected relative path from ~/.gemini/config/, got: ${globalPostCmd}`);
+    assert.equal(globalPreCmd.includes('\\'), false);
+    assert.equal(globalPostCmd.includes('\\'), false);
+
+    // Direct execution of PostToolUse from ~/.gemini/config/ with shell:false and {} stdin
+    const postTokens = globalPostCmd.trim().split(/\s+/);
+    const postRun = spawnSync(postTokens[0], postTokens.slice(1), {
+      shell: false,
+      cwd: path.dirname(globalInit.antigravityHooksPath),
+      input: '{}',
+      env: { ...process.env, BURNOFF_CLIENT: 'antigravity', HOME: tmpHome, USERPROFILE: tmpHome },
+      encoding: 'utf8',
+      windowsHide: true
+    });
+    assert.equal(postRun.status, 0, postRun.stderr);
+    assert.deepEqual(JSON.parse(postRun.stdout.trim()), {});
+
+    const globalDoctor = await runDoctor({ cwd: projDir, homeDir: tmpHome, skipDaemonCheck: true });
+    assert.equal(globalDoctor.antigravityHooks?.healthCheck?.checked, true);
+    assert.equal(globalDoctor.antigravityHooks?.healthCheck?.ok, true, globalDoctor.antigravityHooks?.healthCheck?.error);
+    assert.equal(globalDoctor.antigravityHooks?.healthCheck?.probes?.length, 2);
+
+    // Quoted PostToolUse command must also fail doctor
+    globalWritten.burnoff.PostToolUse[0].hooks[0].command = `node "${path.join(pkgWithSpace, 'hooks', 'post-tool-use.mjs').replace(/\\/g, '/')}"`;
+    fs.writeFileSync(globalInit.antigravityHooksPath, JSON.stringify(globalWritten, null, 2), 'utf8');
+    const quotedPostDoc = await runDoctor({ cwd: projDir, homeDir: tmpHome, skipDaemonCheck: true });
+    assert.equal(quotedPostDoc.antigravityHooks?.healthCheck?.ok, false);
+    assert.match(quotedPostDoc.antigravityHooks?.healthCheck?.error || '', /Quoted path/);
+  } finally {
+    fs.rmSync(baseTmp, { recursive: true, force: true });
   }
 });

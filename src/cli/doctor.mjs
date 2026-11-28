@@ -28,45 +28,65 @@ import { getSavedQuotaReceiptSummary, rotateMonthlyLedger } from '../storage/led
 import { openBurnoffDb, resolveFallbackDbPath } from '../storage/sqlite-client.mjs';
 import { sendDaemonRpc, resolveFastIpcPipePath } from '../ipc/fast-client.mjs';
 import { resolvePostOutputMode } from '../guards/post-tool-engine.mjs';
+import { hasQuotedAntigravityPath } from './init.mjs';
 
-function extractFirstCommand(groups) {
-  if (!Array.isArray(groups)) return null;
+function extractAllCommands(groups) {
+  const cmds = [];
+  if (!Array.isArray(groups)) return cmds;
   for (const g of groups) {
     if (Array.isArray(g?.hooks)) {
       for (const h of g.hooks) {
         if (typeof h?.command === 'string' && h.command.trim()) {
-          return h.command.trim();
+          cmds.push(h.command.trim());
         }
       }
     } else if (typeof g?.command === 'string' && g.command.trim()) {
-      return g.command.trim();
+      cmds.push(g.command.trim());
     }
   }
-  return null;
+  return cmds;
 }
 
-function probeAntigravityHookCommand(command, probeCwd, projectCwd) {
+function probeAntigravityHookCommand(command, probeCwd, hookEventName = 'PreToolUse') {
   if (!command) {
-    return { checked: false, ok: false, command: null, decision: null, exitCode: null, error: 'missing command' };
+    return {
+      checked: false,
+      ok: false,
+      hookEventName,
+      command: null,
+      decision: null,
+      exitCode: null,
+      error: 'missing command'
+    };
   }
-  const probePayload = JSON.stringify({
-    conversationId: 'burnoff-doctor-probe',
-    cwd: projectCwd,
-    hookEventName: 'PreToolUse',
-    toolCall: {
-      id: 'doctor-probe',
-      name: 'read_file',
-      args: {
-        AbsolutePath: path.join(projectCwd, 'package.json'),
-        StartLine: 1,
-        EndLine: 5
-      }
-    }
-  });
-  const run = spawnSync(command, {
-    shell: true,
+  if (hasQuotedAntigravityPath(command)) {
+    return {
+      checked: true,
+      ok: false,
+      hookEventName,
+      command,
+      decision: null,
+      exitCode: null,
+      error: 'Quoted path in Antigravity hook command (Antigravity splits on whitespace without a shell)'
+    };
+  }
+  const tokens = String(command).trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) {
+    return {
+      checked: true,
+      ok: false,
+      hookEventName,
+      command,
+      decision: null,
+      exitCode: null,
+      error: 'empty hook command'
+    };
+  }
+  const run = spawnSync(tokens[0], tokens.slice(1), {
+    shell: false,
     cwd: probeCwd,
-    input: probePayload,
+    input: '{}',
+    env: { ...process.env, BURNOFF_CLIENT: 'antigravity' },
     encoding: 'utf8',
     timeout: 4000,
     windowsHide: true
@@ -75,6 +95,7 @@ function probeAntigravityHookCommand(command, probeCwd, projectCwd) {
     return {
       checked: true,
       ok: false,
+      hookEventName,
       command,
       decision: null,
       exitCode: run.status ?? null,
@@ -86,6 +107,7 @@ function probeAntigravityHookCommand(command, probeCwd, projectCwd) {
     return {
       checked: true,
       ok: false,
+      hookEventName,
       command,
       decision: null,
       exitCode: run.status,
@@ -94,10 +116,23 @@ function probeAntigravityHookCommand(command, probeCwd, projectCwd) {
   }
   try {
     const parsed = JSON.parse(stdout);
+    if (hookEventName === 'PostToolUse') {
+      const ok = Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed));
+      return {
+        checked: true,
+        ok,
+        hookEventName,
+        command,
+        decision: null,
+        exitCode: run.status,
+        error: ok ? null : 'Expected JSON object stdout for PostToolUse'
+      };
+    }
     const ok = Boolean(parsed && typeof parsed === 'object' && typeof parsed.decision === 'string');
     return {
       checked: true,
       ok,
+      hookEventName,
       command,
       decision: parsed?.decision || null,
       exitCode: run.status,
@@ -107,6 +142,7 @@ function probeAntigravityHookCommand(command, probeCwd, projectCwd) {
     return {
       checked: true,
       ok: false,
+      hookEventName,
       command,
       decision: null,
       exitCode: run.status,
@@ -120,13 +156,31 @@ function inspectAntigravityHookWiring(cwd, homeDir = getHomeDir(), options = {})
   const globalHooksPath = path.join(homeDir, '.gemini', 'config', 'hooks.json');
   const inspectFile = (filePath) => {
     if (!filePath || !fs.existsSync(filePath)) {
-      return { path: filePath, installed: false, preToolHook: false, postToolHook: false, enabled: false, preCommand: null };
+      return {
+        path: filePath,
+        installed: false,
+        preToolHook: false,
+        postToolHook: false,
+        enabled: false,
+        preCommand: null,
+        preCommands: [],
+        postCommands: []
+      };
     }
     try {
       const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
       const entry = parsed?.burnoff;
       if (!entry || typeof entry !== 'object') {
-        return { path: filePath, installed: false, preToolHook: false, postToolHook: false, enabled: false, preCommand: null };
+        return {
+          path: filePath,
+          installed: false,
+          preToolHook: false,
+          postToolHook: false,
+          enabled: false,
+          preCommand: null,
+          preCommands: [],
+          postCommands: []
+        };
       }
       const enabled = entry.enabled !== false;
       const containsHook = (groups, targetName, shimToken) =>
@@ -140,18 +194,30 @@ function inspectAntigravityHookWiring(cwd, homeDir = getHomeDir(), options = {})
         });
       const preToolHook = containsHook(entry.PreToolUse, 'pre-tool-use.mjs', ' pre');
       const postToolHook = containsHook(entry.PostToolUse, 'post-tool-use.mjs', ' post');
-      const preCommand = extractFirstCommand(entry.PreToolUse);
+      const preCommands = extractAllCommands(entry.PreToolUse);
+      const postCommands = extractAllCommands(entry.PostToolUse);
       return {
         path: filePath,
         installed: enabled && preToolHook && postToolHook,
         enabled,
         preToolHook,
         postToolHook,
-        preCommand
+        preCommand: preCommands[0] || null,
+        preCommands,
+        postCommands
       };
     } catch (err) {
       void err; // ignore: malformed hooks.json reported as unwired
-      return { path: filePath, installed: false, preToolHook: false, postToolHook: false, enabled: false, preCommand: null };
+      return {
+        path: filePath,
+        installed: false,
+        preToolHook: false,
+        postToolHook: false,
+        enabled: false,
+        preCommand: null,
+        preCommands: [],
+        postCommands: []
+      };
     }
   };
 
@@ -159,12 +225,45 @@ function inspectAntigravityHookWiring(cwd, homeDir = getHomeDir(), options = {})
   const global = inspectFile(globalHooksPath);
   const installed = project.installed || global.installed;
 
-  let healthCheck = { checked: false, ok: false, command: null, decision: null, exitCode: null, error: null };
+  let healthCheck = {
+    checked: false,
+    ok: false,
+    command: null,
+    decision: null,
+    exitCode: null,
+    error: null,
+    probes: []
+  };
   if (installed && !options.skipAntigravityProbe) {
     const active = project.installed ? project : global;
-    const agentsDir = path.join(cwd, '.agents');
-    const probeCwd = fs.existsSync(agentsDir) ? agentsDir : cwd;
-    healthCheck = probeAntigravityHookCommand(active.preCommand, probeCwd, cwd);
+    const probeCwd = path.dirname(active.path);
+    const probes = [
+      ...active.preCommands.map((cmd) => probeAntigravityHookCommand(cmd, probeCwd, 'PreToolUse')),
+      ...active.postCommands.map((cmd) => probeAntigravityHookCommand(cmd, probeCwd, 'PostToolUse'))
+    ];
+    if (probes.length === 0) {
+      healthCheck = {
+        checked: true,
+        ok: false,
+        command: null,
+        decision: null,
+        exitCode: null,
+        error: 'missing command',
+        probes: []
+      };
+    } else {
+      const firstFailed = probes.find((p) => !p.ok);
+      const firstPre = probes.find((p) => p.hookEventName === 'PreToolUse') || probes[0];
+      healthCheck = {
+        checked: true,
+        ok: !firstFailed,
+        command: (firstFailed || firstPre).command,
+        decision: firstPre?.decision || null,
+        exitCode: (firstFailed || firstPre).exitCode,
+        error: firstFailed ? firstFailed.error : null,
+        probes
+      };
+    }
   }
 
   return {
