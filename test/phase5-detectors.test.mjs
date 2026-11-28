@@ -8,7 +8,8 @@ import {
   evaluateDet07CommandOutputGuard,
   evaluateDet08EditIntegrityGuard,
   evaluateDet09EditThrash,
-  isVerificationShellCommand
+  isVerificationShellCommand,
+  normalizeEditThrashPath
 } from '../src/guards/phase5-detectors.mjs';
 import { grantAskSnoozeAtomicSync, normalizeSnoozeDetectorId } from '../src/guards/snooze.mjs';
 import { readActiveScopeLocks } from '../src/guards/loop-breaker.mjs';
@@ -382,7 +383,7 @@ test('DET-09: enforces same-file edit thrash limit, avoids scope-lock leak on as
       filePath: 'src/default-advisory.mjs',
       cwd: tmpDir,
       editThrashHistory: {
-        [path.join(tmpDir, 'src', 'default-advisory.mjs').replace(/\\/g, '/').toLowerCase()]: [
+        [normalizeEditThrashPath('src/default-advisory.mjs', tmpDir)]: [
           nowMs - 5000,
           nowMs - 4000,
           nowMs - 3000,

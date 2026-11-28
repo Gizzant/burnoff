@@ -7,7 +7,9 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { BurnoffDaemon } from '../src/ipc/daemon.mjs';
+import { resolveIpcPath } from '../src/ipc/protocol.mjs';
 import {
+  resolveFastIpcPipePath,
   resolveFastDaemonMarkerPath,
   sendDaemonRpc,
   tryFastDaemonRpc,
@@ -51,11 +53,11 @@ test('BurnoffDaemon enforces FIFO enqueueSessionTask ordering, handles PreToolUs
   const ipcPath =
     process.platform === 'win32'
       ? `\\\\.\\pipe\\burnoff-test-${suffix}`
-      : path.join(tmpDir, `daemon-${suffix}.sock`);
+      : path.join(tmpDir, 'd.sock');
   const missingIpcPath =
     process.platform === 'win32'
       ? `\\\\.\\pipe\\burnoff-missing-${suffix}`
-      : path.join(tmpDir, `missing-${suffix}.sock`);
+      : path.join(tmpDir, 'm.sock');
 
   const smallFile = path.join(tmpDir, 'small.txt');
   fs.writeFileSync(smallFile, 'hello burnoff\n', 'utf8');
@@ -235,8 +237,10 @@ test('Rank 3: BurnoffDaemon auto-reaps after idleTimeoutMs and maybeSpawnAutoDae
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-idle-home-'));
   const prevNoAuto = process.env.BURNOFF_NO_AUTO_DAEMON;
   const prevCi = process.env.CI;
+  const prevGhActions = process.env.GITHUB_ACTIONS;
   delete process.env.BURNOFF_NO_AUTO_DAEMON;
   delete process.env.CI;
+  delete process.env.GITHUB_ACTIONS;
 
   try {
     const ipcPath =
@@ -293,7 +297,23 @@ test('Rank 3: BurnoffDaemon auto-reaps after idleTimeoutMs and maybeSpawnAutoDae
     else delete process.env.BURNOFF_NO_AUTO_DAEMON;
     if (prevCi !== undefined) process.env.CI = prevCi;
     else delete process.env.CI;
+    if (prevGhActions !== undefined) process.env.GITHUB_ACTIONS = prevGhActions;
+    else delete process.env.GITHUB_ACTIONS;
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
+});
+
+test('POSIX UDS socket path stays under macOS 104-byte sun_path limit and isolates long homeDirs', () => {
+  const cwd = '/Users/runner/work/burnoff/burnoff/workspace';
+  const homeA = '/var/folders/24/8k48jl6d249_n_qfxwsl6xvm0000gn/T/burnoff-win-marker-home-abcdef';
+  const homeB = '/var/folders/24/8k48jl6d249_n_qfxwsl6xvm0000gn/T/burnoff-win-marker-home-uvwxyz';
+
+  const sockA1 = resolveIpcPath({ platform: 'darwin', cwd, homeDir: homeA });
+  const sockA2 = resolveFastIpcPipePath({ platform: 'darwin', cwd, homeDir: homeA });
+  const sockB = resolveIpcPath({ platform: 'darwin', cwd, homeDir: homeB });
+
+  assert.equal(sockA1, sockA2);
+  assert.ok(Buffer.byteLength(sockA1, 'utf8') < 104, `Expected socket path < 104 bytes, got ${sockA1}`);
+  assert.notEqual(sockA1, sockB, 'Distinct long homeDir values must produce distinct fallback socket paths');
 });

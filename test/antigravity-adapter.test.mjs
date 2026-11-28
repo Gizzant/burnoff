@@ -219,7 +219,7 @@ test('Antigravity PostToolUse drives DET-04 breaker via error field, writes stat
   const ipcPath =
     process.platform === 'win32'
       ? `\\\\.\\pipe\\burnoff-ag-test-${suffix}`
-      : path.join(tmpDir, `daemon-ag-${suffix}.sock`);
+      : path.join(tmpDir, 'ag.sock');
   const daemon = new BurnoffDaemon({ cwd: tmpDir, homeDir: tmpHome, ipcPath });
   await daemon.listen();
 

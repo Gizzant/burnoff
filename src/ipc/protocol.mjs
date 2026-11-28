@@ -26,21 +26,25 @@ export const IPC_LIMITS = Object.freeze({
   DEFAULT_REQUEST_TIMEOUT_MS: 500
 });
 
+export const POSIX_MAX_SOCK_BYTES = 100;
+
 /**
  * Resolves the workspace-scoped OS-specific local IPC transport address.
  * - Honors explicit `options.ipcPath` or `BURNOFF_IPC_PATH`.
  * - Win32: `\\.\pipe\burnoff-<cleanUser>-<wsHash>`
- * - POSIX: `<BURNOFF_HOME>/run/daemon-<wsHash>.sock`
+ * - POSIX: `<BURNOFF_HOME>/run/daemon-<wsHash>.sock` (falls back to `/tmp/bo-<hash>.sock`
+ *   when the path exceeds 100 UTF-8 bytes to respect macOS's 104-byte `sun_path` cap)
  */
 export function resolveIpcPath(options = {}) {
   if (options.ipcPath || process.env.BURNOFF_IPC_PATH) {
     return String(options.ipcPath || process.env.BURNOFF_IPC_PATH);
   }
 
+  const platform = options.platform || process.platform;
   const wsTarget = path.resolve(options.cwd || process.cwd());
   const wsHash = crypto.createHash('sha1').update(wsTarget.toLowerCase()).digest('hex').slice(0, 10);
 
-  if (process.platform === 'win32') {
+  if (platform === 'win32') {
     let rawUser = process.env.USERNAME || process.env.USER;
     if (!rawUser) {
       try {
@@ -54,7 +58,16 @@ export function resolveIpcPath(options = {}) {
   }
 
   const runDir = getBurnoffRunDir(options.homeDir || null);
-  return path.join(runDir, `daemon-${wsHash}.sock`);
+  const candidate = path.join(runDir, `daemon-${wsHash}.sock`);
+  if (Buffer.byteLength(candidate, 'utf8') <= POSIX_MAX_SOCK_BYTES) {
+    return candidate;
+  }
+  const sockHash = crypto
+    .createHash('sha1')
+    .update(`${runDir}\0${wsHash}`)
+    .digest('hex')
+    .slice(0, 16);
+  return path.posix.join('/tmp', `bo-${sockHash}.sock`);
 }
 
 export function formatJsonRpcRequest(method, params = {}, id = null) {

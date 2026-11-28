@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 const __ipcClientDir = path.dirname(fileURLToPath(import.meta.url));
 const AUTO_DAEMON_COOLDOWN_MS = 30_000;
+const POSIX_MAX_SOCK_BYTES = 100;
 
 function normalizeHomePath(raw = '') {
   return String(raw || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
@@ -51,10 +52,11 @@ export function resolveFastIpcPipePath(options = {}) {
     return String(options.ipcPath || process.env.BURNOFF_IPC_PATH);
   }
 
+  const platform = options.platform || process.platform;
   const wsTarget = path.resolve(options.cwd || process.cwd());
   const wsHash = crypto.createHash('sha1').update(wsTarget.toLowerCase()).digest('hex').slice(0, 10);
 
-  if (process.platform === 'win32') {
+  if (platform === 'win32') {
     let rawUser = process.env.USERNAME || process.env.USER;
     if (!rawUser) {
       try {
@@ -73,7 +75,17 @@ export function resolveFastIpcPipePath(options = {}) {
     : process.env.BURNOFF_HOME
       ? path.resolve(process.env.BURNOFF_HOME)
       : path.join(process.env.HOME || os.homedir() || '/tmp', '.burnoff');
-  return path.join(burnoffHome, 'run', `daemon-${wsHash}.sock`);
+  const runDir = path.join(burnoffHome, 'run');
+  const candidate = path.join(runDir, `daemon-${wsHash}.sock`);
+  if (Buffer.byteLength(candidate, 'utf8') <= POSIX_MAX_SOCK_BYTES) {
+    return candidate;
+  }
+  const sockHash = crypto
+    .createHash('sha1')
+    .update(`${runDir}\0${wsHash}`)
+    .digest('hex')
+    .slice(0, 16);
+  return path.posix.join('/tmp', `bo-${sockHash}.sock`);
 }
 
 function isPidAliveFast(pid) {
