@@ -1,6 +1,6 @@
 {
   "name": "burnoff",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Deterministic circuit breakers, bounded file-read guards, and CI spend gates for Claude Code and Google Antigravity.",
   "type": "module",
   "license": "MIT",
