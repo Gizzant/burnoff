@@ -1322,6 +1322,13 @@ function isNonPrivateCertPath(normTarget = '') {
   return !/(?:key|private)/i.test(norm);
 }
 
+function isPrivateCertPath(normTarget = '') {
+  const norm = String(normTarget || '').trim().replace(/\\/g, '/');
+  if (GLOB_META_REGEX.test(norm)) return false;
+  if (!/\.(?:pem|crt)$/i.test(norm)) return false;
+  return /(?:key|private)/i.test(norm);
+}
+
 function pickStricterVerdict(best, candidate) {
   if (!candidate || !candidate.triggered) return best;
   if (!best || !best.triggered) return candidate;
@@ -1551,6 +1558,9 @@ export function evaluateDet02SecretBoundary(params = {}, _depth = 0) {
       const candidates = [];
       const positionalArgs = [];
       let pendingRedirect = null;
+      let pendingPatternFlag = false;
+      const patternFilterFlagRe = /^(?:--grep|--test-name-pattern|--filter|--match|-k)$/i;
+      const patternFilterEqRe = /^(?:--grep|--test-name-pattern|--filter|--match)=/i;
 
       for (let tIdx = binIdx + 1; tIdx < rawTokens.length; tIdx += 1) {
         const tok = String(rawTokens[tIdx] || '').trim();
@@ -1573,6 +1583,7 @@ export function evaluateDet02SecretBoundary(params = {}, _depth = 0) {
 
         const redir = extractRedirectTokenTarget(tok);
         if (redir) {
+          pendingPatternFlag = false;
           if (redir.kind === 'output_op') pendingRedirect = 'output';
           else if (redir.kind === 'output_inline') candidates.push({ raw: redir.target, role: 'output_redirect' });
           else if (redir.kind === 'stdin_op') pendingRedirect = 'stdin';
@@ -1582,6 +1593,20 @@ export function evaluateDet02SecretBoundary(params = {}, _depth = 0) {
         }
 
         if (isOutputBinOnly || isBenignGit) {
+          continue;
+        }
+
+        if (!isReadExfilBin && pendingPatternFlag) {
+          pendingPatternFlag = false;
+          continue;
+        }
+
+        if (!isReadExfilBin && patternFilterFlagRe.test(tok)) {
+          pendingPatternFlag = true;
+          continue;
+        }
+
+        if (!isReadExfilBin && patternFilterEqRe.test(tok)) {
           continue;
         }
 
@@ -1606,6 +1631,10 @@ export function evaluateDet02SecretBoundary(params = {}, _depth = 0) {
         }
         if (isNonPrivateCertPath(norm)) {
           best = pickStricterVerdict(best, makeVerdict(gatedAskDecision, norm, 'Certificate operation referencing'));
+          continue;
+        }
+        if (isPrivateCertPath(norm) && !(isCopyMoveBin && item.role === 'arg' && positionalArgs.length >= 2 && item.posIdx === positionalArgs.length - 1)) {
+          best = pickStricterVerdict(best, makeVerdict('deny', norm));
           continue;
         }
         if (item.role === 'stdin_redirect') {
