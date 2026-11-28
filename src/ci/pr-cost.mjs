@@ -28,6 +28,21 @@ import {
   readAntigravityConversationDbMetrics,
   mergeAntigravitySessionSources
 } from '../storage/telemetry-metrics.mjs';
+import {
+  PR_SUMMARY_FORMAT,
+  DEFAULT_PR_SUMMARY_REL_PATH,
+  buildPrSummary,
+  writePrSummary,
+  readPrSummary
+} from './pr-summary.mjs';
+
+export {
+  PR_SUMMARY_FORMAT,
+  DEFAULT_PR_SUMMARY_REL_PATH,
+  buildPrSummary,
+  writePrSummary,
+  readPrSummary
+};
 
 export const PR_ATTRIBUTION_FORMAT = 'burnoff-pr-attribution/v1';
 
@@ -110,6 +125,38 @@ function readProviderUsageExportUsd(providerUsagePath) {
     }
   }
   return found ? Number(total.toFixed(4)) : null;
+}
+
+function applyProviderUsageToReport(report, providerUsagePath) {
+  if (!providerUsagePath) return { ok: true, report };
+  try {
+    const rawProviderUsd = readProviderUsageExportUsd(providerUsagePath);
+    if (typeof rawProviderUsd === 'number' && Number.isFinite(rawProviderUsd)) {
+      const estimatedCostUsd = Number(report?.summary?.estimatedCostUsd || 0);
+      const reconciledCostUsd = Number(rawProviderUsd.toFixed(4));
+      const attributionVariancePct =
+        reconciledCostUsd > 0
+          ? Number((((estimatedCostUsd - reconciledCostUsd) / reconciledCostUsd) * 100).toFixed(2))
+          : 0;
+      return {
+        ok: true,
+        report: {
+          ...report,
+          summary: {
+            ...(report.summary || {}),
+            reconciledCostUsd,
+            attributionVariancePct
+          }
+        }
+      };
+    }
+    return { ok: true, report };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err?.message || String(err)
+    };
+  }
 }
 
 function parseGitLogNumstat(rawText = '', cwd = '') {
@@ -430,6 +477,23 @@ export function buildPrCostAttribution(options = {}) {
   const homeDir = explicitHomeDir || getHomeDir();
   const base = String(options.base || 'main');
   const head = String(options.head || 'HEAD');
+
+  if (typeof options.summaryPath === 'string' && options.summaryPath.trim()) {
+    const sumRes = readPrSummary(options.summaryPath.trim(), {
+      cwd,
+      head,
+      wasteRatioBasis: options.wasteRatioBasis
+    });
+    if (!sumRes.ok) {
+      return { ok: false, error: sumRes.error, code: sumRes.code, base, head };
+    }
+    const applied = applyProviderUsageToReport(sumRes.report, options.providerUsagePath);
+    if (!applied.ok) {
+      return { ok: false, error: applied.error, base, head };
+    }
+    return applied.report;
+  }
+
   const hasExplicitPriceOverride = options.pricePerMillionUsd !== undefined && options.pricePerMillionUsd !== null;
   const pricePerMillionUsd = Number(options.pricePerMillionUsd || 3.0);
 
@@ -810,6 +874,32 @@ export function buildPrCostAttribution(options = {}) {
   }
 
   const totalTokens = sumIn + sumWrite + sumCache + sumOut;
+
+  if (
+    sessionCount === 0 &&
+    totalTokens === 0 &&
+    !Array.isArray(options.steps) &&
+    !Array.isArray(options.sessions) &&
+    options.autoLoadSummary !== false
+  ) {
+    const defaultSummaryAbs = path.join(cwd, DEFAULT_PR_SUMMARY_REL_PATH);
+    if (fs.existsSync(defaultSummaryAbs)) {
+      const sumRes = readPrSummary(defaultSummaryAbs, {
+        cwd,
+        head,
+        wasteRatioBasis: options.wasteRatioBasis
+      });
+      if (!sumRes.ok) {
+        return { ok: false, error: sumRes.error, code: sumRes.code, base, head };
+      }
+      const applied = applyProviderUsageToReport(sumRes.report, options.providerUsagePath);
+      if (!applied.ok) {
+        return { ok: false, error: applied.error, base, head };
+      }
+      return applied.report;
+    }
+  }
+
   const cacheDenom = sumIn + sumWrite + sumCache;
   const cacheHitPct = cacheDenom > 0 ? Math.round((sumCache / cacheDenom) * 100) : 0;
   const estimatedCostUsd = Number(sumCostUsd.toFixed(4));
@@ -980,6 +1070,11 @@ export function formatPrAttributionMarkdown(report = {}) {
     '| Metric | Value |',
     '| :--- | :--- |',
     `| **Commits / Files Changed** | \`${s.totalCommits ?? 0}\` commits · \`${s.totalFilesChanged ?? 0}\` files (\`+${s.totalAdditions ?? 0} / -${s.totalDeletions ?? 0}\`) |`,
+    ...(report.source === 'pr-summary'
+      ? [
+          `| **Attribution Source** | \`pr-summary\` (\`${report.summarySourcePath || DEFAULT_PR_SUMMARY_REL_PATH}\`, \`sha256:${String(report.summaryDigest || '').slice(0, 12)}\`) |`
+        ]
+      : []),
     `| **Total Attributed Tokens** | \`${((s.totalTokens || 0) / 1000).toFixed(1)}k\` |`,
     `| **Cache Hit Rate** | \`${s.cacheHitPct ?? 0}%\` |`,
     `| **Estimated PR AI Cost** | \`$${Number(s.estimatedCostUsd || 0).toFixed(4)}\` (\`$${Number(s.usdPer100Loc || 0).toFixed(4)} / 100 LOC\`) |`,
@@ -1032,8 +1127,13 @@ export function formatPrAttributionMarkdown(report = {}) {
 
 export default {
   PR_ATTRIBUTION_FORMAT,
+  PR_SUMMARY_FORMAT,
+  DEFAULT_PR_SUMMARY_REL_PATH,
   sanitizeRelativeRepoPath,
   collectGitBranchCommits,
   buildPrCostAttribution,
-  formatPrAttributionMarkdown
+  formatPrAttributionMarkdown,
+  buildPrSummary,
+  writePrSummary,
+  readPrSummary
 };

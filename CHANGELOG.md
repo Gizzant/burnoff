@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.0] - 2026-11-28
+
+### Added
+- **Zero-Secret PR Usage Summary Export & Ephemeral CI Runner Hydration (`burnoff-pr-summary/v1`)** (`src/ci/pr-summary.mjs`, `src/ci/pr-cost.mjs`, `src/ci/ci-gate.mjs`, `bin/burnoff.mjs`, `test/pr-summary-sync.test.mjs`):
+  - Added `burnoff pr-cost --write-summary [file]` (default `.burnoff-ci/pr-summary.json`) to export a zero-prompt, zero-secret PR usage summary with allowlisted metrics, stripped OS home paths, `.claude/settings.local.json` and `author`/`sessionId` removal, credential redaction via `redactSecretsPure`, and a canonical SHA-256 `integrity.digest`.
+  - Wired automatic `.burnoff-ci/pr-summary.json` hydration into `buildPrCostAttribution` when ephemeral CI runners have zero local transcripts, alongside explicit `--summary <file>` on `pr-cost` and `ci-gate`, `burnoff-pr-summary/v1` verification inside `ci-gate --input`, fail-closed `SUMMARY_INTEGRITY_MISMATCH` tamper rejection, `STALE_PR_SUMMARY` `HEAD`-drift notice, `wasteRatioBasis` override support, and `--provider-usage` reconciliation on hydrated summaries.
+
 ## [2.0.0] - 2026-11-28
 
 ### Summary

@@ -23,6 +23,8 @@ jobs:
         with:
           node-version: '22'
 
+      # If .burnoff-ci/pr-summary.json (exported locally via `burnoff pr-cost --write-summary`)
+      # is committed in the PR branch, `pr-cost` automatically hydrates and verifies it with zero secrets.
       - name: Compute PR Cost Attribution
         run: |
           mkdir -p .burnoff-ci

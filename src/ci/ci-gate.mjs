@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { buildPrCostAttribution } from './pr-cost.mjs';
+import { PR_SUMMARY_FORMAT, readPrSummary } from './pr-summary.mjs';
 
 export const DEFAULT_CI_BUDGET_POLICY = Object.freeze({
   maxPrCostUsd: 15.0,
@@ -149,6 +150,22 @@ export function evaluateCiBudgetGate(options = {}) {
   const policy = loadCiBudgetPolicy(cwd, policyOverrides);
 
   let attribution = options.attribution || null;
+  if (!attribution && typeof options.summaryPath === 'string' && options.summaryPath.trim()) {
+    const sumRes = readPrSummary(options.summaryPath.trim(), {
+      cwd,
+      head: options.head || 'HEAD',
+      wasteRatioBasis: policy.wasteRatioBasis
+    });
+    if (!sumRes.ok) {
+      return {
+        ok: false,
+        verdict: 'ERROR',
+        exitCode: 1,
+        error: sumRes.error
+      };
+    }
+    attribution = sumRes.report;
+  }
   if (!attribution && options.inputPath) {
     const absIn = path.resolve(options.inputPath);
     if (!fs.existsSync(absIn)) {
@@ -160,7 +177,25 @@ export function evaluateCiBudgetGate(options = {}) {
       };
     }
     try {
-      attribution = JSON.parse(fs.readFileSync(absIn, 'utf8'));
+      const parsed = JSON.parse(fs.readFileSync(absIn, 'utf8'));
+      if (parsed?.format === PR_SUMMARY_FORMAT) {
+        const sumRes = readPrSummary(absIn, {
+          cwd,
+          head: options.head || 'HEAD',
+          wasteRatioBasis: policy.wasteRatioBasis
+        });
+        if (!sumRes.ok) {
+          return {
+            ok: false,
+            verdict: 'ERROR',
+            exitCode: 1,
+            error: sumRes.error
+          };
+        }
+        attribution = sumRes.report;
+      } else {
+        attribution = parsed;
+      }
     } catch (err) {
       return {
         ok: false,
@@ -246,7 +281,7 @@ export function evaluateCiBudgetGate(options = {}) {
 
   if (missingTranscripts) {
     const noticeMsg =
-      'No Claude Code session transcripts matched this PR window (0 tokens attributed). Upload .burnoff-ci/provider-usage.json or session transcripts, or set failOnMissingTranscripts: true to enforce.';
+      'No Claude Code session transcripts matched this PR window (0 tokens attributed). Run "burnoff pr-cost --write-summary" locally to export .burnoff-ci/pr-summary.json, or upload .burnoff-ci/provider-usage.json, or set failOnMissingTranscripts: true to enforce.';
     notices.push({ code: 'MISSING_TRANSCRIPTS', message: noticeMsg });
     if (policy.failOnMissingTranscripts === true) {
       violations.push({

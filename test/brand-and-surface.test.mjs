@@ -152,9 +152,10 @@ test('Phase 4: Turn-0 CI lint workflow, Claude plugin manifest, statusline, and 
     assert.match(ref, /@[0-9a-f]{40}$/i, `Action must be pinned to 40-char SHA: ${ref}`);
   }
 
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, '.claude-plugin', 'plugin.json'), 'utf8'));
   assert.equal(pluginJson.name, 'burnoff');
-  assert.equal(pluginJson.version, '2.0.0');
+  assert.equal(pluginJson.version, pkg.version);
   assert.equal(pluginJson.license, 'MIT');
 
   const cmdDoc = fs.readFileSync(path.join(REPO_ROOT, 'commands', 'burnoff.md'), 'utf8');

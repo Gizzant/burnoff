@@ -27,7 +27,7 @@ function getPackageVersion() {
   } catch (err) {
     void err; // ignore: package.json read fallback
   }
-  return '2.0.0';
+  return '2.1.0';
 }
 
 const BOOLEAN_FLAGS = new Set([
@@ -117,9 +117,9 @@ function formatHelp() {
     '  snooze [DET-01..DET-04,DET-07..DET-10,DET-17|*] [--minutes 15] [--scope <substr>] [--session <id>] [--client claude|antigravity|both|auto] [--list|--clear]  Timed ask-gate snooze',
     '  pause [15m|1h|status|off] [--client claude|antigravity|both|auto] [--json]  Soft-pause ask gates & read clamps (Ring-0 denies stay active)',
     '  bypass [--grant <substr> | --] <cmd...>  Grant a 1-use DET-07 override or run a command outside hook read clamps',
-    '  pr-cost [--base main] [--client auto|claude|antigravity|both] [--json|--markdown] Attribute branch commits to AI cost',
+    '  pr-cost [--base main] [--client auto|claude|antigravity|both] [--write-summary [file]] [--summary <file>] [--json|--markdown] Attribute branch commits to AI cost',
     '  export [--since <7d|ISO-date|sha>] [--base <ref>] [--format json|csv] [--out <file>]  Export PR attribution for CI budget gate',
-    '  ci-gate [--strict] [--github-annotations] Enforce .burnoff.yaml ciBudgetGate thresholds',
+    '  ci-gate [--strict] [--summary <file>] [--github-annotations] Enforce .burnoff.yaml ciBudgetGate thresholds',
     '  team-digest [--days 7] [--json]           Generate 5-line Engineering Manager spend & savings digest',
     '  search <turnId> [keyword]                 Query archived FTS5 tool outputs',
     '  daemon <start|stop|status> [--foreground] Manage warm workspace-scoped IPC daemon',
@@ -250,23 +250,55 @@ async function handleAudit(flags, io) {
 }
 
 async function handlePrCost(flags, io) {
-  const { buildPrCostAttribution, formatPrAttributionMarkdown } = await import('../src/ci/pr-cost.mjs');
+  const { buildPrCostAttribution, formatPrAttributionMarkdown, writePrSummary } = await import(
+    '../src/ci/pr-cost.mjs'
+  );
+  const cwd = flags.cwd || process.cwd();
   const report = buildPrCostAttribution({
-    cwd: flags.cwd || process.cwd(),
+    cwd,
     homeDir: flags.home || undefined,
     client: typeof flags.client === 'string' ? flags.client : 'auto',
     base: typeof flags.base === 'string' ? flags.base : 'main',
     head: typeof flags.head === 'string' ? flags.head : 'HEAD',
     wasteRatioBasis: typeof flags['waste-basis'] === 'string' ? flags['waste-basis'] : undefined,
-    providerUsagePath: typeof flags['provider-usage'] === 'string' ? flags['provider-usage'] : undefined
+    providerUsagePath: typeof flags['provider-usage'] === 'string' ? flags['provider-usage'] : undefined,
+    summaryPath: typeof flags.summary === 'string' ? flags.summary : undefined
   });
   if (!report.ok) {
     io.stderr.write(`Burnoff pr-cost error: ${report.error || 'failed'}\n`);
     return 1;
   }
+
+  let outputReport = report;
+  let writtenNote = '';
+  if (flags['write-summary']) {
+    const written = writePrSummary(report, {
+      cwd,
+      outPath: typeof flags['write-summary'] === 'string' ? flags['write-summary'] : undefined
+    });
+    if (!written.ok) {
+      io.stderr.write(`Burnoff pr-cost summary error: ${written.error || 'failed'}\n`);
+      return 1;
+    }
+    if (flags.json) {
+      outputReport = {
+        ...report,
+        summaryWritten: {
+          format: written.format,
+          path: written.relativePath,
+          headSha: written.headSha,
+          digest: written.digest,
+          redactedCount: written.redactedCount
+        }
+      };
+    } else {
+      writtenNote = `\n> Exported zero-secret PR summary: \`${written.relativePath}\` (\`sha256:${written.digest.slice(0, 12)}\`)\n`;
+    }
+  }
+
   const text = flags.json
-    ? JSON.stringify(report, null, 2) + '\n'
-    : formatPrAttributionMarkdown(report);
+    ? JSON.stringify(outputReport, null, 2) + '\n'
+    : formatPrAttributionMarkdown(report) + writtenNote;
   writeOut(text, flags.out, io.stdout);
   return 0;
 }
@@ -314,6 +346,7 @@ async function handleCiGate(flags, io) {
     base: typeof flags.base === 'string' ? flags.base : 'main',
     head: typeof flags.head === 'string' ? flags.head : 'HEAD',
     inputPath: typeof flags.input === 'string' ? flags.input : undefined,
+    summaryPath: typeof flags.summary === 'string' ? flags.summary : undefined,
     wasteRatioBasis: typeof flags['waste-basis'] === 'string' ? flags['waste-basis'] : undefined,
     providerUsagePath: typeof flags['provider-usage'] === 'string' ? flags['provider-usage'] : undefined,
     maxPrQuotaUnits: flags['max-pr-quota-units'] !== undefined ? Number(flags['max-pr-quota-units']) : undefined,
