@@ -29,6 +29,7 @@ import { openBurnoffDb, resolveFallbackDbPath } from '../storage/sqlite-client.m
 import { sendDaemonRpc, resolveFastIpcPipePath } from '../ipc/fast-client.mjs';
 import { resolvePostOutputMode } from '../guards/post-tool-engine.mjs';
 import { hasQuotedAntigravityPath } from './init.mjs';
+import { checkHookHealth, formatHookHealthLines } from './hook-health.mjs';
 
 function extractAllCommands(groups) {
   const cmds = [];
@@ -402,6 +403,16 @@ export async function runDoctor(options = {}) {
   const fts5Stats = getFts5CompressionStats(fts5DbPath, { homeDir: explicitHomeDir });
   const ledgerSummary = getSavedQuotaReceiptSummary({ homeDir: explicitHomeDir, nowMs });
   const atomicIo = getAtomicIoMetrics();
+  const hookHealth =
+    options.skipHookHealth === true
+      ? null
+      : checkHookHealth({
+          homeDir,
+          days: options.hookHealthDays ?? 7,
+          claudeProjectsDir: options.claudeProjectsDir ?? null,
+          conversationsDir: options.conversationsDir ?? null,
+          DatabaseSyncClass: options.DatabaseSyncClass
+        });
 
   let daemonPing = null;
   const ipcPath = resolveFastIpcPipePath({ cwd, homeDir: explicitHomeDir, ipcPath: options.ipcPath });
@@ -462,9 +473,14 @@ export async function runDoctor(options = {}) {
   }
 
   const anyHooksInstalled = hooks.installed || antigravityHooks.installed;
+  const hookHealthFailed = Boolean(
+    hookHealth &&
+      ((hookHealth.claudeCode?.errors || 0) > 0 || (hookHealth.antigravity?.failures || 0) > 0)
+  );
   const hooksDegraded =
     (hooks.installed && !hooks.postToolFailureHook) ||
-    (antigravityHooks.installed && antigravityHooks.healthCheck?.checked && !antigravityHooks.healthCheck.ok);
+    (antigravityHooks.installed && antigravityHooks.healthCheck?.checked && !antigravityHooks.healthCheck.ok) ||
+    hookHealthFailed;
   const status = !nodeSupported
     ? 'ERROR'
     : (!nativeSqlite || policy.parseError || !anyHooksInstalled || hooksDegraded ? 'WARN' : 'OK');
@@ -495,6 +511,7 @@ export async function runDoctor(options = {}) {
     },
     hooks,
     antigravityHooks,
+    hookHealth,
     daemon: {
       ipcPath,
       running: Boolean(daemonPing?.pong),
@@ -553,6 +570,9 @@ export function formatDoctorReport(report = {}) {
     lines.push(
       `  GC            : pruned=${report.gc.fts5Pruned?.deletedRows ?? 0} FTS5 rows, reaped=${report.gc.reapedCacheFiles} cache files (${report.gc.reclaimedBytes} bytes), rotated=${report.gc.ledgerRotation?.rotatedCount ?? 0} ledger entries`
     );
+  }
+  if (report.hookHealth) {
+    lines.push(...formatHookHealthLines(report.hookHealth));
   }
   return lines.join('\n') + '\n';
 }
