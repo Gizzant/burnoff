@@ -261,7 +261,7 @@
       },
       "source": "ai.google.dev/gemini-api/docs/pricing (verified 2026-11-26)",
       "dateRead": "2026-11-26",
-      "minCacheableTokens": 4096,
+      "minCacheableTokens": 2048,
       "minCacheableSourceUrl": "https://ai.google.dev/gemini-api/docs/caching",
       "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": {

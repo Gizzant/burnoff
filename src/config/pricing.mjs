@@ -208,7 +208,8 @@ export const RATE_CARD_MODELS = Object.freeze({
     modelId: 'gemini-2.5-pro',
     label: 'Gemini 2.5 Pro',
     cachedReadWeight: 0.10,
-    minCacheableTokens: 4096,
+    // Reference: https://ai.google.dev/gemini-api/docs/caching (Gemini 2.5 Flash/Pro minimum is 2,048)
+    minCacheableTokens: 2048,
     sharedPoolCeiling: 1048576,
     cliffThresholdTokens: 200000,
     outputIncludesThinking: true,

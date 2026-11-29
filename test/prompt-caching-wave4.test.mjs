@@ -341,20 +341,22 @@ test('#17 attributeUncachedTokens, auditClaudeSessions, and formatAuditReport su
 // Wave 4 (#16): Gemini 4096 Cache Floor + Empirical Gap-Band Histogram
 // ============================================================================
 
-test('#16 catalog.json documents minCacheableTokens=4096 on all Gemini entries and rate cards resolve it', () => {
+test('#16 catalog.json documents per-model Gemini minCacheableTokens (2.5 = 2048, 3.x/4 = 4096) and rate cards resolve it', () => {
   const catalog = JSON.parse(
     fs.readFileSync(path.resolve('src/config/catalog.json'), 'utf8')
   );
   const geminiEntries = Object.entries(catalog.models).filter(([k]) => /^gemini-/i.test(k));
   assert.equal(geminiEntries.length, 7);
+  // Per https://ai.google.dev/gemini-api/docs/caching: Gemini 2.5 Flash/Pro = 2,048; Gemini 3.x / 4 = 4,096.
+  const expectedFloor = (id) => (/^gemini-2-5-/i.test(id) ? 2048 : 4096);
   for (const [id, entry] of geminiEntries) {
-    assert.equal(entry.minCacheableTokens, 4096, `${id} catalog minCacheableTokens`);
+    assert.equal(entry.minCacheableTokens, expectedFloor(id), `${id} catalog minCacheableTokens`);
     assert.equal(
       entry.minCacheableSourceUrl,
       'https://ai.google.dev/gemini-api/docs/caching',
       `${id} minCacheableSourceUrl`
     );
-    assert.equal(resolveModelRateCard({ model: id }).minCacheableTokens, 4096, `${id} rate card`);
+    assert.equal(resolveModelRateCard({ model: id }).minCacheableTokens, expectedFloor(id), `${id} rate card`);
   }
 });
 

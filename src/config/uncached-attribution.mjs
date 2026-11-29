@@ -277,7 +277,6 @@ function normalizeCallRecord(raw = {}, orderIdx = 0) {
     .trim()
     .toLowerCase();
   const speed = String(raw.speed ?? raw.usage?.speed ?? '').trim().toLowerCase();
-  const speedTag = speed === 'fast' ? 'fast' : '';
   const baseStreamKey = `${raw.model || raw.modelId || ''}|${raw.label || ''}|${effort}`;
   const gemini4Family = detectGemini4Family(val.card.modelId) || detectGemini4Family(label) || detectGemini4Family(model);
   const cacheCreationTokens = val.write5mTokens + val.write1hTokens;
@@ -317,7 +316,11 @@ function normalizeCallRecord(raw = {}, orderIdx = 0) {
     gemini4Family,
     isClaude55: isClaude55Model(val.card.modelId, model),
     accounting: acct.accounting,
-    streamKey: speedTag ? `${baseStreamKey}|${speedTag}` : baseStreamKey,
+    // Fast-mode header tagging is applied per conversation in attributeUncachedTokens: the header is
+    // sticky once sent, so only the first fast activation (per compaction epoch) changes the cache key.
+    baseStreamKey,
+    streamKey: baseStreamKey,
+    isFirstFastActivation: false,
     uncached,
     cacheRead,
     cacheCreationTokens,
@@ -544,6 +547,21 @@ export function attributeUncachedTokens(calls = [], options = {}) {
     };
     const recentTurnStreams = [];
     const lastByKey = new Map();
+
+    // Claude Code keeps the fast-mode header on for the rest of the conversation once it is first sent;
+    // turning fast mode off or back on later only changes the speed setting, which is not part of the
+    // cache key. /compact (and /clear, which starts a new conversation) reset the header state.
+    let fastHeaderActive = false;
+    for (const c of list) {
+      if (c.hadCompactionBefore || c.isCompactSummary || c.isCompactionBoundary) {
+        fastHeaderActive = false;
+      }
+      if (c.speed === 'fast' && !fastHeaderActive) {
+        fastHeaderActive = true;
+        c.isFirstFastActivation = true;
+      }
+      c.streamKey = fastHeaderActive ? `${c.baseStreamKey}|fasthdr` : c.baseStreamKey;
+    }
 
     for (const c of list) {
       if (c.isAutoFallback) {
@@ -818,7 +836,7 @@ export function attributeUncachedTokens(calls = [], options = {}) {
       }
 
       if (bucket === 'model_or_effort_switch' && prevAny) {
-        if ((prevAny.speed === 'fast') !== (c.speed === 'fast')) {
+        if (c.isFirstFastActivation) {
           fastModeSwitchState.calls += 1;
           fastModeSwitchState.tokens += c.uncached;
           if (c.uncachedUsd !== null) fastModeSwitchState.rawUsd += c.uncachedUsd;

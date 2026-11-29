@@ -158,7 +158,7 @@ test('#1 attributeUncachedTokens splits streamKey on fast mode, keeps 0 reconcil
   assert.equal(res.providerQuirks.fast_mode_switches.calls, 1);
 });
 
-test('#1 resolveObservedFastMode and evaluateUserPromptSubmit emit BO-MOD-02 FAST_MODE_HEADER_SWITCH without BO-PFX-01 false positive', () => {
+test('#1 resolveObservedFastMode and evaluateUserPromptSubmit emit BO-MOD-02 FAST_MODE_HEADER_SWITCH on first activation only, without BO-PFX-01 false positive', () => {
   const tmp = makeTmpDir();
   try {
     const cwd = path.join(tmp, 'repo');
@@ -211,10 +211,11 @@ test('#1 resolveObservedFastMode and evaluateUserPromptSubmit emit BO-MOD-02 FAS
       { cwd, homeDir, breakerStatePath: breakerPath, persistState: true }
     );
     assert.ok(turn2.detectorIds.includes('BO-MOD-02'));
-    assert.ok(turn2.stdout.includes('Fast mode switched mid-session'));
+    assert.ok(turn2.stdout.includes('Fast Mode First Activation'));
     assert.equal(turn2.detectorIds.includes('BO-PFX-01'), false);
 
-    // Turn 3 via settings.fastMode = false flips back fast -> standard
+    // Turn 3 via settings.fastMode = false flips back fast -> standard. The fast-mode header stays on for the
+    // rest of the conversation and speed is not part of the cache key, so this toggle keeps the cache.
     writeJson(path.join(cwd, '.claude', 'settings.local.json'), { fastMode: false });
     const turn3 = evaluateUserPromptSubmit(
       {
@@ -226,8 +227,7 @@ test('#1 resolveObservedFastMode and evaluateUserPromptSubmit emit BO-MOD-02 FAS
       },
       { cwd, homeDir, breakerStatePath: breakerPath, persistState: true }
     );
-    assert.ok(turn3.detectorIds.includes('BO-MOD-02'));
-    assert.ok(turn3.stdout.includes('fast -> standard'));
+    assert.equal(/FAST_MODE|Fast Mode/.test(turn3.stdout), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

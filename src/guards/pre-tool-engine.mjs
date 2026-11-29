@@ -518,7 +518,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     }
   }
 
-  // 3b. BO-SEC-08: Self-transcript JSONL read advisory (prevents cch= billing hash echo)
+  // 3b. BO-SEC-09: Self-transcript JSONL read advisory (prevents cch= billing hash echo)
   if (guardsCfg.selfTranscriptReadGuardEnabled !== false) {
     const isSelfTranscriptTarget =
       ((READ_TOOL_REGEX.test(toolName) || /^(?:Grep|Glob)$/i.test(toolName)) &&
@@ -526,12 +526,12 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       (SHELL_TOOL_REGEX.test(toolName) && SELF_TRANSCRIPT_JSONL_RE.test(command));
     if (isSelfTranscriptTarget) {
       advisoryNotice = appendAdvisory(advisoryNotice, {
-        detectorId: 'BO-SEC-08',
+        detectorId: 'BO-SEC-09',
         triggered: true,
         decision: 'allow',
         subType: 'SELF_TRANSCRIPT_READ',
         reason:
-          '[Burnoff BO-SEC-08 Self-Transcript Read Advisory] Reading or shelling into ~/.claude/projects/.../*.jsonl risks echoing per-request cch= billing hashes back into context and busting the prompt cache (#40652). Prefer `npx burnoff audit` or strip cch= tokens before printing.'
+          '[Burnoff BO-SEC-09 Self-Transcript Read Advisory] Reading or shelling into ~/.claude/projects/.../*.jsonl risks echoing per-request cch= billing hashes back into context and busting the prompt cache (#40652). Prefer `npx burnoff audit` or strip cch= tokens before printing.'
       });
     }
   }

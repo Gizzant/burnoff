@@ -326,6 +326,30 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
   const shouldPersistResumeState =
     options.persistState !== false &&
     Boolean(cwd || options.breakerStatePath || options.persistState);
+  // /compact and /clear rebuild the cache anyway, so the sticky fast-mode header state resets with them.
+  if ((source === 'compact' || source === 'clear') && shouldPersistResumeState) {
+    try {
+      const snapForFast = readBreakerStateSnapshot(sessionId, { ...options, cwd });
+      if (snapForFast?.fastHeaderSent === true || snapForFast?.lastFastMode === 'fast') {
+        updateBreakerStateAtomicSync(
+          sessionId,
+          (cur) => ({
+            schemaVersion: '1.0.0',
+            ...(cur && typeof cur === 'object' ? cur : {}),
+            sessionId,
+            fastHeaderSent: false,
+            // Unknown until the next turn reports its speed: a post-compaction fast turn is a compaction
+            // rebuild, not a fast-mode activation.
+            lastFastMode: '',
+            updatedAt: nowMs
+          }),
+          { ...options, cwd }
+        );
+      }
+    } catch (err) {
+      void err; // ignore: non-fatal fast-mode header reset
+    }
+  }
   if (source === 'resume' && shouldPersistResumeState) {
     try {
       updateBreakerStateAtomicSync(

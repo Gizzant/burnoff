@@ -5,7 +5,7 @@
  * - #3: Bare-tool permissions.deny mid-session fingerprint (BO-MOD-02 DENY_RULE_TOOLSET_CHANGE)
  * - #9: Static third-party hook bloat & exit-2 PostToolUse audit (BO-CFG-20)
  * - #7: Caching env vars & 1h TTL audit (BO-CFG-23) + idleGapsOver5m7d telemetry
- * - #10: cch= billing-hash redaction + BO-SEC-08 self-transcript read advisory
+ * - #10: cch= billing-hash redaction + BO-SEC-09 self-transcript read advisory
  */
 
 import test from 'node:test';
@@ -515,7 +515,7 @@ test('#7 auditPromptCachingEnvAndTtl + telemetry idleGapsOver5m7d + runClaudeSta
 });
 
 // ============================================================================
-// Wave 1D (#10): cch= billing hash redaction & BO-SEC-08
+// Wave 1D (#10): cch= billing hash redaction & BO-SEC-09
 // ============================================================================
 
 test('#10 redactSecretsPure redacts cch= hashes while preserving cch=00000', () => {
@@ -582,7 +582,7 @@ test('#10 PostToolUse emits updatedToolOutput for short Bash, Grep (tier1Active)
   assert.equal(normalRead.stdout, '');
 });
 
-test('#10 PreToolUse emits BO-SEC-08 SELF_TRANSCRIPT_READ advisory on Read, Grep, and Bash targeting .claude/projects/*.jsonl', () => {
+test('#10 PreToolUse emits BO-SEC-09 SELF_TRANSCRIPT_READ advisory on Read, Grep, and Bash targeting .claude/projects/*.jsonl', () => {
   const tmp = makeTmpDir();
   try {
     const readRes = runPreToolUseHook(
@@ -595,7 +595,7 @@ test('#10 PreToolUse emits BO-SEC-08 SELF_TRANSCRIPT_READ advisory on Read, Grep
       { cwd: tmp, persistState: false, recordLedger: false }
     );
     assert.equal(readRes.exitCode, 0);
-    assert.match(readRes.stdout, /BO-SEC-08/);
+    assert.match(readRes.stdout, /BO-SEC-09/);
 
     const grepRes = runPreToolUseHook(
       {
@@ -607,7 +607,7 @@ test('#10 PreToolUse emits BO-SEC-08 SELF_TRANSCRIPT_READ advisory on Read, Grep
       { cwd: tmp, persistState: false, recordLedger: false }
     );
     assert.equal(grepRes.exitCode, 0);
-    assert.match(grepRes.stdout, /BO-SEC-08/);
+    assert.match(grepRes.stdout, /BO-SEC-09/);
 
     const bashRes = runPreToolUseHook(
       {
@@ -619,7 +619,7 @@ test('#10 PreToolUse emits BO-SEC-08 SELF_TRANSCRIPT_READ advisory on Read, Grep
       { cwd: tmp, persistState: false, recordLedger: false }
     );
     assert.equal(bashRes.exitCode, 0);
-    assert.match(bashRes.stdout, /BO-SEC-08/);
+    assert.match(bashRes.stdout, /BO-SEC-09/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

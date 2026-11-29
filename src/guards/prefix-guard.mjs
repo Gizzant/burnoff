@@ -752,6 +752,13 @@ export function evaluatePrefixIntegrity({
   let effortChanged = false;
   let effortSwitchPreservesCache = false;
   let fastModeChanged = false;
+  const fastCompactionReset = Boolean(event.hadCompactionBefore || event.isCompactionBoundary);
+  // Legacy snapshots predate `fastHeaderSent`; a prior 'fast' turn means the header was already sent.
+  const fastHeaderSentBefore =
+    !fastCompactionReset &&
+    (prior?.fastHeaderSent === true ||
+      (prior?.fastHeaderSent === undefined && prior?.lastFastMode === 'fast'));
+  const nextFastHeaderSent = fastHeaderSentBefore || incomingFastMode === 'fast';
   let thinkingConfigChanged = false;
 
   // 1. MCP / Toolset / Plugin / CWD mid-session change (BO-MOD-02)
@@ -871,13 +878,22 @@ export function evaluatePrefixIntegrity({
 
   // 2b. Fast mode & Thinking config switches (BO-MOD-02)
   if (hasPriorTurn) {
-    if (incomingFastMode && prior.lastFastMode && incomingFastMode !== prior.lastFastMode) {
+    // Claude Code sends the fast-mode header from the first fast turn onward and keeps it for the rest of
+    // the conversation; later off/on toggles only vary the speed setting, which is not part of the cache key.
+    // Only the first activation (per conversation / compaction epoch) invalidates the cached prefix.
+    if (
+      incomingFastMode === 'fast' &&
+      prior.lastFastMode === 'standard' &&
+      !fastHeaderSentBefore &&
+      !fastCompactionReset
+    ) {
       fastModeChanged = true;
       findings.push({
         detectorId: 'BO-MOD-02',
         subType: 'FAST_MODE_HEADER_SWITCH',
         reason:
-          `[Burnoff BO-MOD-02 Fast Mode Toggle] Fast mode switched mid-session (${prior.lastFastMode} -> ${incomingFastMode}), changing the Anthropic beta header and invalidating the cached prompt prefix. Toggle /fast only between sessions or after /compact.`
+          '[Burnoff BO-MOD-02 Fast Mode First Activation] Fast mode was enabled for the first time mid-session, adding the fast-mode request header to the cache key; ' +
+          'this turn rebuilds the cached prefix at fast-mode rates. Later off/on toggles keep the cache. Enable /fast at the start of a session to avoid the rebuild.'
       });
     }
 
@@ -1173,6 +1189,7 @@ export function evaluatePrefixIntegrity({
     lastThinkingConfigFingerprint: thinkingConfigFingerprint,
     ...(normalizedCwd ? { lastCwd: normalizedCwd } : {}),
     ...(incomingFastMode ? { lastFastMode: incomingFastMode } : {}),
+    ...(nextFastHeaderSent || prior?.fastHeaderSent !== undefined ? { fastHeaderSent: nextFastHeaderSent } : {}),
     ...(prior?.pendingResumeCheck && (u.promptTokens > 0 || u.cacheRead > 0 || u.cacheCreation > 0 || isIdleExpired)
       ? { pendingResumeCheck: false }
       : {}),
