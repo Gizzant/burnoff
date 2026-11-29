@@ -377,3 +377,81 @@ test('BUG-19: planAntigravityShim emits workspace-hashed temp shim when packageR
   assert.equal(/\s/.test(globalSpacedPlan.shimPath), false);
   assert.equal(path.basename(globalSpacedPlan.shimPath), 'hook-shim.mjs');
 });
+
+test('BUG-35 & BUG-36: initBurnoff refuses git-tracked .agents/hooks.json without --force, warns on --force/doctor, and CHANGELOG headings stay deduplicated', async () => {
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-bug35-repo-'));
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-bug35-home-'));
+  try {
+    const git = (args) =>
+      spawnSync('git', args, {
+        cwd: repoDir,
+        encoding: 'utf8',
+        windowsHide: true
+      });
+
+    assert.equal(git(['init']).status, 0);
+    git(['config', 'user.email', 'test@example.com']);
+    git(['config', 'user.name', 'Test User']);
+
+    fs.mkdirSync(path.join(repoDir, '.agents'), { recursive: true });
+    const hooksPath = path.join(repoDir, '.agents', 'hooks.json');
+    const originalTeamConfig = JSON.stringify(
+      { 'team-linter': { PreToolUse: [{ matcher: 'run_command', hooks: [{ command: 'echo team-ok' }] }] } },
+      null,
+      2
+    );
+    fs.writeFileSync(hooksPath, originalTeamConfig, 'utf8');
+    assert.equal(git(['add', '.agents/hooks.json']).status, 0);
+    assert.equal(git(['commit', '-m', 'track shared hooks']).status, 0);
+
+    // 1. Default init must refuse before rewriting the tracked file
+    const refused = initBurnoff({
+      cwd: repoDir,
+      homeDir: tmpHome,
+      client: 'antigravity',
+      packageRoot: REPO_ROOT
+    });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.error, 'TRACKED_ANTIGRAVITY_HOOKS');
+    assert.match(refused.message, /git rm --cached \.agents\/hooks\.json/);
+    assert.equal(fs.readFileSync(hooksPath, 'utf8'), originalTeamConfig, 'Tracked hooks.json must remain untouched');
+    assert.equal(git(['status', '--porcelain']).stdout.trim(), '');
+
+    // CLI exit code must also be 1 without --force
+    const cliRefused = spawnSync(
+      process.execPath,
+      [path.join(REPO_ROOT, 'bin', 'burnoff.mjs'), 'init', '--client', 'antigravity', '--cwd', repoDir, '--home', tmpHome],
+      { encoding: 'utf8', windowsHide: true }
+    );
+    assert.equal(cliRefused.status, 1);
+    assert.match(cliRefused.stderr, /git-tracked \.agents\/hooks\.json/);
+
+    // 2. --force writes hooks, preserves sibling keys, and warns explicitly; doctor reports WARN
+    const forced = initBurnoff({
+      cwd: repoDir,
+      homeDir: tmpHome,
+      client: 'antigravity',
+      force: true,
+      packageRoot: REPO_ROOT
+    });
+    assert.equal(forced.ok, true);
+    assert.equal(
+      forced.warnings.some((w) => w.includes('tracked in git')),
+      true
+    );
+    const docWarn = await runDoctor({ cwd: repoDir, homeDir: tmpHome, skipDaemonCheck: true });
+    assert.equal(docWarn.antigravityHooks?.project?.gitTracked, true);
+    assert.equal(docWarn.status, 'WARN');
+    assert.match(formatDoctorReport(docWarn), /WARN: git-tracked/);
+    uninstallBurnoff({ cwd: repoDir, homeDir: tmpHome, client: 'antigravity' });
+
+    // BUG-36: CHANGELOG.md [2.1.1] must not have duplicate ### Fixed headings
+    const changelog = fs.readFileSync(path.join(REPO_ROOT, 'CHANGELOG.md'), 'utf8');
+    const v211Section = changelog.split(/^## \[2\.1\.1\]/m)[1]?.split(/^## \[/m)[0] || '';
+    const fixedHeadings = v211Section.match(/^### Fixed\b/gm) || [];
+    assert.equal(fixedHeadings.length, 1, 'Expected exactly one ### Fixed heading under [2.1.1]');
+  } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true });
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

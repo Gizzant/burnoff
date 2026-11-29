@@ -233,3 +233,14 @@ test('Phase 4: Turn-0 CI lint workflow, Claude plugin manifest, statusline, and 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Release script parity check and PR gate repo-local fallback stay enforced', async () => {
+  const { verifyReleaseParity } = await import('../scripts/release.mjs');
+  const parity = verifyReleaseParity(REPO_ROOT);
+  assert.equal(parity.ok, true, `Release parity failed: ${parity.errors.join('; ')}`);
+
+  const prGateYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'burnoff-pr-gate.yml'), 'utf8');
+  assert.match(prGateYml, /if \[ -f bin\/burnoff\.mjs \]; then/);
+  assert.match(prGateYml, /node bin\/burnoff\.mjs pr-cost/);
+  assert.match(prGateYml, /node bin\/burnoff\.mjs ci-gate/);
+});

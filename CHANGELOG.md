@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.1.2] - 2026-11-29
+
+### Added
+- **Atomic release script & self-CI fallback (`scripts/release.mjs`, `.github/workflows/burnoff-pr-gate.yml`):** Added `npm run release` (`scripts/release.mjs`) to verify version pins, plugin manifest parity, full test suite, and `npm pack --dry-run`, then publish to npm *before* pushing the release tag and creating the GitHub Release so `main` never references an unpublished package version. Updated `burnoff-pr-gate.yml` to run repo-local `node bin/burnoff.mjs` when present (matching `burnoff-startup-lint.yml`).
+
+### Fixed
+- **`BUG-35` (Git-tracked `.agents/hooks.json` overwrite protection):** `burnoff init` now checks `git ls-files --error-unmatch` (`isGitTrackedFile`) and refuses to write machine-local absolute paths into a git-tracked `.agents/hooks.json` or `.claude/settings.local.json` unless `--force` is passed (advising `--global` or `git rm --cached`). When forced or manually staged, `init` emits a warning and `burnoff doctor` degrades status to `WARN` (`src/cli/init.mjs`, `src/cli/doctor.mjs`, `bin/burnoff.mjs`).
+- **`BUG-36` (`CHANGELOG.md` `[2.1.1]` duplicate heading & `BUG-20` lock-release wording):** Merged the duplicate `### Fixed` heading under `[2.1.1]` and clarified that scope locks release on `PostToolUse` and `SubagentStop` on default installs (with optional `Stop` / `PermissionDenied` handlers in `src/guards/session-hook.mjs`).
+
 ## [2.1.1] - 2026-11-29
 
 ### Added
@@ -25,10 +34,8 @@
 ### Fixed
 - **`BUG-32` (Privacy manifest & Antigravity git exclusion parity):** Added `.agents/hooks.json` to `ANTIGRAVITY_EXCLUDE_PATTERNS`, merged Claude and Antigravity `.git/info/exclude` patterns when `--client both` is used, corrected FTS5 archive TTL docs (`14-day` -> `30-day` matching `DEFAULT_POLICY.postTool.retentionDays`) and scope-lock release event docs (`Stop / PermissionDenied` -> `PostToolUse / SubagentStop`), and added behavioral claim tests (`src/cli/init.mjs`, `src/config/local-paths-manifest.mjs`, `README.md`, `SECURITY.md`, `test/v211-audit-remediation.test.mjs`, `test/antigravity-init.test.mjs`).
 - **`BUG-33` (Plugin manifest generated from `init` & `BO-TTL-03` default wiring):** Added `buildClaudePluginHooksManifest()` and `scripts/sync-plugin-hooks.mjs` (`--check`) to keep `hooks/hooks.json` locked to `buildClaudeHooksConfig()` defaults (6 core events including `SubagentStop`), updated `.claude-plugin/plugin.json` and `docs/CLAUDE_CODE_PLUGIN.md`, removed parity-test bypass flags, and wired `BO-TTL-03` into default `PreToolUse` (`src/cli/init.mjs`, `hooks/hooks.json`, `src/guards/pre-tool-engine.mjs`).
-
-### Fixed
 - **`BUG-19` (Antigravity absolute space-free shim paths):** Removed `/mnt/`, `/workspaces/`, `/sessions/` exclusions from `isSpaceFreeCommandPath`, eliminated relative `.agents/` shims, added workspace-hashed temp/platform space-free fallbacks, and updated `uninstallBurnoff` cleanup (`src/cli/init.mjs`).
-- **`BUG-20` (Non-deadlocking `DET-20` scope lock):** Changed `DET-20` scope-lock conflicts from hard `deny` to `ask` by default (opt-in `scopeLockStrictDeny`), added `DET-20` to `allow-once` / `snooze`, wired `burnoff pause`, and released scope locks on `PermissionDenied`, `Stop`, and `SubagentStop` (`src/guards/snooze.mjs`, `src/guards/loop-breaker.mjs`, `src/guards/pre-tool-engine.mjs`, `src/guards/session-hook.mjs`).
+- **`BUG-20` (Non-deadlocking `DET-20` scope lock):** Changed `DET-20` scope-lock conflicts from hard `deny` to `ask` by default (opt-in `scopeLockStrictDeny`), added `DET-20` to `allow-once` / `snooze`, wired `burnoff pause`, and released scope locks on `PostToolUse` and `SubagentStop` on default installs (plus optional `Stop` and `PermissionDenied` handlers if manually wired in `src/guards/session-hook.mjs`) (`src/guards/snooze.mjs`, `src/guards/loop-breaker.mjs`, `src/guards/pre-tool-engine.mjs`, `src/guards/session-hook.mjs`).
 - **`BUG-21` (Missing hook target detection & shim fallback):** Added deterministic zero-spawn global `node_modules` fallback probes inside generated hook shims and upgraded `burnoff doctor` to report `FAIL` (`ok: false`) when wired hook targets are missing (`src/cli/init.mjs`, `src/cli/doctor.mjs`).
 - **`BUG-22` (Claude Code `< 2.1.332` `PreSkillShellCommand` compatibility):** Default `buildClaudeHooksConfig()` emits 6 core hook events, `initBurnoff` gates `PreSkillShellCommand` on Claude Code `>= 2.1.332` and strips stale optional Burnoff hooks, and `burnoff doctor` warns if `PreSkillShellCommand` is wired on an older host (`src/cli/init.mjs`, `src/cli/doctor.mjs`).
 - **`BUG-24` (Opt-in warm IPC daemon):** Made background auto-daemon launch opt-in via `BURNOFF_AUTO_DAEMON=1`, `options.autoStart`, or `.burnoff.yaml` `autoStart: true` (`src/ipc/fast-client.mjs`).

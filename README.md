@@ -85,7 +85,7 @@ Single-pass **synthetic workload** benchmark (`node scripts/bench-savings.mjs`, 
 
 ## How Burnoff Compares
 
-| Feature | **Burnoff (`v2.1.1`)** | Cloud API Proxies | CLI Output Compressors (RTK, etc.) | Usage Viewers (`ccusage`) | Hand-Rolled Shell Hooks |
+| Feature | **Burnoff (`v2.1.2`)** | Cloud API Proxies | CLI Output Compressors (RTK, etc.) | Usage Viewers (`ccusage`) | Hand-Rolled Shell Hooks |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **100% Local (Zero MITM / Zero Network)** | Yes | No (proxy server) | Yes | Yes | Yes |
 | **Ring-0 Secret & Destructive Shell Hard Blocks** | Yes (`DET-01`/`02`/`03`) | Partial | No | No | Fragile regexes |

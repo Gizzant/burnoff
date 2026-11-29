@@ -27,7 +27,7 @@ function getPackageVersion() {
   } catch (err) {
     void err; // ignore: package.json read fallback
   }
-  return '2.1.1';
+  return '2.1.2';
 }
 
 const BOOLEAN_FLAGS = new Set([
@@ -45,6 +45,7 @@ const BOOLEAN_FLAGS = new Set([
   'skip-daemon',
   'no-statusline',
   'global',
+  'force',
   'help',
   'version'
 ]);
@@ -109,7 +110,7 @@ function formatHelp() {
     '',
     'Commands:',
     '  preview [--days 7] [--client auto|claude|antigravity|both] [--json]  3s read-only preview receipt (default)',
-    '  init [--client claude|antigravity|both|auto] [--global] [--no-statusline] [--dry-run] [--cwd <dir>]  Install Burnoff hooks & statusline',
+    '  init [--client claude|antigravity|both|auto] [--global] [--force] [--no-statusline] [--dry-run] [--cwd <dir>]  Install Burnoff hooks & statusline',
     '  uninstall [--client claude|antigravity|both|auto] [--global] [--dry-run] [--cwd <dir>]  Remove Burnoff hooks',
     '  doctor [--gc] [--json]                    Run Node/SQLite/hooks/daemon/FTS5/ledger diagnostics',
     '  audit [--startup [--ci] [--strict] [--github-annotations]] [--client auto|claude|antigravity|both] [--session <file>] [--otel <path>] [--json]  Audit transcripts or Turn-0 config',
@@ -139,9 +140,18 @@ async function handleInit(flags, io) {
     homeDir: flags.home || undefined,
     client: typeof flags.client === 'string' ? flags.client : 'claude',
     global: Boolean(flags.global),
+    force: Boolean(flags.force),
     noStatusline: Boolean(flags['no-statusline']),
     dryRun: Boolean(flags['dry-run'])
   });
+  if (!res.ok) {
+    if (flags.json) {
+      io.stdout.write(JSON.stringify(res, null, 2) + '\n');
+    } else {
+      io.stderr.write(`Burnoff init error: ${res.message || res.error || 'failed'}\n`);
+    }
+    return 1;
+  }
   if (flags.json) {
     io.stdout.write(JSON.stringify(res, null, 2) + '\n');
   } else {

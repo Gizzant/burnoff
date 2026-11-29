@@ -33,7 +33,8 @@ import { compareSemver } from '../config/semver.mjs';
 import {
   CLAUDE_PRE_SKILL_SHELL_MIN_VERSION,
   detectInstalledClaudeCodeVersion,
-  hasQuotedAntigravityPath
+  hasQuotedAntigravityPath,
+  isGitTrackedFile
 } from './init.mjs';
 import { checkHookHealth, formatHookHealthLines } from './hook-health.mjs';
 
@@ -229,6 +230,7 @@ function inspectAntigravityHookWiring(cwd, homeDir = getHomeDir(), options = {})
   };
 
   const project = inspectFile(projectHooksPath);
+  project.gitTracked = Boolean(project.installed && isGitTrackedFile(cwd, '.agents/hooks.json'));
   const global = inspectFile(globalHooksPath);
   const installed = project.installed || global.installed;
 
@@ -683,6 +685,7 @@ export async function runDoctor(options = {}) {
   const hooksDegraded =
     (hooks.installed && !hooks.postToolFailureHook) ||
     Boolean(hooks.preSkillShellVersionWarning) ||
+    Boolean(antigravityHooks.project?.gitTracked) ||
     (antigravityHooks.installed && antigravityHooks.healthCheck?.checked && !antigravityHooks.healthCheck.ok) ||
     hookHealthFailed;
   const status = !nodeSupported
@@ -760,6 +763,9 @@ export function formatDoctorReport(report = {}) {
         ? ' [probe=ok]'
         : ` [probe=failed: ${report.antigravityHooks.healthCheck.error || 'error'}]`)
     : '';
+  const agTrackedWarn = report.antigravityHooks?.project?.gitTracked
+    ? ' [WARN: git-tracked — .git/info/exclude cannot hide machine-local paths]'
+    : '';
   const lines = [
     `Burnoff Doctor: ${report.status || 'UNKNOWN'}`,
     `  Node.js       : v${report.node?.version || 'unknown'} (${report.node?.supported ? 'supported' : `requires >=${report.node?.minVersion}`})`,
@@ -767,7 +773,7 @@ export function formatDoctorReport(report = {}) {
     `  Burnoff Home  : ${report.burnoffHome || ''}`,
     `  Policy        : ${report.policy?.exists ? report.policy.sourcePath : 'defaults (no .burnoff.yaml)'} [mode=${report.policy?.guardMode || 'guard'}, postOutputMode=${report.policy?.postOutputMode || 'replace'}]`,
     `  Claude Hooks  : ${claudeLine} | git exclude=${report.hooks?.gitExcludeProtected ? 'yes' : 'no'}`,
-    `  Antigravity   : ${agBase}${agProbe}`,
+    `  Antigravity   : ${agBase}${agProbe}${agTrackedWarn}`,
     `  Warm Daemon   : ${report.daemon?.running ? `running (pid=${report.daemon.pid})` : 'stopped (cold fallback active)'}`,
     `  FTS5 Archive  : ${report.fts5?.logCount ?? 0} logs (~${report.fts5?.formattedSavedK || '0.0k'} tok compressed)`,
     `  Ledger        : $${Number(report.ledger?.avoidedWriteUSD || 0).toFixed(4)} avoided | $${Number(report.ledger?.platformCacheUSD || 0).toFixed(4)} cache discount (${report.ledger?.entryCount ?? 0} receipts)`,

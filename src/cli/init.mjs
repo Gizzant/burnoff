@@ -91,6 +91,35 @@ function resolveGitDir(cwd) {
   return null;
 }
 
+/**
+ * Returns `true` when `relativePath` is already tracked in the Git index for `cwd`.
+ * `.git/info/exclude` and `.gitignore` have no effect on tracked files (`BUG-35`).
+ */
+export function isGitTrackedFile(cwd, relativePath, options = {}) {
+  const repoDir = path.resolve(cwd || process.cwd());
+  const gitDir = resolveGitDir(repoDir);
+  if (!gitDir) return false;
+  const exec = options.execFileSyncFn || execFileSync;
+  if (!options.execFileSyncFn && !fs.existsSync(path.join(gitDir, 'index'))) {
+    return false;
+  }
+  const rel = String(relativePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!rel) return false;
+  try {
+    exec('git', ['ls-files', '--error-unmatch', '--', rel], {
+      cwd: repoDir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 2000,
+      windowsHide: true
+    });
+    return true;
+  } catch (err) {
+    void err; // ignore: exit code 1 means file is untracked or git unavailable
+    return false;
+  }
+}
+
 function buildExcludeBlock(patterns = CLAUDE_EXCLUDE_PATTERNS) {
   return [EXCLUDE_START_MARKER, ...patterns, EXCLUDE_END_MARKER].join('\n');
 }
@@ -620,6 +649,7 @@ export function initBurnoff(options = {}) {
   const homeDir = options.homeDir || getHomeDir();
   const dryRun = Boolean(options.dryRun);
   const isGlobal = Boolean(options.global);
+  const force = Boolean(options.force);
   const pkgRoot = path.resolve(options.packageRoot || PACKAGE_ROOT);
   const ephemeralNpx = isEphemeralNpxPath(pkgRoot);
   const useShim = Boolean(options.useShim || ephemeralNpx);
@@ -628,6 +658,41 @@ export function initBurnoff(options = {}) {
   const installAntigravity = clients.includes('antigravity');
 
   const warnings = [];
+  if (!isGlobal) {
+    const trackedAntigravity = installAntigravity && isGitTrackedFile(cwd, '.agents/hooks.json', options);
+    const trackedClaudeLocal = installClaude && isGitTrackedFile(cwd, '.claude/settings.local.json', options);
+    if ((trackedAntigravity || trackedClaudeLocal) && !force) {
+      const relTarget = trackedAntigravity ? '.agents/hooks.json' : '.claude/settings.local.json';
+      const trackedPath = path.join(cwd, ...relTarget.split('/'));
+      const globalHint = trackedAntigravity
+        ? 'burnoff init --client antigravity --global'
+        : 'burnoff init --global';
+      const message =
+        `Refusing to write machine-local absolute paths into git-tracked ${relTarget} (.git/info/exclude cannot ignore tracked files, so "git commit -a" would commit your local paths). ` +
+        `Install globally with "${globalHint}", untrack first with "git rm --cached ${relTarget}", or pass --force to write anyway.`;
+      return {
+        ok: false,
+        error: trackedAntigravity ? 'TRACKED_ANTIGRAVITY_HOOKS' : 'TRACKED_CLAUDE_SETTINGS_LOCAL',
+        message,
+        dryRun,
+        cwd,
+        clients,
+        global: isGlobal,
+        trackedPath,
+        warnings: [message]
+      };
+    }
+    if (trackedAntigravity) {
+      warnings.push(
+        '.agents/hooks.json is tracked in git (.git/info/exclude has no effect on tracked files); avoid "git commit -a" or run "git rm --cached .agents/hooks.json" so your machine-local paths are not committed.'
+      );
+    }
+    if (trackedClaudeLocal) {
+      warnings.push(
+        '.claude/settings.local.json is tracked in git (.git/info/exclude has no effect on tracked files); run "git rm --cached .claude/settings.local.json" so your machine-local paths are not committed.'
+      );
+    }
+  }
   // Global Claude installs live in ~/.claude (settings.json); project installs stay in <cwd>/.claude.
   const claudeDir = isGlobal ? path.join(homeDir, '.claude') : path.join(cwd, '.claude');
   const shimPath = installClaude && useShim ? path.join(claudeDir, 'burnoff-hook-shim.mjs') : null;
@@ -1030,6 +1095,7 @@ export default {
   buildAntigravityHooksConfig,
   planAntigravityShim,
   hasQuotedAntigravityPath,
+  isGitTrackedFile,
   resolveInitClients,
   initBurnoff,
   uninstallBurnoff
