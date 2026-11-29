@@ -11,10 +11,11 @@ import { getHomeDir } from '../config/paths.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { auditRulesFiles } from '../cli/startup-audit.mjs';
 import { classifyLedgerBucket, LEDGER_BUCKETS, readLedgerEntries } from '../storage/ledger.mjs';
-import { readBreakerStateSnapshot } from './loop-breaker.mjs';
+import { readBreakerStateSnapshot, releaseScopeLock, updateBreakerStateAtomicSync } from './loop-breaker.mjs';
 import { getReadSnapFilePath } from './read-clamp.mjs';
 import { writeCompactionBatonAtomicSync, consumeCompactionBatonSync } from './compaction-baton.mjs';
 import { isModelSwitchEvent, runModelSwitchHook } from './model-switch-hook.mjs';
+import { resolveObservedTtlTier } from './prefix-guard.mjs';
 
 function normalizeCwdKey(cwdPath = '') {
   const raw = String(cwdPath || '').trim();
@@ -178,6 +179,47 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
   const sessionId = String(event.session_id || event.sessionId || options.sessionId || 'default');
   const cwd = path.resolve(String(event.cwd || options.cwd || process.cwd()));
 
+  // Release DET-20 scope locks on PermissionDenied, Stop, or SubagentStop so declined/aborted turns never deadlock other agents.
+  if (/^(?:PermissionDenied|Stop|SubagentStop)$/i.test(hookEventName)) {
+    const ownerId =
+      String(
+        event.agent_id ||
+          event.agentId ||
+          event.subagent_id ||
+          event.subagentId ||
+          event.ownerId ||
+          sessionId
+      ).trim() || sessionId;
+    const targetScope = /^PermissionDenied$/i.test(hookEventName)
+      ? String(
+          event.tool_input?.file_path ||
+            event.tool_input?.filePath ||
+            event.tool_input?.path ||
+            event.filePath ||
+            event.file_path ||
+            ''
+        ).trim()
+      : '';
+    let released = false;
+    try {
+      const releaseRes = releaseScopeLock(ownerId, {
+        ...options,
+        cwd,
+        ...(targetScope ? { scope: targetScope } : {})
+      });
+      released = Boolean(releaseRes?.released);
+    } catch {
+      // ignore: best-effort scope lock cleanup on termination/permission denial
+    }
+    return {
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+      releasedScopeLock: released,
+      ownerId
+    };
+  }
+
   const invalidated = invalidateReadSnapshots(cwd, sessionId, options);
   const nowMs = Number.isFinite(Number(options.nowMs ?? event.timestamp))
     ? Number(options.nowMs ?? event.timestamp)
@@ -198,6 +240,13 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
     } catch (err) {
       void err; // ignore: unreadable breaker snapshot falls back cleanly
     }
+
+    const observedTtlTier = resolveObservedTtlTier(event, {
+      transcriptPath: event.transcript_path || event.transcriptPath || ''
+    });
+    const ttlTier = String(
+      observedTtlTier || event.cacheTtlTier || snap?.cacheTtlTier || policy.guards?.cacheTtlTier || '5m'
+    ).toLowerCase();
 
     let batonRes = { written: false, path: null };
     if (policy.guards?.compactionBatonEnabled !== false) {
@@ -225,7 +274,7 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
         {
           model: event.model?.id || event.model || snap?.lastModel || '',
           effort: event.effort || snap?.lastEffort || '',
-          cacheTtlTier: event.cacheTtlTier || snap?.cacheTtlTier || policy.guards?.cacheTtlTier || '5m',
+          cacheTtlTier: ttlTier,
           promptTokens: event.promptTokens ?? event.context_window?.total_input_tokens ?? snap?.lastPromptTokens ?? 0,
           recentEditedFiles: mergedFiles,
           recentCommands: mergedCommands,
@@ -242,9 +291,6 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
       );
     }
 
-    const ttlTier = String(
-      event.cacheTtlTier || snap?.cacheTtlTier || policy.guards?.cacheTtlTier || '5m'
-    ).toLowerCase();
     const effectiveTtlMs = ttlTier === '1h' ? 60 * 60 * 1000 : 5 * 60 * 1000;
     const explicitIdleMs = Number(event.idle_ms ?? event.idleMs);
     const elapsedMs = Number.isFinite(explicitIdleMs)
@@ -275,6 +321,47 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
       batonWritten: Boolean(batonRes?.written),
       batonPath: batonRes?.path || null
     };
+  }
+
+  const shouldPersistResumeState =
+    options.persistState !== false &&
+    Boolean(cwd || options.breakerStatePath || options.persistState);
+  if (source === 'resume' && shouldPersistResumeState) {
+    try {
+      updateBreakerStateAtomicSync(
+        sessionId,
+        (cur) => ({
+          schemaVersion: '1.0.0',
+          ...(cur && typeof cur === 'object' ? cur : {}),
+          sessionId,
+          pendingResumeCheck: true,
+          lastResumedAtMs: nowMs,
+          updatedAt: nowMs
+        }),
+        { ...options, cwd }
+      );
+    } catch (err) {
+      void err; // ignore: non-fatal SessionStart resume flag write
+    }
+  } else if ((source === 'startup' || source === 'clear') && shouldPersistResumeState) {
+    try {
+      const existingSnap = readBreakerStateSnapshot(sessionId, { ...options, cwd });
+      if (existingSnap?.pendingResumeCheck === true) {
+        updateBreakerStateAtomicSync(
+          sessionId,
+          (cur) => ({
+            schemaVersion: '1.0.0',
+            ...(cur && typeof cur === 'object' ? cur : {}),
+            sessionId,
+            pendingResumeCheck: false,
+            updatedAt: nowMs
+          }),
+          { ...options, cwd }
+        );
+      }
+    } catch (err) {
+      void err; // ignore: non-fatal SessionStart resume flag clear
+    }
   }
 
   const receipt = buildLastSessionReceipt(cwd, sessionId, options);
@@ -320,7 +407,8 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
       exitCode: 0,
       stdout: '',
       stderr: '',
-      invalidated
+      invalidated,
+      ...(source === 'resume' ? { resumed: true } : {})
     };
   }
 
@@ -338,7 +426,8 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
     stderr: policyWarning ? `${policyWarning}\n` : '',
     systemMessage: combinedMessage,
     ...(batonContext ? { batonContext, hookSpecificOutput: stdoutPayload.hookSpecificOutput } : {}),
-    invalidated
+    invalidated,
+    ...(source === 'resume' ? { resumed: true } : {})
   };
 }
 

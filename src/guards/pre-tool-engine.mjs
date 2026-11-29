@@ -53,7 +53,7 @@ import {
   evaluateDet09EditThrash,
   evaluateDet10FullFileRewriteGuard
 } from './phase5-detectors.mjs';
-import { evaluatePrefixIntegrity } from './prefix-guard.mjs';
+import { evaluatePrefixIntegrity, resolveObservedTtlTier } from './prefix-guard.mjs';
 import { effortChangePreservesCache, resolveEffortLevel } from '../config/effort.mjs';
 
 const READ_TOOL_REGEX = /^(?:Read|read_file|view_file)$/i;
@@ -61,8 +61,10 @@ const DISCOVERY_TOOL_REGEX = /^(?:Read|Grep|Glob|read_file|view_file|grep_search
 const EDIT_WRITE_OR_READ_REGEX = /^(?:Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|read_file|view_file|grep_search)$/i;
 const EDIT_WRITE_SCOPE_LOCK_REGEX = /^(?:Edit|Write|MultiEdit|NotebookEdit)$/i;
 const RASTER_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|tiff)$/i;
+const PDF_EXT_RE = /\.pdf$/i;
 const ALWAYS_ON_RULES_OR_MCP_RE = /(?:^|\/)(?:claude\.md|agents\.md|gemini\.md|\.mcp\.json)$/i;
 const SUBAGENT_DEFINITION_FILE_RE = /(?:^|\/)\.claude\/agents\/[^/]+\.md$/i;
+const SELF_TRANSCRIPT_JSONL_RE = /(?:^|[\\/])\.claude[\\/]projects[\\/][^\r\n'"]*?\.jsonl(?:\b|['"\s]|$)/i;
 
 function countConfiguredMcpServers(baseCwd, homeDirOption) {
   const names = new Set();
@@ -389,6 +391,11 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     });
   };
 
+  let det20SnoozedOrPaused = false;
+  const strictScopeLockDeny = Boolean(
+    options.scopeLockStrictDeny ?? guardsCfg.scopeLockStrictDeny
+  );
+
   // 1. DET-20: Concurrent file-scope locks & quota hard brakes
   if (guardsCfg.scopeLockEnabled !== false) {
     const isReadOp = READ_TOOL_REGEX.test(toolName);
@@ -401,7 +408,11 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
         ownerId,
         rateLimits: event.rateLimits || options.rateLimits || {}
       },
-      { ...cwdOptions, persistReadScope: shouldPersistState }
+      {
+        ...cwdOptions,
+        persistReadScope: shouldPersistState,
+        scopeLockStrictDeny: strictScopeLockDeny
+      }
     );
     if (det20.triggered) {
       if (det20.decision === 'deny') {
@@ -412,7 +423,15 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
           verdict: det20
         });
       }
-      advisoryNotice = det20;
+      if (det20.decision === 'ask') {
+        const evaluated = evaluateAskWithSnooze(det20, rawPath);
+        if (!evaluated.snoozed) {
+          return evaluated.response;
+        }
+        det20SnoozedOrPaused = true;
+      } else {
+        advisoryNotice = det20;
+      }
     }
   }
 
@@ -495,6 +514,24 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
         stdout: '',
         stderr: det02.reason,
         verdict: det02
+      });
+    }
+  }
+
+  // 3b. BO-SEC-08: Self-transcript JSONL read advisory (prevents cch= billing hash echo)
+  if (guardsCfg.selfTranscriptReadGuardEnabled !== false) {
+    const isSelfTranscriptTarget =
+      ((READ_TOOL_REGEX.test(toolName) || /^(?:Grep|Glob)$/i.test(toolName)) &&
+        SELF_TRANSCRIPT_JSONL_RE.test(rawPath)) ||
+      (SHELL_TOOL_REGEX.test(toolName) && SELF_TRANSCRIPT_JSONL_RE.test(command));
+    if (isSelfTranscriptTarget) {
+      advisoryNotice = appendAdvisory(advisoryNotice, {
+        detectorId: 'BO-SEC-08',
+        triggered: true,
+        decision: 'allow',
+        subType: 'SELF_TRANSCRIPT_READ',
+        reason:
+          '[Burnoff BO-SEC-08 Self-Transcript Read Advisory] Reading or shelling into ~/.claude/projects/.../*.jsonl risks echoing per-request cch= billing hashes back into context and busting the prompt cache (#40652). Prefer `npx burnoff audit` or strip cch= tokens before printing.'
       });
     }
   }
@@ -770,6 +807,8 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     promptTurnNum > 1 ||
     (explicitTurnNum === 0 && promptTurnNum === 0 && hadPriorActivity);
   const isRasterImageRead = isReadTool && Boolean(rawPath) && RASTER_IMAGE_EXT_RE.test(rawPath);
+  const isPdfRead = isReadTool && Boolean(rawPath) && PDF_EXT_RE.test(rawPath);
+  const isMediaRead = isRasterImageRead || isPdfRead;
 
   let sightseeingMode = false;
   let discoveryCallsTotal = Number(priorSnap?.discoveryCallsTotal || 0);
@@ -778,6 +817,9 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
   const priorEditedFiles = Array.isArray(priorSnap?.editedFiles) ? [...priorSnap.editedFiles] : [];
   let editedFiles = [...priorEditedFiles];
   let imageReadCount = Number(priorSnap?.imageReadCount || 0);
+  let pdfReadCount = Number(priorSnap?.pdfReadCount || 0);
+  let mediaReadCount = Number(priorSnap?.mediaReadCount ?? priorSnap?.imageReadCount ?? 0);
+  let mediaReadTotalBytes = Number(priorSnap?.mediaReadTotalBytes || 0);
   let trivialEditStreak = Number(priorSnap?.trivialEditStreak || 0);
   let nonMcpTurnCount = Number(priorSnap?.nonMcpTurnCount || 0);
   let mcpCallsTotal = Number(priorSnap?.mcpCallsTotal || 0);
@@ -823,17 +865,49 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     });
   }
 
-  // DET-18: Raster image / vision read guard
-  if (isRasterImageRead) {
-    imageReadCount += 1;
-    let imageBytes = 0;
+  // DET-18: Raster image & PDF multimodal / eviction-cliff guard
+  if (isMediaRead) {
+    const mediaEvictionMaxCount = Math.max(
+      2,
+      Number(options.mediaEvictionMaxCount ?? guardsCfg.mediaEvictionMaxCount ?? 10)
+    );
+    const mediaEvictionMaxBytes = Math.max(
+      1024 * 1024,
+      Number(options.mediaEvictionMaxBytes ?? guardsCfg.mediaEvictionMaxBytes ?? 15 * 1024 * 1024)
+    );
+    mediaReadCount += 1;
+    if (isRasterImageRead) imageReadCount += 1;
+    else pdfReadCount += 1;
+
+    let mediaBytes = 0;
+    let statFound = false;
     try {
-      const absImgPath = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseCwd, rawPath);
-      if (fs.existsSync(absImgPath)) imageBytes = fs.statSync(absImgPath).size;
+      const absMediaPath = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseCwd, rawPath);
+      if (fs.existsSync(absMediaPath)) {
+        mediaBytes = fs.statSync(absMediaPath).size;
+        statFound = true;
+      }
     } catch (imgErr) {
-      void imgErr; // ignore: unreadable image size stat
+      void imgErr; // ignore: unreadable media size stat
     }
-    if (imageReadCount >= 2 || imageBytes > 1_048_576) {
+    if (!statFound) {
+      mediaBytes = Math.max(0, Number(event.mediaBytes ?? tIn.mediaBytes ?? 0) || 0);
+    }
+    mediaReadTotalBytes += mediaBytes;
+
+    if (mediaReadCount >= mediaEvictionMaxCount || mediaReadTotalBytes >= mediaEvictionMaxBytes) {
+      advisoryNotice = appendAdvisory(advisoryNotice, {
+        detectorId: 'DET-18',
+        triggered: true,
+        decision: 'allow',
+        subType: 'MEDIA_EVICTION_CLIFF',
+        reason:
+          `[Burnoff DET-18 Media Eviction Cliff] Cumulative media reads reached ${mediaReadCount} file(s) ` +
+          `(~${(mediaReadTotalBytes / (1024 * 1024)).toFixed(1)} MB; ${imageReadCount} image(s), ${pdfReadCount} PDF(s)) ` +
+          `on "${path.basename(rawPath)}". Approaching host image/PDF count/size eviction caps rewrites conversation history and triggers a full cold prompt-cache rebuild. ` +
+          'Extract text/specific pages or /compact before loading more media.'
+      });
+    } else if (isRasterImageRead && (imageReadCount >= 2 || mediaBytes > 1_048_576)) {
       advisoryNotice = appendAdvisory(advisoryNotice, {
         detectorId: 'DET-18',
         triggered: true,
@@ -841,8 +915,19 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
         subType: 'VISION_READ_GUARD',
         reason:
           `[Burnoff DET-18 Vision/Screenshot Guard] Image read "${path.basename(rawPath)}" ` +
-          `(count=${imageReadCount}, ~${Math.round(imageBytes / 1024)} KB) adds sticky multimodal tokens to every subsequent turn. ` +
+          `(count=${imageReadCount}, ~${Math.round(mediaBytes / 1024)} KB) adds sticky multimodal tokens to every subsequent turn. ` +
           `Paste DOM/computed CSS or error text instead of repeated high-res screenshots.`
+      });
+    } else if (isPdfRead && (pdfReadCount >= 2 || mediaBytes > 1_048_576 || (!tIn.pages && mediaBytes > 512 * 1024))) {
+      advisoryNotice = appendAdvisory(advisoryNotice, {
+        detectorId: 'DET-18',
+        triggered: true,
+        decision: 'allow',
+        subType: 'PDF_READ_GUARD',
+        reason:
+          `[Burnoff DET-18 Vision/PDF Guard] PDF read "${path.basename(rawPath)}" ` +
+          `(pdfs=${pdfReadCount}, totalMedia=${mediaReadCount}, ~${Math.round(mediaBytes / 1024)} KB) adds sticky multimodal tokens to every subsequent turn and approaches the media eviction cliff. ` +
+          'Pass narrow "pages" ranges or extract text instead of loading full PDFs.'
       });
     }
   }
@@ -867,7 +952,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
         subType: 'POST_COMMIT_NEW_MODULE',
         reason:
           `[Burnoff DET-19 Thread-Rot Coach] Editing "${targetModDir || path.basename(rawPath)}" after a recent git commit carries stale prior-task context. ` +
-          `Consider running /handoff and /clear (or /compact) before a new module feature.`
+          `Consider running /handoff and /clear (or /compact), or /rewind to an earlier checkpoint (warm prefix), before a new module feature.`
       });
     }
   }
@@ -969,8 +1054,11 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     });
   }
   const telemetryNowMs = options.nowMs ?? Date.now();
+  const observedTtlTier = resolveObservedTtlTier(event, {
+    transcriptPath: canonical.transcriptPath || event.transcript_path || event.transcriptPath || ''
+  });
   const ttlTier = String(
-    event.cacheTtlTier || priorSnap?.cacheTtlTier || policy.guards?.cacheTtlTier || '5m'
+    observedTtlTier || event.cacheTtlTier || priorSnap?.cacheTtlTier || policy.guards?.cacheTtlTier || '5m'
   ).toLowerCase();
   const effectiveTtlMs = ttlTier === '1h' ? 60 * 60 * 1000 : 5 * 60 * 1000;
   const prefixEval = evaluatePrefixIntegrity({
@@ -1024,12 +1112,30 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
   }
 
   // Consolidated single atomic state write per PreToolUse evaluation
+  const isSubagentDispatchTool = SUBAGENT_TOOL_REGEX.test(toolName);
+  const subagentToolUseId = String(
+    event.tool_use_id || event.toolUseId || canonical.toolUseId || ''
+  ).trim();
   if (shouldPersistState) {
     try {
       updateBreakerStateAtomicSync(
         sessionId,
         (cur) => {
           const base = cur && typeof cur === 'object' ? { ...cur } : {};
+          let nextPendingSubagents =
+            base.pendingSubagents && typeof base.pendingSubagents === 'object' && !Array.isArray(base.pendingSubagents)
+              ? { ...base.pendingSubagents }
+              : {};
+          if (isSubagentDispatchTool && subagentToolUseId) {
+            const cutoff24h = telemetryNowMs - 24 * 60 * 60 * 1000;
+            const prunedEntries = Object.entries(nextPendingSubagents)
+              .filter(([, ts]) => Number.isFinite(Number(ts)) && Number(ts) >= cutoff24h)
+              .slice(-15);
+            nextPendingSubagents = Object.fromEntries([
+              ...prunedEntries,
+              [subagentToolUseId, telemetryNowMs]
+            ]);
+          }
           return {
             ...base,
             ...prefixEval.nextStatePatch,
@@ -1040,15 +1146,26 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
             mutationCallsTotal,
             editedFiles,
             imageReadCount,
+            pdfReadCount,
+            mediaReadCount,
+            mediaReadTotalBytes,
             trivialEditStreak,
             nonMcpTurnCount,
             mcpCallsTotal,
             lastMcpIdleWarnTurn,
             lastDet15WarnCount,
             ...(det19WarnedCommitTs !== null ? { det19WarnedCommitTs } : {}),
-            ...(event.cacheTtlTier ? { cacheTtlTier: ttlTier } : {}),
+            ...(observedTtlTier || event.cacheTtlTier ? { cacheTtlTier: ttlTier } : {}),
             ...(explicitEventModel ? { lastModel: explicitEventModel } : {}),
             ...(explicitEffort ? { lastEffort: explicitEffort } : {}),
+            ...(isSubagentDispatchTool
+              ? {
+                  lastSubagentSpawnAtMs: telemetryNowMs,
+                  ...(Object.keys(nextPendingSubagents).length > 0
+                    ? { pendingSubagents: nextPendingSubagents }
+                    : {})
+                }
+              : {}),
             lastTurnAtMs: telemetryNowMs,
             updatedAt: telemetryNowMs
           };
@@ -1109,7 +1226,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
 
     let trimmedByInterval = null;
     let fullCoverByInterval = null;
-    if (!softPause?.active && !isSubagent && shouldPersistState && rawCwd) {
+    if (!softPause?.active && !isSubagent && client !== 'antigravity' && shouldPersistState && rawCwd) {
       try {
         const absIntPath = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseCwd, rawPath);
         if (fs.existsSync(absIntPath)) {
@@ -1468,7 +1585,9 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     EDIT_WRITE_SCOPE_LOCK_REGEX.test(toolName) &&
     rawPath &&
     shouldPersistState &&
-    guardsCfg.scopeLockEnabled !== false
+    guardsCfg.scopeLockEnabled !== false &&
+    !softPause?.active &&
+    !det20SnoozedOrPaused
   ) {
     const scopeLockRes = acquireScopeLock(
       {
@@ -1483,21 +1602,27 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       const conflictVerdict = {
         detectorId: 'DET-20',
         triggered: true,
-        decision: 'deny',
+        decision: strictScopeLockDeny ? 'deny' : 'ask',
         subType: 'SCOPE_LOCK_CONFLICT',
         conflictingOwner: scopeLockRes.conflict.ownerId,
         conflictingScope: scopeLockRes.conflict.conflictingScope,
         targetFilePath: rawPath,
         reason:
-          `[Burnoff DET-20 Concurrent Scope Lock] File "${rawPath}" is locked by active worker "${scopeLockRes.conflict.ownerId}" ` +
-          `(scope "${scopeLockRes.conflict.conflictingScope}"). Wait for lock release before editing.`
+          `[Burnoff DET-20 Concurrent Scope Lock] File "${rawPath}" is locked by worker "${scopeLockRes.conflict.ownerId}" ` +
+          `(scope "${scopeLockRes.conflict.conflictingScope}"). Approve to continue, or run "burnoff allow-once DET-20" / "burnoff pause 15m" if that worker is inactive.`
       };
-      return finalize({
-        exitCode: 2,
-        stdout: '',
-        stderr: conflictVerdict.reason,
-        verdict: conflictVerdict
-      });
+      if (strictScopeLockDeny) {
+        return finalize({
+          exitCode: 2,
+          stdout: '',
+          stderr: conflictVerdict.reason,
+          verdict: conflictVerdict
+        });
+      }
+      const evaluated = evaluateAskWithSnooze(conflictVerdict, rawPath);
+      if (!evaluated.snoozed) {
+        return evaluated.response;
+      }
     }
   }
 

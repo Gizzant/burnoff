@@ -281,7 +281,9 @@ export function evaluateCiBudgetGate(options = {}) {
 
   if (missingTranscripts) {
     const noticeMsg =
-      'No Claude Code session transcripts matched this PR window (0 tokens attributed). Run "burnoff pr-cost --write-summary" locally to export .burnoff-ci/pr-summary.json, or upload .burnoff-ci/provider-usage.json, or set failOnMissingTranscripts: true to enforce.';
+      policy.failOnMissingTranscripts === true
+        ? 'No Claude Code session transcripts matched this PR window (0 tokens attributed). Run "burnoff pr-cost --write-summary" locally to export .burnoff-ci/pr-summary.json, or upload .burnoff-ci/provider-usage.json.'
+        : 'No Claude Code session transcripts matched this PR window (0 tokens attributed). Run "burnoff pr-cost --write-summary" locally to export .burnoff-ci/pr-summary.json, or upload .burnoff-ci/provider-usage.json, or set failOnMissingTranscripts: true to enforce.';
     notices.push({ code: 'MISSING_TRANSCRIPTS', message: noticeMsg });
     if (policy.failOnMissingTranscripts === true) {
       violations.push({

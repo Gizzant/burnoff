@@ -311,7 +311,7 @@ test('WS6: model-switch hooks warn, deny on policy, update state, keep read snap
     assert.equal(viaLifecycle.exitCode, 0);
 
     // Wiring parity.
-    const generated = buildClaudeHooksConfig();
+    const generated = buildClaudeHooksConfig({ includeModelSwitchHooks: true });
     assert.ok(generated.PreModelSwitch?.[0]?.hooks?.[0]?.command);
     assert.ok(generated.PostModelSwitch?.[0]?.hooks?.[0]?.command);
   } finally {

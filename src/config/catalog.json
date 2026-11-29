@@ -221,6 +221,9 @@
       },
       "source": "ai.google.dev/gemini-api/docs/pricing (verified 2026-11-26)",
       "dateRead": "2026-11-26",
+      "minCacheableTokens": 4096,
+      "minCacheableSourceUrl": "https://ai.google.dev/gemini-api/docs/caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": {
         "thresholdTokens": 200000,
         "preCliffWarningTokens": 180000,
@@ -258,6 +261,9 @@
       },
       "source": "ai.google.dev/gemini-api/docs/pricing (verified 2026-11-26)",
       "dateRead": "2026-11-26",
+      "minCacheableTokens": 4096,
+      "minCacheableSourceUrl": "https://ai.google.dev/gemini-api/docs/caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": {
         "thresholdTokens": 200000,
         "preCliffWarningTokens": 180000,
@@ -370,6 +376,9 @@
       },
       "source": "config/modelCatalog.json",
       "dateRead": "2026-11-27",
+      "minCacheableTokens": 4096,
+      "minCacheableSourceUrl": "https://ai.google.dev/gemini-api/docs/caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "gemini-4-argon": {
@@ -426,6 +435,9 @@
       },
       "source": "config/modelCatalog.json",
       "dateRead": "2026-11-27",
+      "minCacheableTokens": 4096,
+      "minCacheableSourceUrl": "https://ai.google.dev/gemini-api/docs/caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "gemini-4-neon": {
@@ -454,6 +466,9 @@
       },
       "source": "config/modelCatalog.json",
       "dateRead": "2026-11-27",
+      "minCacheableTokens": 4096,
+      "minCacheableSourceUrl": "https://ai.google.dev/gemini-api/docs/caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "gemini-4-hydrogen": {
@@ -485,6 +500,9 @@
       },
       "source": "config/modelCatalog.json",
       "dateRead": "2026-11-27",
+      "minCacheableTokens": 4096,
+      "minCacheableSourceUrl": "https://ai.google.dev/gemini-api/docs/caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "gemini-3-8-flash": {
@@ -541,6 +559,9 @@
       },
       "source": "config/modelCatalog.json",
       "dateRead": "2026-11-27",
+      "minCacheableTokens": 4096,
+      "minCacheableSourceUrl": "https://ai.google.dev/gemini-api/docs/caching",
+      "minCacheableCheckedOn": "2026-11-28",
       "pricingCliff": null
     },
     "claude-opus-5": {

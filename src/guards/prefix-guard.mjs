@@ -96,15 +96,39 @@ export function extractUsageMetrics(event = {}) {
 
   const explicitCreation =
     u.cache_creation_input_tokens ?? u.cacheCreationTokens ?? u.cache_creation_tokens;
-  const splitCreation =
-    Number(u.cacheWrite5mTokens ?? u.cache_write_5m_tokens ?? 0) +
-    Number(u.cacheWrite1hTokens ?? u.cache_write_1h_tokens ?? 0);
+  const cacheWrite5mTokens = Math.max(
+    0,
+    Number(
+      u.cache_creation?.ephemeral_5m_input_tokens ??
+        u.cache_creation_ephemeral_5m_input_tokens ??
+        u.cacheWrite5mTokens ??
+        u.cache_write_5m_tokens ??
+        0
+    ) || 0
+  );
+  const cacheWrite1hTokens = Math.max(
+    0,
+    Number(
+      u.cache_creation?.ephemeral_1h_input_tokens ??
+        u.cache_creation_ephemeral_1h_input_tokens ??
+        u.cacheWrite1hTokens ??
+        u.cache_write_1h_tokens ??
+        0
+    ) || 0
+  );
+  const splitCreation = cacheWrite5mTokens + cacheWrite1hTokens;
   const cacheCreation = Math.max(
     0,
     explicitCreation !== undefined && explicitCreation !== null
       ? Number(explicitCreation) || 0
       : splitCreation || 0
   );
+  const observedTtlTier =
+    cacheWrite1hTokens > 0 ? '1h' : cacheWrite5mTokens > 0 ? '5m' : null;
+  const speed = String(u.speed ?? event.speed ?? '').trim().toLowerCase();
+  const stopReason = String(event.stop_reason ?? event.message?.stop_reason ?? '')
+    .trim()
+    .toLowerCase();
 
   const uncached = Math.max(
     0,
@@ -151,17 +175,443 @@ export function extractUsageMetrics(event = {}) {
     0,
     Number(u.output_tokens ?? u.outputTokens ?? u.completion_tokens ?? 0) || 0
   );
+  const hasCacheUsageFields = Boolean(
+    u.cache_read_input_tokens !== undefined ||
+      u.cache_creation_input_tokens !== undefined ||
+      u.cache_creation !== undefined ||
+      u.cacheReadTokens !== undefined ||
+      u.cacheCreationTokens !== undefined ||
+      u.cachedTokens !== undefined ||
+      u.cached_tokens !== undefined
+  );
 
   return {
     cacheRead,
     cacheCreation,
+    cacheWrite5mTokens,
+    cacheWrite1hTokens,
+    observedTtlTier,
+    speed,
+    stopReason,
     uncached,
     promptTokens,
     thinkingTokens,
     thinkingTokensEstimated,
     outputTokens,
-    messageCount
+    messageCount,
+    hasCacheUsageFields
   };
+}
+
+const TRANSCRIPT_TAIL_BYTES = 32 * 1024;
+const TRANSCRIPT_TAIL_CACHE_MAX = 16;
+const transcriptTailCache = new Map();
+
+/**
+ * Performs a bounded 32 KB reverse-tail read on a Claude Code JSONL transcript
+ * and returns usage/TTL metadata from the latest assistant entry, cached by mtime+size.
+ */
+export function readLatestTranscriptTailMeta(transcriptPath = '') {
+  const tPath = String(transcriptPath || '').trim();
+  if (!tPath) return null;
+
+  let st;
+  try {
+    st = fs.statSync(tPath);
+    if (!st.isFile() || st.size === 0) return null;
+  } catch (err) {
+    void err; // ignore: missing or unreadable transcript file
+    return null;
+  }
+
+  const cacheKey = `${tPath}:${st.mtimeMs}:${st.size}`;
+  if (transcriptTailCache.has(cacheKey)) {
+    return transcriptTailCache.get(cacheKey);
+  }
+
+  const startOffset = Math.max(0, st.size - TRANSCRIPT_TAIL_BYTES);
+  const bytesToRead = st.size - startOffset;
+  let tailText = '';
+  let fd = null;
+  try {
+    fd = fs.openSync(tPath, 'r');
+    const buf = Buffer.allocUnsafe(bytesToRead);
+    const n = fs.readSync(fd, buf, 0, bytesToRead, startOffset);
+    tailText = n > 0 ? buf.subarray(0, n).toString('utf8') : '';
+  } catch (err) {
+    void err; // ignore: unreadable transcript tail
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch (closeErr) {
+        void closeErr; // ignore: fd close cleanup
+      }
+    }
+  }
+
+  let result = null;
+  if (tailText) {
+    const lines = tailText.split(/\r?\n/);
+    const minIdx = startOffset > 0 ? 1 : 0;
+    for (let i = lines.length - 1; i >= minIdx; i -= 1) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      let row;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        continue; // ignore: partial or malformed transcript JSONL line
+      }
+      if (!row || typeof row !== 'object') continue;
+      const usageObj = row.message?.usage || row.usage;
+      const isAssistant =
+        row.type === 'assistant' ||
+        row.message?.role === 'assistant' ||
+        Boolean(usageObj && typeof usageObj === 'object');
+      if (!isAssistant || !usageObj || typeof usageObj !== 'object') continue;
+
+      const metrics = extractUsageMetrics({
+        usage: usageObj,
+        stop_reason: row.message?.stop_reason ?? row.stop_reason,
+        speed: usageObj.speed ?? row.speed
+      });
+      result = {
+        observedTtlTier: metrics.observedTtlTier,
+        cacheWrite5mTokens: metrics.cacheWrite5mTokens,
+        cacheWrite1hTokens: metrics.cacheWrite1hTokens,
+        speed: metrics.speed,
+        stopReason: metrics.stopReason,
+        model: String(row.message?.model || row.model || '').trim(),
+        messageId: String(row.message?.id || row.uuid || '').trim(),
+        cacheRead: metrics.cacheRead,
+        cacheCreation: metrics.cacheCreation,
+        inputTokens: metrics.uncached,
+        outputTokens: metrics.outputTokens,
+        promptCacheRequested: row.promptCacheRequested ?? row.message?.promptCacheRequested ?? null,
+        hasCacheUsageFields: metrics.hasCacheUsageFields
+      };
+      break;
+    }
+  }
+
+  if (transcriptTailCache.size >= TRANSCRIPT_TAIL_CACHE_MAX) {
+    const oldestKey = transcriptTailCache.keys().next().value;
+    if (oldestKey !== undefined) transcriptTailCache.delete(oldestKey);
+  }
+  transcriptTailCache.set(cacheKey, result);
+  return result;
+}
+
+/**
+ * Resolves the live observed prompt-cache TTL tier (`'1h'` | `'5m'` | `null`)
+ * from explicit event fields, live usage metrics, or the transcript JSONL tail.
+ */
+export function resolveObservedTtlTier(event = {}, { transcriptPath = '' } = {}) {
+  const explicitTier = String(event.cacheTtlTier ?? event.cache_ttl_tier ?? '').trim().toLowerCase();
+  if (explicitTier === '1h' || explicitTier === '5m') return explicitTier;
+
+  const usageTier = extractUsageMetrics(event).observedTtlTier;
+  if (usageTier) return usageTier;
+
+  const tPath = String(transcriptPath || event.transcript_path || event.transcriptPath || '').trim();
+  if (tPath) {
+    return readLatestTranscriptTailMeta(tPath)?.observedTtlTier || null;
+  }
+  return null;
+}
+
+/**
+ * Returns true only for bare tool-name-position `permissions.deny` rules
+ * (`Bash`, `WebFetch`, `Bash(*)`, `mcp__*`, `mcp__*(*)`, `*`), rejecting scoped rules
+ * like `Bash(rm *)` or `WebFetch(domain:example.com)`.
+ */
+export function isToolNamePositionDenyRule(rule = '') {
+  const s = String(rule || '').trim();
+  if (!s) return false;
+  if (s.includes('(')) {
+    return /^[A-Za-z0-9_.*-]+\(\s*\*\s*\)$/.test(s);
+  }
+  return /^[A-Za-z0-9_.*-]+$/.test(s);
+}
+
+function readSettingsJsonSafe(filePath) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch (err) {
+    void err; // ignore: unreadable or malformed settings file
+    return null;
+  }
+}
+
+function readLayeredSettingsDocs(cwd = '', homeDir = '') {
+  const candidates = [
+    homeDir ? path.join(homeDir, '.claude', 'settings.json') : '',
+    cwd ? path.join(cwd, '.claude', 'settings.json') : '',
+    cwd ? path.join(cwd, '.claude', 'settings.local.json') : ''
+  ].filter(Boolean);
+  return candidates.map((p) => readSettingsJsonSafe(p)).filter(Boolean);
+}
+
+function readLayeredEnvValue(settingsDocs, activeEnv, key) {
+  let val = '';
+  for (const doc of settingsDocs) {
+    if (doc?.env && doc.env[key] !== undefined && String(doc.env[key]).trim() !== '') {
+      val = String(doc.env[key]).trim();
+    }
+  }
+  if (activeEnv && activeEnv[key] !== undefined && String(activeEnv[key]).trim() !== '') {
+    val = String(activeEnv[key]).trim();
+  }
+  return val;
+}
+
+/**
+ * Resolves a non-first-party `ANTHROPIC_BASE_URL` across layered Claude settings and `env`.
+ * Returns `''` when unset or pointing directly to `https://api.anthropic.com`.
+ */
+export function resolveCustomGatewayBaseUrl({ cwd = '', homeDir = '', env = undefined } = {}) {
+  const settingsDocs = readLayeredSettingsDocs(cwd, homeDir);
+  const activeEnv = env && typeof env === 'object' ? env : globalThis.process?.env || {};
+  const baseUrl = readLayeredEnvValue(settingsDocs, activeEnv, 'ANTHROPIC_BASE_URL');
+  if (!baseUrl || /^https:\/\/api\.anthropic\.com(?:\/|$)/i.test(baseUrl)) {
+    return '';
+  }
+  return baseUrl;
+}
+
+/**
+ * Computes a deterministic fingerprint of bare-tool-position `permissions.deny` rules
+ * across `~/.claude/settings.json`, `.claude/settings.json`, and `.claude/settings.local.json`.
+ * Returns `'deny:0'` when empty so adding the first or removing the last rule always diffs.
+ */
+export function computeDenyToolRulesFingerprint(cwd = '', homeDir = '') {
+  const settingsDocs = readLayeredSettingsDocs(cwd, homeDir);
+  const rulesSet = new Set();
+  for (const parsed of settingsDocs) {
+    const denyList = parsed?.permissions?.deny;
+    if (!Array.isArray(denyList)) continue;
+    for (const rawRule of denyList) {
+      if (typeof rawRule !== 'string') continue;
+      const trimmed = rawRule.trim();
+      if (isToolNamePositionDenyRule(trimmed)) {
+        rulesSet.add(trimmed);
+      }
+    }
+  }
+
+  const rules = [...rulesSet].sort();
+  if (rules.length === 0) return 'deny:0';
+  return `deny:${rules.length}:${hashText(rules.join('\n'))}:${rules.join(',')}`;
+}
+
+/**
+ * Returns true when ToolSearch deferral is disabled/unavailable (eager tool loading active),
+ * meaning bare-tool deny-rule edits mutate the tool-definitions array and break the cache.
+ */
+export function isEagerToolLoadingActive({ cwd = '', homeDir = '', env = undefined } = {}) {
+  const settingsDocs = readLayeredSettingsDocs(cwd, homeDir);
+  const activeEnv = env && typeof env === 'object' ? env : globalThis.process?.env || {};
+
+  if (/^(?:false|0)$/i.test(readLayeredEnvValue(settingsDocs, activeEnv, 'ENABLE_TOOL_SEARCH'))) return true;
+  if (/^(?:1|true)$/i.test(readLayeredEnvValue(settingsDocs, activeEnv, 'CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS'))) {
+    return true;
+  }
+  if (
+    String(activeEnv.SSH_CONNECTION || '').trim() ||
+    String(activeEnv.SSH_TTY || '').trim() ||
+    String(activeEnv.SSH_CLIENT || '').trim()
+  ) {
+    return true;
+  }
+
+  const baseUrl = resolveCustomGatewayBaseUrl({ cwd, homeDir, env: activeEnv });
+  if (baseUrl) {
+    const gatewayVerified =
+      /^(?:1|true)$/i.test(readLayeredEnvValue(settingsDocs, activeEnv, 'BURNOFF_GATEWAY_VERIFIED_TOOL_SEARCH')) ||
+      /^(?:1|true)$/i.test(readLayeredEnvValue(settingsDocs, activeEnv, 'CLAUDE_CODE_GATEWAY_VERIFIED_TOOL_SEARCH'));
+    if (!gatewayVerified) return true;
+  }
+
+  return false;
+}
+
+/**
+ * Resolves the live fast-mode state (`'fast'` | `'standard'` | `''`) from event usage,
+ * explicit event fields, transcript tail metadata, or layered Claude settings `fastMode`.
+ */
+export function resolveObservedFastMode(event = {}, { cwd = '', homeDir = '', transcriptPath = '' } = {}) {
+  const usageSpeed = extractUsageMetrics(event).speed;
+  if (usageSpeed === 'fast' || usageSpeed === 'standard') return usageSpeed;
+
+  const rawBool = event.fastMode ?? event.fast_mode;
+  if (typeof rawBool === 'boolean') return rawBool ? 'fast' : 'standard';
+
+  const tPath = String(transcriptPath || event.transcript_path || event.transcriptPath || '').trim();
+  if (tPath) {
+    const tailSpeed = readLatestTranscriptTailMeta(tPath)?.speed;
+    if (tailSpeed === 'fast' || tailSpeed === 'standard') return tailSpeed;
+  }
+
+  const settingsDocs = readLayeredSettingsDocs(cwd, homeDir);
+  let settingsFastMode = '';
+  for (const doc of settingsDocs) {
+    if (typeof doc?.fastMode === 'boolean') {
+      settingsFastMode = doc.fastMode ? 'fast' : 'standard';
+    }
+  }
+  return settingsFastMode;
+}
+
+function hasNonEmptySection(value) {
+  if (!value) return false;
+  if (typeof value === 'string') return Boolean(value.trim());
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === 'object') return Object.keys(value).length > 0;
+  return false;
+}
+
+function classifyInstalledPluginKinds(installPath = '') {
+  const root = String(installPath || '').trim();
+  if (!root || !fs.existsSync(root)) return null;
+  const kinds = [];
+
+  const mcpFile = readSettingsJsonSafe(path.join(root, '.mcp.json'));
+  const lspFile = readSettingsJsonSafe(path.join(root, '.lsp.json'));
+  const manifest = readSettingsJsonSafe(path.join(root, '.claude-plugin', 'plugin.json'));
+
+  const hasMcp =
+    Boolean(
+      mcpFile &&
+        (hasNonEmptySection(mcpFile.mcpServers) ||
+          Object.keys(mcpFile).some((k) => k !== 'mcpServers'))
+    ) || Boolean(manifest && hasNonEmptySection(manifest.mcpServers));
+  const hasLsp =
+    Boolean(lspFile && Object.keys(lspFile).length > 0) ||
+    Boolean(manifest && hasNonEmptySection(manifest.lspServers));
+
+  if (hasMcp) kinds.push('mcp');
+  if (hasLsp) kinds.push('lsp');
+  return kinds;
+}
+
+function loadInstalledPluginPaths(homeDir = '') {
+  const map = new Map();
+  if (!homeDir) return map;
+  const registry = readSettingsJsonSafe(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'));
+  if (!registry) return map;
+
+  const entriesSource =
+    registry.plugins && typeof registry.plugins === 'object' && !Array.isArray(registry.plugins)
+      ? registry.plugins
+      : registry;
+
+  for (const [pluginId, rawVal] of Object.entries(entriesSource)) {
+    if (!pluginId || pluginId === 'version') continue;
+    let installPath = '';
+    if (typeof rawVal === 'string') {
+      installPath = rawVal.trim();
+    } else if (Array.isArray(rawVal)) {
+      for (const item of rawVal) {
+        if (item && typeof item === 'object' && typeof item.installPath === 'string' && item.installPath.trim()) {
+          installPath = item.installPath.trim();
+          break;
+        }
+      }
+    } else if (rawVal && typeof rawVal === 'object' && typeof rawVal.installPath === 'string') {
+      installPath = rawVal.installPath.trim();
+    }
+    if (installPath) map.set(pluginId, installPath);
+  }
+  return map;
+}
+
+/**
+ * Computes a deterministic fingerprint of enabled MCP-providing and LSP plugins across
+ * layered Claude settings, excluding skill/hook/agent/theme-only plugins.
+ * Returns `'plugins:0'` when none are enabled.
+ */
+export function computePluginToolsetFingerprint(cwd = '', homeDir = '') {
+  const settingsDocs = readLayeredSettingsDocs(cwd, homeDir);
+  const enabledState = new Map();
+
+  for (const doc of settingsDocs) {
+    if (doc?.enabledPlugins && typeof doc.enabledPlugins === 'object' && !Array.isArray(doc.enabledPlugins)) {
+      for (const [id, enabled] of Object.entries(doc.enabledPlugins)) {
+        const key = String(id || '').trim();
+        if (key) enabledState.set(key, Boolean(enabled));
+      }
+    }
+    if (Array.isArray(doc?.plugins)) {
+      for (const entry of doc.plugins) {
+        if (typeof entry === 'string' && entry.trim()) {
+          enabledState.set(entry.trim(), true);
+        } else if (entry && typeof entry === 'object') {
+          const key = String(entry.id || entry.name || entry.plugin || '').trim();
+          if (key) enabledState.set(key, entry.enabled !== false);
+        }
+      }
+    }
+  }
+
+  const installPaths = loadInstalledPluginPaths(homeDir);
+  const included = [];
+  for (const [pluginId, isEnabled] of enabledState.entries()) {
+    if (!isEnabled) continue;
+    const installPath = installPaths.get(pluginId);
+    const diskKinds = installPath ? classifyInstalledPluginKinds(installPath) : null;
+    if (diskKinds !== null) {
+      if (diskKinds.length > 0) {
+        included.push(`${pluginId}:${diskKinds.join('+')}`);
+      }
+      continue;
+    }
+    if (/(?:^|[-_/@])(?:lsp|mcp)(?:$|[-_/@])/i.test(pluginId)) {
+      included.push(pluginId);
+    }
+  }
+
+  included.sort();
+  if (included.length === 0) return 'plugins:0';
+  return `plugins:${included.length}:${hashText(included.join('\n'))}:${included.join(',')}`;
+}
+
+function normalizeCwdKey(cwd = '') {
+  const raw = String(cwd || '').trim();
+  if (!raw) return '';
+  const normalized = path.resolve(raw).replace(/\\/g, '/').replace(/\/+$/, '');
+  return globalThis.process?.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+/**
+ * Computes a deterministic fingerprint of thinking configuration (`alwaysThinkingEnabled`
+ * and `MAX_THINKING_TOKENS`) across layered Claude settings and `env`.
+ */
+export function computeThinkingConfigFingerprint({ cwd = '', homeDir = '', env = undefined } = {}) {
+  const settingsDocs = readLayeredSettingsDocs(cwd, homeDir);
+  const activeEnv = env && typeof env === 'object' ? env : globalThis.process?.env || {};
+
+  let always = 'unset';
+  let max = 'unset';
+  for (const doc of settingsDocs) {
+    if (typeof doc?.alwaysThinkingEnabled === 'boolean') {
+      always = doc.alwaysThinkingEnabled ? 'true' : 'false';
+    }
+    if (doc?.maxThinkingTokens !== undefined && doc.maxThinkingTokens !== null && String(doc.maxThinkingTokens).trim() !== '') {
+      max = String(doc.maxThinkingTokens).trim();
+    }
+    if (doc?.env && doc.env.MAX_THINKING_TOKENS !== undefined && String(doc.env.MAX_THINKING_TOKENS).trim() !== '') {
+      max = String(doc.env.MAX_THINKING_TOKENS).trim();
+    }
+  }
+  if (activeEnv?.MAX_THINKING_TOKENS !== undefined && String(activeEnv.MAX_THINKING_TOKENS).trim() !== '') {
+    max = String(activeEnv.MAX_THINKING_TOKENS).trim();
+  }
+
+  return `thinking:always=${always}|max=${max}`;
 }
 
 function resolveModel(event = {}, explicitModel = '') {
@@ -211,7 +661,7 @@ export function evaluatePreCliffAlarm({
           reason:
             `[Burnoff BO-CLF-01 Long-Context Cliff Crossed] Context (${promptTokens.toLocaleString('en-US')} tok) crossed ` +
             `${card.modelId}'s ${cliff.toLocaleString('en-US')}-token pricing cliff, doubling rates across the full request. ` +
-            'Run /compact or /handoff + /clear before continuing.'
+            'Run /compact or /handoff + /clear, or /rewind to trim dead-end turns on a warm prefix, before continuing.'
         }
       };
     }
@@ -229,7 +679,7 @@ export function evaluatePreCliffAlarm({
           reason:
             `[Burnoff BO-CLF-01 Pre-Cliff Alarm] Context at ${promptTokens.toLocaleString('en-US')} tok ` +
             `(${headroom.toLocaleString('en-US')} tok below ${card.modelId}'s ${cliff.toLocaleString('en-US')}-token 2x pricing cliff). ` +
-            'Consider /compact or /handoff + /clear soon to avoid global rate escalation.'
+            'Consider /compact, /handoff + /clear, or /rewind to trim dead-end turns on a warm prefix before hitting the 2x cliff.'
         }
       };
     }
@@ -260,6 +710,12 @@ export function evaluatePrefixIntegrity({
   env = undefined
 } = {}) {
   const mcpFingerprint = computeMcpConfigFingerprint(cwd, homeDir);
+  const denyFingerprint = computeDenyToolRulesFingerprint(cwd, homeDir);
+  const pluginToolsetFingerprint = computePluginToolsetFingerprint(cwd, homeDir);
+  const thinkingConfigFingerprint = computeThinkingConfigFingerprint({ cwd, homeDir, env });
+  const normalizedCwd = normalizeCwdKey(cwd);
+  const transcriptPath = String(event.transcript_path || event.transcriptPath || '').trim();
+  const incomingFastMode = resolveObservedFastMode(event, { cwd, homeDir, transcriptPath });
   const toolsetHash = String(event.toolsetHash || event.toolset_hash || '').trim();
   const incomingModel = resolveModel(event, explicitModel);
   const incomingEffort = resolveEffort(event, explicitEffort, env);
@@ -274,6 +730,11 @@ export function evaluatePrefixIntegrity({
         Number(prior.lastTurnAtMs || 0) > 0 ||
         prior.lastModel ||
         prior.lastMcpFingerprint ||
+        prior.lastDenyRulesFingerprint ||
+        prior.lastFastMode ||
+        prior.lastPluginToolsetFingerprint ||
+        prior.lastThinkingConfigFingerprint ||
+        prior.lastCwd ||
         Number(prior.lastPromptTokens || 0) > 0)
   );
 
@@ -290,8 +751,10 @@ export function evaluatePrefixIntegrity({
   let modelChanged = false;
   let effortChanged = false;
   let effortSwitchPreservesCache = false;
+  let fastModeChanged = false;
+  let thinkingConfigChanged = false;
 
-  // 1. MCP / Toolset mid-session change (BO-MOD-02)
+  // 1. MCP / Toolset / Plugin / CWD mid-session change (BO-MOD-02)
   if (hasPriorTurn) {
     toolsetChanged = Boolean(
       event.hadToolsetChange === true ||
@@ -306,6 +769,52 @@ export function evaluatePrefixIntegrity({
         reason:
           '[Burnoff BO-MOD-02 Mid-Session Prefix Invalidation] MCP/toolset configuration changed mid-session, ' +
           'invalidating the cached prompt prefix. Queue toolset changes between sessions or after /compact.'
+      });
+    }
+
+    const denyRulesChanged = Boolean(
+      typeof prior.lastDenyRulesFingerprint === 'string' &&
+        prior.lastDenyRulesFingerprint !== '' &&
+        denyFingerprint !== prior.lastDenyRulesFingerprint
+    );
+    if (denyRulesChanged && isEagerToolLoadingActive({ cwd, homeDir, env })) {
+      toolsetChanged = true;
+      findings.push({
+        detectorId: 'BO-MOD-02',
+        subType: 'DENY_RULE_TOOLSET_CHANGE',
+        reason:
+          '[Burnoff BO-MOD-02 Mid-Session Prefix Invalidation] Bare-tool permissions.deny rules changed mid-session while eager tool loading is active, mutating the tool definitions array and invalidating the cached prompt prefix. Queue bare-tool deny edits between sessions or keep ToolSearch deferral enabled.'
+      });
+    }
+
+    const pluginToolsetChanged = Boolean(
+      typeof prior.lastPluginToolsetFingerprint === 'string' &&
+        prior.lastPluginToolsetFingerprint !== '' &&
+        pluginToolsetFingerprint !== prior.lastPluginToolsetFingerprint
+    );
+    if (pluginToolsetChanged) {
+      toolsetChanged = true;
+      findings.push({
+        detectorId: 'BO-MOD-02',
+        subType: 'MCP_PLUGIN_TOGGLE',
+        reason:
+          '[Burnoff BO-MOD-02 Mid-Session Plugin Toggle] Enabled MCP/LSP plugins changed mid-session (e.g., plugin enable/disable or /reload-plugins --force), mutating the tool definitions array and invalidating the cached prompt prefix. Queue MCP/LSP plugin changes between sessions or after /compact.'
+      });
+    }
+
+    const cwdMoved = Boolean(
+      normalizedCwd &&
+        typeof prior.lastCwd === 'string' &&
+        prior.lastCwd !== '' &&
+        normalizedCwd !== prior.lastCwd
+    );
+    if (cwdMoved) {
+      toolsetChanged = true;
+      findings.push({
+        detectorId: 'BO-MOD-02',
+        subType: 'CWD_SESSION_MOVE',
+        reason:
+          `[Burnoff BO-MOD-02 Mid-Session Working Directory Move] Session working directory changed (${prior.lastCwd} -> ${normalizedCwd}, e.g., /cd), which can load project-scoped plugins/.mcp.json and invalidate the cached prompt prefix. Start a fresh session when switching repositories.`
       });
     }
   }
@@ -360,8 +869,36 @@ export function evaluatePrefixIntegrity({
   }
   const boundedRecentModels = nextRecentModels.slice(-4);
 
-  // 3. Mid-History Mutation / Sliding-Window Front-Slice (BO-PFX-01)
+  // 2b. Fast mode & Thinking config switches (BO-MOD-02)
+  if (hasPriorTurn) {
+    if (incomingFastMode && prior.lastFastMode && incomingFastMode !== prior.lastFastMode) {
+      fastModeChanged = true;
+      findings.push({
+        detectorId: 'BO-MOD-02',
+        subType: 'FAST_MODE_HEADER_SWITCH',
+        reason:
+          `[Burnoff BO-MOD-02 Fast Mode Toggle] Fast mode switched mid-session (${prior.lastFastMode} -> ${incomingFastMode}), changing the Anthropic beta header and invalidating the cached prompt prefix. Toggle /fast only between sessions or after /compact.`
+      });
+    }
+
+    if (
+      typeof prior.lastThinkingConfigFingerprint === 'string' &&
+      prior.lastThinkingConfigFingerprint !== '' &&
+      thinkingConfigFingerprint !== prior.lastThinkingConfigFingerprint
+    ) {
+      thinkingConfigChanged = true;
+      findings.push({
+        detectorId: 'BO-MOD-02',
+        subType: 'THINKING_CONFIG_SWITCH',
+        reason:
+          `[Burnoff BO-MOD-02 Thinking Config Toggle] Thinking configuration changed mid-session (${prior.lastThinkingConfigFingerprint} -> ${thinkingConfigFingerprint}; alwaysThinkingEnabled / MAX_THINKING_TOKENS), invalidating the cached prompt prefix. Change thinking settings between sessions or after /compact.`
+      });
+    }
+  }
+
+  // 3. Mid-History Mutation / Sliding-Window Front-Slice / Resume Cache Rebuild (BO-PFX-01)
   const u = extractUsageMetrics(event);
+  const isPendingResume = Boolean(prior?.pendingResumeCheck || event.hadResumeBefore || event.resumedFromSession);
   if (
     hasPriorTurn &&
     !isIdleExpired &&
@@ -369,19 +906,36 @@ export function evaluatePrefixIntegrity({
     !event.isCompactionBoundary &&
     !modelChanged &&
     (!effortChanged || effortSwitchPreservesCache) &&
-    !toolsetChanged
+    !toolsetChanged &&
+    !fastModeChanged &&
+    !thinkingConfigChanged
   ) {
     const prevPrompt = Number(prior.lastPromptTokens || 0);
     const prevCacheRead = Number(prior.lastCacheReadTokens || 0);
     const rebuildTok = u.cacheCreation + u.uncached;
-    if (
+    const standardColdRebuild =
       prevPrompt >= 10_000 &&
       prevCacheRead >= 4096 &&
       u.promptTokens >= 10_000 &&
       u.cacheRead < prevPrompt * 0.5 &&
-      rebuildTok >= 10_000
-    ) {
-      if (u.cacheRead === 0) {
+      rebuildTok >= 10_000;
+    const resumeColdRebuild =
+      isPendingResume &&
+      prevPrompt >= 10_000 &&
+      u.promptTokens >= 10_000 &&
+      u.cacheRead === 0 &&
+      rebuildTok >= 10_000;
+    if (standardColdRebuild || resumeColdRebuild) {
+      if (isPendingResume) {
+        findings.push({
+          detectorId: 'BO-PFX-01',
+          subType: 'RESUME_CACHE_REBUILD',
+          reason:
+            `[Burnoff BO-PFX-01 Resume Cache Rebuild] Session resumed (--resume/--continue) inside the prompt-cache TTL but rebuilt ` +
+            `~${rebuildTok.toLocaleString('en-US')} tok cold (${u.cacheRead.toLocaleString('en-US')} matched of prior ` +
+            `~${prevPrompt.toLocaleString('en-US')} tok; see Claude Code #42338). Avoid exit+resume cycles during warm sessions, or use /handoff + /clear.`
+        });
+      } else if (u.cacheRead === 0) {
         findings.push({
           detectorId: 'BO-PFX-01',
           subType: 'FRONT_SLICE_HISTORY_MUTATION',
@@ -483,8 +1037,160 @@ export function evaluatePrefixIntegrity({
     });
   }
 
+  // 7. Custom Gateway Zero-Cache Diagnostic (BO-GW-01)
+  const customGatewayUrl = resolveCustomGatewayBaseUrl({ cwd, homeDir, env });
+  let gatewayZeroCacheStreak = Number(prior?.gatewayZeroCacheStreak || 0);
+  let gatewayCacheRequestedObserved = Boolean(prior?.gatewayCacheRequestedObserved);
+  let lastGatewayWarnStreak = Number(prior?.lastGatewayWarnStreak || 0);
+  let lastGatewayTailSig = String(prior?.lastGatewayTailSig || '');
+
+  if (customGatewayUrl) {
+    let hasObservedTurn = false;
+    let obsPromptTokens = 0;
+    let obsCacheRead = 0;
+    let obsCacheCreation = 0;
+    let obsHasCacheUsageFields = false;
+    let obsPromptCacheRequested = null;
+
+    if (u.promptTokens > 0 || u.cacheRead > 0 || u.cacheCreation > 0) {
+      hasObservedTurn = true;
+      obsPromptTokens = u.promptTokens;
+      obsCacheRead = u.cacheRead;
+      obsCacheCreation = u.cacheCreation;
+      obsHasCacheUsageFields = u.hasCacheUsageFields;
+      obsPromptCacheRequested = event.promptCacheRequested ?? event.message?.promptCacheRequested ?? null;
+    } else if (transcriptPath) {
+      const tailMeta = readLatestTranscriptTailMeta(transcriptPath);
+      const tailSig = tailMeta
+        ? `${tailMeta.model}|${tailMeta.inputTokens}|${tailMeta.cacheRead}|${tailMeta.cacheCreation}|${tailMeta.stopReason}`
+        : '';
+      const tailTotal = tailMeta
+        ? tailMeta.inputTokens + tailMeta.cacheRead + tailMeta.cacheCreation
+        : 0;
+      if (tailMeta && tailTotal > 0 && tailSig !== lastGatewayTailSig) {
+        hasObservedTurn = true;
+        lastGatewayTailSig = tailSig;
+        obsPromptTokens = tailTotal;
+        obsCacheRead = tailMeta.cacheRead;
+        obsCacheCreation = tailMeta.cacheCreation;
+        obsHasCacheUsageFields = Boolean(tailMeta.hasCacheUsageFields);
+        obsPromptCacheRequested = tailMeta.promptCacheRequested ?? null;
+      }
+    }
+
+    if (hasObservedTurn && obsPromptTokens >= 4096) {
+      if (obsCacheRead === 0 && obsCacheCreation === 0) {
+        gatewayZeroCacheStreak += 1;
+        gatewayCacheRequestedObserved = Boolean(
+          gatewayCacheRequestedObserved || obsPromptCacheRequested === true
+        );
+        const gatewayMissingUsageFields = !obsHasCacheUsageFields;
+        if (gatewayZeroCacheStreak >= 3 && gatewayZeroCacheStreak - lastGatewayWarnStreak >= 3) {
+          lastGatewayWarnStreak = gatewayZeroCacheStreak;
+          if (gatewayMissingUsageFields) {
+            findings.push({
+              detectorId: 'BO-GW-01',
+              subType: 'GATEWAY_USAGE_DROPPED',
+              reason:
+                `[Burnoff BO-GW-01 Gateway Usage Dropped] Custom ANTHROPIC_BASE_URL (${customGatewayUrl}) ` +
+                `recorded ${gatewayZeroCacheStreak} consecutive turns >= 4,096 tokens with missing cache usage fields ` +
+                '(cache_read_input_tokens / cache_creation_input_tokens absent). Check gateway response pass-through.'
+            });
+          } else {
+            findings.push({
+              detectorId: 'BO-GW-01',
+              subType: 'GATEWAY_CACHE_CONTROL_STRIPPED',
+              reason:
+                `[Burnoff BO-GW-01 Gateway Cache Control Stripped] Custom ANTHROPIC_BASE_URL (${customGatewayUrl}) ` +
+                `recorded ${gatewayZeroCacheStreak} consecutive turns >= 4,096 tokens with 0 cache_read and 0 cache_creation tokens` +
+                `${gatewayCacheRequestedObserved ? ' despite promptCacheRequested=true' : ''}. ` +
+                'Verify the proxy preserves cache_control blocks and Anthropic beta headers.'
+            });
+          }
+        }
+      } else {
+        gatewayZeroCacheStreak = 0;
+        gatewayCacheRequestedObserved = false;
+        lastGatewayWarnStreak = 0;
+      }
+    }
+  } else if (gatewayZeroCacheStreak > 0 || gatewayCacheRequestedObserved || lastGatewayWarnStreak > 0) {
+    gatewayZeroCacheStreak = 0;
+    gatewayCacheRequestedObserved = false;
+    lastGatewayWarnStreak = 0;
+  }
+
+  // 8. Output Truncation Loop Detector (BO-OUT-01)
+  let maxTokensStreak = Number(prior?.maxTokensStreak || 0);
+  let lastTruncationWarnStreak = Number(prior?.lastTruncationWarnStreak || 0);
+  let lastTruncationTailSig = String(prior?.lastTruncationTailSig || '');
+  let hasObservedStop = false;
+  let obsStopReason = '';
+
+  if (u.stopReason) {
+    hasObservedStop = true;
+    obsStopReason = u.stopReason;
+  } else if (transcriptPath) {
+    const tailMeta = readLatestTranscriptTailMeta(transcriptPath);
+    const tailSig = tailMeta
+      ? `${tailMeta.messageId || ''}|${tailMeta.model}|${tailMeta.inputTokens}|${tailMeta.outputTokens || 0}|${tailMeta.stopReason}`
+      : '';
+    if (tailMeta?.stopReason && tailSig !== lastTruncationTailSig) {
+      hasObservedStop = true;
+      obsStopReason = tailMeta.stopReason;
+      lastTruncationTailSig = tailSig;
+    }
+  }
+
+  if (hasObservedStop) {
+    if (obsStopReason === 'max_tokens') {
+      maxTokensStreak += 1;
+      const truncMinStreak = Math.max(2, Number(policy?.guards?.truncationLoopMinStreak ?? 2) || 2);
+      if (
+        maxTokensStreak >= truncMinStreak &&
+        (lastTruncationWarnStreak === 0 || maxTokensStreak - lastTruncationWarnStreak >= 2)
+      ) {
+        lastTruncationWarnStreak = maxTokensStreak;
+        findings.push({
+          detectorId: 'BO-OUT-01',
+          subType: 'OUTPUT_TRUNCATION_LOOP',
+          reason:
+            `[Burnoff BO-OUT-01 Output Truncation Loop] ${maxTokensStreak} consecutive turns ended with stop_reason="max_tokens" ` +
+            '(output truncated mid-response, forcing continuation turns that replay the full prompt). ' +
+            'Split the edit/output into smaller chunks or files, or raise the max output token limit.'
+        });
+      }
+    } else {
+      maxTokensStreak = 0;
+      lastTruncationWarnStreak = 0;
+    }
+  }
+
   const nextStatePatch = {
     lastMcpFingerprint: mcpFingerprint,
+    lastDenyRulesFingerprint: denyFingerprint,
+    lastPluginToolsetFingerprint: pluginToolsetFingerprint,
+    lastThinkingConfigFingerprint: thinkingConfigFingerprint,
+    ...(normalizedCwd ? { lastCwd: normalizedCwd } : {}),
+    ...(incomingFastMode ? { lastFastMode: incomingFastMode } : {}),
+    ...(prior?.pendingResumeCheck && (u.promptTokens > 0 || u.cacheRead > 0 || u.cacheCreation > 0 || isIdleExpired)
+      ? { pendingResumeCheck: false }
+      : {}),
+    ...(hasObservedStop || Number(prior?.maxTokensStreak || 0) > 0 || Number(prior?.lastTruncationWarnStreak || 0) > 0
+      ? {
+          maxTokensStreak,
+          lastTruncationWarnStreak,
+          lastTruncationTailSig
+        }
+      : {}),
+    ...(customGatewayUrl || Number(prior?.gatewayZeroCacheStreak || 0) > 0
+      ? {
+          gatewayZeroCacheStreak,
+          gatewayCacheRequestedObserved,
+          lastGatewayWarnStreak,
+          lastGatewayTailSig
+        }
+      : {}),
     ...(toolsetHash ? { lastToolsetHash: toolsetHash } : {}),
     recentModels: boundedRecentModels,
     lastCliffStage: cliffEval.nextCliffStage,
@@ -555,9 +1261,25 @@ export function evaluateModelSwitch({
       recent.slice(0, -1).some((entry) => entry?.model === toModel && entry.model !== fromModel)
   );
 
+  const switchSource = String(
+    event.source ?? event.switch_source ?? event.switchSource ?? event.reason ?? ''
+  ).trim().toLowerCase();
+  const isAutoFallback =
+    switchSource === 'auto' ||
+    switchSource === 'auto_fallback' ||
+    switchSource === 'fallback' ||
+    Boolean(event.isAutoFallback || event.autoFallback || event.fallbackCredit || event.fallback_credit);
+
   const fromLabel = fromModel || 'current';
   let message = '';
-  if (isPingPong) {
+  if (isAutoFallback) {
+    message =
+      `[Burnoff BO-MOD-02 Auto Model Fallback] Automatic model fallback observed (${fromLabel} -> ${toModel}; source=${switchSource || 'auto'}). ` +
+      (isWarmPrefix
+        ? `Warm ~${warmTokens.toLocaleString('en-US')} tok prefix will rebuild on the fallback model (informational; no action required).`
+        : 'Fallback recorded (informational; no action required).');
+    findings.push({ detectorId: 'BO-MOD-02', subType: 'AUTO_MODEL_FALLBACK', reason: message });
+  } else if (isPingPong) {
     message =
       `[Burnoff BO-MOD-02 Model Switch Ping-Pong] Switching ${fromLabel} -> ${toModel} returns to a model used earlier in this thread (A->B->A); ` +
       'each hop rebuilds the prompt cache. Use a subagent for side questions instead of switching models mid-thread.';
@@ -570,7 +1292,7 @@ export function evaluateModelSwitch({
   }
 
   const action = String(policy?.guards?.modelSwitchAction ?? 'allow').trim().toLowerCase();
-  const decision = !isPost && findings.length > 0 && action === 'deny' ? 'deny' : 'allow';
+  const decision = !isPost && !isAutoFallback && findings.length > 0 && action === 'deny' ? 'deny' : 'allow';
 
   const nextStatePatch = {};
   if (isPost) {
@@ -585,7 +1307,8 @@ export function evaluateModelSwitch({
       recentModels: nextRecent.slice(-4),
       // The switch rebuilds the cache; zero the cache-read baseline so BO-PFX-01 does not fire on the cold turn.
       lastCacheReadTokens: 0,
-      lastModelSwitchAtMs: nowMs
+      lastModelSwitchAtMs: nowMs,
+      ...(isAutoFallback ? { lastModelSwitchSource: 'auto' } : {})
     });
   }
 
@@ -603,6 +1326,15 @@ export default {
   isOpenAiModel,
   computeMcpConfigFingerprint,
   extractUsageMetrics,
+  readLatestTranscriptTailMeta,
+  resolveObservedTtlTier,
+  resolveCustomGatewayBaseUrl,
+  resolveObservedFastMode,
+  computePluginToolsetFingerprint,
+  computeThinkingConfigFingerprint,
+  isToolNamePositionDenyRule,
+  computeDenyToolRulesFingerprint,
+  isEagerToolLoadingActive,
   evaluatePreCliffAlarm,
   evaluatePrefixIntegrity,
   evaluateModelSwitch

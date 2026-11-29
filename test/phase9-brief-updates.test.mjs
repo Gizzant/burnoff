@@ -134,7 +134,7 @@ test('BO-CMP-01: oldest recentCommands trim first when baton exceeds tight maxBy
 // 2. Hooks Parity + Install/Uninstall Round-Trip
 test('Claude hooks config parity with hooks/hooks.json and PreSkillShellCommand install/uninstall round-trip', () => {
   const disk = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'hooks', 'hooks.json'), 'utf8'));
-  const generated = buildClaudeHooksConfig();
+  const generated = buildClaudeHooksConfig({ includeAllOptionalHooks: true, includeSubagentStop: false });
   const diskKeys = Object.keys(disk.hooks);
   const generatedKeys = Object.keys(generated);
 
@@ -163,7 +163,7 @@ test('Claude hooks config parity with hooks/hooks.json and PreSkillShellCommand 
       })
     );
 
-    initBurnoff({ cwd: dir, useShim: false });
+    initBurnoff({ cwd: dir, useShim: false, claudeVersion: '2.1.332' });
     const installed = JSON.parse(fs.readFileSync(localSettingsPath, 'utf8'));
     assert.equal(installed.hooks.PreSkillShellCommand.length, 2);
 
@@ -351,11 +351,22 @@ test('BO-CFG-14 and BO-CFG-15 emit info-only notes and keep summary.issueCount =
       JSON.stringify({ model: 'claude-sonnet-5-5', idleCompaction: false })
     );
 
+    const binDir = path.join(dir, 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    if (process.platform === 'win32') {
+      fs.writeFileSync(path.join(binDir, 'typescript-language-server.cmd'), '@echo off\r\nexit /b 0\r\n');
+    } else {
+      const binFile = path.join(binDir, 'typescript-language-server');
+      fs.writeFileSync(binFile, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      fs.chmodSync(binFile, 0o755);
+    }
+
     const res = runClaudeStartupAudit({
       cwd: dir,
       homeDir,
       repoOnly: false,
-      claudeCodeVersion: '2.1.332'
+      claudeCodeVersion: '2.1.332',
+      env: { PATH: binDir, Path: binDir, PATHEXT: '.EXE;.CMD;.BAT;.COM' }
     });
     const bo14 = res.lints.find((l) => l.ruleId === 'BO-CFG-14');
     const bo15 = res.lints.find((l) => l.ruleId === 'BO-CFG-15');

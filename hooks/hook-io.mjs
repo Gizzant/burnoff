@@ -641,7 +641,7 @@ const READ_ONLY_TOOL_ALIASES = Object.freeze({
   read_url_content: 'WebFetch'
 });
 const READ_ONLY_SENSITIVE_TARGET_RE =
-  /(?:\.env(?:\b|\.(?!example\b|sample\b|template\b|dist\b))|\.en(?:[?*[\]]|[a-z]*[?*])|id_rsa|id_ed25519|id_ecdsa|id_dsa|\.pem\b|\.key\b|credentials|\.aws|\.ssh|\.npmrc|\.pypirc|\.netrc|secret|private)/i;
+  /(?:\.env(?:\b|\.(?!example\b|sample\b|template\b|dist\b))|\.en(?:[?*[\]]|[a-z]*[?*])|id_rsa|id_ed25519|id_ecdsa|id_dsa|\.pem\b|\.key\b|credentials|\.aws|\.ssh|\.npmrc|\.pypirc|\.netrc|secret|private|\.claude[\\/]projects)/i;
 const READ_ONLY_TARGET_FIELDS = [
   'file_path',
   'path',
@@ -857,11 +857,14 @@ export function tryTier1PostToolFastPath(event = {}, options = {}) {
       event?.tier1Active ||
       globalThis.process?.env?.BURNOFF_TIER1_ACTIVE === '1'
   );
+  const fastText =
+    tier1Active && /^(?:Grep|Glob)$/i.test(toolName) ? extractFastPostToolText(event) : '';
   if (
     tier1Active &&
     /^(?:Grep|Glob)$/i.test(toolName) &&
-    extractFastPostToolText(event).length < 16_000 &&
-    !didFastToolExecutionFail(event)
+    fastText.length < 16_000 &&
+    !didFastToolExecutionFail(event) &&
+    !/\bcch=(?!0+\b)[0-9a-f]{5,16}\b/i.test(fastText)
   ) {
     return {
       exitCode: 0,

@@ -32,8 +32,8 @@ jobs:
           if [ -s .burnoff-ci/provider-usage.json ]; then
             USAGE_FLAG="--provider-usage .burnoff-ci/provider-usage.json"
           fi
-          npx -y burnoff@2.1.0 pr-cost --base "origin/${{ github.base_ref }}" $USAGE_FLAG --json --out .burnoff-ci/pr-cost.json
-          npx -y burnoff@2.1.0 pr-cost --base "origin/${{ github.base_ref }}" $USAGE_FLAG --markdown --out .burnoff-ci/pr-cost.md
+          npx -y burnoff@2.1.0 pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --json --out .burnoff-ci/pr-cost.json
+          npx -y burnoff@2.1.0 pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --markdown --out .burnoff-ci/pr-cost.md
 
       - name: Enforce CI Token-Budget Gate
         id: gate
@@ -72,6 +72,16 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           if [ -s .burnoff-ci/pr-cost.md ]; then
-            { cat .burnoff-ci/pr-cost.md; echo ""; [ -s .burnoff-ci/ci-gate.md ] && cat .burnoff-ci/ci-gate.md; } > .burnoff-ci/comment.md
-            gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file .burnoff-ci/comment.md
+            {
+              echo "<!-- burnoff-pr-cost -->"
+              cat .burnoff-ci/pr-cost.md
+              echo ""
+              [ -s .burnoff-ci/ci-gate.md ] && cat .burnoff-ci/ci-gate.md
+            } > .burnoff-ci/comment.md
+            COMMENT_ID="$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" --paginate --jq '[.[] | select(.body | contains("<!-- burnoff-pr-cost -->"))][0].id // ""' 2>/dev/null || true)"
+            if [ -n "$COMMENT_ID" ] && [ "$COMMENT_ID" != "null" ]; then
+              gh api -X PATCH "repos/${REPO}/issues/comments/${COMMENT_ID}" -F body=@.burnoff-ci/comment.md >/dev/null
+            else
+              gh api -X POST "repos/${REPO}/issues/${PR_NUMBER}/comments" -F body=@.burnoff-ci/comment.md >/dev/null
+            fi
           fi

@@ -94,7 +94,13 @@ test('package.json has 0 runtime dependencies and clean ESM surface', () => {
 });
 
 test('hook wiring covers tool, session, model-switch, and prompt events', () => {
-  const generated = buildClaudeHooksConfig();
+  const defaultConfig = buildClaudeHooksConfig();
+  assert.deepEqual(
+    Object.keys(defaultConfig).sort(),
+    ['PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreToolUse', 'SessionStart', 'SubagentStop']
+  );
+
+  const generated = buildClaudeHooksConfig({ includeAllOptionalHooks: true, includeSubagentStop: false });
   assert.deepEqual(
     Object.keys(generated).sort(),
     ['PostModelSwitch', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreModelSwitch', 'PreSkillShellCommand', 'PreToolUse', 'SessionStart', 'UserPromptSubmit']

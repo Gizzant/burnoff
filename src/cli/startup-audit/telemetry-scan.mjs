@@ -127,6 +127,7 @@ function scanClaudeTelemetrySummary({
   let observedMcpInstructionsDeltaChars = 0;
   const observedModels = new Set();
   let sdkCliSessions7d = 0;
+  let idleGapsOver5m7d = 0;
 
   for (const fileInfo of filesToScan) {
     if (bytesScanned >= byteCap) {
@@ -134,6 +135,7 @@ function scanClaudeTelemetrySummary({
       break;
     }
     let fileHasSdkCli = false;
+    let lastAssistantTsMs = null;
     const res = scanJsonlFileChunked(fileInfo.path, {
       maxBytesRemaining: byteCap - bytesScanned,
       onLine: (line) => {
@@ -156,6 +158,22 @@ function scanClaudeTelemetrySummary({
           sidechainTurns7d += 1;
         }
         if (row.type === 'assistant') {
+          const rawTs = row.timestamp ?? row.ts;
+          const tsMs =
+            typeof rawTs === 'number'
+              ? rawTs
+              : rawTs
+                ? Date.parse(String(rawTs))
+                : NaN;
+          if (Number.isFinite(tsMs) && tsMs > 0) {
+            if (lastAssistantTsMs !== null) {
+              const gapMs = tsMs - lastAssistantTsMs;
+              if (gapMs > 5 * 60 * 1000 && gapMs <= 60 * 60 * 1000) {
+                idleGapsOver5m7d += 1;
+              }
+            }
+            lastAssistantTsMs = tsMs;
+          }
           if (row.message?.model) {
             observedModels.add(String(row.message.model).trim());
           }
@@ -261,7 +279,8 @@ function scanClaudeTelemetrySummary({
     sidechainTurns7d,
     observedMcpInstructionsDeltaChars,
     observedModels: Array.from(observedModels),
-    sdkCliSessions7d
+    sdkCliSessions7d,
+    idleGapsOver5m7d
   };
 }
 
@@ -959,6 +978,7 @@ function createEmptyClaudeTelemetryStub() {
     observedModels: [],
     entrypoints: ['cli'],
     sdkCliSessions7d: 0,
+    idleGapsOver5m7d: 0,
     claudeCodeVersion: null
   };
 }

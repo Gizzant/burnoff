@@ -1,11 +1,28 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **`BUG-19` (Antigravity absolute space-free shim paths):** Removed `/mnt/`, `/workspaces/`, `/sessions/` exclusions from `isSpaceFreeCommandPath`, eliminated relative `.agents/` shims, added workspace-hashed temp/platform space-free fallbacks, and updated `uninstallBurnoff` cleanup (`src/cli/init.mjs`).
+- **`BUG-20` (Non-deadlocking `DET-20` scope lock):** Changed `DET-20` scope-lock conflicts from hard `deny` to `ask` by default (opt-in `scopeLockStrictDeny`), added `DET-20` to `allow-once` / `snooze`, wired `burnoff pause`, and released scope locks on `PermissionDenied`, `Stop`, and `SubagentStop` (`src/guards/snooze.mjs`, `src/guards/loop-breaker.mjs`, `src/guards/pre-tool-engine.mjs`, `src/guards/session-hook.mjs`).
+- **`BUG-21` (Missing hook target detection & shim fallback):** Added deterministic zero-spawn global `node_modules` fallback probes inside generated hook shims and upgraded `burnoff doctor` to report `FAIL` (`ok: false`) when wired hook targets are missing (`src/cli/init.mjs`, `src/cli/doctor.mjs`).
+- **`BUG-22` (Claude Code `< 2.1.332` `PreSkillShellCommand` compatibility):** Default `buildClaudeHooksConfig()` emits 6 core hook events, `initBurnoff` gates `PreSkillShellCommand` on Claude Code `>= 2.1.332` and strips stale optional Burnoff hooks, and `burnoff doctor` warns if `PreSkillShellCommand` is wired on an older host (`src/cli/init.mjs`, `src/cli/doctor.mjs`).
+- **`BUG-24` (Opt-in warm IPC daemon):** Made background auto-daemon launch opt-in via `BURNOFF_AUTO_DAEMON=1`, `options.autoStart`, or `.burnoff.yaml` `autoStart: true` (`src/ipc/fast-client.mjs`).
+- **`BUG-25` (`burnoff hook` CLI subcommand & smoke tests):** Added `burnoff hook <pre|post|session|prompt>` to `bin/burnoff.mjs` and replaced the broken README smoke test.
+- **`BUG-26` (PR summary CI `HEAD` checks & sticky PR comments):** Forwarded `--expected-head-sha` / `GITHUB_EVENT_PATH` `pull_request.head.sha`, avoided `STALE_PR_SUMMARY` when only the summary file changed in the head commit, updated `.github/workflows/burnoff-pr-gate.yml` to update a sticky `<!-- burnoff-pr-cost -->` comment, and clarified corruption-check wording (`src/ci/pr-summary.mjs`, `src/ci/pr-cost.mjs`).
+- **`BUG-27` (Antigravity read-interval overlap exemption):** Skipped read-interval overlap trimming when `client === 'antigravity'` while preserving `DET-06` first-read line clamping (`src/guards/pre-tool-engine.mjs`).
+- **`BUG-28` (`ci-gate` `MISSING_TRANSCRIPTS` message):** Omitted `"or set failOnMissingTranscripts: true to enforce"` when `failOnMissingTranscripts: true` is already configured (`src/ci/ci-gate.mjs`).
+- **`BUG-29` (Empty compaction baton suppression):** Returned `''` from `formatCompactionBatonContext` when all restore sections are empty (`src/guards/compaction-baton.mjs`).
+
+### Documentation
+- **`BUG-23`, `BUG-24`, `BUG-30`:** Added `src/config/local-paths-manifest.mjs` as the single source of truth synced with `README.md` and `SECURITY.md`, corrected hook latency & synthetic workload framing in `README.md`, documented minimum Claude Code version `>= 2.1.332` in `docs/CLAUDE_CODE_PLUGIN.md` and `.claude-plugin/plugin.json`, and added `CONTRIBUTING.md` establishing a weekly release train and strict no-tag-rewrite policy.
+
 ## [2.1.0] - 2026-11-28
 
 ### Added
 - **Zero-Secret PR Usage Summary Export & Ephemeral CI Runner Hydration (`burnoff-pr-summary/v1`)** (`src/ci/pr-summary.mjs`, `src/ci/pr-cost.mjs`, `src/ci/ci-gate.mjs`, `bin/burnoff.mjs`, `test/pr-summary-sync.test.mjs`):
   - Added `burnoff pr-cost --write-summary [file]` (default `.burnoff-ci/pr-summary.json`) to export a zero-prompt, zero-secret PR usage summary with allowlisted metrics, stripped OS home paths, `.claude/settings.local.json` and `author`/`sessionId` removal, credential redaction via `redactSecretsPure`, and a canonical SHA-256 `integrity.digest`.
-  - Wired automatic `.burnoff-ci/pr-summary.json` hydration into `buildPrCostAttribution` when ephemeral CI runners have zero local transcripts, alongside explicit `--summary <file>` on `pr-cost` and `ci-gate`, `burnoff-pr-summary/v1` verification inside `ci-gate --input`, fail-closed `SUMMARY_INTEGRITY_MISMATCH` tamper rejection, `STALE_PR_SUMMARY` `HEAD`-drift notice, `wasteRatioBasis` override support, and `--provider-usage` reconciliation on hydrated summaries.
+  - Wired automatic `.burnoff-ci/pr-summary.json` hydration into `buildPrCostAttribution` when ephemeral CI runners have zero local transcripts, alongside explicit `--summary <file>` on `pr-cost` and `ci-gate`, `burnoff-pr-summary/v1` verification inside `ci-gate --input`, fail-closed `SUMMARY_INTEGRITY_MISMATCH` corruption detection on self-reported usage summaries, `STALE_PR_SUMMARY` `HEAD`-drift notice, `wasteRatioBasis` override support, and `--provider-usage` reconciliation on hydrated summaries.
 
 ## [2.0.0] - 2026-11-28
 

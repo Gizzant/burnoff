@@ -6,7 +6,7 @@ Burnoff (`burnoff`) is a local-first safety firewall, circuit breaker, and conte
 
 - **Zero outbound network calls.** Burnoff makes no HTTP, HTTPS, WebSocket, telemetry, analytics, or update-check requests at install time, hook runtime, daemon runtime, or CLI audit time.
 - **Zero runtime npm dependencies.** `package.json` declares `"dependencies": {}` and relies exclusively on built-in Node.js modules (`node:fs`, `node:path`, `node:sqlite`, `node:net`, `node:crypto`, `node:child_process`).
-- **Ring-0 fail-closed protections.** Hard blocks for destructive shell/Git commands (`DET-01`), secret & credential boundaries (`DET-02` for `.env`, PEM/SSH keys, token dumps), and concurrent multi-agent write locks (`DET-20`) are never bypassed by `burnoff pause`, `burnoff allow-once`, `burnoff snooze`, or `burnoff bypass --grant`.
+- **Ring-0 fail-closed protections.** Hard blocks for destructive shell/Git commands (`DET-01`), secret & credential boundaries (`DET-02` for `.env`, PEM/SSH keys, token dumps), and subagent quota hard brakes (`DET-20`) are never bypassed by `burnoff pause`, `burnoff allow-once`, `burnoff snooze`, or `burnoff bypass --grant`. Concurrent subagent scope-lock conflicts (`DET-20`) default to `ask` (overridable via `burnoff allow-once DET-20` or `burnoff pause`, or hard-denied via `guards.scopeLockStrictDeny: true`).
 
 ## Local Filesystem Paths
 
@@ -14,13 +14,22 @@ Burnoff only reads or writes local workspace and user-home files inside explicit
 
 | Purpose | Local Path | Mode / Notes |
 | --- | --- | --- |
-| Workspace hook wiring (Claude) | `.claude/settings.local.json` | Git-excluded via `.git/info/exclude` (never `settings.json`) |
-| Global hook wiring (Claude `--global`) | `~/.claude/settings.json` | Only touched when `--global` is explicitly passed |
-| Hook wiring (Antigravity) | `.agents/hooks.json` or `~/.gemini/config/hooks.json` | Selected by `--client` / `--global` |
-| Repo policy (optional) | `.burnoff.yaml` | Read-only policy overrides |
-| Runtime breaker, read-clamp, snooze & pause state | `<repo>/.burnoff/` or `~/.burnoff/` | POSIX directories `0700`, files `0600`, atomic temp+rename writes |
-| Warm local IPC daemon | Workspace-hashed named pipe (`\\.\pipe\burnoff-*` on Windows) or UDS (`0600` on POSIX) | Localhost/UID only, idle-reaped after 15m |
-| Read-only transcript & config audits | `~/.claude/projects/**/*.jsonl`, `~/.gemini/antigravity/` | Opened read-only during `audit` and bare `burnoff` preview |
+| Workspace hook wiring (Claude) | `.claude/settings.local.json` | Read-write; git-excluded via `.git/info/exclude` (never `settings.json`) |
+| Global hook wiring (Claude `--global`) | `~/.claude/settings.json` | Read-write (`--global` only); only modified when `--global` is passed |
+| Workspace hook wiring (Antigravity) | `.agents/hooks.json` | Read-write; git-excluded via `.git/info/exclude` |
+| Global hook wiring (Antigravity `--global`) | `~/.gemini/config/hooks.json` | Read-write (`--global` only); only modified when `--global` is passed |
+| Repo policy (optional) | `.burnoff.yaml` | Read-only team policy overrides |
+| Local savings ledger | `~/.burnoff/ledger/burnoff_ledger.jsonl` | Read-write (`0600`, plus `.dedupe.json`); rotated via `burnoff doctor --gc` |
+| SQLite FTS5 tool log index | `~/.burnoff/cache/tool_logs_fts5.db` | Read-write (`0600`); 14-day TTL & `burnoff doctor --gc` prune |
+| GC watermark | `~/.burnoff/cache/burnoff_last_gc.json` | Read-write (`0600`); last garbage-collection timestamp |
+| Compaction restoration baton | `~/.burnoff/state/<hash>/baton_<sid>.json` | Read-write (`0600`, max 3,584 B, 24h expiry, consumed on SessionStart) |
+| Breaker & pause/snooze state | `<repo>/.claude/cache/burnoff_breaker_state_<sid>.json` | Read-write (`0600`, git-excluded); reaped via `burnoff doctor --gc` |
+| Bounded-read interval snapshots | `<repo>/.claude/cache/read_snapshots_<sid>.json` | Read-write (`0600`, git-excluded); 30m / 15-turn expiry |
+| Scrubbed tool-output copies | `<repo>/.claude/cache/artifacts/` | Read-write; full credential-scrubbed copies (200 files / 50 MB cap, LRU-pruned, git-excluded) |
+| Concurrent subagent scope locks | `<repo>/.claude/locks/active_scopes.json` | Read-write (`DET-20`); 120s TTL, released on Stop / PermissionDenied |
+| Optional warm IPC daemon | `~/.burnoff/run/*.sock` | Opt-in (`BURNOFF_AUTO_DAEMON=1`); `/tmp/bo-*.sock` (`0600`) or `\\.\pipe\burnoff-*` (Windows), 15m idle reap |
+| Read-only Claude Code transcripts | `~/.claude/projects/**/*.jsonl` | Read-only during `preview`, `audit`, and `pr-cost` |
+| Read-only Antigravity transcripts/DBs | `~/.gemini/antigravity/` | Read-only during `preview`, `audit`, and `pr-cost` |
 
 > During bare `npx burnoff` (or `burnoff preview`), Burnoff runs strictly read-only and writes **zero** files, index caches, or directories.
 

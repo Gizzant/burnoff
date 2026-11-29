@@ -123,6 +123,15 @@ export function redactSecretsPure(rawText = '') {
     return `${keyName}=[REDACTED:ENV_SECRET]`;
   });
 
+  // Redact cch= billing hashes (e.g. x-anthropic-billing-header ... cch=a1b2c)
+  // while preserving cch=00000 placeholders and bypassing the < 8 char skip.
+  const cchBillingRe = /\bcch=([0-9a-f]{5,16})\b/gi;
+  out = out.replace(cchBillingRe, (match, hex) => {
+    if (/^0+$/.test(hex)) return match;
+    redactedCount += 1;
+    return 'cch=[REDACTED:BILLING_HASH]';
+  });
+
   return {
     sanitized: out,
     redactedCount

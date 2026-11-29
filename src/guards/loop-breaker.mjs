@@ -116,7 +116,7 @@ export function evaluateDet04ConsecutiveFailures(params = {}) {
       decision: isStrictAutoMode ? 'deny' : 'ask',
       consecutiveFailures: count,
       lastFailedToolKey: params.lastFailedToolKey || incomingKey || null,
-      reason: `[Burnoff DET-04 Consecutive Failure Breaker] ${count} consecutive identical tool failures detected${toolSuffix}. Confirm retry or re-verify assumptions before continuing.`
+      reason: `[Burnoff DET-04 Consecutive Failure Breaker] ${count} consecutive identical tool failures detected${toolSuffix}. Confirm retry, re-verify assumptions, or /rewind to the last clean checkpoint (warm prefix) before continuing.`
     };
   }
 
@@ -728,17 +728,18 @@ export function evaluateScopeAndQuotaBrake(params = {}, options = {}) {
               reason: `[Burnoff DET-20 Concurrent Read Notice] File "${targetFilePath}" is claimed by active worker "${lock.ownerId}" (scope "${scopePattern}").`
             };
           }
+          const strictDeny = options.scopeLockStrictDeny === true;
           return {
             detectorId: 'DET-20',
             triggered: true,
-            decision: 'deny',
+            decision: strictDeny ? 'deny' : 'ask',
             subType: 'SCOPE_LOCK_CONFLICT',
             conflictingOwner: lock.ownerId,
             conflictingScope: scopePattern,
             targetFilePath,
             reason:
-              `[Burnoff DET-20 Concurrent Scope Lock] File "${targetFilePath}" is locked by active worker "${lock.ownerId}" ` +
-              `(scope "${scopePattern}"). Wait for lock release before editing.`
+              `[Burnoff DET-20 Concurrent Scope Lock] File "${targetFilePath}" is locked by worker "${lock.ownerId}" ` +
+              `(scope "${scopePattern}"). Approve to continue, or run "burnoff allow-once DET-20" / "burnoff pause 15m" if that worker is inactive.`
           };
         }
       }

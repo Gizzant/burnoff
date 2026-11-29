@@ -7,10 +7,12 @@ Burnoff ships a lightweight Claude Code plugin manifest (`.claude-plugin/plugin.
 Run the CLI installer in your repository (or pass `--global` for user-wide defaults):
 
 ```bash
-npx burnoff init --client claude
+npm i -g burnoff && burnoff init --client claude
 ```
 
-Pass `--no-statusline` if you prefer to keep your terminal footer untouched. When no custom `"statusLine"` already exists in `.claude/settings.local.json` (or `~/.claude/settings.json` for `--global`), `burnoff init` auto-wires `scripts/burnoff-statusline.mjs` alongside `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `SessionStart`, `PreCompact`, `PreModelSwitch`, `PostModelSwitch`, and `UserPromptSubmit`. Existing custom user `statusLine` entries are never overwritten or deleted on `uninstall`.
+> **Minimum Claude Code Version (`>= 2.1.332` for `PreSkillShellCommand`):** The bundled plugin manifest (`hooks/hooks.json`) wires `PreSkillShellCommand`, which requires Claude Code `>= 2.1.332` to avoid unknown-hook startup warnings on older releases. When installing via `burnoff init`, Burnoff checks your installed Claude Code version and omits optional legacy-incompatible hooks automatically on `< 2.1.332`.
+
+Pass `--no-statusline` if you prefer to keep your terminal footer untouched. When no custom `"statusLine"` already exists in `.claude/settings.local.json` (or `~/.claude/settings.json` for `--global`), `burnoff init` auto-wires `scripts/burnoff-statusline.mjs` alongside the core hooks (`PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `SessionStart`, `PreCompact`, `SubagentStop`), plus opt-in `PreSkillShellCommand` on Claude Code `>= 2.1.332`. Existing custom user `statusLine` entries are never overwritten or deleted on `uninstall`.
 
 Verify installation anytime with:
 

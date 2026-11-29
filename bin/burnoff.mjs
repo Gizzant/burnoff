@@ -113,11 +113,12 @@ function formatHelp() {
     '  uninstall [--client claude|antigravity|both|auto] [--global] [--dry-run] [--cwd <dir>]  Remove Burnoff hooks',
     '  doctor [--gc] [--json]                    Run Node/SQLite/hooks/daemon/FTS5/ledger diagnostics',
     '  audit [--startup [--ci] [--strict] [--github-annotations]] [--client auto|claude|antigravity|both] [--session <file>] [--otel <path>] [--json]  Audit transcripts or Turn-0 config',
-    '  allow-once [DET-01..DET-04,DET-07..DET-10,DET-17|*] [--scope <substr>] [--minutes <N>] [--session <id>] [--client claude|antigravity|both|auto] [--list|--clear]  Temporary ask-gate override',
-    '  snooze [DET-01..DET-04,DET-07..DET-10,DET-17|*] [--minutes 15] [--scope <substr>] [--session <id>] [--client claude|antigravity|both|auto] [--list|--clear]  Timed ask-gate snooze',
+    '  allow-once [DET-01..DET-04,DET-07..DET-10,DET-17,DET-20|*] [--scope <substr>] [--minutes <N>] [--session <id>] [--client claude|antigravity|both|auto] [--list|--clear]  Temporary ask-gate override',
+    '  snooze [DET-01..DET-04,DET-07..DET-10,DET-17,DET-20|*] [--minutes 15] [--scope <substr>] [--session <id>] [--client claude|antigravity|both|auto] [--list|--clear]  Timed ask-gate snooze',
     '  pause [15m|1h|status|off] [--client claude|antigravity|both|auto] [--json]  Soft-pause ask gates & read clamps (Ring-0 denies stay active)',
     '  bypass [--grant <substr> | --] <cmd...>  Grant a 1-use DET-07 override or run a command outside hook read clamps',
-    '  pr-cost [--base main] [--client auto|claude|antigravity|both] [--write-summary [file]] [--summary <file>] [--json|--markdown] Attribute branch commits to AI cost',
+    '  hook <pre|post|session|prompt>            Run a hook handler on stdin JSON (for smoke tests & shims)',
+    '  pr-cost [--base main] [--expected-head-sha <sha>] [--client auto|claude|antigravity|both] [--write-summary [file]] [--summary <file>] [--json|--markdown] Attribute branch commits to AI cost',
     '  export [--since <7d|ISO-date|sha>] [--base <ref>] [--format json|csv] [--out <file>]  Export PR attribution for CI budget gate',
     '  ci-gate [--strict] [--summary <file>] [--github-annotations] Enforce .burnoff.yaml ciBudgetGate thresholds',
     '  team-digest [--days 7] [--json]           Generate 5-line Engineering Manager spend & savings digest',
@@ -262,7 +263,11 @@ async function handlePrCost(flags, io) {
     head: typeof flags.head === 'string' ? flags.head : 'HEAD',
     wasteRatioBasis: typeof flags['waste-basis'] === 'string' ? flags['waste-basis'] : undefined,
     providerUsagePath: typeof flags['provider-usage'] === 'string' ? flags['provider-usage'] : undefined,
-    summaryPath: typeof flags.summary === 'string' ? flags.summary : undefined
+    summaryPath: typeof flags.summary === 'string' ? flags.summary : undefined,
+    expectedHeadSha:
+      typeof flags['expected-head-sha'] === 'string' && flags['expected-head-sha'].trim()
+        ? flags['expected-head-sha'].trim()
+        : undefined
   });
   if (!report.ok) {
     io.stderr.write(`Burnoff pr-cost error: ${report.error || 'failed'}\n`);
@@ -565,7 +570,7 @@ async function handleAllowOnce(cmd, positionals, flags, io) {
   const rawDetArg = positionals[1];
   const detectorId = normalizeSnoozeDetectorId(rawDetArg === undefined ? '*' : rawDetArg);
   if (!detectorId) {
-    io.stderr.write(`Invalid detector ID "${rawDetArg}". Expected DET-01..DET-04, DET-07..DET-10, DET-17, all, or *.\n`);
+    io.stderr.write(`Invalid detector ID "${rawDetArg}". Expected DET-01..DET-04, DET-07..DET-10, DET-17, DET-20, all, or *.\n`);
     return 1;
   }
 
@@ -819,6 +824,38 @@ async function handlePreview(flags, io) {
   return 0;
 }
 
+async function handleHook(positionals, _flags, io) {
+  const target = String(positionals[1] || '').trim().toLowerCase();
+  const HOOK_HANDLERS = {
+    pre: { modPath: '../hooks/pre-tool-use.mjs', fn: 'executePreToolUseCli' },
+    post: { modPath: '../hooks/post-tool-use.mjs', fn: 'executePostToolUseCli' },
+    session: { modPath: '../hooks/session-lifecycle.mjs', fn: 'executeSessionLifecycleCli' },
+    prompt: { modPath: '../hooks/user-prompt-submit.mjs', fn: 'executeUserPromptSubmitCli' }
+  };
+  const spec = HOOK_HANDLERS[target];
+  if (!spec) {
+    io.stderr.write('Usage: burnoff hook <pre|post|session|prompt>\n');
+    return 1;
+  }
+  const mod = await import(spec.modPath);
+  const { readStdinJsonAsync } = await import('../hooks/hook-io.mjs');
+  let exitCode = 0;
+  const cliOpts = {
+    ioOverride: {
+      stdoutWrite: (s) => io.stdout.write(s),
+      stderrWrite: (s) => io.stderr.write(s),
+      exitFn: (code) => {
+        exitCode = Number.isInteger(code) ? code : 0;
+      }
+    }
+  };
+  if (io.stdin) {
+    cliOpts.readPayload = (timeoutMs) => readStdinJsonAsync(timeoutMs, io.stdin);
+  }
+  await mod[spec.fn](cliOpts);
+  return exitCode;
+}
+
 /**
  * Dispatches Burnoff CLI commands and returns an exit code.
  */
@@ -864,6 +901,8 @@ export async function runCli(argv = process.argv.slice(2), io = { stdout: proces
       return handlePause(positionals, flags, io);
     case 'bypass':
       return handleBypass(positionals, flags, io);
+    case 'hook':
+      return handleHook(positionals, flags, io);
     case 'pr-cost':
       return handlePrCost(flags, io);
     case 'export':

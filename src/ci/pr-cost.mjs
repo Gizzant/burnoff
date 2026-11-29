@@ -482,6 +482,7 @@ export function buildPrCostAttribution(options = {}) {
     const sumRes = readPrSummary(options.summaryPath.trim(), {
       cwd,
       head,
+      expectedHeadSha: options.expectedHeadSha,
       wasteRatioBasis: options.wasteRatioBasis
     });
     if (!sumRes.ok) {
@@ -887,6 +888,7 @@ export function buildPrCostAttribution(options = {}) {
       const sumRes = readPrSummary(defaultSummaryAbs, {
         cwd,
         head,
+        expectedHeadSha: options.expectedHeadSha,
         wasteRatioBasis: options.wasteRatioBasis
       });
       if (!sumRes.ok) {

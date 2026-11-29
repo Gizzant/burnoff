@@ -8,12 +8,17 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { getHomeDir } from '../config/paths.mjs';
+import { loadBurnoffPolicy } from '../config/policy.mjs';
+import { compareSemver } from '../config/semver.mjs';
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../storage/atomic-io.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const PACKAGE_ROOT = path.resolve(__dirname, '../..');
+export const CLAUDE_PRE_SKILL_SHELL_MIN_VERSION = '2.1.332';
 
 export const PRE_TOOL_MATCHER =
   'Bash|PowerShell|Edit|MultiEdit|Write|NotebookEdit|Read|Grep|Glob|Task|Agent|WebFetch|mcp__.*';
@@ -139,8 +144,35 @@ function readJsonObjectSafe(filePath) {
   return {};
 }
 
-function buildHookShimSource(fallbackPackageRoot) {
+/**
+ * Detects the installed Claude Code CLI version (e.g. `2.1.332`), or `null` when unavailable.
+ * Explicit `options.claudeVersion` / `options.claudeCodeVersion` takes precedence for deterministic tests.
+ */
+export function detectInstalledClaudeCodeVersion(options = {}) {
+  const explicit = options.claudeVersion ?? options.claudeCodeVersion ?? null;
+  if (typeof explicit === 'string' && explicit.trim()) {
+    return explicit.trim().match(/(\d+\.\d+\.\d+)/)?.[1] || null;
+  }
+  if (options.detectClaudeVersion === false) return null;
+  try {
+    const exec = options.execFileSyncFn || execFileSync;
+    const raw = exec('claude', ['--version'], {
+      encoding: 'utf8',
+      timeout: 800,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+    return String(raw || '').match(/(\d+\.\d+\.\d+)/)?.[1] || null;
+  } catch {
+    return null; // ignore: absent or unresponsive claude CLI falls back to safe omission
+  }
+}
+
+function buildHookShimSource(fallbackPackageRoot, options = {}) {
   const fallback = normalizeCommandPath(fallbackPackageRoot);
+  const extraGlobalDirs = Array.isArray(options.globalNodeModules)
+    ? options.globalNodeModules.map((d) => String(d || '').trim()).filter(Boolean)
+    : [];
   return `import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -153,7 +185,8 @@ const hookArgMap = {
   statusline: ['scripts', 'burnoff-statusline.mjs'],
   pre: ['hooks', 'pre-tool-use.mjs']
 };
-const targetParts = hookArgMap[process.argv[2]] || hookArgMap.pre;
+const targetKey = hookArgMap[process.argv[2]] ? process.argv[2] : 'pre';
+const targetParts = hookArgMap[targetKey];
 const cwd = process.cwd();
 const parentDir = path.dirname(cwd);
 const shimDir = path.dirname(fileURLToPath(import.meta.url));
@@ -175,6 +208,33 @@ for (const baseDir of [cwd, parentDir, path.join(shimDir, '..')]) {
 
 candidates.push(path.join(${JSON.stringify(fallback)}, ...targetParts));
 
+// Deterministic zero-spawn global npm node_modules probes (never spawns npm inside hooks)
+const globalNodeModules = [...${JSON.stringify(extraGlobalDirs)}];
+if (process.env.APPDATA) {
+  globalNodeModules.push(path.join(process.env.APPDATA, 'npm', 'node_modules'));
+}
+if (process.env.NPM_CONFIG_PREFIX) {
+  globalNodeModules.push(
+    path.join(process.env.NPM_CONFIG_PREFIX, 'lib', 'node_modules'),
+    path.join(process.env.NPM_CONFIG_PREFIX, 'node_modules')
+  );
+}
+if (process.execPath) {
+  const execDir = path.dirname(process.execPath);
+  globalNodeModules.push(
+    path.resolve(execDir, '..', 'lib', 'node_modules'),
+    path.join(execDir, 'node_modules')
+  );
+}
+if (process.env.NODE_PATH) {
+  for (const seg of process.env.NODE_PATH.split(path.delimiter)) {
+    if (seg && seg.trim()) globalNodeModules.push(seg.trim());
+  }
+}
+for (const gm of globalNodeModules) {
+  if (gm) candidates.push(path.join(gm, 'burnoff', ...targetParts));
+}
+
 const resolved = candidates.find((p) => {
   try {
     return fs.existsSync(p);
@@ -184,10 +244,13 @@ const resolved = candidates.find((p) => {
 });
 
 if (!resolved) {
+  const failClosedPre =
+    targetKey === 'pre' &&
+    String(process.env.BURNOFF_PRETOOL_FAIL_MODE || '').trim().toLowerCase() === 'closed';
   process.stderr.write(
-    '[burnoff] Hook target missing (ephemeral npx cache cleared). Install persistently: npm i -D burnoff or npm i -g burnoff.\\n'
+    '[burnoff] Hook target missing (ephemeral npx cache cleared). Install persistently: npm i -g burnoff or npm i -D burnoff.\\n'
   );
-  process.exit(0);
+  process.exit(failClosedPre ? 2 : 0);
 }
 
 // Hooks gate their CLI entrypoint on argv[1]; publish the real hook path so the dynamic import runs it.
@@ -209,8 +272,10 @@ export function buildBurnoffStatuslineCommand({ packageRoot = PACKAGE_ROOT, shim
 }
 
 /**
- * Builds Claude Code `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `SessionStart`,
- * `PreCompact`, and `UserPromptSubmit` hook definitions pointing to Burnoff's fast-shell hooks.
+ * Builds Claude Code hook definitions pointing to Burnoff's fast-shell hooks.
+ * Emits the 6 core events (`PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `SessionStart`,
+ * `PreCompact`, `SubagentStop`) by default; opt-in/version-gated events (`PreSkillShellCommand`,
+ * `UserPromptSubmit`, `PreModelSwitch`, `PostModelSwitch`) are added only when enabled.
  */
 export function buildClaudeHooksConfig(options = {}) {
   const root = path.resolve(options.packageRoot || PACKAGE_ROOT);
@@ -228,21 +293,16 @@ export function buildClaudeHooksConfig(options = {}) {
     : `node "${normalizeCommandPath(path.join(root, 'hooks', 'user-prompt-submit.mjs'))}"`;
   const timeout = Number.isFinite(Number(options.timeout)) ? Number(options.timeout) : 5;
 
-  return {
+  const includeAll = options.includeAllOptionalHooks === true;
+  const includePreSkillShell = includeAll || options.includePreSkillShellCommand === true;
+  const includeUserPromptSubmit = includeAll || options.includeUserPromptSubmit === true;
+  const includeModelSwitchHooks = includeAll || options.includeModelSwitchHooks === true;
+  const includeSubagentStop = options.includeSubagentStop !== false;
+
+  const hooks = {
     PreToolUse: [
       {
         matcher: options.preMatcher || PRE_TOOL_MATCHER,
-        hooks: [
-          {
-            type: 'command',
-            command: preCmd,
-            timeout
-          }
-        ]
-      }
-    ],
-    PreSkillShellCommand: [
-      {
         hooks: [
           {
             type: 'command',
@@ -298,8 +358,11 @@ export function buildClaudeHooksConfig(options = {}) {
           }
         ]
       }
-    ],
-    PreModelSwitch: [
+    ]
+  };
+
+  if (includeSubagentStop) {
+    hooks.SubagentStop = [
       {
         hooks: [
           {
@@ -309,8 +372,25 @@ export function buildClaudeHooksConfig(options = {}) {
           }
         ]
       }
-    ],
-    PostModelSwitch: [
+    ];
+  }
+
+  if (includePreSkillShell) {
+    hooks.PreSkillShellCommand = [
+      {
+        hooks: [
+          {
+            type: 'command',
+            command: preCmd,
+            timeout
+          }
+        ]
+      }
+    ];
+  }
+
+  if (includeModelSwitchHooks) {
+    hooks.PreModelSwitch = [
       {
         hooks: [
           {
@@ -320,8 +400,22 @@ export function buildClaudeHooksConfig(options = {}) {
           }
         ]
       }
-    ],
-    UserPromptSubmit: [
+    ];
+    hooks.PostModelSwitch = [
+      {
+        hooks: [
+          {
+            type: 'command',
+            command: sessionCmd,
+            timeout
+          }
+        ]
+      }
+    ];
+  }
+
+  if (includeUserPromptSubmit) {
+    hooks.UserPromptSubmit = [
       {
         hooks: [
           {
@@ -331,8 +425,10 @@ export function buildClaudeHooksConfig(options = {}) {
           }
         ]
       }
-    ]
-  };
+    ];
+  }
+
+  return hooks;
 }
 
 /**
@@ -343,16 +439,41 @@ export function hasQuotedAntigravityPath(command = '') {
   return /["']/.test(String(command || ''));
 }
 
-/** True when a path is safe to embed unquoted in an Antigravity hook command (no whitespace, not an ephemeral mount). */
+function computeAntigravityWorkspaceHash(cwd = process.cwd()) {
+  return crypto
+    .createHash('sha1')
+    .update(path.resolve(cwd || process.cwd()).toLowerCase())
+    .digest('hex')
+    .slice(0, 10);
+}
+
+function isAncestorWritable(targetPath) {
+  let cur = path.dirname(path.resolve(targetPath));
+  while (cur) {
+    if (fs.existsSync(cur)) {
+      try {
+        fs.accessSync(cur, fs.constants.W_OK);
+        return true;
+      } catch {
+        return false; // ignore: non-writable fallback directory is skipped
+      }
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return false;
+}
+
+/** True when a path contains no whitespace and can be embedded unquoted in an Antigravity hook command. */
 function isSpaceFreeCommandPath(filePath) {
   const norm = normalizeCommandPath(filePath);
-  return !/\s/.test(norm) && !/^\/(?:sessions|mnt|workspaces?)\//i.test(norm);
+  return Boolean(norm) && !/\s/.test(norm);
 }
 
 /**
- * Chooses where the Antigravity hook shim lives so the emitted command never contains whitespace.
- * Antigravity splits hook commands on whitespace (no shell) and spawns them from the workspace root,
- * so relative commands are resolved from `cwd`, never from `.agents/`.
+ * Chooses where the Antigravity hook shim lives so the emitted command is always an
+ * absolute, unquoted, space-free path (eliminating cwd ambiguity across `.agents/` vs workspace root).
  */
 export function planAntigravityShim({
   useShim = false,
@@ -378,45 +499,44 @@ export function planAntigravityShim({
   if (isSpaceFreeCommandPath(homeShim)) {
     return { shimPath: homeShim, relativeShim: null, warnings };
   }
-  if (!isGlobal) {
-    if (isSpaceFreeCommandPath(cwdShim)) {
-      return { shimPath: cwdShim, relativeShim: null, warnings };
-    }
-    return { shimPath: cwdShim, relativeShim: '.burnoff/hook-shim.mjs', warnings };
+  if (!isGlobal && isSpaceFreeCommandPath(cwdShim)) {
+    return { shimPath: cwdShim, relativeShim: null, warnings };
   }
-  const tmpShim = path.join(os.tmpdir(), 'burnoff', 'bin', 'hook-shim.mjs');
+
+  const wsHash = computeAntigravityWorkspaceHash(cwd);
+  const shimFileName = isGlobal ? 'hook-shim.mjs' : `${wsHash}-hook-shim.mjs`;
+  const tmpShim = path.join(os.tmpdir(), 'burnoff', 'bin', shimFileName);
   if (isSpaceFreeCommandPath(tmpShim)) {
     warnings.push(
-      `Home directory contains whitespace; installed the Antigravity hook shim under ${normalizeCommandPath(tmpShim)} (space-free). Re-run "burnoff init --global" if the OS clears the temp directory.`
+      `Workspace/home path contains whitespace; installed the Antigravity hook shim under ${normalizeCommandPath(tmpShim)} (absolute, space-free). Re-run "burnoff init --client antigravity${isGlobal ? ' --global' : ''}" if the OS clears the temp directory.`
     );
     return { shimPath: tmpShim, relativeShim: null, warnings };
   }
+
+  const platformFallback =
+    process.platform === 'win32'
+      ? path.join(process.env.PUBLIC || 'C:\\Users\\Public', '.burnoff', 'bin', shimFileName)
+      : path.posix.join('/tmp', 'burnoff', 'bin', shimFileName);
+  if (isSpaceFreeCommandPath(platformFallback) && isAncestorWritable(platformFallback)) {
+    warnings.push(
+      `Home and temp paths contain whitespace; installed the Antigravity hook shim under ${normalizeCommandPath(platformFallback)} (absolute, space-free).`
+    );
+    return { shimPath: platformFallback, relativeShim: null, warnings };
+  }
+
   warnings.push(
-    'Home directory and temp directory both contain whitespace; Antigravity splits hook commands on whitespace, so the global hook may fail to spawn. Prefer a project-local install (burnoff init --client antigravity).'
+    'Package, workspace, home, and temp directories all contain whitespace; Antigravity splits hook commands on whitespace, so the hook may fail to spawn.'
   );
-  return { shimPath: homeShim, relativeShim: null, warnings };
+  return { shimPath: isGlobal ? homeShim : cwdShim, relativeShim: null, warnings };
 }
 
 function resolveAntigravityHookCommand(hookFileName, shimArg, options = {}) {
-  if (options.relativeShim) {
-    return `node ${options.relativeShim} ${shimArg}`;
-  }
   const root = path.resolve(options.packageRoot || PACKAGE_ROOT);
   const absTarget = options.shimPath
     ? path.resolve(options.shimPath)
     : path.join(root, 'hooks', hookFileName);
   const suffix = options.shimPath ? ` ${shimArg}` : '';
   const normAbs = normalizeCommandPath(absTarget);
-
-  if (isSpaceFreeCommandPath(absTarget)) {
-    return `node ${normAbs}${suffix}`;
-  }
-
-  // Direct callers without a planned shim: Antigravity spawns hooks from the workspace root.
-  if (!options.global && options.cwd) {
-    const relPath = path.relative(path.resolve(options.cwd), absTarget).replace(/\\/g, '/');
-    if (relPath && !/\s/.test(relPath)) return `node ${relPath}${suffix}`;
-  }
   return `node ${normAbs}${suffix}`;
 }
 
@@ -513,42 +633,64 @@ export function initBurnoff(options = {}) {
   let hooks = null;
   let statusLineWired = false;
   if (installClaude) {
+    const policy = options.policy || loadBurnoffPolicy(cwd);
+    const detectedClaudeVersion = detectInstalledClaudeCodeVersion(options);
+    const includePreSkillShellCommand =
+      options.includeAllOptionalHooks === true ||
+      options.includePreSkillShellCommand === true ||
+      (Boolean(detectedClaudeVersion) &&
+        compareSemver(detectedClaudeVersion, CLAUDE_PRE_SKILL_SHELL_MIN_VERSION) >= 0);
+    const includeUserPromptSubmit =
+      options.includeAllOptionalHooks === true ||
+      options.includeUserPromptSubmit === true ||
+      policy.guards?.promptCoachEnabled === true;
+    const includeModelSwitchHooks =
+      options.includeAllOptionalHooks === true ||
+      options.includeModelSwitchHooks === true ||
+      (Boolean(policy.guards?.modelSwitchAction) && policy.guards.modelSwitchAction !== 'allow');
+
     hooks = buildClaudeHooksConfig({
       ...options,
       packageRoot: pkgRoot,
+      includePreSkillShellCommand,
+      includeUserPromptSubmit,
+      includeModelSwitchHooks,
       ...(shimPath ? { shimPath } : {})
     });
 
     const current = readJsonObjectSafe(settingsPath);
-    const existingHooks =
+    const nextHooks =
       current.hooks && typeof current.hooks === 'object' && !Array.isArray(current.hooks)
         ? { ...current.hooks }
         : {};
 
-    const prevPre = filterOutBurnoffMatcherGroups(existingHooks.PreToolUse);
-    const prevPreSkillShell = filterOutBurnoffMatcherGroups(existingHooks.PreSkillShellCommand);
-    const prevPost = filterOutBurnoffMatcherGroups(existingHooks.PostToolUse);
-    const prevPostFail = filterOutBurnoffMatcherGroups(existingHooks.PostToolUseFailure);
-    const prevSessionStart = filterOutBurnoffMatcherGroups(existingHooks.SessionStart);
-    const prevPreCompact = filterOutBurnoffMatcherGroups(existingHooks.PreCompact);
-    const prevPreModelSwitch = filterOutBurnoffMatcherGroups(existingHooks.PreModelSwitch);
-    const prevPostModelSwitch = filterOutBurnoffMatcherGroups(existingHooks.PostModelSwitch);
-    const prevUserPrompt = filterOutBurnoffMatcherGroups(existingHooks.UserPromptSubmit);
+    const managedEvents = [
+      'PreToolUse',
+      'PreSkillShellCommand',
+      'PostToolUse',
+      'PostToolUseFailure',
+      'SessionStart',
+      'PreCompact',
+      'SubagentStop',
+      'PreModelSwitch',
+      'PostModelSwitch',
+      'UserPromptSubmit'
+    ];
+    for (const evt of managedEvents) {
+      const prev = filterOutBurnoffMatcherGroups(nextHooks[evt]);
+      const added = Array.isArray(hooks[evt]) ? hooks[evt] : null;
+      if (added) {
+        nextHooks[evt] = [...prev, ...added];
+      } else if (prev.length > 0) {
+        nextHooks[evt] = prev;
+      } else {
+        delete nextHooks[evt];
+      }
+    }
 
     const nextSettings = {
       ...current,
-      hooks: {
-        ...existingHooks,
-        PreToolUse: [...prevPre, ...hooks.PreToolUse],
-        PreSkillShellCommand: [...prevPreSkillShell, ...hooks.PreSkillShellCommand],
-        PostToolUse: [...prevPost, ...hooks.PostToolUse],
-        PostToolUseFailure: [...prevPostFail, ...hooks.PostToolUseFailure],
-        SessionStart: [...prevSessionStart, ...hooks.SessionStart],
-        PreCompact: [...prevPreCompact, ...hooks.PreCompact],
-        PreModelSwitch: [...prevPreModelSwitch, ...hooks.PreModelSwitch],
-        PostModelSwitch: [...prevPostModelSwitch, ...hooks.PostModelSwitch],
-        UserPromptSubmit: [...prevUserPrompt, ...hooks.UserPromptSubmit]
-      }
+      hooks: nextHooks
     };
     if (!current.statusLine && !options.noStatusline) {
       nextSettings.statusLine = {
@@ -560,7 +702,7 @@ export function initBurnoff(options = {}) {
 
     if (!dryRun) {
       if (shimPath) {
-        atomicWriteFileSync(shimPath, buildHookShimSource(pkgRoot), { encoding: 'utf8' });
+        atomicWriteFileSync(shimPath, buildHookShimSource(pkgRoot, options), { encoding: 'utf8' });
       }
       atomicWriteJsonSync(settingsPath, nextSettings);
     }
@@ -591,7 +733,7 @@ export function initBurnoff(options = {}) {
 
     if (!dryRun) {
       if (agShimPath && agShimPath !== shimPath) {
-        atomicWriteFileSync(agShimPath, buildHookShimSource(pkgRoot), { encoding: 'utf8' });
+        atomicWriteFileSync(agShimPath, buildHookShimSource(pkgRoot, options), { encoding: 'utf8' });
       }
       atomicWriteJsonSync(antigravityHooksPath, nextAg);
     }
@@ -702,6 +844,11 @@ export function uninstallBurnoff(options = {}) {
         if (keptPreCompact.length > 0) nextHooks.PreCompact = keptPreCompact;
         else delete nextHooks.PreCompact;
       }
+      if (nextHooks.SubagentStop) {
+        const keptSubagentStop = filterOutBurnoffMatcherGroups(nextHooks.SubagentStop);
+        if (keptSubagentStop.length > 0) nextHooks.SubagentStop = keptSubagentStop;
+        else delete nextHooks.SubagentStop;
+      }
       for (const modelSwitchEvent of ['PreModelSwitch', 'PostModelSwitch']) {
         if (nextHooks[modelSwitchEvent]) {
           const keptModelSwitch = filterOutBurnoffMatcherGroups(nextHooks[modelSwitchEvent]);
@@ -758,11 +905,23 @@ export function uninstallBurnoff(options = {}) {
   let updatedAntigravityHooks = false;
 
   if (uninstallAntigravity) {
-    const agShimPaths = [path.join(cwd, '.burnoff', 'hook-shim.mjs')];
+    const wsHash = computeAntigravityWorkspaceHash(cwd);
+    const agShimPaths = [
+      path.join(cwd, '.burnoff', 'hook-shim.mjs'),
+      path.join(homeDir, '.burnoff', 'bin', 'hook-shim.mjs'),
+      path.join(os.tmpdir(), 'burnoff', 'bin', `${wsHash}-hook-shim.mjs`)
+    ];
     if (isGlobal) {
+      agShimPaths.push(path.join(os.tmpdir(), 'burnoff', 'bin', 'hook-shim.mjs'));
+    }
+    if (process.platform === 'win32') {
+      const pubRoot = process.env.PUBLIC || 'C:\\Users\\Public';
       agShimPaths.push(
-        path.join(homeDir, '.burnoff', 'bin', 'hook-shim.mjs'),
-        path.join(os.tmpdir(), 'burnoff', 'bin', 'hook-shim.mjs')
+        path.join(pubRoot, '.burnoff', 'bin', isGlobal ? 'hook-shim.mjs' : `${wsHash}-hook-shim.mjs`)
+      );
+    } else {
+      agShimPaths.push(
+        path.posix.join('/tmp', 'burnoff', 'bin', isGlobal ? 'hook-shim.mjs' : `${wsHash}-hook-shim.mjs`)
       );
     }
     for (const agShimPath of agShimPaths) {
@@ -839,11 +998,13 @@ export function uninstallBurnoff(options = {}) {
 
 export default {
   PACKAGE_ROOT,
+  CLAUDE_PRE_SKILL_SHELL_MIN_VERSION,
   PRE_TOOL_MATCHER,
   POST_TOOL_MATCHER,
   SESSION_START_MATCHER,
   ANTIGRAVITY_PRE_TOOL_MATCHER,
   ANTIGRAVITY_POST_TOOL_MATCHER,
+  detectInstalledClaudeCodeVersion,
   buildBurnoffStatuslineCommand,
   buildClaudeHooksConfig,
   buildAntigravityHooksConfig,

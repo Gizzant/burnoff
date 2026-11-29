@@ -448,7 +448,7 @@ test('Phase 4: CLI allow-once and snooze subcommands manage grants cleanly', asy
     const badOut = makeCaptureStream();
     const badErr = makeCaptureStream();
     const badCode = await runCli(
-      ['allow-once', 'DET-20', '--cwd', ws],
+      ['allow-once', 'DET-05', '--cwd', ws],
       { stdout: badOut.stream, stderr: badErr.stream }
     );
     assert.equal(badCode, 1);

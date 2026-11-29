@@ -384,6 +384,7 @@ export function parseClaudeCodeJsonl(rawContent = '') {
   let workspacePath = '';
   let latestModel = null;
   let pendingCompaction = false;
+  let pendingResume = false;
   let latestShapeHash = null;
   let latestEntrypoint = dag.sessionEntrypoint || null;
   let latestToolsUsed = Array.isArray(dag.toolsUsed) ? [...dag.toolsUsed] : [];
@@ -444,6 +445,18 @@ export function parseClaudeCodeJsonl(rawContent = '') {
       pendingCompaction = true;
       pendingAppendedPositions = 0;
       lastAppendedBlockType = null;
+    }
+    const isResumeMarker = Boolean(
+      (node.type === 'system' &&
+        /^(?:resume|session_resume|session_start_resume)$/i.test(String(node.subtype || ''))) ||
+      (/^(?:SessionStart)$/i.test(String(node.hook_event_name || node.hookEventName || '')) &&
+        String(node.source || '').trim().toLowerCase() === 'resume') ||
+      node.isResume ||
+      node.hadResumeBefore ||
+      node.resumedFromSession
+    );
+    if (isResumeMarker) {
+      pendingResume = true;
     }
 
     const toolCalls = Array.isArray(node.tool_calls)
@@ -597,13 +610,47 @@ export function parseClaudeCodeJsonl(rawContent = '') {
     }
     const hasUsage = inputTokens > 0 || cacheReadTokens > 0 || cacheCreationTokens > 0 || outputTokens > 0;
     const hadCompactionBefore = hasUsage ? pendingCompaction : false;
+    const hadResumeBefore = hasUsage
+      ? pendingResume || Boolean(node.hadResumeBefore || node.isResume || node.resumedFromSession)
+      : false;
     if (hasUsage) {
       pendingCompaction = false;
+      pendingResume = false;
     }
     const cacheTtlTier = cacheCreationEphemeral1hInputTokens > 0 ? '1h' : '5m';
     const systemSubtype = node.type === 'system' ? (node.subtype || null) : null;
     const stepToolsUsed = node.type === 'tools-used' && Array.isArray(node.tools) ? [...node.tools] : null;
     const stepEntrypoint = node.entrypoint ? String(node.entrypoint) : latestEntrypoint;
+    const speed =
+      String(usage.speed ?? node.speed ?? msg?.speed ?? '').trim().toLowerCase() || null;
+    const serviceTier =
+      String(usage.service_tier ?? usage.serviceTier ?? node.service_tier ?? node.serviceTier ?? '')
+        .trim()
+        .toLowerCase() || null;
+    const stopReason =
+      String(msg?.stop_reason ?? node.stop_reason ?? node.stopReason ?? '')
+        .trim()
+        .toLowerCase() || null;
+    const requestedModel =
+      String(
+        node.requestedModel ?? node.requested_model ?? msg?.requestedModel ?? msg?.requested_model ?? ''
+      ).trim() || null;
+    const rawPromptCacheRequested = node.promptCacheRequested ?? msg?.promptCacheRequested;
+    const promptCacheRequested =
+      typeof rawPromptCacheRequested === 'boolean' ? rawPromptCacheRequested : null;
+    const rawFallbackCredit =
+      usage.fallback_credit ?? usage.fallbackCredit ?? node.fallback_credit ?? node.fallbackCredit;
+    const fallbackCredit =
+      typeof rawFallbackCredit === 'boolean' ? rawFallbackCredit : null;
+    const hasCacheUsageFields = Boolean(
+      usage.cache_read_input_tokens !== undefined ||
+        usage.cache_creation_input_tokens !== undefined ||
+        usage.cache_creation !== undefined ||
+        node.cache_read_input_tokens !== undefined ||
+        node.cache_creation_input_tokens !== undefined ||
+        node.cacheReadInputTokens !== undefined ||
+        node.cacheCreationInputTokens !== undefined
+    );
     const isMainThread = !node.isSidechain;
     let appendedPositionsSincePrevCall = 0;
 
@@ -631,13 +678,21 @@ export function parseClaudeCodeJsonl(rawContent = '') {
         model: model || latestModel,
         createdAt,
         hadCompactionBefore,
+        hadResumeBefore,
         isCompactSummary: Boolean(node.isCompactSummary),
         isCompactionBoundary: Boolean(isCompactionMarker),
         isSidechain: Boolean(node.isSidechain),
         shapeHash: latestShapeHash || null,
         entrypoint: stepEntrypoint,
         cacheTtlTier,
-        appendedPositionsSincePrevCall
+        appendedPositionsSincePrevCall,
+        speed,
+        serviceTier,
+        stopReason,
+        requestedModel,
+        promptCacheRequested,
+        fallbackCredit,
+        hasCacheUsageFields
       });
     }
 
@@ -677,12 +732,20 @@ export function parseClaudeCodeJsonl(rawContent = '') {
       compactMetadata: node.compactMetadata || null,
       isCompactionBoundary: Boolean(isCompactionMarker),
       hadCompactionBefore,
+      hadResumeBefore,
       isSidechain: Boolean(node.isSidechain),
       shapeHash: latestShapeHash || null,
       toolsUsed: stepToolsUsed,
       entrypoint: stepEntrypoint,
       cacheTtlTier,
-      appendedPositionsSincePrevCall
+      appendedPositionsSincePrevCall,
+      speed,
+      serviceTier,
+      stopReason,
+      requestedModel,
+      promptCacheRequested,
+      fallbackCredit,
+      hasCacheUsageFields
     });
   }
 

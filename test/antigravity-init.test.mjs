@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initBurnoff, uninstallBurnoff, hasQuotedAntigravityPath } from '../src/cli/init.mjs';
+import { initBurnoff, uninstallBurnoff, hasQuotedAntigravityPath, planAntigravityShim } from '../src/cli/init.mjs';
 import { runDoctor, formatDoctorReport } from '../src/cli/doctor.mjs';
 import { runStartupAudit, formatStartupAuditReport } from '../src/cli/startup-audit.mjs';
 import { hasNativeNodeSqlite } from '../src/config/paths.mjs';
@@ -46,31 +46,34 @@ test('initBurnoff --client antigravity merges .agents/hooks.json safely, preserv
     assert.equal(excludeContent.includes('.agents/'), false);
     assert.equal(excludeContent.includes('.burnoff/'), true);
 
-    // Execute the exact PreToolUse hook command from `<repo>/.agents/` cwd (matching Antigravity runtime: shell:false whitespace split)
+    // Execute the exact PreToolUse hook command from BOTH `<repo>/.agents/` and `<repo>` workspace root (shell:false whitespace split)
     const preCmd = written.burnoff.PreToolUse[0].hooks[0].command;
     const postCmd = written.burnoff.PostToolUse[0].hooks[0].command;
     assert.equal(hasQuotedAntigravityPath(preCmd), false, 'Antigravity PreToolUse command must be unquoted');
     assert.equal(hasQuotedAntigravityPath(postCmd), false, 'Antigravity PostToolUse command must be unquoted');
-    assert.equal(preCmd.includes('..\\') || preCmd.includes('../'), false, 'Antigravity hook command must be absolute when no whitespace');
-    assert.equal(postCmd.includes('..\\') || postCmd.includes('../'), false, 'Antigravity hook command must be absolute when no whitespace');
+    assert.equal(preCmd.includes('..\\') || preCmd.includes('../'), false, 'Antigravity hook command must be absolute');
+    assert.equal(postCmd.includes('..\\') || postCmd.includes('../'), false, 'Antigravity hook command must be absolute');
     assert.equal(preCmd.includes('\\'), false, 'Antigravity hook command must use forward slashes');
     assert.equal(postCmd.includes('\\'), false, 'Antigravity hook command must use forward slashes');
 
     const preTokens = preCmd.trim().split(/\s+/);
-    const run = spawnSync(preTokens[0], preTokens.slice(1), {
-      shell: false,
-      cwd: path.join(tmpDir, '.agents'),
-      input: JSON.stringify({
-        conversationId: 'init-smoke',
-        cwd: tmpDir,
-        toolCall: { id: 't1', name: 'run_command', args: { CommandLine: 'cat .env' } }
-      }),
-      encoding: 'utf8',
-      windowsHide: true
-    });
-    assert.equal(run.status, 0, `Hook exited non-zero: stderr=${run.stderr}`);
-    const out = JSON.parse(run.stdout.trim());
-    assert.equal(out.decision, 'deny');
+    assert.equal(path.isAbsolute(preTokens[1]), true, `Expected absolute command target, got: ${preCmd}`);
+    for (const spawnCwd of [path.join(tmpDir, '.agents'), tmpDir]) {
+      const run = spawnSync(preTokens[0], preTokens.slice(1), {
+        shell: false,
+        cwd: spawnCwd,
+        input: JSON.stringify({
+          conversationId: 'init-smoke',
+          cwd: tmpDir,
+          toolCall: { id: 't1', name: 'run_command', args: { CommandLine: 'cat .env' } }
+        }),
+        encoding: 'utf8',
+        windowsHide: true
+      });
+      assert.equal(run.status, 0, `Hook exited non-zero from ${spawnCwd}: stderr=${run.stderr}`);
+      const out = JSON.parse(run.stdout.trim());
+      assert.equal(out.decision, 'deny');
+    }
 
     // Verify AbsolutePath mapping for Antigravity read_file and live doctor spawn probe (BUG-15)
     const readRun = spawnSync(preTokens[0], preTokens.slice(1), {
@@ -109,7 +112,7 @@ test('initBurnoff --client antigravity merges .agents/hooks.json safely, preserv
   }
 });
 
-test('initBurnoff project install uses a space-free workspace-relative shim when packageRoot, home and workspace contain whitespace and doctor probes from the workspace root', async () => {
+test('initBurnoff project install always uses an absolute, space-free shim when packageRoot, home and workspace contain whitespace and runs cleanly from both .agents/ and workspace root', async () => {
   const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff ag space '));
   const pkgWithSpace = path.join(baseTmp, 'pkg');
   const projDir = path.join(baseTmp, 'workspace');
@@ -144,24 +147,28 @@ test('initBurnoff project install uses a space-free workspace-relative shim when
     const projPostCmd = projWritten.burnoff.PostToolUse[0].hooks[0].command;
     assert.equal(hasQuotedAntigravityPath(projPreCmd), false);
     assert.equal(hasQuotedAntigravityPath(projPostCmd), false);
-    // Antigravity spawns hooks from the workspace root, so the relative shim is NOT relative to .agents/.
-    assert.equal(projPreCmd, 'node .burnoff/hook-shim.mjs pre');
-    assert.equal(projPostCmd, 'node .burnoff/hook-shim.mjs post');
-    assert.equal(fs.existsSync(path.join(projDir, '.burnoff', 'hook-shim.mjs')), true);
     assert.equal(projPreCmd.includes('\\'), false);
     assert.equal(projPostCmd.includes('\\'), false);
 
-    // Direct Antigravity-style execution (whitespace split, shell: false) from the workspace root
+    // Must be an absolute space-free command ("node <absShim> pre") so cwd (.agents/ vs repo root) never matters.
     const tokens = projPreCmd.trim().split(/\s+/);
-    const execRun = spawnSync(tokens[0], tokens.slice(1), {
-      shell: false,
-      cwd: projDir,
-      input: JSON.stringify({ conversationId: 'ag-space-proj', cwd: projDir, toolCall: { name: 'run_command', args: { CommandLine: 'git status' } } }),
-      encoding: 'utf8',
-      windowsHide: true
-    });
-    assert.equal(execRun.status, 0, execRun.stderr);
-    assert.equal(JSON.parse(execRun.stdout.trim()).decision, 'allow');
+    const postTokens = projPostCmd.trim().split(/\s+/);
+    assert.equal(tokens.length, 3, `Expected absolute "node <shim> pre", got: ${projPreCmd}`);
+    assert.equal(postTokens.length, 3, `Expected absolute "node <shim> post", got: ${projPostCmd}`);
+    assert.equal(path.isAbsolute(tokens[1]), true, `Expected absolute shim path, got: ${tokens[1]}`);
+    assert.equal(fs.existsSync(tokens[1]), true, `Expected shim file to exist at ${tokens[1]}`);
+
+    for (const spawnCwd of [projDir, path.join(projDir, '.agents')]) {
+      const execRun = spawnSync(tokens[0], tokens.slice(1), {
+        shell: false,
+        cwd: spawnCwd,
+        input: JSON.stringify({ conversationId: 'ag-space-proj', cwd: projDir, toolCall: { name: 'run_command', args: { CommandLine: 'git status' } } }),
+        encoding: 'utf8',
+        windowsHide: true
+      });
+      assert.equal(execRun.status, 0, `${spawnCwd}: ${execRun.stderr}`);
+      assert.equal(JSON.parse(execRun.stdout.trim()).decision, 'allow');
+    }
 
     const projDoctor = await runDoctor({ cwd: projDir, homeDir: tmpHome, skipDaemonCheck: true });
     assert.equal(projDoctor.antigravityHooks?.healthCheck?.checked, true);
@@ -174,9 +181,34 @@ test('initBurnoff project install uses a space-free workspace-relative shim when
     const quotedDoc = await runDoctor({ cwd: projDir, homeDir: tmpHome, skipDaemonCheck: true });
     assert.equal(quotedDoc.antigravityHooks?.healthCheck?.ok, false);
     assert.match(quotedDoc.antigravityHooks?.healthCheck?.error || '', /Quoted path/);
+    // Clean up any temp shim created outside baseTmp
+    uninstallBurnoff({ cwd: projDir, homeDir: tmpHome, client: 'antigravity' });
   } finally {
     fs.rmSync(baseTmp, { recursive: true, force: true });
   }
+});
+
+test('BUG-19: planAntigravityShim accepts /workspaces, /mnt, and /sessions paths directly and never emits a relative shim', () => {
+  for (const [cwd, homeDir, pkgRoot] of [
+    ['/workspaces/demo-repo', '/home/vscode', '/workspaces/demo-repo/node_modules/burnoff'],
+    ['/mnt/c/dev/demo-repo', '/home/wsluser', '/mnt/c/dev/demo-repo/node_modules/burnoff'],
+    ['/sessions/abc123/repo', '/home/runner', '/sessions/abc123/node_modules/burnoff']
+  ]) {
+    const plan = planAntigravityShim({ useShim: false, isGlobal: false, cwd, homeDir, pkgRoot });
+    assert.equal(plan.relativeShim, null, `Never emit relative shim for ${cwd}`);
+    assert.equal(plan.shimPath, null, `Direct hook targets under ${cwd} should not need a shim`);
+  }
+
+  const npxPlan = planAntigravityShim({
+    useShim: true,
+    isGlobal: false,
+    cwd: '/workspaces/demo-repo',
+    homeDir: '/home/vscode',
+    pkgRoot: '/home/vscode/.npm/_npx/12345/node_modules/burnoff'
+  });
+  assert.equal(npxPlan.relativeShim, null);
+  assert.ok(npxPlan.shimPath && !/\s/.test(npxPlan.shimPath));
+  assert.equal(npxPlan.shimPath.replace(/\\/g, '/').endsWith('/workspaces/demo-repo/.burnoff/hook-shim.mjs'), true);
 });
 
 test('initBurnoff --client antigravity --global writes ~/.gemini/config/hooks.json and doctor/startup-audit detect it', async () => {
@@ -308,7 +340,35 @@ test('initBurnoff --global installs a space-free absolute shim when packageRoot 
     const quotedPostDoc = await runDoctor({ cwd: projDir, homeDir: tmpHome, skipDaemonCheck: true });
     assert.equal(quotedPostDoc.antigravityHooks?.healthCheck?.ok, false);
     assert.match(quotedPostDoc.antigravityHooks?.healthCheck?.error || '', /Quoted path/);
+    // Clean up any temp shim created outside baseTmp
+    uninstallBurnoff({ cwd: projDir, homeDir: tmpHome, client: 'antigravity', global: true });
   } finally {
     fs.rmSync(baseTmp, { recursive: true, force: true });
   }
+});
+
+test('BUG-19: planAntigravityShim emits workspace-hashed temp shim when packageRoot, homeDir, and cwd all contain spaces', () => {
+  const spacedPlan = planAntigravityShim({
+    useShim: false,
+    isGlobal: false,
+    cwd: path.join(os.tmpdir(), 'my project with spaces'),
+    homeDir: path.join(os.tmpdir(), 'my home with spaces'),
+    pkgRoot: path.join(os.tmpdir(), 'my pkg with spaces')
+  });
+  assert.equal(spacedPlan.relativeShim, null);
+  assert.ok(spacedPlan.shimPath && path.isAbsolute(spacedPlan.shimPath));
+  assert.equal(/\s/.test(spacedPlan.shimPath), false, `Expected space-free fallback shim, got: ${spacedPlan.shimPath}`);
+  assert.match(path.basename(spacedPlan.shimPath), /^[0-9a-f]{10}-hook-shim\.mjs$/);
+
+  const globalSpacedPlan = planAntigravityShim({
+    useShim: false,
+    isGlobal: true,
+    cwd: path.join(os.tmpdir(), 'my project with spaces'),
+    homeDir: path.join(os.tmpdir(), 'my home with spaces'),
+    pkgRoot: path.join(os.tmpdir(), 'my pkg with spaces')
+  });
+  assert.equal(globalSpacedPlan.relativeShim, null);
+  assert.ok(globalSpacedPlan.shimPath && path.isAbsolute(globalSpacedPlan.shimPath));
+  assert.equal(/\s/.test(globalSpacedPlan.shimPath), false);
+  assert.equal(path.basename(globalSpacedPlan.shimPath), 'hook-shim.mjs');
 });

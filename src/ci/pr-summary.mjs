@@ -1,9 +1,9 @@
 /**
  * @file src/ci/pr-summary.mjs
- * Zero-Secret PR Usage Summary Exporter & Ephemeral CI Runner Verifier (`burnoff-pr-summary/v1`).
+ * Zero-Secret PR Usage Summary Exporter & Ephemeral CI Runner Reader (`burnoff-pr-summary/v1`).
  *
- * Exports sanitized, integrity-hashed branch/PR token & cost summaries locally so
- * ephemeral CI runners without `~/.claude/projects/` transcripts can verify and gate PRs
+ * Exports sanitized, SHA-256 checksummed branch/PR token & cost summaries locally so
+ * ephemeral CI runners without `~/.claude/projects/` transcripts can hydrate and gate self-reported usage
  * without leaking prompts, credentials, author PII, or local OS paths.
  * Zero runtime dependencies, zero network calls.
  */
@@ -154,7 +154,61 @@ export function resolveGitHeadSha(cwd, head = 'HEAD') {
 }
 
 /**
- * Computes deterministic SHA-256 integrity digest over the signed PR summary payload.
+ * Resolves `pull_request.head.sha` when running inside GitHub Actions `pull_request` workflows.
+ */
+function resolveExpectedHeadShaFromGithubEvent() {
+  if (process.env.GITHUB_ACTIONS !== 'true') return null;
+  const eventPath = process.env.GITHUB_EVENT_PATH;
+  if (!eventPath || !fs.existsSync(eventPath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(eventPath, 'utf8'));
+    const sha = parsed?.pull_request?.head?.sha;
+    return typeof sha === 'string' && sha.trim() ? sha.trim() : null;
+  } catch {
+    return null; // ignore: unreadable GitHub event payload falls back to git HEAD resolution
+  }
+}
+
+/**
+ * Checks whether `expectedHeadSha` is a direct single commit on top of `docHeadSha`
+ * that modified only the committed PR summary file itself.
+ */
+function isSingleSummaryOnlyCommit(cwd, docHeadSha, expectedHeadSha, absSummaryPath) {
+  if (!cwd || !docHeadSha || !expectedHeadSha || !absSummaryPath) return false;
+  try {
+    const parentSha = String(
+      execFileSync('git', ['rev-parse', '--verify', '--quiet', `${expectedHeadSha}^1`], {
+        cwd,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore']
+      }) || ''
+    ).trim();
+    if (!parentSha || parentSha !== docHeadSha) return false;
+
+    const changedRaw = String(
+      execFileSync('git', ['diff', '--name-only', docHeadSha, expectedHeadSha], {
+        cwd,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore']
+      }) || ''
+    ).trim();
+    if (!changedRaw) return false;
+
+    const relSummary = sanitizeRepoPath(absSummaryPath, cwd).replace(/^\.\//, '');
+    if (!relSummary) return false;
+    const changedFiles = changedRaw
+      .split(/\r?\n/)
+      .map((line) => line.trim().replace(/\\/g, '/').replace(/^\.\//, ''))
+      .filter(Boolean);
+    return changedFiles.length > 0 && changedFiles.every((f) => f === relSummary);
+  } catch {
+    return false; // ignore: missing git history falls back to standard staleness notice
+  }
+}
+
+/**
+ * Computes deterministic SHA-256 checksum digest over an exported PR summary payload
+ * for corruption detection on self-reported usage summaries.
  */
 export function computePrSummaryDigest(doc = {}) {
   const payload = canonicalizeValue({
@@ -349,7 +403,8 @@ export function writePrSummary(report, options = {}) {
 }
 
 /**
- * Reads, integrity-verifies, and hydrates a `.burnoff-ci/pr-summary.json` into a `pr-cost` report.
+ * Reads, checksum-verifies, and hydrates a `.burnoff-ci/pr-summary.json` into a `pr-cost` report
+ * for self-reported PR usage accounting.
  */
 export function readPrSummary(summaryPath, options = {}) {
   const cwd = path.resolve(options.cwd || process.cwd());
@@ -393,24 +448,28 @@ export function readPrSummary(summaryPath, options = {}) {
       return {
         ok: false,
         code: 'SUMMARY_INTEGRITY_MISMATCH',
-        error: 'PR summary integrity digest mismatch (file may be corrupted or modified). Re-run `burnoff pr-cost --write-summary`.'
+        error: 'PR summary checksum mismatch (file may be corrupted or modified). Re-run `burnoff pr-cost --write-summary`.'
       };
     }
   }
 
   const expectedHeadSha =
-    options.expectedHeadSha !== undefined
-      ? options.expectedHeadSha
-      : resolveGitHeadSha(cwd, options.head || doc.head || 'HEAD');
+    options.expectedHeadSha !== undefined &&
+    options.expectedHeadSha !== null &&
+    String(options.expectedHeadSha).trim()
+      ? String(options.expectedHeadSha).trim()
+      : resolveExpectedHeadShaFromGithubEvent() || resolveGitHeadSha(cwd, options.head || doc.head || 'HEAD');
 
   const notices = sanitizeNotices(doc.notices).notices;
   let stale = false;
   if (expectedHeadSha && doc.headSha && expectedHeadSha !== doc.headSha) {
-    stale = true;
-    notices.push({
-      code: 'STALE_PR_SUMMARY',
-      message: `PR summary was exported at ${String(doc.headSha).slice(0, 7)}, current HEAD is ${String(expectedHeadSha).slice(0, 7)}; re-run 'burnoff pr-cost --write-summary' to refresh.`
-    });
+    if (!isSingleSummaryOnlyCommit(cwd, doc.headSha, expectedHeadSha, absPath)) {
+      stale = true;
+      notices.push({
+        code: 'STALE_PR_SUMMARY',
+        message: `PR summary was exported at ${String(doc.headSha).slice(0, 7)}, current HEAD is ${String(expectedHeadSha).slice(0, 7)}; re-run 'burnoff pr-cost --write-summary' to refresh.`
+      });
+    }
   }
 
   const summary = pickSummaryFields(doc.summary);

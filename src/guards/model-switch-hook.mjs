@@ -85,6 +85,7 @@ export function runModelSwitchHook(event = {}, options = {}) {
   }
 
   const detectorIds = [...new Set(evalResult.findings.map((f) => f.detectorId))];
+  const subTypes = [...new Set(evalResult.findings.map((f) => f.subType).filter(Boolean))];
   const reason = evalResult.findings.map((f) => f.reason).join('\n');
 
   if (evalResult.decision === 'deny') {
@@ -93,7 +94,14 @@ export function runModelSwitchHook(event = {}, options = {}) {
       stdout: '',
       stderr: reason,
       detectorIds,
-      verdict: { triggered: true, detectorId: detectorIds[0], detectorIds, decision: 'deny', reason }
+      verdict: {
+        triggered: true,
+        detectorId: detectorIds[0],
+        detectorIds,
+        ...(subTypes[0] ? { subType: subTypes[0], subTypes } : {}),
+        decision: 'deny',
+        reason
+      }
     };
   }
 
@@ -116,6 +124,7 @@ export function runModelSwitchHook(event = {}, options = {}) {
       triggered: true,
       detectorId: detectorIds[0],
       detectorIds,
+      ...(subTypes[0] ? { subType: subTypes[0], subTypes } : {}),
       decision: 'allow',
       reason,
       additionalContext: reason

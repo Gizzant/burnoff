@@ -7,6 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import {
   MIN_NODE_VERSION,
@@ -28,7 +29,12 @@ import { getSavedQuotaReceiptSummary, rotateMonthlyLedger } from '../storage/led
 import { openBurnoffDb, resolveFallbackDbPath } from '../storage/sqlite-client.mjs';
 import { sendDaemonRpc, resolveFastIpcPipePath } from '../ipc/fast-client.mjs';
 import { resolvePostOutputMode } from '../guards/post-tool-engine.mjs';
-import { hasQuotedAntigravityPath } from './init.mjs';
+import { compareSemver } from '../config/semver.mjs';
+import {
+  CLAUDE_PRE_SKILL_SHELL_MIN_VERSION,
+  detectInstalledClaudeCodeVersion,
+  hasQuotedAntigravityPath
+} from './init.mjs';
 import { checkHookHealth, formatHookHealthLines } from './hook-health.mjs';
 
 function extractAllCommands(groups) {
@@ -287,7 +293,149 @@ function claudeSettingsWireBurnoff(settingsPath) {
   }
 }
 
-function inspectHookWiring(cwd, homeDir = getHomeDir()) {
+const CLAUDE_SHIM_ARG_MAP = {
+  post: ['hooks', 'post-tool-use.mjs'],
+  session: ['hooks', 'session-lifecycle.mjs'],
+  prompt: ['hooks', 'user-prompt-submit.mjs'],
+  statusline: ['scripts', 'burnoff-statusline.mjs'],
+  pre: ['hooks', 'pre-tool-use.mjs']
+};
+
+function parseNodeHookCommand(command = '') {
+  const trimmed = String(command || '').trim();
+  const m = trimmed.match(/^(?:node|"[^"]*node(?:\.exe)?")\s+(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s+([^\s"']+))?/i);
+  if (!m) return null;
+  const entry = m[1] || m[2] || m[3] || '';
+  const arg = m[4] || '';
+  return { entry, arg };
+}
+
+function collectBurnoffHookCommands(hooksObj = {}) {
+  const cmds = [];
+  for (const groups of Object.values(hooksObj || {})) {
+    for (const cmd of extractAllCommands(groups)) {
+      if (
+        /(?:pre|post)-tool-use\.mjs|session-lifecycle\.mjs|user-prompt-submit\.mjs|burnoff-hook-shim\.mjs|hook-shim\.mjs/i.test(
+          cmd
+        )
+      ) {
+        cmds.push(cmd);
+      }
+    }
+  }
+  return [...new Set(cmds)];
+}
+
+function resolveShimCandidates(shimPath, arg, cwd) {
+  const targetParts = CLAUDE_SHIM_ARG_MAP[arg] || CLAUDE_SHIM_ARG_MAP.pre;
+  const parentDir = path.dirname(cwd);
+  const shimDir = path.dirname(shimPath);
+  const candidates = [
+    path.join(cwd, 'node_modules', 'burnoff', ...targetParts),
+    path.join(parentDir, 'node_modules', 'burnoff', ...targetParts),
+    path.join(shimDir, '..', 'node_modules', 'burnoff', ...targetParts)
+  ];
+
+  for (const baseDir of [cwd, parentDir, path.join(shimDir, '..')]) {
+    try {
+      const req = createRequire(path.join(baseDir, 'package.json'));
+      const pkgPath = req.resolve('burnoff/package.json');
+      candidates.push(path.join(path.dirname(pkgPath), ...targetParts));
+    } catch {
+      // ignore: missing local dependency resolution falls through
+    }
+  }
+
+  try {
+    const src = fs.readFileSync(shimPath, 'utf8');
+    const pushMatch = src.match(/candidates\.push\(path\.join\(("[^"]+"),\s*\.\.\.targetParts\)\)/);
+    if (pushMatch && pushMatch[1]) {
+      const fallbackRoot = JSON.parse(pushMatch[1]);
+      if (fallbackRoot) {
+        candidates.push(path.join(fallbackRoot, ...targetParts));
+      }
+    }
+    const extraMatch = src.match(/const globalNodeModules = \[\.\.\.(\[[^\]]*\])\]/);
+    if (extraMatch && extraMatch[1]) {
+      const extraDirs = JSON.parse(extraMatch[1]);
+      if (Array.isArray(extraDirs)) {
+        for (const gm of extraDirs) {
+          if (gm) candidates.push(path.join(String(gm), 'burnoff', ...targetParts));
+        }
+      }
+    }
+  } catch {
+    // ignore: unreadable shim source stops at default probes
+  }
+
+  const globalDirs = [];
+  if (process.env.APPDATA) {
+    globalDirs.push(path.join(process.env.APPDATA, 'npm', 'node_modules'));
+  }
+  if (process.env.NPM_CONFIG_PREFIX) {
+    globalDirs.push(
+      path.join(process.env.NPM_CONFIG_PREFIX, 'lib', 'node_modules'),
+      path.join(process.env.NPM_CONFIG_PREFIX, 'node_modules')
+    );
+  }
+  if (process.execPath) {
+    const execDir = path.dirname(process.execPath);
+    globalDirs.push(path.resolve(execDir, '..', 'lib', 'node_modules'), path.join(execDir, 'node_modules'));
+  }
+  if (process.env.NODE_PATH) {
+    for (const seg of process.env.NODE_PATH.split(path.delimiter)) {
+      if (seg && seg.trim()) globalDirs.push(seg.trim());
+    }
+  }
+  for (const gm of globalDirs) {
+    candidates.push(path.join(gm, 'burnoff', ...targetParts));
+  }
+
+  return candidates;
+}
+
+function verifyClaudeHookTargets(commands, cwd) {
+  if (!Array.isArray(commands) || commands.length === 0) {
+    return { checked: false, ok: true, missingTargets: [], error: null };
+  }
+  const missingTargets = [];
+  for (const command of commands) {
+    const parsed = parseNodeHookCommand(command);
+    if (!parsed || !parsed.entry) continue;
+    const absEntry = path.isAbsolute(parsed.entry)
+      ? parsed.entry
+      : path.resolve(cwd, parsed.entry);
+    if (!fs.existsSync(absEntry)) {
+      missingTargets.push({ command, target: absEntry, reason: `Missing hook entrypoint: ${absEntry}` });
+      continue;
+    }
+    if (/(?:burnoff-)?hook-shim\.mjs$/i.test(absEntry)) {
+      const candidates = resolveShimCandidates(absEntry, parsed.arg || 'pre', cwd);
+      const found = candidates.some((c) => {
+        try {
+          return fs.existsSync(c);
+        } catch {
+          return false; // ignore: unreadable candidate counts as missing
+        }
+      });
+      if (!found) {
+        missingTargets.push({
+          command,
+          target: absEntry,
+          reason: 'Shim target missing (ephemeral npx cache cleared). Install with "npm i -g burnoff" and re-run "burnoff init".'
+        });
+      }
+    }
+  }
+  return {
+    checked: true,
+    ok: missingTargets.length === 0,
+    missingTargets,
+    error: missingTargets[0]?.reason || null
+  };
+}
+
+function inspectHookWiring(cwd, homeDir = getHomeDir(), options = {}) {
   const settingsLocalPath = path.join(cwd, '.claude', 'settings.local.json');
   const globalSettingsPath = path.join(homeDir, '.claude', 'settings.json');
   // Project settings win; fall back to a global Claude install (~/.claude/settings.json).
@@ -300,6 +448,8 @@ function inspectHookWiring(cwd, homeDir = getHomeDir()) {
   let postToolFailureHook = false;
   let sessionStartHook = false;
   let preCompactHook = false;
+  let preSkillShellHook = false;
+  let targetHealth = { checked: false, ok: true, missingTargets: [], error: null };
 
   if (fs.existsSync(activeSettingsPath)) {
     try {
@@ -319,8 +469,27 @@ function inspectHookWiring(cwd, homeDir = getHomeDir()) {
       postToolFailureHook = containsHook(hooks.PostToolUseFailure, 'post-tool-use.mjs', ' post');
       sessionStartHook = containsHook(hooks.SessionStart, 'session-lifecycle.mjs', ' session');
       preCompactHook = containsHook(hooks.PreCompact, 'session-lifecycle.mjs', ' session');
+      preSkillShellHook = containsHook(hooks.PreSkillShellCommand, 'pre-tool-use.mjs', ' pre');
+      targetHealth = verifyClaudeHookTargets(collectBurnoffHookCommands(hooks), cwd);
     } catch (err) {
       void err; // ignore: malformed settings.local.json reported as unwired
+    }
+  }
+
+  let preSkillShellVersionWarning = null;
+  let detectedClaudeVersion = null;
+  if (preSkillShellHook) {
+    detectedClaudeVersion = detectInstalledClaudeCodeVersion({
+      claudeVersion: options.claudeVersion,
+      claudeCodeVersion: options.claudeCodeVersion,
+      detectClaudeVersion: options.detectClaudeVersion,
+      execFileSyncFn: options.execFileSyncFn
+    });
+    if (
+      detectedClaudeVersion &&
+      compareSemver(detectedClaudeVersion, CLAUDE_PRE_SKILL_SHELL_MIN_VERSION) === -1
+    ) {
+      preSkillShellVersionWarning = `PreSkillShellCommand is wired, which opens a startup dialog on Claude Code v${detectedClaudeVersion} (< v${CLAUDE_PRE_SKILL_SHELL_MIN_VERSION}). Re-run "burnoff init" to remove it.`;
     }
   }
 
@@ -359,6 +528,10 @@ function inspectHookWiring(cwd, homeDir = getHomeDir()) {
     postToolFailureHook,
     sessionStartHook,
     preCompactHook,
+    preSkillShellHook,
+    detectedClaudeVersion,
+    preSkillShellVersionWarning,
+    targetHealth,
     excludePath,
     gitExcludeProtected
   };
@@ -417,7 +590,7 @@ export async function runDoctor(options = {}) {
   const nodeSupported = isSupportedNodeVersion(nodeVersion);
   const nativeSqlite = hasNativeNodeSqlite(nodeVersion);
   const policy = loadBurnoffPolicy(cwd);
-  const hooks = inspectHookWiring(cwd, homeDir);
+  const hooks = inspectHookWiring(cwd, homeDir, options);
   const antigravityHooks = inspectAntigravityHookWiring(cwd, homeDir, options);
   const fts5DbPath = getDefaultToolLogsDbPath(explicitHomeDir);
   const fts5Stats = getFts5CompressionStats(fts5DbPath, { homeDir: explicitHomeDir });
@@ -497,16 +670,29 @@ export async function runDoctor(options = {}) {
     hookHealth &&
       ((hookHealth.claudeCode?.errors || 0) > 0 || (hookHealth.antigravity?.failures || 0) > 0)
   );
+  const claudeTargetMissing = Boolean(hooks.installed && hooks.targetHealth?.checked && !hooks.targetHealth.ok);
+  const agTargetMissing = Boolean(
+    antigravityHooks.installed &&
+      antigravityHooks.healthCheck?.checked &&
+      !antigravityHooks.healthCheck.ok &&
+      /(?:Hook target missing|MODULE_NOT_FOUND|Cannot find module|ENOENT|missing hook|missing target)/i.test(
+        String(antigravityHooks.healthCheck.error || '')
+      )
+  );
+  const hasMissingTargets = claudeTargetMissing || agTargetMissing;
   const hooksDegraded =
     (hooks.installed && !hooks.postToolFailureHook) ||
+    Boolean(hooks.preSkillShellVersionWarning) ||
     (antigravityHooks.installed && antigravityHooks.healthCheck?.checked && !antigravityHooks.healthCheck.ok) ||
     hookHealthFailed;
   const status = !nodeSupported
     ? 'ERROR'
-    : (!nativeSqlite || policy.parseError || !anyHooksInstalled || hooksDegraded ? 'WARN' : 'OK');
+    : hasMissingTargets
+      ? 'FAIL'
+      : (!nativeSqlite || policy.parseError || !anyHooksInstalled || hooksDegraded ? 'WARN' : 'OK');
 
   return {
-    ok: nodeSupported,
+    ok: nodeSupported && !hasMissingTargets,
     status,
     cwd,
     burnoffHome: getBurnoffHomeDir(explicitHomeDir),
@@ -587,6 +773,12 @@ export function formatDoctorReport(report = {}) {
     `  Ledger        : $${Number(report.ledger?.avoidedWriteUSD || 0).toFixed(4)} avoided | $${Number(report.ledger?.platformCacheUSD || 0).toFixed(4)} cache discount (${report.ledger?.entryCount ?? 0} receipts)`,
     `  Atomic I/O    : ${report.atomicIo?.renameRetries ?? 0} rename retries, ${report.atomicIo?.renameExhausted ?? 0} exhausted`
   ];
+  if (report.hooks?.targetHealth?.checked && !report.hooks.targetHealth.ok) {
+    lines.push(`  Claude Target : FAIL (${report.hooks.targetHealth.error || 'missing hook target'})`);
+  }
+  if (report.hooks?.preSkillShellVersionWarning) {
+    lines.push(`  Claude Compat : WARN (${report.hooks.preSkillShellVersionWarning})`);
+  }
   if (report.policy?.parseError) {
     lines.push(
       `  Policy parse error: ${report.policy.parseErrorMessage || 'malformed .burnoff.yaml'} (policy defaults are in effect)`

@@ -395,15 +395,18 @@ function unquoteYamlScalar(raw = '') {
 }
 
 /**
- * Parses `name` and `description` from SKILL.md YAML frontmatter, including multi-line block scalars.
+ * Parses `name`, `description`, `model`, and `context` from SKILL.md / command YAML frontmatter,
+ * including multi-line block scalars for `description`.
  */
 export function parseSkillFrontmatter(markdown = '') {
   const fmMatch = String(markdown || '').match(/^---\r?\n([\s\S]*?)\r?\n---/);
-  if (!fmMatch) return { hasFrontmatter: false, name: null, description: null };
+  if (!fmMatch) return { hasFrontmatter: false, name: null, description: null, model: null, context: null };
 
   const lines = fmMatch[1].split(/\r?\n/);
   let name = null;
   let description = null;
+  let model = null;
+  let context = null;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
@@ -415,6 +418,16 @@ export function parseSkillFrontmatter(markdown = '') {
 
     if (key === 'name') {
       name = unquoteYamlScalar(rawVal) || null;
+      continue;
+    }
+
+    if (key === 'model') {
+      model = unquoteYamlScalar(rawVal) || null;
+      continue;
+    }
+
+    if (key === 'context') {
+      context = unquoteYamlScalar(rawVal) || null;
       continue;
     }
 
@@ -447,7 +460,7 @@ export function parseSkillFrontmatter(markdown = '') {
     }
   }
 
-  return { hasFrontmatter: true, name, description };
+  return { hasFrontmatter: true, name, description, model, context };
 }
 
 function collectSkillMarkdownFiles(rootDir) {
@@ -547,6 +560,169 @@ export function auditSkillFrontmatterLimits({ cwd, harness = 'claude-code' } = {
   }
 
   return lints;
+}
+
+function collectCommandMarkdownFiles(rootDir, maxDepth = 3) {
+  const out = [];
+  if (!rootDir || !fs.existsSync(rootDir)) return out;
+  const walk = (dir, depth) => {
+    if (depth > maxDepth) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return; // ignore: unreadable command directory
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full, depth + 1);
+      } else if (entry.isFile() && /\.md$/i.test(entry.name)) {
+        out.push(full);
+      }
+    }
+  };
+  walk(rootDir, 0);
+  return out.sort();
+}
+
+function normalizeModelFamily(raw = '') {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s || s === 'inherit' || s === 'default') return '';
+  if (s === 'opusplan') return 'opusplan';
+  if (s === 'opus' || s.startsWith('claude-opus')) return 'opus';
+  if (s === 'sonnet' || s.startsWith('claude-sonnet')) return 'sonnet';
+  if (s === 'haiku' || s.startsWith('claude-haiku')) return 'haiku';
+  return s;
+}
+
+/**
+ * BO-CFG-22: Audits `opusplan` model configuration (mid-session Opus/Sonnet toggle cache rebuilds)
+ * and skill/command `model:` frontmatter pins without `context: fork`.
+ */
+export function auditModelSwitchConfigRisks({
+  settingsLayers = [],
+  cwd = '',
+  homeDir = '',
+  env = process.env,
+  repoOnly = false,
+  harness = 'claude-code'
+} = {}) {
+  let configuredModel = '';
+  let configuredModelSource = '.claude/settings.json';
+
+  for (const layer of settingsLayers) {
+    const parsed = layer?.doc?.parsed;
+    const label = String(layer?.label || layer?.doc?.path || 'settings.json').replace(/\\/g, '/');
+    if (!parsed || typeof parsed !== 'object') continue;
+    if (typeof parsed.model === 'string' && parsed.model.trim()) {
+      configuredModel = parsed.model.trim();
+      configuredModelSource = label;
+    }
+    if (parsed.env && typeof parsed.env === 'object' && typeof parsed.env.ANTHROPIC_MODEL === 'string' && parsed.env.ANTHROPIC_MODEL.trim()) {
+      configuredModel = parsed.env.ANTHROPIC_MODEL.trim();
+      configuredModelSource = label;
+    }
+  }
+
+  if (!repoOnly && env && typeof env.ANTHROPIC_MODEL === 'string' && env.ANTHROPIC_MODEL.trim()) {
+    configuredModel = env.ANTHROPIC_MODEL.trim();
+    configuredModelSource = 'env';
+  }
+
+  const lints = [];
+  const configuredFamily = normalizeModelFamily(configuredModel);
+  const opusplanConfigured = configuredFamily === 'opusplan';
+
+  if (opusplanConfigured) {
+    lints.push({
+      ruleId: 'BO-CFG-22',
+      severity: 'warn',
+      harness,
+      file: configuredModelSource,
+      message:
+        `OpusPlan Mode Toggle Cache Rebuild Risk (BO-CFG-22): Configured model "${configuredModel}" ` +
+        'switches between Opus (plan) and Sonnet (execution) mid-session, forcing a full cold prompt-cache rebuild on every mode toggle.',
+      remediation:
+        'Pin a single session model (e.g., Opus or Sonnet) and delegate contrasting subtasks to subagents, or accept the cold rebuild only at clean task boundaries.'
+    });
+  }
+
+  const candidateFiles = [];
+  if (cwd) {
+    for (const fp of collectSkillMarkdownFiles(path.join(cwd, '.claude', 'skills'))) {
+      candidateFiles.push({ path: fp, kind: 'skill' });
+    }
+    for (const fp of collectCommandMarkdownFiles(path.join(cwd, '.claude', 'commands'))) {
+      candidateFiles.push({ path: fp, kind: 'command' });
+    }
+  }
+  if (!repoOnly && homeDir) {
+    for (const fp of collectSkillMarkdownFiles(path.join(homeDir, '.claude', 'skills'))) {
+      candidateFiles.push({ path: fp, kind: 'skill' });
+    }
+    for (const fp of collectCommandMarkdownFiles(path.join(homeDir, '.claude', 'commands'))) {
+      candidateFiles.push({ path: fp, kind: 'command' });
+    }
+  }
+
+  const seen = new Set();
+  const mismatchedFiles = [];
+  for (const item of candidateFiles) {
+    let dedupeKey = canonicalizePath(item.path);
+    try {
+      dedupeKey = canonicalizePath(fs.realpathSync(item.path));
+    } catch {
+      // ignore: fallback to canonicalized path when realpath fails
+    }
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    let text = '';
+    try {
+      text = fs.readFileSync(item.path, 'utf8');
+    } catch {
+      continue; // ignore: unreadable skill or command markdown file
+    }
+    const fm = parseSkillFrontmatter(text);
+    if (!fm.hasFrontmatter || !fm.model) continue;
+    if (String(fm.context || '').trim().toLowerCase() === 'fork') continue;
+
+    const pinnedFamily = normalizeModelFamily(fm.model);
+    if (!pinnedFamily) continue;
+    if (configuredFamily && configuredFamily !== 'opusplan' && pinnedFamily === configuredFamily) {
+      continue;
+    }
+
+    const normPath = item.path.replace(/\\/g, '/');
+    mismatchedFiles.push({
+      file: normPath,
+      kind: item.kind,
+      pinnedModel: fm.model,
+      configuredModel: configuredModel || null
+    });
+    lints.push({
+      ruleId: 'BO-CFG-22',
+      severity: 'warn',
+      harness,
+      file: normPath,
+      message:
+        `Skill/Command Model Frontmatter Cache Bust (BO-CFG-22): ${normPath} pins "model: ${fm.model}" without "context: fork"` +
+        `${configuredModel ? ` (differs from configured model "${configuredModel}")` : ''}, ` +
+        'switching the main-thread model mid-session and invalidating the prompt cache.',
+      remediation:
+        'Add "context: fork" in frontmatter so the skill/command runs in an isolated subagent, or remove "model:" to inherit the active session model.'
+    });
+  }
+
+  return {
+    status: lints.length > 0 ? 'warn' : 'pass',
+    configuredModel: configuredModel || null,
+    opusplanConfigured,
+    mismatchedFiles,
+    lints
+  };
 }
 
 

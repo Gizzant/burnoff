@@ -607,7 +607,7 @@ test('Phase 5 policy parsing and snooze detector allowlist work cleanly', () => 
     assert.equal(normalizeSnoozeDetectorId('det-07'), 'DET-07');
     assert.equal(normalizeSnoozeDetectorId('DET-08'), 'DET-08');
     assert.equal(normalizeSnoozeDetectorId('DET-09'), 'DET-09');
-    assert.equal(normalizeSnoozeDetectorId('DET-20'), null);
+    assert.equal(normalizeSnoozeDetectorId('DET-20'), 'DET-20');
     assert.equal(normalizeSnoozeDetectorId('DET-05'), null);
     assert.equal(normalizeSnoozeDetectorId('DET-06'), null);
   } finally {

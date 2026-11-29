@@ -12,7 +12,7 @@
 import path from 'node:path';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { readBreakerStateSnapshot, updateBreakerStateAtomicSync } from './loop-breaker.mjs';
-import { evaluatePrefixIntegrity } from './prefix-guard.mjs';
+import { evaluatePrefixIntegrity, resolveObservedTtlTier } from './prefix-guard.mjs';
 import { resolveEffortLevel } from '../config/effort.mjs';
 import { consumeCompactionBatonSync } from './compaction-baton.mjs';
 
@@ -187,10 +187,18 @@ export function evaluateUserPromptSubmit(event = {}, options = {}) {
     );
   }
 
-  // 4. BO-TTL-01: Cold-cache resume check
-  const ttlTier = String(
-    event.cacheTtlTier || prior?.cacheTtlTier || policy.guards?.cacheTtlTier || '5m'
-  ).toLowerCase();
+  // 4. BO-TTL-01 & BO-TTL-03: Live TTL resolution, silent 1h->5m downgrade, and cold-cache resume check
+  const observedTtlTier = resolveObservedTtlTier(event, {
+    transcriptPath: event.transcript_path || event.transcriptPath || ''
+  });
+  const prevTtlTier = String(prior?.cacheTtlTier || policy.guards?.cacheTtlTier || '5m').toLowerCase();
+  const ttlTier = String(observedTtlTier || event.cacheTtlTier || prevTtlTier || '5m').toLowerCase();
+  if (prevTtlTier === '1h' && observedTtlTier === '5m') {
+    addFinding(
+      'BO-TTL-03',
+      '[Burnoff BO-TTL-03 Silent TTL Downgrade] Observed prompt-cache TTL dropped from 1h to 5m (e.g., usage-credit downgrade or compaction boundary). Idle gaps over 5m will now trigger a full cold prefix rebuild.'
+    );
+  }
   const effectiveTtlMs = ttlTier === '1h' ? DEFAULT_CACHE_TTL_1H_MS : DEFAULT_CACHE_TTL_5M_MS;
   const explicitIdleMs = Number(event.idle_ms ?? event.idleMs);
   const elapsedMs = Number.isFinite(explicitIdleMs)
@@ -231,7 +239,7 @@ export function evaluateUserPromptSubmit(event = {}, options = {}) {
   if (consecutiveFailures >= 2 && RETRY_FRUSTRATION_RE.test(promptText)) {
     addFinding(
       'DET-04',
-      `[Burnoff DET-04 Retry Loop Coach] Previous action failed ${consecutiveFailures} consecutive times (${prior?.lastFailedToolKey || 'recent tool'}). Inspect the failing line/stack trace before retrying.`
+      `[Burnoff DET-04 Retry Loop Coach] Previous action failed ${consecutiveFailures} consecutive times (${prior?.lastFailedToolKey || 'recent tool'}). Inspect the failing line/stack trace before retrying, or /rewind to the last clean checkpoint (keeping the prefix warm).`
     );
   }
 
@@ -250,7 +258,7 @@ export function evaluateUserPromptSubmit(event = {}, options = {}) {
             dripFeedActive,
             unplannedRefactorFlag,
             lastTurnAtMs: nowMs,
-            ...(event.cacheTtlTier ? { cacheTtlTier: ttlTier } : {}),
+            ...(observedTtlTier || event.cacheTtlTier ? { cacheTtlTier: ttlTier } : {}),
             ...(ttlWarningShownAtTurn ? { lastTtlWarnedAtMs: nowMs } : {}),
             ...(incomingModel ? { lastModel: incomingModel } : {}),
             ...(incomingEffort ? { lastEffort: incomingEffort } : {}),

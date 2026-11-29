@@ -280,24 +280,34 @@ function resolveAutoDaemonSpawnGuardPath(options = {}) {
   return path.join(burnoffHome, 'run', `daemon-spawn-${wsHash}.lock`);
 }
 
-function isAutoDaemonDisabledInPolicy(cwd) {
-  if (!cwd) return false;
+function readAutoDaemonPolicyFlag(cwd) {
+  if (!cwd) return null;
   for (const name of ['.burnoff.yaml', '.burnoff.yml']) {
     const p = path.join(cwd, name);
     try {
       if (!fs.existsSync(p)) continue;
       const text = fs.readFileSync(p, 'utf8');
-      if (/^\s*autoStart\s*:\s*false\b/m.test(text)) return true;
-      return false;
+      if (/^\s*autoStart\s*:\s*false\b/m.test(text)) return false;
+      if (/^\s*autoStart\s*:\s*true\b/m.test(text)) return true;
+      return null;
     } catch {
-      return false; // ignore: unreadable policy does not disable auto-daemon
+      return null; // ignore: unreadable policy falls back to default auto-daemon behavior
     }
   }
-  return false;
+  return null;
+}
+
+function isAutoDaemonDisabledInPolicy(cwd) {
+  return readAutoDaemonPolicyFlag(cwd) === false;
+}
+
+function isAutoDaemonEnabledInPolicy(cwd) {
+  return readAutoDaemonPolicyFlag(cwd) === true;
 }
 
 /**
  * Fires off a detached background Burnoff IPC daemon when none is running for the workspace.
+ * Opt-in by default (`options.autoStart === true`, `BURNOFF_AUTO_DAEMON=1`, or `.burnoff.yaml` `autoStart: true`).
  * Throttled via a 30-second guard file so parallel hooks never spawn duplicate daemons.
  */
 export function maybeSpawnAutoDaemon(options = {}) {
@@ -317,6 +327,13 @@ export function maybeSpawnAutoDaemon(options = {}) {
     const cwd = path.resolve(options.cwd || process.cwd());
     if (isAutoDaemonDisabledInPolicy(cwd)) {
       return { spawned: false, reason: 'policy_disabled' };
+    }
+    const optedIn =
+      options.autoStart === true ||
+      process.env.BURNOFF_AUTO_DAEMON === '1' ||
+      isAutoDaemonEnabledInPolicy(cwd);
+    if (!optedIn) {
+      return { spawned: false, reason: 'opt_in_disabled' };
     }
 
     const pipePath = resolveFastIpcPipePath({ ...options, cwd });

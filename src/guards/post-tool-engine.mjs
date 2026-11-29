@@ -20,7 +20,14 @@ import {
   getDefaultToolLogsDbPath
 } from '../storage/fts5-archive.mjs';
 import { recordSavingsReceipt, rotateMonthlyLedger, LEDGER_BUCKETS } from '../storage/ledger.mjs';
-import { recordToolOutcomeAtomicSync, releaseScopeLock } from './loop-breaker.mjs';
+import {
+  SUBAGENT_TOOL_REGEX,
+  readBreakerStateSnapshot,
+  recordToolOutcomeAtomicSync,
+  releaseScopeLock,
+  updateBreakerStateAtomicSync
+} from './loop-breaker.mjs';
+import { resolveObservedTtlTier } from './prefix-guard.mjs';
 import { redactSecretsPure } from './credential-scrubber.mjs';
 import { compareSemver } from '../config/semver.mjs';
 
@@ -750,7 +757,8 @@ export function runPostToolUseHook(event = {}, options = {}) {
     tier1Active &&
     /^(?:Grep|Glob)$/i.test(toolName) &&
     rawOutput.length < 16_000 &&
-    !failed
+    !failed &&
+    !/\bcch=(?!0+\b)[0-9a-f]{5,16}\b/i.test(rawOutput)
   ) {
     return finalize({
       exitCode: 0,
@@ -830,6 +838,105 @@ export function runPostToolUseHook(event = {}, options = {}) {
       } catch (gcErr) {
         void gcErr; // ignore: non-fatal opportunistic post-tool gc
       }
+    }
+  }
+
+  // BO-TTL-04: Detect subagent waits that outlive parent prompt-cache TTL
+  let boTtl04Notice = '';
+  let subagentParentCacheCold = null;
+  if (client !== 'antigravity' && SUBAGENT_TOOL_REGEX.test(toolName)) {
+    const priorSnap =
+      shouldPersistState || options.breakerStatePath
+        ? readBreakerStateSnapshot(sessionId, cwdOptions)
+        : null;
+    const nowPostMs = options.nowMs ?? Date.now();
+    const subagentToolUseId = String(
+      rawEvent.tool_use_id || rawEvent.toolUseId || canonical.toolUseId || ''
+    ).trim();
+    const explicitDurationCandidates = [
+      options.durationMs,
+      rawEvent.duration_ms,
+      rawEvent.durationMs,
+      rawEvent.tool_response?.totalDurationMs,
+      rawEvent.tool_response?.durationMs,
+      rawEvent.tool_response?.duration_ms
+    ];
+    let subagentDurationMs = NaN;
+    for (const cand of explicitDurationCandidates) {
+      const n = Number(cand);
+      if (Number.isFinite(n) && n > 0) {
+        subagentDurationMs = n;
+        break;
+      }
+    }
+    const pendingMap =
+      priorSnap?.pendingSubagents && typeof priorSnap.pendingSubagents === 'object'
+        ? priorSnap.pendingSubagents
+        : null;
+    const matchedPendingTs =
+      subagentToolUseId && pendingMap && Number.isFinite(Number(pendingMap[subagentToolUseId]))
+        ? Number(pendingMap[subagentToolUseId])
+        : NaN;
+    const fallbackSpawnTs = Number.isFinite(Number(priorSnap?.lastSubagentSpawnAtMs))
+      ? Number(priorSnap.lastSubagentSpawnAtMs)
+      : NaN;
+    const usedSpawnTs = Number.isFinite(matchedPendingTs) ? matchedPendingTs : fallbackSpawnTs;
+    if (!Number.isFinite(subagentDurationMs) && Number.isFinite(usedSpawnTs) && usedSpawnTs < nowPostMs) {
+      subagentDurationMs = nowPostMs - usedSpawnTs;
+    }
+
+    const observedTtlTier = resolveObservedTtlTier(rawEvent, {
+      transcriptPath: canonical.transcriptPath || rawEvent.transcript_path || rawEvent.transcriptPath || ''
+    });
+    const ttlTier = String(
+      observedTtlTier || rawEvent.cacheTtlTier || priorSnap?.cacheTtlTier || policy.guards?.cacheTtlTier || '5m'
+    ).toLowerCase();
+    const effectiveTtlMs = ttlTier === '1h' ? 60 * 60 * 1000 : 5 * 60 * 1000;
+
+    if (
+      shouldPersistState &&
+      priorSnap &&
+      ((subagentToolUseId && pendingMap?.[subagentToolUseId] !== undefined) ||
+        priorSnap.lastSubagentSpawnAtMs !== undefined)
+    ) {
+      try {
+        updateBreakerStateAtomicSync(
+          sessionId,
+          (cur) => {
+            if (!cur || typeof cur !== 'object') return cur;
+            const next = { ...cur };
+            if (subagentToolUseId && next.pendingSubagents && typeof next.pendingSubagents === 'object') {
+              const updatedPending = { ...next.pendingSubagents };
+              delete updatedPending[subagentToolUseId];
+              next.pendingSubagents = updatedPending;
+            }
+            if (
+              Number.isFinite(usedSpawnTs) &&
+              Number(next.lastSubagentSpawnAtMs) === usedSpawnTs
+            ) {
+              delete next.lastSubagentSpawnAtMs;
+            }
+            return next;
+          },
+          cwdOptions
+        );
+      } catch (err) {
+        void err; // ignore: best-effort subagent timer cleanup
+      }
+    }
+
+    if (Number.isFinite(subagentDurationMs) && subagentDurationMs > effectiveTtlMs) {
+      boTtl04Notice =
+        `[Burnoff BO-TTL-04 Subagent Wait Expired Parent Cache] ${toolName} ran for ${Math.round(subagentDurationMs / 1000)}s, ` +
+        `exceeding the parent session's ${ttlTier} prompt-cache TTL. Subagents use an isolated cache and do not refresh parent TTL, ` +
+        'so the next parent turn will pay a full cold prefix rebuild. Consider 1h TTL ("promptCacheTtl": "1h"), splitting long subagents, or /compact if changing tasks.';
+      subagentParentCacheCold = {
+        detectorId: 'BO-TTL-04',
+        subType: 'SUBAGENT_WAIT_PARENT_COLD',
+        durationMs: subagentDurationMs,
+        ttlTier,
+        effectiveTtlMs
+      };
     }
   }
 
@@ -952,6 +1059,43 @@ function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
 }
 
   const unprefixed = toolName.replace(/^mcp__[a-zA-Z0-9_-]+__/i, '');
+  if (
+    !failed &&
+    /^(?:Read|read_file|view_file|View)$/i.test(unprefixed) &&
+    /\.jsonl$/i.test(filePath) &&
+    rawOutput
+  ) {
+    const readScrub = redactSecretsPure(rawOutput);
+    if (readScrub.redactedCount > 0) {
+      const replacement = buildReplacementToolOutput(rawEvent, readScrub.sanitized);
+      if (replacement.ok) {
+        const hookSpecificOutput = {
+          hookEventName: 'PostToolUse',
+          updatedToolOutput: replacement.value
+        };
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({ hookSpecificOutput }),
+          stderr: '',
+          sanitized: {
+            toolName,
+            eligible: true,
+            sanitized: true,
+            offloaded: false,
+            artifactPath: null,
+            redactedSecrets: readScrub.redactedCount,
+            originalTokens: Math.ceil(rawOutput.length / CHARS_PER_TOKEN_ESTIMATE),
+            finalTokens: Math.ceil(readScrub.sanitized.length / CHARS_PER_TOKEN_ESTIMATE),
+            savedTokens: 0,
+            criticalErrorsPreserved: 0,
+            updatedToolOutput: readScrub.sanitized
+          },
+          hookSpecificOutput
+        };
+      }
+    }
+  }
+
   if (
     !failed &&
     EDIT_WRITE_SCOPE_LOCK_REGEX.test(unprefixed) &&
@@ -1099,6 +1243,20 @@ function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
     postOutputMode === 'context';
 
   if (!wasModified || (!isMcpTool && !effectiveReplacementOk && !emitContext)) {
+    if (boTtl04Notice) {
+      const hookSpecificOutput = {
+        hookEventName: 'PostToolUse',
+        additionalContext: boTtl04Notice
+      };
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({ hookSpecificOutput }),
+        stderr: '',
+        sanitized,
+        subagentParentCacheCold,
+        hookSpecificOutput
+      };
+    }
     return {
       exitCode: 0,
       stdout: '',
@@ -1166,12 +1324,18 @@ function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
           hookEventName: 'PostToolUse',
           additionalContext: finalOutput
         };
+  if (boTtl04Notice) {
+    hookSpecificOutput.additionalContext = hookSpecificOutput.additionalContext
+      ? `${hookSpecificOutput.additionalContext}\n${boTtl04Notice}`
+      : boTtl04Notice;
+  }
 
   return {
     exitCode: 0,
     stdout: JSON.stringify({ hookSpecificOutput }),
     stderr: '',
     sanitized,
+    ...(subagentParentCacheCold ? { subagentParentCacheCold } : {}),
     hookSpecificOutput
   };
 }

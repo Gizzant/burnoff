@@ -41,6 +41,7 @@ import {
   auditVolatilePromptPrefix,
   parseSkillFrontmatter,
   auditSkillFrontmatterLimits,
+  auditModelSwitchConfigRisks,
   listMarkdownFilesInDir,
   auditAntigravityRulesFiles
 } from './startup-audit/rules-hygiene.mjs';
@@ -71,6 +72,13 @@ import {
   auditIdleCompactionConfig,
   createEmptyClaudeTelemetryStub
 } from './startup-audit/telemetry-scan.mjs';
+import {
+  isBurnoffHookCommand,
+  auditConfiguredHooks,
+  auditPromptCachingEnvAndTtl,
+  KNOWN_LSP_PLUGIN_BINARIES,
+  auditCodeIntelPluginBinaries
+} from './startup-audit/hook-audit.mjs';
 import {
   formatClaudeStartupAuditReport,
   formatAntigravityStartupAuditReport,
@@ -149,6 +157,12 @@ export {
   auditVolatilePromptPrefix,
   parseSkillFrontmatter,
   auditSkillFrontmatterLimits,
+  auditModelSwitchConfigRisks,
+  isBurnoffHookCommand,
+  auditConfiguredHooks,
+  auditPromptCachingEnvAndTtl,
+  KNOWN_LSP_PLUGIN_BINARIES,
+  auditCodeIntelPluginBinaries,
   formatClaudeStartupAuditReport,
   formatAntigravityStartupAuditReport,
   formatStartupAuditReport,
@@ -378,6 +392,33 @@ export function runClaudeStartupAudit({
     settingsLayers,
     harness: 'claude-code'
   });
+  const hookInjectionAudit = auditConfiguredHooks({
+    settingsLayers,
+    cwd: paths.cwd,
+    homeDir: paths.homeDir,
+    repoOnly: isRepoOnly
+  });
+  const promptCachingEnv = auditPromptCachingEnvAndTtl({
+    settingsLayers,
+    env,
+    telemetry,
+    repoOnly: isRepoOnly
+  });
+  const codeIntelPlugins = auditCodeIntelPluginBinaries({
+    settingsLayers,
+    homeDir: paths.homeDir,
+    env,
+    platform: hostPlatform,
+    repoOnly: isRepoOnly
+  });
+  const modelSwitchConfig = auditModelSwitchConfigRisks({
+    settingsLayers,
+    cwd: paths.cwd,
+    homeDir: paths.homeDir,
+    env,
+    repoOnly: isRepoOnly,
+    harness: 'claude-code'
+  });
   const mcpProxyAndMetaTool = evaluateMcpProxyAndMetaToolCoaching({
     harness: 'claude-code',
     eagerGateActive: mcpStartupTax.eagerGateActive,
@@ -485,6 +526,10 @@ export function runClaudeStartupAudit({
   }
   lints.push(...deprecatedModelsAndFlags.lints);
   lints.push(...mcpProxyAndMetaTool.lints);
+  lints.push(...hookInjectionAudit.lints);
+  lints.push(...promptCachingEnv.lints);
+  lints.push(...codeIntelPlugins.lints);
+  lints.push(...modelSwitchConfig.lints);
 
   const worktreesDirPath = path.join(paths.cwd, '.claude', 'worktrees');
   let emittedWorktreeUpgradeWarn = false;
@@ -668,6 +713,10 @@ export function runClaudeStartupAudit({
         deprecatedModelsAndFlags,
         idleCompactionRoi,
         volatilePrefix,
+        hookInjectionAudit,
+        promptCachingEnv,
+        codeIntelPlugins,
+        modelSwitchConfig,
         mcpProxyAndMetaTool,
         sdkCliQuotaHeuristic
       }

@@ -216,7 +216,7 @@ test('DET-04 trips on 4th attempt after 3 failures and resets on success or stas
   }
 });
 
-test('DET-20 scope lock blocks conflicting writes and matches dotfiles', () => {
+test('DET-20 scope lock asks on conflicting writes by default, matches dotfiles, and honors strict deny', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-det20-'));
   try {
     assert.equal(globToDotfileRegex('.github/**').test('.github/workflows/ci.yml'), true);
@@ -231,7 +231,8 @@ test('DET-20 scope lock blocks conflicting writes and matches dotfiles', () => {
       },
       { persistState: false, recordLedger: false }
     );
-    assert.equal(conflict.exitCode, 2);
+    assert.equal(conflict.exitCode, 0);
+    assert.equal(conflict.verdict?.decision, 'ask');
     assert.equal(conflict.verdict?.detectorId, 'DET-20');
 
     const dotfileConflict = runPreToolUseHook(
@@ -243,8 +244,22 @@ test('DET-20 scope lock blocks conflicting writes and matches dotfiles', () => {
       },
       { persistState: false, recordLedger: false }
     );
-    assert.equal(dotfileConflict.exitCode, 2);
+    assert.equal(dotfileConflict.exitCode, 0);
+    assert.equal(dotfileConflict.verdict?.decision, 'ask');
     assert.equal(dotfileConflict.verdict?.detectorId, 'DET-20');
+
+    const strictConflict = runPreToolUseHook(
+      {
+        session_id: 'agent-b',
+        cwd: tmpDir,
+        tool_name: 'Edit',
+        tool_input: { file_path: path.join(tmpDir, 'src', 'app.mjs') }
+      },
+      { persistState: false, recordLedger: false, scopeLockStrictDeny: true }
+    );
+    assert.equal(strictConflict.exitCode, 2);
+    assert.equal(strictConflict.verdict?.decision, 'deny');
+    assert.equal(strictConflict.verdict?.detectorId, 'DET-20');
 
     releaseScopeLock('agent-a', { cwd: tmpDir });
     const afterRelease = runPreToolUseHook(
@@ -286,7 +301,8 @@ test('BUG-08: PreToolUse Edit acquires DET-20 scope lock and PostToolUse Edit re
       },
       { persistState: true, recordLedger: false }
     );
-    assert.equal(preBBlocked.exitCode, 2);
+    assert.equal(preBBlocked.exitCode, 0);
+    assert.equal(preBBlocked.verdict?.decision, 'ask');
     assert.equal(preBBlocked.verdict?.detectorId, 'DET-20');
 
     const postA = runPostToolUseHook(
@@ -362,7 +378,8 @@ test('BUG-20: sanitizeBreakerSessionId rejects non-string and blank session IDs'
 test('Phase 4: allow-once and timed snooze allow matching ask gates without ever bypassing deny blocks', () => {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-snooze-'));
   try {
-    assert.equal(normalizeSnoozeDetectorId('DET-20'), null);
+    assert.equal(normalizeSnoozeDetectorId('DET-20'), 'DET-20');
+    assert.equal(normalizeSnoozeDetectorId('DET-05'), null);
     assert.equal(normalizeSnoozeDetectorId('all'), '*');
 
     const baseNow = 1_700_000_000_000;

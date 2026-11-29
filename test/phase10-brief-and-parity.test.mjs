@@ -30,7 +30,7 @@ function makeTmpDir(t, prefix = 'burnoff-p10-') {
 test('Track A: plugin hooks manifest and buildClaudeHooksConfig match on event names and matchers', () => {
   const manifestPath = path.join(REPO_ROOT, 'hooks', 'hooks.json');
   const disk = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  const generated = buildClaudeHooksConfig();
+  const generated = buildClaudeHooksConfig({ includeAllOptionalHooks: true, includeSubagentStop: false });
 
   assert.deepEqual(Object.keys(disk.hooks || {}).sort(), Object.keys(generated).sort());
   for (const eventName of Object.keys(generated)) {

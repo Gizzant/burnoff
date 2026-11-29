@@ -1,0 +1,626 @@
+/**
+ * @file src/cli/startup-audit/hook-audit.mjs
+ * Strictly read-only static audit for third-party Claude Code hooks (`BO-CFG-20`)
+ * and prompt-caching env/TTL configuration (`BO-CFG-23`).
+ * Never executes third-party hook commands or spawns child processes.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+const BURNOFF_HOOK_CMD_RE =
+  /\bburnoff\b|pre-tool-guard\.mjs|post-tool-sanitizer\.mjs|prompt-guard|session-hook|model-switch-hook|hook-shim\.mjs|fast-client\.mjs/i;
+const HIGH_OUTPUT_UPS_CMD_RE =
+  /\b(?:git\s+(?:status|diff|log)|find|tree|cat|env|printenv|ps)\b|\bls\s+-/i;
+const BROAD_OR_SHELL_POST_MATCHER_RE = /^$|^\*$|^\.\*$|Bash|PowerShell/i;
+const EXIT2_BLOCK_RE =
+  /(?:\bexit\s+2\b|process\.exit\s*\(\s*2\s*\)|sys\.exit\s*\(\s*2\s*\)|"decision"\s*:\s*"block")/;
+const UPDATED_OUTPUT_RE = /updatedToolOutput|updatedMCPToolOutput/;
+const LOCAL_SCRIPT_TOKEN_RE =
+  /(?:"([^"\r\n]+\.(?:sh|mjs|js|cjs|py|ps1))"|'([^'\r\n]+\.(?:sh|mjs|js|cjs|py|ps1))'|([^\s"'`]+\.(?:sh|mjs|js|cjs|py|ps1)))/gi;
+const MAX_HOOK_SCRIPT_BYTES = 32 * 1024;
+
+/**
+ * Returns true when a hook command belongs to Burnoff itself.
+ */
+export function isBurnoffHookCommand(cmd = '') {
+  return BURNOFF_HOOK_CMD_RE.test(String(cmd || ''));
+}
+
+function readLocalHookScriptText(command = '', { cwd = '', homeDir = '', repoOnly = false } = {}) {
+  const chunks = [];
+  const rawCmd = String(command || '');
+  const re = new RegExp(LOCAL_SCRIPT_TOKEN_RE.source, LOCAL_SCRIPT_TOKEN_RE.flags);
+  for (const m of rawCmd.matchAll(re)) {
+    const token = String(m[1] || m[2] || m[3] || '').trim();
+    if (!token) continue;
+    let resolved = '';
+    if (token.startsWith('~/') || token.startsWith('~\\')) {
+      if (repoOnly || !homeDir) continue;
+      resolved = path.resolve(homeDir, token.slice(2));
+    } else if (path.isAbsolute(token)) {
+      if (repoOnly && cwd) {
+        const rel = path.relative(path.resolve(cwd), path.resolve(token));
+        if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
+      }
+      resolved = path.resolve(token);
+    } else if (cwd) {
+      resolved = path.resolve(cwd, token);
+    }
+    if (!resolved) continue;
+    try {
+      const st = fs.statSync(resolved);
+      if (!st.isFile() || st.size === 0 || st.size > MAX_HOOK_SCRIPT_BYTES) continue;
+      chunks.push(fs.readFileSync(resolved, 'utf8'));
+    } catch (err) {
+      void err; // ignore: unreadable third-party hook script
+    }
+  }
+  return chunks.join('\n');
+}
+
+function extractCommandHooksFromGroup(group) {
+  if (!group || typeof group !== 'object') return [];
+  const out = [];
+  const matcher = String(group.matcher || '').trim();
+  if (Array.isArray(group.hooks)) {
+    for (const h of group.hooks) {
+      if (h && typeof h.command === 'string' && h.command.trim()) {
+        out.push({ matcher, command: h.command.trim() });
+      }
+    }
+  } else if (typeof group.command === 'string' && group.command.trim()) {
+    out.push({ matcher, command: group.command.trim() });
+  }
+  return out;
+}
+
+/**
+ * Statically audits configured third-party hooks across settings layers (`BO-CFG-20`).
+ */
+export function auditConfiguredHooks({
+  settingsLayers = [],
+  cwd = '',
+  homeDir = '',
+  repoOnly = false
+} = {}) {
+  const userPromptSubmitHooks = [];
+  const contextAddingHooks = [];
+  const postToolUseHooks = [];
+  let thirdPartyHookCount = 0;
+
+  for (const layer of settingsLayers) {
+    const hooksObj = layer?.doc?.parsed?.hooks;
+    const fileLabel = String(layer?.label || layer?.doc?.path || 'settings.json').replace(/\\/g, '/');
+    if (!hooksObj || typeof hooksObj !== 'object' || Array.isArray(hooksObj)) continue;
+
+    for (const [eventName, groups] of Object.entries(hooksObj)) {
+      if (!Array.isArray(groups)) continue;
+      for (const group of groups) {
+        for (const item of extractCommandHooksFromGroup(group)) {
+          if (isBurnoffHookCommand(item.command)) continue;
+          thirdPartyHookCount += 1;
+          const entry = {
+            eventName,
+            matcher: item.matcher,
+            command: item.command,
+            file: fileLabel
+          };
+          if (eventName === 'UserPromptSubmit') {
+            userPromptSubmitHooks.push(entry);
+            contextAddingHooks.push(entry);
+          } else if (eventName === 'SessionStart' || eventName === 'PostModelSwitch') {
+            contextAddingHooks.push(entry);
+          } else if (eventName === 'PostToolUse') {
+            postToolUseHooks.push(entry);
+          }
+        }
+      }
+    }
+  }
+
+  const lints = [];
+  for (const h of userPromptSubmitHooks) {
+    if (HIGH_OUTPUT_UPS_CMD_RE.test(h.command)) {
+      lints.push({
+        ruleId: 'BO-CFG-20',
+        severity: 'warn',
+        harness: 'claude-code',
+        file: h.file,
+        message:
+          `Volatile UserPromptSubmit Hook Injection (BO-CFG-20): Third-party hook "${h.command.slice(0, 80)}" ` +
+          'runs a high-output/volatile command on every prompt, adding uncached per-turn context bloat.',
+        remediation:
+          'Remove volatile git/directory dumps from UserPromptSubmit hooks or move checks on-demand.'
+      });
+    }
+  }
+
+  if (userPromptSubmitHooks.length >= 2) {
+    lints.push({
+      ruleId: 'BO-CFG-20',
+      severity: 'warn',
+      harness: 'claude-code',
+      file: userPromptSubmitHooks[0].file,
+      message:
+        `Stacked UserPromptSubmit Hooks (BO-CFG-20): ${userPromptSubmitHooks.length} third-party UserPromptSubmit hooks ` +
+        'inject extra context on every prompt turn, inflating uncached suffix tokens.',
+      remediation: 'Consolidate or disable redundant UserPromptSubmit hooks.'
+    });
+  }
+
+  if (contextAddingHooks.length >= 3) {
+    lints.push({
+      ruleId: 'BO-CFG-20',
+      severity: 'info',
+      harness: 'claude-code',
+      file: contextAddingHooks[0].file,
+      message:
+        `Stacked Context-Adding Hooks (BO-CFG-20): ${contextAddingHooks.length} third-party hooks across ` +
+        'UserPromptSubmit/SessionStart/PostModelSwitch inject context into the session.',
+      remediation: 'Keep context-injecting hooks concise and non-volatile.'
+    });
+  }
+
+  const exit2PostToolHooks = [];
+  for (const h of postToolUseHooks) {
+    if (!BROAD_OR_SHELL_POST_MATCHER_RE.test(h.matcher)) continue;
+    const scriptText = readLocalHookScriptText(h.command, { cwd, homeDir, repoOnly });
+    const inspectionText = scriptText ? `${h.command}\n${scriptText}` : h.command;
+    if (EXIT2_BLOCK_RE.test(inspectionText) && !UPDATED_OUTPUT_RE.test(inspectionText)) {
+      exit2PostToolHooks.push(h);
+      lints.push({
+        ruleId: 'BO-CFG-20',
+        severity: 'warn',
+        harness: 'claude-code',
+        file: h.file,
+        message:
+          `Exit-2 PostToolUse Hook Appends Without Replacing (BO-CFG-20): Hook "${h.command.slice(0, 80)}" ` +
+          '(matcher "' +
+          (h.matcher || '*') +
+          '") uses exit 2 / decision:"block" without updatedToolOutput, appending feedback onto raw tool output.',
+        remediation:
+          'Return hookSpecificOutput.updatedToolOutput (exit 0) instead of exit 2 when trimming or replacing tool output.'
+      });
+    }
+  }
+
+  const status = lints.some((l) => l.severity === 'warn')
+    ? 'warn'
+    : lints.length > 0
+      ? 'info'
+      : 'pass';
+
+  return {
+    status,
+    thirdPartyHookCount,
+    userPromptSubmitHookCount: userPromptSubmitHooks.length,
+    contextAddingHookCount: contextAddingHooks.length,
+    exit2PostToolHooks,
+    lints
+  };
+}
+
+function isTruthyFlag(val) {
+  return /^(?:1|true|yes)$/i.test(String(val ?? '').trim());
+}
+
+/**
+ * Audits `DISABLE_PROMPT_CACHING*`, `FORCE_PROMPT_CACHING_5M`, `ENABLE_PROMPT_CACHING_1H`,
+ * and `promptCacheTtl` / `subagentPromptCacheTtl` settings (`BO-CFG-23`).
+ */
+export function auditPromptCachingEnvAndTtl({
+  settingsLayers = [],
+  env = process.env,
+  telemetry = null,
+  repoOnly = false
+} = {}) {
+  const effectiveEnv = new Map();
+  let promptCacheTtl = null;
+  let subagentPromptCacheTtl = null;
+  let ttlSource = '~/.claude/settings.json';
+
+  for (const layer of settingsLayers) {
+    const parsed = layer?.doc?.parsed;
+    const label = String(layer?.label || layer?.doc?.path || 'settings.json').replace(/\\/g, '/');
+    if (!parsed || typeof parsed !== 'object') continue;
+    if (parsed.env && typeof parsed.env === 'object' && !Array.isArray(parsed.env)) {
+      for (const [k, v] of Object.entries(parsed.env)) {
+        if (v !== undefined && v !== null && String(v).trim() !== '') {
+          effectiveEnv.set(k, { value: String(v).trim(), source: label });
+        }
+      }
+    }
+    if (parsed.promptCacheTtl !== undefined && String(parsed.promptCacheTtl).trim() !== '') {
+      promptCacheTtl = String(parsed.promptCacheTtl).trim();
+      ttlSource = label;
+    }
+    if (
+      parsed.subagentPromptCacheTtl !== undefined &&
+      String(parsed.subagentPromptCacheTtl).trim() !== ''
+    ) {
+      subagentPromptCacheTtl = String(parsed.subagentPromptCacheTtl).trim();
+      ttlSource = label;
+    }
+  }
+
+  if (env && typeof env === 'object') {
+    for (const [k, v] of Object.entries(env)) {
+      if (v !== undefined && v !== null && String(v).trim() !== '') {
+        effectiveEnv.set(k, { value: String(v).trim(), source: 'env' });
+      }
+    }
+  }
+
+  const getEnvVal = (key) => effectiveEnv.get(key)?.value || '';
+  const lints = [];
+  const disableVars = [];
+
+  for (const [key, entry] of effectiveEnv.entries()) {
+    if (/^DISABLE_PROMPT_CACHING(?:_.*)?$/i.test(key) && isTruthyFlag(entry.value)) {
+      disableVars.push({ name: key, value: entry.value, source: entry.source });
+      lints.push({
+        ruleId: 'BO-CFG-23',
+        severity: 'warn',
+        harness: 'claude-code',
+        file: entry.source,
+        message:
+          `Prompt Caching Disabled via Env (BO-CFG-23): ${key}=${entry.value} disables prompt caching ` +
+          'and bills full uncached input rates on every turn.',
+        remediation: `Unset ${key} or set it to 0 unless debugging a caching outage.`
+      });
+    }
+  }
+
+  const force5mEntry = effectiveEnv.get('FORCE_PROMPT_CACHING_5M');
+  const force5m = Boolean(force5mEntry && isTruthyFlag(force5mEntry.value));
+  if (force5m) {
+    lints.push({
+      ruleId: 'BO-CFG-23',
+      severity: 'warn',
+      harness: 'claude-code',
+      file: force5mEntry.source,
+      message:
+        'Prompt Cache Pinned to 5m TTL (BO-CFG-23): FORCE_PROMPT_CACHING_5M=1 overrides 1h TTL settings ' +
+        'and forces cold rebuilds after 5-minute idle gaps.',
+      remediation: 'Unset FORCE_PROMPT_CACHING_5M if you want 1h prompt-cache retention.'
+    });
+  }
+
+  const isApiOrCloudAuth = Boolean(
+    getEnvVal('ANTHROPIC_API_KEY') ||
+      getEnvVal('ANTHROPIC_AUTH_TOKEN') ||
+      isTruthyFlag(getEnvVal('CLAUDE_CODE_USE_BEDROCK')) ||
+      isTruthyFlag(getEnvVal('CLAUDE_CODE_USE_VERTEX')) ||
+      isTruthyFlag(getEnvVal('CLAUDE_CODE_USE_FOUNDRY'))
+  );
+
+  if (!repoOnly && !force5m && disableVars.length === 0) {
+    const enable1hEnv = isTruthyFlag(getEnvVal('ENABLE_PROMPT_CACHING_1H'));
+    const has1hMain = String(promptCacheTtl || '').toLowerCase() === '1h' || enable1hEnv;
+    const idleGapsOver5m = Number(telemetry?.idleGapsOver5m7d || 0);
+    const maxPrefix = Number(telemetry?.maxCachedPrefixTokens || 0);
+
+    if (isApiOrCloudAuth && !has1hMain && (idleGapsOver5m > 0 || maxPrefix >= 20_000)) {
+      lints.push({
+        ruleId: 'BO-CFG-23',
+        severity: 'info',
+        harness: 'claude-code',
+        file: ttlSource,
+        message:
+          `1h Prompt-Cache TTL Opportunity (BO-CFG-23): API/cloud auth detected with ` +
+          `${idleGapsOver5m} idle gap(s) >5m and ~${maxPrefix.toLocaleString('en-US')} max cached prefix tokens, ` +
+          'while promptCacheTtl is not set to "1h".',
+        remediation:
+          'Set "promptCacheTtl": "1h" in settings.json (or ENABLE_PROMPT_CACHING_1H=1) to keep prefixes warm across 5m-60m pauses.'
+      });
+    }
+
+    const has1hSubagent =
+      String(subagentPromptCacheTtl || '').toLowerCase() === '1h' || has1hMain;
+    if (Number(telemetry?.subagentSpawns7d || 0) >= 3 && !has1hSubagent) {
+      lints.push({
+        ruleId: 'BO-CFG-23',
+        severity: 'info',
+        harness: 'claude-code',
+        file: ttlSource,
+        message:
+          `Subagent 1h Cache TTL Opportunity (BO-CFG-23): ${telemetry.subagentSpawns7d} subagent spawns in 7d ` +
+          'without "subagentPromptCacheTtl": "1h".',
+        remediation:
+          'Set "subagentPromptCacheTtl": "1h" in settings.json if long-lived subagents experience >5m idle pauses.'
+      });
+    }
+  }
+
+  const status = lints.some((l) => l.severity === 'warn')
+    ? 'warn'
+    : lints.length > 0
+      ? 'info'
+      : 'pass';
+
+  return {
+    status,
+    disableVars,
+    force5m,
+    promptCacheTtl,
+    subagentPromptCacheTtl,
+    isApiOrCloudAuth,
+    lints
+  };
+}
+
+export const KNOWN_LSP_PLUGIN_BINARIES = Object.freeze({
+  'typescript-lsp': Object.freeze(['typescript-language-server', 'vtsls']),
+  'vtsls-lsp': Object.freeze(['vtsls', 'typescript-language-server']),
+  'pyright-lsp': Object.freeze(['pyright-langserver', 'basedpyright-langserver']),
+  'gopls-lsp': Object.freeze(['gopls']),
+  'rust-analyzer-lsp': Object.freeze(['rust-analyzer']),
+  'clangd-lsp': Object.freeze(['clangd']),
+  'jdtls-lsp': Object.freeze(['jdtls']),
+  'csharp-lsp': Object.freeze(['csharp-ls', 'OmniSharp']),
+  'php-lsp': Object.freeze(['intelephense', 'phpactor']),
+  'intelephense-lsp': Object.freeze(['intelephense']),
+  'ruby-lsp': Object.freeze(['ruby-lsp', 'solargraph']),
+  'lua-lsp': Object.freeze(['lua-language-server']),
+  'swift-lsp': Object.freeze(['sourcekit-lsp']),
+  'kotlin-lsp': Object.freeze(['kotlin-language-server']),
+  'elixir-lsp': Object.freeze(['elixir-ls', 'language_server.sh'])
+});
+
+function readJsonFileReadOnly(filePath) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (err) {
+    void err; // ignore: unreadable/malformed plugin metadata json
+    return null;
+  }
+}
+
+function isExecutableFileAtPath(candidatePath, platform = process.platform) {
+  try {
+    const st = fs.statSync(candidatePath);
+    if (!st.isFile()) return false;
+    if (platform === 'win32') return true;
+    return (st.mode & 0o111) !== 0;
+  } catch (err) {
+    void err; // ignore: candidate binary path not accessible
+    return false;
+  }
+}
+
+/**
+ * Strictly read-only PATH lookup for an executable binary (never spawns `which`/`where`).
+ */
+export function isBinaryAvailableOnPath(
+  binName = '',
+  { env = process.env, platform = process.platform, binaryResolver = null } = {}
+) {
+  const raw = String(binName || '').trim();
+  if (!raw) return false;
+  if (typeof binaryResolver === 'function') {
+    return Boolean(binaryResolver(raw));
+  }
+  if (path.isAbsolute(raw) || raw.includes('/') || raw.includes('\\')) {
+    return isExecutableFileAtPath(raw, platform);
+  }
+  const pathVal = String(env?.PATH ?? env?.Path ?? '').trim();
+  if (!pathVal) return false;
+  const sep = platform === 'win32' ? ';' : ':';
+  const dirs = pathVal
+    .split(sep)
+    .map((d) => d.trim().replace(/^"(.*)"$/, '$1'))
+    .filter(Boolean);
+  if (dirs.length === 0) return false;
+
+  if (platform === 'win32') {
+    const pathextRaw = String(env?.PATHEXT ?? '.EXE;.CMD;.BAT;.COM');
+    const exts = pathextRaw
+      .split(';')
+      .map((e) => e.trim())
+      .filter(Boolean)
+      .map((e) => (e.startsWith('.') ? e : `.${e}`));
+    const hasExt = path.extname(raw) !== '';
+    for (const dir of dirs) {
+      if (hasExt && isExecutableFileAtPath(path.join(dir, raw), platform)) {
+        return true;
+      }
+      for (const ext of exts) {
+        if (isExecutableFileAtPath(path.join(dir, `${raw}${ext}`), platform)) {
+          return true;
+        }
+        if (isExecutableFileAtPath(path.join(dir, `${raw}${ext.toLowerCase()}`), platform)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  for (const dir of dirs) {
+    if (isExecutableFileAtPath(path.join(dir, raw), platform)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function loadInstalledPluginPaths(homeDir = '') {
+  const map = new Map();
+  if (!homeDir) return map;
+  const registry = readJsonFileReadOnly(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'));
+  if (!registry) return map;
+  const entriesSource =
+    registry.plugins && typeof registry.plugins === 'object' && !Array.isArray(registry.plugins)
+      ? registry.plugins
+      : registry;
+  for (const [pluginId, rawVal] of Object.entries(entriesSource)) {
+    if (!pluginId || pluginId === 'version') continue;
+    let installPath = '';
+    if (typeof rawVal === 'string') {
+      installPath = rawVal.trim();
+    } else if (Array.isArray(rawVal)) {
+      for (const item of rawVal) {
+        if (item && typeof item === 'object' && typeof item.installPath === 'string' && item.installPath.trim()) {
+          installPath = item.installPath.trim();
+          break;
+        }
+      }
+    } else if (rawVal && typeof rawVal === 'object' && typeof rawVal.installPath === 'string') {
+      installPath = rawVal.installPath.trim();
+    }
+    if (installPath) map.set(pluginId, installPath);
+  }
+  return map;
+}
+
+function extractPluginLspCommands(installPath = '') {
+  const root = String(installPath || '').trim();
+  if (!root || !fs.existsSync(root)) return [];
+  const commands = new Set();
+  const collectServers = (serversObj) => {
+    if (!serversObj || typeof serversObj !== 'object' || Array.isArray(serversObj)) return;
+    for (const cfg of Object.values(serversObj)) {
+      if (!cfg || typeof cfg !== 'object') continue;
+      const rawCmd = typeof cfg.command === 'string' ? cfg.command.trim() : '';
+      if (!rawCmd) continue;
+      const unquoted = rawCmd.replace(/^"([^"]+)"[\s\S]*$/, '$1').replace(/^'([^']+)'[\s\S]*$/, '$1');
+      const token = unquoted === rawCmd ? rawCmd.split(/\s+/)[0] : unquoted;
+      if (token) commands.add(token);
+    }
+  };
+  collectServers(readJsonFileReadOnly(path.join(root, '.lsp.json')));
+  const manifest = readJsonFileReadOnly(path.join(root, '.claude-plugin', 'plugin.json'));
+  if (manifest?.lspServers) {
+    collectServers(manifest.lspServers);
+  }
+  return [...commands];
+}
+
+/**
+ * Audits enabled code-intelligence / LSP plugins whose language-server binary is missing on PATH (`BO-CFG-21`).
+ */
+export function auditCodeIntelPluginBinaries({
+  settingsLayers = [],
+  homeDir = '',
+  env = process.env,
+  platform = process.platform,
+  repoOnly = false,
+  binaryResolver = null
+} = {}) {
+  if (repoOnly && typeof binaryResolver !== 'function') {
+    return {
+      status: 'pass',
+      checkedPlugins: [],
+      missingBinaries: [],
+      lints: [],
+      skippedReason: 'repo_only'
+    };
+  }
+
+  const pluginState = new Map();
+  for (const layer of settingsLayers) {
+    const parsed = layer?.doc?.parsed;
+    const fileLabel = String(layer?.label || layer?.doc?.path || 'settings.json').replace(/\\/g, '/');
+    if (!parsed || typeof parsed !== 'object') continue;
+    if (parsed.enabledPlugins && typeof parsed.enabledPlugins === 'object' && !Array.isArray(parsed.enabledPlugins)) {
+      for (const [id, enabled] of Object.entries(parsed.enabledPlugins)) {
+        const key = String(id || '').trim();
+        if (key) pluginState.set(key, { enabled: Boolean(enabled), file: fileLabel });
+      }
+    }
+    if (Array.isArray(parsed.plugins)) {
+      for (const entry of parsed.plugins) {
+        if (typeof entry === 'string' && entry.trim()) {
+          pluginState.set(entry.trim(), { enabled: true, file: fileLabel });
+        } else if (entry && typeof entry === 'object') {
+          const key = String(entry.id || entry.name || entry.plugin || '').trim();
+          if (key) pluginState.set(key, { enabled: entry.enabled !== false, file: fileLabel });
+        }
+      }
+    }
+  }
+
+  const installPaths = !repoOnly && homeDir ? loadInstalledPluginPaths(homeDir) : new Map();
+  const checkedPlugins = [];
+  const missingBinaries = [];
+  const lints = [];
+
+  for (const [pluginId, state] of pluginState.entries()) {
+    if (!state.enabled) continue;
+    const installPath = installPaths.get(pluginId);
+    const customCmds = installPath ? extractPluginLspCommands(installPath) : [];
+    const baseName = pluginId.replace(/@.*$/, '').toLowerCase();
+
+    if (customCmds.length > 0) {
+      const missingCmds = customCmds.filter(
+        (cmd) => !isBinaryAvailableOnPath(cmd, { env, platform, binaryResolver })
+      );
+      checkedPlugins.push({
+        pluginId,
+        expected: customCmds,
+        found: missingCmds.length === 0,
+        file: state.file
+      });
+      if (missingCmds.length > 0) {
+        missingBinaries.push({ pluginId, expected: missingCmds, file: state.file });
+        lints.push({
+          ruleId: 'BO-CFG-21',
+          severity: 'warn',
+          harness: 'claude-code',
+          file: state.file,
+          message:
+            `Code-Intelligence Plugin Missing Language Server Binary (BO-CFG-21): Enabled LSP plugin "${pluginId}" ` +
+            `requires "${missingCmds.join('" or "')}" on PATH, which was not found. ` +
+            'Missing LSP binaries cause mid-session LSP tool withdrawal/flapping and KV prompt-cache invalidation (#81967).',
+          remediation: `Install ${missingCmds[0]} on PATH or disable "${pluginId}" in ${state.file} before starting sessions.`
+        });
+      }
+      continue;
+    }
+
+    const expected = KNOWN_LSP_PLUGIN_BINARIES[baseName];
+    if (!expected) continue;
+    const found = expected.some((bin) =>
+      isBinaryAvailableOnPath(bin, { env, platform, binaryResolver })
+    );
+    checkedPlugins.push({
+      pluginId,
+      expected: [...expected],
+      found,
+      file: state.file
+    });
+    if (!found) {
+      missingBinaries.push({ pluginId, expected: [...expected], file: state.file });
+      lints.push({
+        ruleId: 'BO-CFG-21',
+        severity: 'warn',
+        harness: 'claude-code',
+        file: state.file,
+        message:
+          `Code-Intelligence Plugin Missing Language Server Binary (BO-CFG-21): Enabled LSP plugin "${pluginId}" ` +
+          `requires "${expected.join('" or "')}" on PATH, which was not found. ` +
+          'Missing LSP binaries cause mid-session LSP tool withdrawal/flapping and KV prompt-cache invalidation (#81967).',
+        remediation: `Install ${expected[0]} on PATH or disable "${pluginId}" in ${state.file} before starting sessions.`
+      });
+    }
+  }
+
+  return {
+    status: lints.length > 0 ? 'warn' : 'pass',
+    checkedPlugins,
+    missingBinaries,
+    lints
+  };
+}
+
+export default {
+  isBurnoffHookCommand,
+  auditConfiguredHooks,
+  auditPromptCachingEnvAndTtl,
+  KNOWN_LSP_PLUGIN_BINARIES,
+  isBinaryAvailableOnPath,
+  auditCodeIntelPluginBinaries
+};

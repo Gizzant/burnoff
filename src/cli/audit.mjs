@@ -18,9 +18,10 @@ import {
   parseAntigravityTranscript
 } from '../storage/antigravity-parser.mjs';
 import { getSavedQuotaReceiptSummary } from '../storage/ledger.mjs';
-import { attributeUncachedTokens } from '../config/uncached-attribution.mjs';
+import { attributeUncachedTokens, normalizeCacheTokenAccounting } from '../config/uncached-attribution.mjs';
 import { detectHarnessQuirks } from '../config/harness-quirks.mjs';
 import { valuateBatch } from '../config/pricing.mjs';
+import { resolveCustomGatewayBaseUrl } from '../guards/prefix-guard.mjs';
 import {
   discoverAntigravityConversationDbs,
   readAntigravityConversationDbMetrics,
@@ -80,6 +81,7 @@ function summarizeParsedSession(meta, parsed, options = {}) {
       thinkingTokens: thinkTok,
       createdAt: step.createdAt || null,
       hadCompactionBefore: Boolean(step.hadCompactionBefore),
+      hadResumeBefore: Boolean(step.hadResumeBefore),
       isCompactSummary: Boolean(step.isCompactSummary),
       isCompactionBoundary: Boolean(step.isCompactionBoundary),
       isSidechain: Boolean(step.isSidechain),
@@ -94,7 +96,16 @@ function summarizeParsedSession(meta, parsed, options = {}) {
         step.contentBlocksSinceBreakpoint ?? step.contentBlockCount ?? 0
       ),
       appendedPositionsSincePrevCall: Number(step.appendedPositionsSincePrevCall ?? 0),
-      cacheTtlTier: step.cacheTtlTier || (w1h > 0 ? '1h' : '5m')
+      cacheTtlTier: step.cacheTtlTier || (w1h > 0 ? '1h' : '5m'),
+      speed: step.speed || null,
+      serviceTier: step.serviceTier || null,
+      stopReason: step.stopReason || null,
+      requestedModel: step.requestedModel || null,
+      promptCacheRequested:
+        typeof step.promptCacheRequested === 'boolean' ? step.promptCacheRequested : null,
+      fallbackCredit: typeof step.fallbackCredit === 'boolean' ? step.fallbackCredit : null,
+      hasCacheUsageFields:
+        typeof step.hasCacheUsageFields === 'boolean' ? step.hasCacheUsageFields : null
     });
     const costRes = calculateTurnCostUSD(
       {
@@ -142,6 +153,14 @@ function summarizeParsedSession(meta, parsed, options = {}) {
   const stepTimings = steps.map(extractStepTimingMetrics);
   const sessionTelemetry = aggregateTelemetryMetrics({ stepTimings });
 
+  const rawRewindBranches = Array.isArray(parsed?.claudeDag?.rewindBranches)
+    ? parsed.claudeDag.rewindBranches
+    : [];
+  const rewindAbandonedTokens = rawRewindBranches.reduce(
+    (sum, br) => sum + Math.max(0, Number(br?.abandonedTokens ?? br?.droppedTokens ?? 0)),
+    0
+  );
+
   return {
     sessionId,
     client: meta.client || parsed?.client || 'claude-code',
@@ -165,9 +184,8 @@ function summarizeParsedSession(meta, parsed, options = {}) {
     thinkingCostUsd: Number(thinkingCostUsd.toFixed(4)),
     cliffTurns,
     unknownModelTurns,
-    rewindBranches: Array.isArray(parsed?.claudeDag?.rewindBranches)
-      ? parsed.claudeDag.rewindBranches.length
-      : 0,
+    rewindBranches: rawRewindBranches.length,
+    rewindAbandonedTokens,
     entrypoint,
     mtimeMs: meta.mtimeMs || 0,
     telemetry: {
@@ -181,6 +199,195 @@ function summarizeParsedSession(meta, parsed, options = {}) {
     attributionCalls,
     uncachedAttribution
   };
+}
+
+/**
+ * Scans audited Claude Code sessions for custom-gateway cache stripping or dropped cache
+ * usage counters (`BO-GW-01`) across consecutive `>= 4,096`-token zero-cache turns.
+ */
+export function detectGatewayCacheDiagnostics({
+  sessions = [],
+  env = undefined,
+  homeDir = '',
+  cwd = ''
+} = {}) {
+  const customGatewayUrl = resolveCustomGatewayBaseUrl({ cwd, homeDir, env });
+  const diagnostics = [];
+
+  for (const s of sessions) {
+    if (!s || s.client === 'antigravity') continue;
+    const steps = Array.isArray(s._steps) ? s._steps : (Array.isArray(s.steps) ? s.steps : []);
+    let curStreak = 0;
+    let curMissingUsage = false;
+    let curCacheRequested = false;
+    let bestRun = { streak: 0, missingUsage: false, cacheRequested: false };
+
+    for (const st of steps) {
+      if (!st || typeof st !== 'object') continue;
+      const inTok = Number(st.freshInputTokens ?? st.inputTokens ?? 0);
+      const cwTok = Number(st.cacheCreationTokens ?? 0);
+      const crTok = Number(st.cacheReadTokens ?? 0);
+      const promptTok = Number(st.totalPromptTokens ?? inTok + cwTok + crTok);
+      if (!(promptTok >= 4096)) continue;
+
+      if (crTok === 0 && cwTok === 0) {
+        curStreak += 1;
+        if (st.hasCacheUsageFields === false) curMissingUsage = true;
+        if (st.promptCacheRequested === true) curCacheRequested = true;
+        if (curStreak > bestRun.streak) {
+          bestRun = {
+            streak: curStreak,
+            missingUsage: curMissingUsage,
+            cacheRequested: curCacheRequested
+          };
+        }
+      } else {
+        curStreak = 0;
+        curMissingUsage = false;
+        curCacheRequested = false;
+      }
+    }
+
+    if (bestRun.streak >= 3 && (customGatewayUrl || bestRun.cacheRequested)) {
+      const subType = bestRun.missingUsage
+        ? 'GATEWAY_USAGE_DROPPED'
+        : 'GATEWAY_CACHE_CONTROL_STRIPPED';
+      const targetLabel = customGatewayUrl ? ` (${customGatewayUrl})` : '';
+      const message =
+        subType === 'GATEWAY_USAGE_DROPPED'
+          ? `Session ${s.sessionId} recorded ${bestRun.streak} consecutive turns >= 4,096 tok${targetLabel} with missing cache usage fields (cache_read/cache_creation omitted).`
+          : `Session ${s.sessionId} recorded ${bestRun.streak} consecutive turns >= 4,096 tok${targetLabel} with 0 cache_read and 0 cache_creation tokens${bestRun.cacheRequested ? ' despite promptCacheRequested=true' : ''}.`;
+      const remediation =
+        subType === 'GATEWAY_USAGE_DROPPED'
+          ? 'Verify your ANTHROPIC_BASE_URL proxy passes through Anthropic cache usage fields in streaming and non-streaming responses.'
+          : 'Ensure your ANTHROPIC_BASE_URL proxy forwards cache_control blocks and Anthropic beta headers without stripping them.';
+      diagnostics.push({
+        ruleId: 'BO-GW-01',
+        subType,
+        severity: 'warn',
+        sessionId: s.sessionId,
+        baseUrl: customGatewayUrl || null,
+        consecutiveZeroCacheTurns: bestRun.streak,
+        promptCacheRequested: bestRun.cacheRequested,
+        message,
+        remediation
+      });
+    }
+  }
+
+  return diagnostics;
+}
+
+const GEMINI4_GAP_BANDS = ['<15s', '15-40s', '40-150s', '150-260s', '>=260s'];
+
+function isGemini4ModelName(model = '', label = '') {
+  const s = `${model || ''} ${label || ''}`.toLowerCase();
+  return /gemini[-\s]?4\b|gemini-4-|gemini-pro-orchestrator-|orchestrator \(/.test(s);
+}
+
+function callTimestampSec(c = {}) {
+  if (typeof c.start === 'number' && Number.isFinite(c.start)) return c.start;
+  if (c.timestampSec !== undefined && c.timestampSec !== null) {
+    const s = Number(c.timestampSec);
+    if (Number.isFinite(s)) return s;
+  }
+  if (c.timestampMs !== undefined && c.timestampMs !== null) {
+    const ms = Number(c.timestampMs);
+    if (Number.isFinite(ms)) return ms / 1000;
+  }
+  if (typeof c.createdAt === 'string' && c.createdAt.trim()) {
+    const ms = Date.parse(c.createdAt.trim());
+    if (Number.isFinite(ms)) return ms / 1000;
+  }
+  if (typeof c.createdAt === 'number' && Number.isFinite(c.createdAt)) {
+    return c.createdAt > 1e12 ? c.createdAt / 1000 : c.createdAt;
+  }
+  return null;
+}
+
+function resolveGeminiGapBand(gapSec) {
+  if (gapSec < 15) return '<15s';
+  if (gapSec < 40) return '15-40s';
+  if (gapSec < 150) return '40-150s';
+  if (gapSec < 260) return '150-260s';
+  return '>=260s';
+}
+
+/**
+ * Computes empirical Gemini 4 cache hit rates grouped by inter-turn idle gap bands
+ * (`<15s`, `15-40s`, `40-150s`, `150-260s`, `>=260s`).
+ */
+export function computeGemini4GapHitRates(attributionCalls = []) {
+  const bands = {};
+  for (const band of GEMINI4_GAP_BANDS) {
+    bands[band] = {
+      turns: 0,
+      hits: 0,
+      zeroReadTurns: 0,
+      promptTokens: 0,
+      cacheReadTokens: 0,
+      hitRatePct: null,
+      tokenHitRatePct: null
+    };
+  }
+
+  const byConv = new Map();
+  for (let i = 0; i < attributionCalls.length; i += 1) {
+    const c = attributionCalls[i];
+    if (!c || typeof c !== 'object') continue;
+    const conv = String(c.conv || c.sessionId || 'default');
+    if (!byConv.has(conv)) byConv.set(conv, []);
+    byConv.get(conv).push({ call: c, orderIdx: i, ts: callTimestampSec(c) });
+  }
+
+  let totalPairs = 0;
+  for (const list of byConv.values()) {
+    const allTimed = list.every((item) => item.ts !== null);
+    list.sort((a, b) => {
+      if (allTimed && a.ts !== b.ts) return a.ts - b.ts;
+      return a.orderIdx - b.orderIdx;
+    });
+
+    for (let i = 1; i < list.length; i += 1) {
+      const prevEntry = list[i - 1];
+      const currEntry = list[i];
+      const prev = prevEntry.call;
+      const curr = currEntry.call;
+      if (prevEntry.ts === null || currEntry.ts === null) continue;
+      if (!isGemini4ModelName(prev.model, prev.label) || !isGemini4ModelName(curr.model, curr.label)) continue;
+      if (String(prev.model || '').trim().toLowerCase() !== String(curr.model || '').trim().toLowerCase()) continue;
+      if (curr.hadCompactionBefore || curr.isCompactSummary || curr.isCompactionBoundary) continue;
+
+      const gapSec = currEntry.ts - prevEntry.ts;
+      if (!(gapSec >= 0)) continue;
+
+      const prevAcct = normalizeCacheTokenAccounting(prev, prev.model || '');
+      if (prevAcct.totalPrompt < 4096) continue;
+
+      const currAcct = normalizeCacheTokenAccounting(curr, curr.model || '');
+      const bandKey = resolveGeminiGapBand(gapSec);
+      const b = bands[bandKey];
+      b.turns += 1;
+      if (currAcct.cacheRead > 0 && currAcct.cacheRead / prevAcct.totalPrompt >= 0.5) {
+        b.hits += 1;
+      }
+      if (currAcct.cacheRead === 0) {
+        b.zeroReadTurns += 1;
+      }
+      b.promptTokens += currAcct.totalPrompt;
+      b.cacheReadTokens += currAcct.cacheRead;
+      totalPairs += 1;
+    }
+  }
+
+  for (const band of GEMINI4_GAP_BANDS) {
+    const b = bands[band];
+    b.hitRatePct = b.turns > 0 ? Number(((b.hits / b.turns) * 100).toFixed(1)) : null;
+    b.tokenHitRatePct =
+      b.promptTokens > 0 ? Number(((b.cacheReadTokens / b.promptTokens) * 100).toFixed(1)) : null;
+  }
+
+  return { totalPairs, bands };
 }
 
 /**
@@ -296,6 +503,7 @@ export function auditClaudeSessions(options = {}) {
       acc.thinkingCostUsd = Number((acc.thinkingCostUsd + (s.thinkingCostUsd || 0)).toFixed(4));
       acc.cliffTurns += s.cliffTurns;
       acc.rewindBranches += s.rewindBranches;
+      acc.rewindAbandonedTokens += Number(s.rewindAbandonedTokens || 0);
       return acc;
     },
     {
@@ -313,7 +521,8 @@ export function auditClaudeSessions(options = {}) {
       thinkingCostUsd: 0,
       thinkingCostSharePct: 0,
       cliffTurns: 0,
-      rewindBranches: 0
+      rewindBranches: 0,
+      rewindAbandonedTokens: 0
     }
   );
   totals.thinkingCostSharePct =
@@ -351,6 +560,13 @@ export function auditClaudeSessions(options = {}) {
     geminiMdBytes: options.geminiMdBytes ?? null,
     geminiMdTokens: options.geminiMdTokens ?? null
   });
+  const gatewayDiagnostics = detectGatewayCacheDiagnostics({
+    sessions,
+    env: options.env,
+    homeDir,
+    cwd: options.cwd || ''
+  });
+  const gemini4GapHitRates = computeGemini4GapHitRates(allAttributionCalls);
 
   const otelFiles =
     options.otelPath || !options.sessionPath
@@ -394,6 +610,9 @@ export function auditClaudeSessions(options = {}) {
     counterSources,
     notices: allNotices,
     harnessQuirks,
+    gatewayDiagnostics,
+    truncationLoops: uncachedAttribution.truncationLoops,
+    gemini4GapHitRates,
     telemetry,
     valuation,
     uncachedAttribution,
@@ -415,10 +634,14 @@ export function formatAuditReport(report = {}) {
     t.normalizedQuotaBurnUnits !== undefined
       ? ` | Quota Burn: ${Number(t.normalizedQuotaBurnUnits || 0).toFixed(2)} Q-units (${Number(t.effectiveQuotaMultiplier || 1).toFixed(2)}x)`
       : '';
+  const rewindTokensTag =
+    Number(t.rewindAbandonedTokens || 0) > 0
+      ? ` (${Number(t.rewindAbandonedTokens).toLocaleString('en-US')} abandoned tok pruned via /rewind)`
+      : '';
   const lines = [
     `Burnoff Session Audit (${t.sessions ?? 0} sessions, ${t.turns ?? 0} steps)`,
     `  Total Tokens   : ${(t.totalTokens ?? 0).toLocaleString('en-US')} (cache hit ${t.cacheHitPct ?? 0}%)`,
-    `  Estimated Cost : $${Number(t.estimatedCostUsd || 0).toFixed(4)} | 200k-cliff turns=${t.cliffTurns ?? 0} | rewind branches=${t.rewindBranches ?? 0}${quotaTag}`,
+    `  Estimated Cost : $${Number(t.estimatedCostUsd || 0).toFixed(4)} | 200k-cliff turns=${t.cliffTurns ?? 0} | rewind branches=${t.rewindBranches ?? 0}${rewindTokensTag}${quotaTag}`,
     `  Guard Savings  : $${Number(report.ledger?.avoidedWriteUSD || 0).toFixed(4)} avoided (${(report.ledger?.avoidedWriteTokens || 0).toLocaleString('en-US')} tok)`
   ];
   if (Number(t.thinkingTokens || 0) > 0) {
@@ -476,6 +699,30 @@ export function formatAuditReport(report = {}) {
       lines.push(`  Harness Quirk  : [${f.ruleId}] ${f.message}`);
     }
   }
+  if (Array.isArray(report.gatewayDiagnostics) && report.gatewayDiagnostics.length > 0) {
+    for (const g of report.gatewayDiagnostics) {
+      lines.push(`  Gateway Audit  : [${g.ruleId}] ${g.subType}: ${g.message}`);
+    }
+  }
+  const tl = report.truncationLoops;
+  if (tl && Number(tl.loops || 0) > 0) {
+    lines.push(
+      `  Output Audit   : [BO-OUT-01] ${tl.loops} output truncation loop(s) (${tl.calls} calls, max streak ${tl.maxConsecutive}, ${Number(tl.outputTokens || 0).toLocaleString('en-US')} output tok, ${Number(tl.uncachedTokens || 0).toLocaleString('en-US')} uncached tok) -- ${tl.guidance}`
+    );
+  }
+  const g4 = report.gemini4GapHitRates;
+  if (g4 && Number(g4.totalPairs || 0) > 0 && g4.bands) {
+    const bandSummaries = [];
+    for (const band of GEMINI4_GAP_BANDS) {
+      const stats = g4.bands[band];
+      if (stats && stats.turns > 0) {
+        bandSummaries.push(`${band}=${Number(stats.hitRatePct ?? 0).toFixed(1)}% (n=${stats.turns})`);
+      }
+    }
+    if (bandSummaries.length > 0) {
+      lines.push(`  Gemini 4 Gaps  : ${bandSummaries.join(' | ')}`);
+    }
+  }
   if (Number(report.uncachedAttribution?.totalUncachedTokens || 0) > 0) {
     const driverLines = [];
     const idleMiss = buckets.idle_ttl_miss;
@@ -494,6 +741,16 @@ export function formatAuditReport(report = {}) {
           `      * router_ping_pong: ${modelSwitch.routerPingPong.events} detour(s), ${modelSwitch.routerPingPong.tokens.toLocaleString('en-US')} tok -- ${modelSwitch.routerPingPong.guidance}`
         );
       }
+      if (modelSwitch.fastModeSwitches?.calls > 0) {
+        driverLines.push(
+          `      * fast_mode_switches: ${modelSwitch.fastModeSwitches.calls} call(s), ${modelSwitch.fastModeSwitches.tokens.toLocaleString('en-US')} tok -- ${modelSwitch.fastModeSwitches.guidance}`
+        );
+      }
+      if (modelSwitch.autoModelFallbacks?.calls > 0) {
+        driverLines.push(
+          `      * auto_model_fallbacks: ${modelSwitch.autoModelFallbacks.calls} call(s), ${modelSwitch.autoModelFallbacks.tokens.toLocaleString('en-US')} tok (provider fallback) -- ${modelSwitch.autoModelFallbacks.guidance}`
+        );
+      }
     }
     const appendFloor = buckets.incremental_tail?.subBuckets?.provider_append_floor;
     if (appendFloor && appendFloor.tokens > 0) {
@@ -505,6 +762,7 @@ export function formatAuditReport(report = {}) {
     if (unexplained && unexplained.tokens > 0) {
       const act = unexplained.subBuckets?.actionable_prefix_reset;
       const lookbackMiss = unexplained.subBuckets?.likely_lookback_miss;
+      const resumeSub = unexplained.subBuckets?.resume_rebuild;
       const up = unexplained.subBuckets?.upstream_provider_eviction;
       let emittedSub = false;
       if (act && act.tokens > 0) {
@@ -523,6 +781,12 @@ export function formatAuditReport(report = {}) {
         const adviceHint = lookbackMiss.advice ? ` -- ${lookbackMiss.advice}` : '';
         driverLines.push(
           `    - unexplained_prefix_reset (likely_lookback_miss, heuristic): ${lookbackMiss.calls} calls, ${lookbackMiss.tokens.toLocaleString('en-US')} tok (${lookbackMiss.shareOfBucketPct ?? unexplained.sharePct}%, ~$${Number(lookbackMiss.estimatedUsd || 0).toFixed(2)})${adviceHint}`
+        );
+        emittedSub = true;
+      }
+      if (resumeSub && resumeSub.tokens > 0) {
+        driverLines.push(
+          `    - unexplained_prefix_reset (resume_rebuild, ${resumeSub.issueRef || '#42338'}): ${resumeSub.calls} calls, ${resumeSub.tokens.toLocaleString('en-US')} tok (${resumeSub.shareOfBucketPct ?? unexplained.sharePct}%, ~$${Number(resumeSub.estimatedUsd || 0).toFixed(2)}) -- ${resumeSub.advice}`
         );
         emittedSub = true;
       }
@@ -574,6 +838,8 @@ export function formatAuditReport(report = {}) {
 }
 
 export default {
+  detectGatewayCacheDiagnostics,
+  computeGemini4GapHitRates,
   auditClaudeSessions,
   formatAuditReport
 };

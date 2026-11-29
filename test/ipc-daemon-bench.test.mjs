@@ -265,11 +265,24 @@ test('Rank 3: BurnoffDaemon auto-reaps after idleTimeoutMs and maybeSpawnAutoDae
       spawnCount += 1;
       return { pid: 42424, unref() {} };
     };
+    const rDefault = maybeSpawnAutoDaemon({
+      cwd: tmpDir,
+      homeDir: tmpHome,
+      ipcPath: path.join(tmpDir, 'never.sock'),
+      allowExplicitIpc: true,
+      spawnGuardPath: guardPath,
+      spawnFn: fakeSpawn,
+      cooldownMs: 30_000
+    });
+    assert.equal(rDefault.spawned, false);
+    assert.equal(rDefault.reason, 'opt_in_disabled');
+
     const r1 = maybeSpawnAutoDaemon({
       cwd: tmpDir,
       homeDir: tmpHome,
       ipcPath: path.join(tmpDir, 'never.sock'),
       allowExplicitIpc: true,
+      autoStart: true,
       spawnGuardPath: guardPath,
       spawnFn: fakeSpawn,
       cooldownMs: 30_000
@@ -279,6 +292,7 @@ test('Rank 3: BurnoffDaemon auto-reaps after idleTimeoutMs and maybeSpawnAutoDae
       homeDir: tmpHome,
       ipcPath: path.join(tmpDir, 'never.sock'),
       allowExplicitIpc: true,
+      autoStart: true,
       spawnGuardPath: guardPath,
       spawnFn: fakeSpawn,
       cooldownMs: 30_000
