@@ -85,7 +85,7 @@ Single-pass **synthetic workload** benchmark (`node scripts/bench-savings.mjs`, 
 
 ## How Burnoff Compares
 
-| Feature | **Burnoff (`v2.1.0`)** | Cloud API Proxies | CLI Output Compressors (RTK, etc.) | Usage Viewers (`ccusage`) | Hand-Rolled Shell Hooks |
+| Feature | **Burnoff (`v2.1.1`)** | Cloud API Proxies | CLI Output Compressors (RTK, etc.) | Usage Viewers (`ccusage`) | Hand-Rolled Shell Hooks |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **100% Local (Zero MITM / Zero Network)** | Yes | No (proxy server) | Yes | Yes | Yes |
 | **Ring-0 Secret & Destructive Shell Hard Blocks** | Yes (`DET-01`/`02`/`03`) | Partial | No | No | Fragile regexes |
@@ -107,13 +107,13 @@ Single-pass **synthetic workload** benchmark (`node scripts/bench-savings.mjs`, 
 | `~/.gemini/config/hooks.json` | User home (read-write, `--global`) | Only touched when `--client antigravity --global` is passed |
 | `.burnoff.yaml` | Workspace (read-only) | Optional team-committed policy overrides |
 | `~/.burnoff/ledger/burnoff_ledger.jsonl` | User home (read-write) | Local savings ledger + `.dedupe.json` (`0600`); monthly rotation via `burnoff doctor --gc` |
-| `~/.burnoff/cache/tool_logs_fts5.db` | User home (read-write) | Local FTS5 index (`0600`); 14-day TTL & `burnoff doctor --gc` prune |
+| `~/.burnoff/cache/tool_logs_fts5.db` | User home (read-write) | Local FTS5 index (`0600`); 30-day TTL & `burnoff doctor --gc` prune |
 | `~/.burnoff/cache/burnoff_last_gc.json` | User home (read-write) | Garbage-collection timestamp marker (`0600`) |
 | `~/.burnoff/state/<hash>/baton_<sid>.json` | User home (read-write) | Compaction restoration baton (`0600`, max `3,584 B`, `24h` expiry, consumed on restore) |
 | `<repo>/.claude/cache/burnoff_breaker_state_<sid>.json` | Workspace (read-write) | Session loop/snooze/pause state (`0600`, git-excluded); reaped via `burnoff doctor --gc` |
 | `<repo>/.claude/cache/read_snapshots_<sid>.json` | Workspace (read-write) | Read dedup/interval snapshots (`0600`, git-excluded); expires after `30m` / `15` turns |
 | `<repo>/.claude/cache/artifacts/` | Workspace (read-write) | Credential-scrubbed offloaded tool outputs (`200 files / 50 MB cap`, LRU-pruned, git-excluded) |
-| `<repo>/.claude/locks/active_scopes.json` | Workspace (read-write) | Concurrent subagent scope locks (`DET-20`, `120s` TTL, released on `Stop` / `PermissionDenied`) |
+| `<repo>/.claude/locks/active_scopes.json` | Workspace (read-write) | Concurrent subagent scope locks (`DET-20`, `120s` TTL, released on `PostToolUse` / `SubagentStop`) |
 | `~/.burnoff/run/*.sock` | User home / IPC (opt-in) | Warm daemon socket (`/tmp/bo-*.sock` `0600` or `\\.\pipe\burnoff-*`), `15m` idle auto-reap |
 | `~/.claude/projects/**/*.jsonl` | User home (read-only) | Claude Code transcripts opened read-only by `preview`, `audit`, and `pr-cost` |
 | `~/.gemini/antigravity/` | User home (read-only) | Antigravity transcripts/SQLite DBs opened read-only by `preview`, `audit`, and `pr-cost` |

@@ -42,9 +42,14 @@ test('initBurnoff --client antigravity merges .agents/hooks.json safely, preserv
     assert.equal(Array.isArray(written.burnoff?.PreToolUse), true);
     assert.equal(Array.isArray(written.burnoff?.PostToolUse), true);
 
-    const excludeContent = fs.readFileSync(path.join(tmpDir, '.git', 'info', 'exclude'), 'utf8');
-    assert.equal(excludeContent.includes('.agents/'), false);
-    assert.equal(excludeContent.includes('.burnoff/'), true);
+    const excludeLines = fs
+      .readFileSync(path.join(tmpDir, '.git', 'info', 'exclude'), 'utf8')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    assert.equal(excludeLines.includes('.agents/'), false);
+    assert.equal(excludeLines.includes('.agents/hooks.json'), true);
+    assert.equal(excludeLines.includes('.burnoff/'), true);
 
     // Execute the exact PreToolUse hook command from BOTH `<repo>/.agents/` and `<repo>` workspace root (shell:false whitespace split)
     const preCmd = written.burnoff.PreToolUse[0].hooks[0].command;

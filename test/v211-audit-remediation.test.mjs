@@ -21,6 +21,7 @@ import { formatCompactionBatonContext, writeCompactionBatonAtomicSync } from '..
 import { buildPrSummary, readPrSummary, writePrSummary } from '../src/ci/pr-summary.mjs';
 import { evaluateCiBudgetGate } from '../src/ci/ci-gate.mjs';
 import { BURNOFF_LOCAL_PATHS_MANIFEST } from '../src/config/local-paths-manifest.mjs';
+import { DEFAULT_POLICY } from '../src/config/policy.mjs';
 import { runCli } from '../bin/burnoff.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -279,7 +280,7 @@ test('BUG-22: Claude <2.1.332 omits PreSkillShellCommand cleanly, strips stale B
   assert.equal(doc.status, 'WARN');
 });
 
-test('BUG-23: BURNOFF_LOCAL_PATHS_MANIFEST paths all appear verbatim in README.md and SECURITY.md', () => {
+test('BUG-23 & BUG-32: BURNOFF_LOCAL_PATHS_MANIFEST, README.md, and SECURITY.md claims match actual behavior', (t) => {
   const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
   const security = fs.readFileSync(path.join(REPO_ROOT, 'SECURITY.md'), 'utf8');
   assert.ok(BURNOFF_LOCAL_PATHS_MANIFEST.length >= 16);
@@ -287,6 +288,56 @@ test('BUG-23: BURNOFF_LOCAL_PATHS_MANIFEST paths all appear verbatim in README.m
     assert.ok(readme.includes(entry.path), `README.md missing manifest path: ${entry.path}`);
     assert.ok(security.includes(entry.path), `SECURITY.md missing manifest path: ${entry.path}`);
   }
+
+  // Claim 1: .agents/hooks.json is git-excluded via .git/info/exclude (both antigravity-only and --client both),
+  // while leaving sibling .agents/skills/ team files unignored.
+  const dir = makeTmpDir(t, 'burnoff-b32-');
+  const repoAg = path.join(dir, 'repo-ag');
+  initTempGitRepo(repoAg);
+  fs.mkdirSync(path.join(repoAg, '.agents', 'skills'), { recursive: true });
+  fs.writeFileSync(path.join(repoAg, '.agents', 'skills', 'demo.md'), '# skill\n', 'utf8');
+  initBurnoff({ cwd: repoAg, homeDir: dir, client: 'antigravity', useShim: false, packageRoot: REPO_ROOT });
+  const agIgnoreCheck = spawnSync('git', ['check-ignore', '.agents/hooks.json'], { cwd: repoAg, encoding: 'utf8' });
+  assert.equal(agIgnoreCheck.status, 0, '.agents/hooks.json must be git-excluded');
+  const agSkillCheck = spawnSync('git', ['check-ignore', '.agents/skills/demo.md'], { cwd: repoAg, encoding: 'utf8' });
+  assert.notEqual(agSkillCheck.status, 0, '.agents/skills/demo.md must remain committable');
+
+  const repoBoth = path.join(dir, 'repo-both');
+  initTempGitRepo(repoBoth);
+  initBurnoff({ cwd: repoBoth, homeDir: dir, client: 'both', useShim: false, packageRoot: REPO_ROOT, claudeVersion: '2.1.332' });
+  assert.equal(spawnSync('git', ['check-ignore', '.claude/settings.local.json'], { cwd: repoBoth, encoding: 'utf8' }).status, 0);
+  assert.equal(spawnSync('git', ['check-ignore', '.agents/hooks.json'], { cwd: repoBoth, encoding: 'utf8' }).status, 0);
+
+  // Claim 2: FTS5 retention matches DEFAULT_POLICY.postTool.retentionDays (30 days, not 14).
+  const expectedDays = Number(DEFAULT_POLICY.postTool.retentionDays);
+  assert.equal(expectedDays, 30);
+  const ftsEntry = BURNOFF_LOCAL_PATHS_MANIFEST.find((e) => e.path.includes('tool_logs_fts5.db'));
+  assert.ok(ftsEntry);
+  assert.ok(ftsEntry.retention.includes(`${expectedDays}-day TTL`), `Manifest FTS5 retention mismatch: ${ftsEntry.retention}`);
+  assert.equal(/14-day TTL/i.test(ftsEntry.retention), false);
+  const readmeFtsLine = readme.split(/\r?\n/).find((l) => l.includes('tool_logs_fts5.db')) || '';
+  const securityFtsLine = security.split(/\r?\n/).find((l) => l.includes('tool_logs_fts5.db')) || '';
+  assert.ok(readmeFtsLine.includes(`${expectedDays}-day TTL`), `README FTS5 line mismatch: ${readmeFtsLine}`);
+  assert.ok(securityFtsLine.includes(`${expectedDays}-day TTL`), `SECURITY FTS5 line mismatch: ${securityFtsLine}`);
+  assert.equal(/14-day TTL/i.test(readmeFtsLine), false);
+  assert.equal(/14-day TTL/i.test(securityFtsLine), false);
+
+  // Claim 3: Scope-lock release docs only reference hook events wired by default (PostToolUse / SubagentStop).
+  const defaultEvents = Object.keys(buildClaudeHooksConfig());
+  assert.ok(defaultEvents.includes('PostToolUse'));
+  assert.ok(defaultEvents.includes('SubagentStop'));
+  assert.equal(defaultEvents.includes('Stop'), false);
+  assert.equal(defaultEvents.includes('PermissionDenied'), false);
+  const lockEntry = BURNOFF_LOCAL_PATHS_MANIFEST.find((e) => e.path.includes('active_scopes.json'));
+  assert.ok(lockEntry);
+  assert.match(lockEntry.retention, /PostToolUse.*SubagentStop/);
+  assert.equal(/Stop \/ PermissionDenied/i.test(lockEntry.retention), false);
+  const readmeLockLine = readme.split(/\r?\n/).find((l) => l.includes('active_scopes.json')) || '';
+  const securityLockLine = security.split(/\r?\n/).find((l) => l.includes('active_scopes.json')) || '';
+  assert.match(readmeLockLine, /PostToolUse.*SubagentStop/);
+  assert.match(securityLockLine, /PostToolUse.*SubagentStop/);
+  assert.equal(/PermissionDenied/i.test(readmeLockLine), false);
+  assert.equal(/PermissionDenied/i.test(securityLockLine), false);
 });
 
 test('BUG-24: auto-daemon is opt-in by default and README.md does not headline 8 ms end-to-end hook latency', (t) => {
@@ -473,4 +524,70 @@ test('BUG-29: formatCompactionBatonContext returns empty string when empty and S
   );
   assert.equal(hookOut.exitCode, 0);
   assert.equal(hookOut.batonContext, undefined);
+});
+
+test('BUG-33 & Wave 1: PreToolUse emits BO-TTL-03 on silent 1h -> 5m TTL downgrade without UserPromptSubmit', (t) => {
+  const dir = makeTmpDir(t, 'burnoff-b33-ttl-');
+  const sid = 'ttl-pretool-1';
+  const transcriptPath = path.join(dir, 'transcript.jsonl');
+  fs.writeFileSync(
+    transcriptPath,
+    JSON.stringify({
+      type: 'assistant',
+      message: {
+        id: 'm1',
+        usage: {
+          input_tokens: 100,
+          cache_creation_input_tokens: 5000,
+          cache_creation: { ephemeral_1h_input_tokens: 5000, ephemeral_5m_input_tokens: 0 }
+        }
+      }
+    }) + '\n',
+    'utf8'
+  );
+
+  const turn1 = runPreToolUseHook(
+    {
+      hook_event_name: 'PreToolUse',
+      session_id: sid,
+      cwd: dir,
+      transcript_path: transcriptPath,
+      tool_name: 'Read',
+      tool_input: { file_path: path.join(dir, 'a.txt') }
+    },
+    { cwd: dir, homeDir: dir, persistState: true, recordLedger: false, nowMs: 1_700_000_000_000 }
+  );
+  assert.equal(turn1.exitCode, 0);
+  assert.equal(/BO-TTL-03/.test(turn1.stdout), false);
+
+  fs.appendFileSync(
+    transcriptPath,
+    JSON.stringify({
+      type: 'assistant',
+      message: {
+        id: 'm2',
+        usage: {
+          input_tokens: 100,
+          cache_creation_input_tokens: 2000,
+          cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 2000 }
+        }
+      }
+    }) + '\n',
+    'utf8'
+  );
+
+  const turn2 = runPreToolUseHook(
+    {
+      hook_event_name: 'PreToolUse',
+      session_id: sid,
+      cwd: dir,
+      transcript_path: transcriptPath,
+      tool_name: 'Read',
+      tool_input: { file_path: path.join(dir, 'b.txt') }
+    },
+    { cwd: dir, homeDir: dir, persistState: true, recordLedger: false, nowMs: 1_700_000_010_000 }
+  );
+  assert.equal(turn2.exitCode, 0);
+  assert.match(turn2.stdout, /BO-TTL-03/);
+  assert.match(turn2.stdout, /Silent TTL Downgrade/);
 });

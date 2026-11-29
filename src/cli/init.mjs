@@ -40,6 +40,7 @@ const CLAUDE_EXCLUDE_PATTERNS = Object.freeze([
   '.burnoff/'
 ]);
 const ANTIGRAVITY_EXCLUDE_PATTERNS = Object.freeze([
+  '.agents/hooks.json',
   '.burnoff/'
 ]);
 
@@ -278,19 +279,21 @@ export function buildBurnoffStatuslineCommand({ packageRoot = PACKAGE_ROOT, shim
  * `UserPromptSubmit`, `PreModelSwitch`, `PostModelSwitch`) are added only when enabled.
  */
 export function buildClaudeHooksConfig(options = {}) {
+  const pluginRoot = typeof options.pluginRoot === 'string' && options.pluginRoot.trim() ? options.pluginRoot.trim().replace(/[\\/]+$/, '') : '';
   const root = path.resolve(options.packageRoot || PACKAGE_ROOT);
-  const preCmd = options.shimPath
-    ? `node "${normalizeCommandPath(options.shimPath)}" pre`
-    : `node "${normalizeCommandPath(path.join(root, 'hooks', 'pre-tool-use.mjs'))}"`;
-  const postCmd = options.shimPath
-    ? `node "${normalizeCommandPath(options.shimPath)}" post`
-    : `node "${normalizeCommandPath(path.join(root, 'hooks', 'post-tool-use.mjs'))}"`;
-  const sessionCmd = options.shimPath
-    ? `node "${normalizeCommandPath(options.shimPath)}" session`
-    : `node "${normalizeCommandPath(path.join(root, 'hooks', 'session-lifecycle.mjs'))}"`;
-  const promptCmd = options.shimPath
-    ? `node "${normalizeCommandPath(options.shimPath)}" prompt`
-    : `node "${normalizeCommandPath(path.join(root, 'hooks', 'user-prompt-submit.mjs'))}"`;
+  const cmdForHook = (shimKey, hookFile) => {
+    if (options.shimPath) {
+      return `node "${normalizeCommandPath(options.shimPath)}" ${shimKey}`;
+    }
+    if (pluginRoot) {
+      return `node "${pluginRoot}/hooks/${hookFile}"`;
+    }
+    return `node "${normalizeCommandPath(path.join(root, 'hooks', hookFile))}"`;
+  };
+  const preCmd = cmdForHook('pre', 'pre-tool-use.mjs');
+  const postCmd = cmdForHook('post', 'post-tool-use.mjs');
+  const sessionCmd = cmdForHook('session', 'session-lifecycle.mjs');
+  const promptCmd = cmdForHook('prompt', 'user-prompt-submit.mjs');
   const timeout = Number.isFinite(Number(options.timeout)) ? Number(options.timeout) : 5;
 
   const includeAll = options.includeAllOptionalHooks === true;
@@ -429,6 +432,19 @@ export function buildClaudeHooksConfig(options = {}) {
   }
 
   return hooks;
+}
+
+/**
+ * Builds the Claude Code plugin manifest (`hooks/hooks.json`) directly from `buildClaudeHooksConfig()`
+ * so shipped plugin defaults stay locked to `burnoff init` defaults.
+ */
+export function buildClaudePluginHooksManifest(options = {}) {
+  return {
+    hooks: buildClaudeHooksConfig({
+      pluginRoot: '${CLAUDE_PLUGIN_ROOT}',
+      ...options
+    })
+  };
 }
 
 /**
@@ -746,7 +762,10 @@ export function initBurnoff(options = {}) {
   if (gitDir) {
     excludePath = path.join(gitDir, 'info', 'exclude');
     const prevExclude = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
-    const patterns = installClaude ? CLAUDE_EXCLUDE_PATTERNS : ANTIGRAVITY_EXCLUDE_PATTERNS;
+    const patterns = [
+      ...(installClaude ? CLAUDE_EXCLUDE_PATTERNS : []),
+      ...(installAntigravity ? ANTIGRAVITY_EXCLUDE_PATTERNS : [])
+    ].filter((p, idx, arr) => arr.indexOf(p) === idx);
     const nextExclude = upsertExcludeBlock(prevExclude, patterns);
     if (nextExclude !== prevExclude) {
       excludeUpdated = true;
@@ -1007,6 +1026,7 @@ export default {
   detectInstalledClaudeCodeVersion,
   buildBurnoffStatuslineCommand,
   buildClaudeHooksConfig,
+  buildClaudePluginHooksManifest,
   buildAntigravityHooksConfig,
   planAntigravityShim,
   hasQuotedAntigravityPath,

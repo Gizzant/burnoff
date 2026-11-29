@@ -1057,9 +1057,20 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
   const observedTtlTier = resolveObservedTtlTier(event, {
     transcriptPath: canonical.transcriptPath || event.transcript_path || event.transcriptPath || ''
   });
+  const prevTtlTier = String(priorSnap?.cacheTtlTier || policy.guards?.cacheTtlTier || '5m').toLowerCase();
   const ttlTier = String(
-    observedTtlTier || event.cacheTtlTier || priorSnap?.cacheTtlTier || policy.guards?.cacheTtlTier || '5m'
+    observedTtlTier || event.cacheTtlTier || prevTtlTier || '5m'
   ).toLowerCase();
+  if (prevTtlTier === '1h' && observedTtlTier === '5m') {
+    advisoryNotice = appendAdvisory(advisoryNotice, {
+      detectorId: 'BO-TTL-03',
+      triggered: true,
+      decision: 'allow',
+      subType: 'SILENT_TTL_DOWNGRADE',
+      reason:
+        '[Burnoff BO-TTL-03 Silent TTL Downgrade] Observed prompt-cache TTL dropped from 1h to 5m (e.g., usage-credit downgrade or compaction boundary). Idle gaps over 5m will now trigger a full cold prefix rebuild.'
+    });
+  }
   const effectiveTtlMs = ttlTier === '1h' ? 60 * 60 * 1000 : 5 * 60 * 1000;
   const prefixEval = evaluatePrefixIntegrity({
     event,

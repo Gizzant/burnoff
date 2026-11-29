@@ -15,7 +15,7 @@ import {
 import { runSessionLifecycleHook } from '../src/guards/session-hook.mjs';
 import { runPreToolUseHook } from '../src/guards/pre-tool-engine.mjs';
 import { evaluateDet08EditIntegrityGuard, countTestAssertions } from '../src/guards/phase5-detectors.mjs';
-import { buildClaudeHooksConfig, initBurnoff, uninstallBurnoff } from '../src/cli/init.mjs';
+import { buildClaudeHooksConfig, buildClaudePluginHooksManifest, initBurnoff, uninstallBurnoff } from '../src/cli/init.mjs';
 import {
   CLAUDE_WORKTREE_DEDUP_MIN_VERSION,
   runClaudeStartupAudit
@@ -134,7 +134,9 @@ test('BO-CMP-01: oldest recentCommands trim first when baton exceeds tight maxBy
 // 2. Hooks Parity + Install/Uninstall Round-Trip
 test('Claude hooks config parity with hooks/hooks.json and PreSkillShellCommand install/uninstall round-trip', () => {
   const disk = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'hooks', 'hooks.json'), 'utf8'));
-  const generated = buildClaudeHooksConfig({ includeAllOptionalHooks: true, includeSubagentStop: false });
+  const expectedManifest = buildClaudePluginHooksManifest();
+  assert.deepEqual(disk, expectedManifest);
+  const generated = expectedManifest.hooks;
   const diskKeys = Object.keys(disk.hooks);
   const generatedKeys = Object.keys(generated);
 
@@ -148,7 +150,8 @@ test('Claude hooks config parity with hooks/hooks.json and PreSkillShellCommand 
       `Hook matcher mismatch for ${key}`
     );
   }
-  assert.ok(generated.PreSkillShellCommand?.[0]?.hooks?.[0]?.command?.includes('pre-tool-use.mjs'));
+  const optInSkillConfig = buildClaudeHooksConfig({ includePreSkillShellCommand: true });
+  assert.ok(optInSkillConfig.PreSkillShellCommand?.[0]?.hooks?.[0]?.command?.includes('pre-tool-use.mjs'));
 
   const dir = makeTmpDir();
   try {

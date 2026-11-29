@@ -32,13 +32,13 @@ jobs:
           if [ -s .burnoff-ci/provider-usage.json ]; then
             USAGE_FLAG="--provider-usage .burnoff-ci/provider-usage.json"
           fi
-          npx -y burnoff@2.1.0 pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --json --out .burnoff-ci/pr-cost.json
-          npx -y burnoff@2.1.0 pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --markdown --out .burnoff-ci/pr-cost.md
+          npx -y burnoff@2.1.1 pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --json --out .burnoff-ci/pr-cost.json
+          npx -y burnoff@2.1.1 pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --markdown --out .burnoff-ci/pr-cost.md
 
       - name: Enforce CI Token-Budget Gate
         id: gate
         run: |
-          npx -y burnoff@2.1.0 ci-gate --input .burnoff-ci/pr-cost.json --strict --github-annotations --out .burnoff-ci/ci-gate.md
+          npx -y burnoff@2.1.1 ci-gate --input .burnoff-ci/pr-cost.json --strict --github-annotations --out .burnoff-ci/ci-gate.md
           cat .burnoff-ci/pr-cost.md >> "$GITHUB_STEP_SUMMARY"
           cat .burnoff-ci/ci-gate.md >> "$GITHUB_STEP_SUMMARY"
           echo "summary_path=.burnoff-ci/pr-cost.md" >> "$GITHUB_OUTPUT"

@@ -76,7 +76,7 @@ test('Rank 1 E2E: npm pack tarball ships clean manifest and works from space-con
       .flat()
       .flatMap((g) => g.hooks || [])
       .map((h) => String(h.command || ''));
-    assert.ok(cmds.length >= 9);
+    assert.equal(cmds.length, 6);
     for (const cmd of cmds) {
       assert.ok(cmd.includes('${CLAUDE_PLUGIN_ROOT}/hooks/'), `Expected CLAUDE_PLUGIN_ROOT in ${cmd}`);
     }

@@ -1,6 +1,30 @@
 # Changelog
 
-## [Unreleased]
+## [2.1.1] - 2026-11-29
+
+### Added
+- **Prompt Caching Wave 1 (`#3`, `#6`, `#7`, `#9`, `#10`):**
+  - Live TTL resolution (`resolveObservedTtlTier`) and silent `1h -> 5m` TTL downgrade warnings (`BO-TTL-03` on both default `PreToolUse` and `UserPromptSubmit`) (`src/guards/prefix-guard.mjs`, `src/guards/pre-tool-engine.mjs`, `src/guards/prompt-guard.mjs`).
+  - Bare-tool `permissions.deny` mid-session fingerprint (`BO-MOD-02 DENY_RULE_TOOLSET_CHANGE`) when eager loading is active (`src/guards/prefix-guard.mjs`).
+  - Static third-party hook bloat & exit-2 `PostToolUse` startup audit (`BO-CFG-20`) (`src/cli/startup-audit/hook-audit.mjs`), plus caching env-var & 1h TTL startup audit (`BO-CFG-23`) and `idleGapsOver5m7d` telemetry (`src/cli/startup-audit/telemetry-scan.mjs`).
+  - `cch=` billing-hash redaction (`redactSecretsPure`) and `BO-SEC-09 SELF_TRANSCRIPT_READ` advisory on reads/greps/shell commands targeting `~/.claude/projects/**/*.jsonl` (`src/guards/credential-scrubber.mjs`, `src/guards/pre-tool-engine.mjs`, `src/guards/post-tool-engine.mjs`).
+- **Prompt Caching Wave 2 (`#1`, `#4`, `#13`, `#14`):**
+  - Fast-mode telemetry parsing, sticky-header first-activation attribution (`streamKey`), and `BO-MOD-02 FAST_MODE_HEADER_SWITCH` firing only on first activation per conversation/compaction epoch (`src/storage/jsonl-parser.mjs`, `src/config/uncached-attribution.mjs`, `src/guards/prefix-guard.mjs`, `src/guards/session-hook.mjs`).
+  - MCP/LSP plugin toolset (`MCP_PLUGIN_TOGGLE`) & `/cd` (`CWD_SESSION_MOVE`) fingerprints and thinking-config switch detection (`THINKING_CONFIG_SWITCH`) (`src/guards/prefix-guard.mjs`).
+  - Custom gateway zero-cache diagnostics (`BO-GW-01 GATEWAY_USAGE_DROPPED` / `GATEWAY_CACHE_CONTROL_STRIPPED`) surfaced in hooks and `formatAuditReport` (`src/guards/prefix-guard.mjs`, `src/cli/audit.mjs`).
+- **Prompt Caching Wave 3 (`#2`, `#5`, `#8`, `#12`, `#15`):**
+  - `BO-CFG-21` missing LSP language-server binary check and `BO-CFG-22` `opusplan` toggle / skill `model:` frontmatter mismatch lint (`src/cli/startup-audit/hook-audit.mjs`, `src/cli/startup-audit/rules-hygiene.mjs`).
+  - `DET-18 MEDIA_EVICTION_CLIFF` `.pdf` and cumulative media count/byte thresholds (`src/guards/pre-tool-engine.mjs`), plus `BO-TTL-04 SUBAGENT_WAIT_PARENT_COLD` (`src/guards/post-tool-engine.mjs`).
+  - `/rewind` coaching in `DET-19`, `BO-CLF-01`, and `DET-04` plus `rewindAbandonedTokens` reporting in `formatAuditReport` (`src/guards/pre-tool-engine.mjs`, `src/guards/prompt-guard.mjs`, `src/cli/audit.mjs`).
+- **Prompt Caching Wave 4 (`#11`, `#16`, `#17`, `#18`):**
+  - `SessionStart(resume)` -> `BO-PFX-01 RESUME_CACHE_REBUILD` and `resume_rebuild` uncached attribution (`src/guards/session-hook.mjs`, `src/guards/prefix-guard.mjs`, `src/config/uncached-attribution.mjs`).
+  - `BO-OUT-01` consecutive `stop_reason="max_tokens"` output truncation loop detection and `truncationLoops` audit summary (`src/guards/prefix-guard.mjs`, `src/cli/audit.mjs`).
+  - Per-model Gemini `minCacheableTokens` floors (`2,048` for Gemini 2.5 Flash/Pro, `4,096` for Gemini 3.x/4 per Google caching docs) and empirical `gemini4GapHitRates` gap-band histogram (`src/config/catalog.json`, `src/config/pricing.mjs`, `src/cli/audit.mjs`).
+  - Neutral `AUTO_MODEL_FALLBACK` detection (`evaluateModelSwitch`, `runModelSwitchHook`) and `autoModelFallbacks` attribution (`src/guards/model-switch-hook.mjs`, `src/config/uncached-attribution.mjs`).
+
+### Fixed
+- **`BUG-32` (Privacy manifest & Antigravity git exclusion parity):** Added `.agents/hooks.json` to `ANTIGRAVITY_EXCLUDE_PATTERNS`, merged Claude and Antigravity `.git/info/exclude` patterns when `--client both` is used, corrected FTS5 archive TTL docs (`14-day` -> `30-day` matching `DEFAULT_POLICY.postTool.retentionDays`) and scope-lock release event docs (`Stop / PermissionDenied` -> `PostToolUse / SubagentStop`), and added behavioral claim tests (`src/cli/init.mjs`, `src/config/local-paths-manifest.mjs`, `README.md`, `SECURITY.md`, `test/v211-audit-remediation.test.mjs`, `test/antigravity-init.test.mjs`).
+- **`BUG-33` (Plugin manifest generated from `init` & `BO-TTL-03` default wiring):** Added `buildClaudePluginHooksManifest()` and `scripts/sync-plugin-hooks.mjs` (`--check`) to keep `hooks/hooks.json` locked to `buildClaudeHooksConfig()` defaults (6 core events including `SubagentStop`), updated `.claude-plugin/plugin.json` and `docs/CLAUDE_CODE_PLUGIN.md`, removed parity-test bypass flags, and wired `BO-TTL-03` into default `PreToolUse` (`src/cli/init.mjs`, `hooks/hooks.json`, `src/guards/pre-tool-engine.mjs`).
 
 ### Fixed
 - **`BUG-19` (Antigravity absolute space-free shim paths):** Removed `/mnt/`, `/workspaces/`, `/sessions/` exclusions from `isSpaceFreeCommandPath`, eliminated relative `.agents/` shims, added workspace-hashed temp/platform space-free fallbacks, and updated `uninstallBurnoff` cleanup (`src/cli/init.mjs`).

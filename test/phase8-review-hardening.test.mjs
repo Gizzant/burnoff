@@ -14,7 +14,7 @@ import { runPostToolUseHook, isFetchLikeTool } from '../src/guards/post-tool-eng
 import { runModelSwitchHook } from '../src/guards/model-switch-hook.mjs';
 import { runSessionLifecycleHook } from '../src/guards/session-hook.mjs';
 import { isReadIntervalEntryFresh } from '../src/guards/read-clamp.mjs';
-import { buildClaudeHooksConfig } from '../src/cli/init.mjs';
+import { buildClaudeHooksConfig, buildClaudePluginHooksManifest } from '../src/cli/init.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -319,10 +319,12 @@ test('WS6: model-switch hooks warn, deny on policy, update state, keep read snap
   }
 });
 
-test('WS6: hooks/hooks.json declares PreModelSwitch and PostModelSwitch in parity with init', () => {
+test('WS6: hooks/hooks.json matches init defaults and opt-in PreModelSwitch/PostModelSwitch wiring works', () => {
   const disk = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'hooks', 'hooks.json'), 'utf8'));
-  assert.ok(disk.hooks.PreModelSwitch);
-  assert.ok(disk.hooks.PostModelSwitch);
+  assert.deepEqual(disk, buildClaudePluginHooksManifest());
+  const optIn = buildClaudeHooksConfig({ includeModelSwitchHooks: true });
+  assert.ok(optIn.PreModelSwitch?.[0]?.hooks?.[0]?.command);
+  assert.ok(optIn.PostModelSwitch?.[0]?.hooks?.[0]?.command);
 });
 
 test('WS5: idle compaction (~54m, no PreCompact hook) cannot leave a stale read-dedup entry alive', () => {

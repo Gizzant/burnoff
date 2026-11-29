@@ -45,7 +45,7 @@ export const BURNOFF_LOCAL_PATHS_MANIFEST = Object.freeze([
     path: '~/.burnoff/cache/tool_logs_fts5.db',
     scope: 'user-home',
     access: 'read-write',
-    retention: 'SQLite FTS5 compressed tool-output archive (`0600`); 14-day TTL & `burnoff doctor --gc` prune'
+    retention: 'SQLite FTS5 compressed tool-output archive (`0600`); 30-day TTL & `burnoff doctor --gc` prune'
   },
   {
     path: '~/.burnoff/cache/burnoff_last_gc.json',
@@ -81,7 +81,7 @@ export const BURNOFF_LOCAL_PATHS_MANIFEST = Object.freeze([
     path: '<repo>/.claude/locks/active_scopes.json',
     scope: 'workspace',
     access: 'read-write',
-    retention: 'Concurrent subagent scope locks (`DET-20`, 120s TTL, released on Stop / PermissionDenied)'
+    retention: 'Concurrent subagent scope locks (`DET-20`, 120s TTL, released on PostToolUse / SubagentStop)'
   },
   {
     path: '~/.burnoff/run/*.sock',

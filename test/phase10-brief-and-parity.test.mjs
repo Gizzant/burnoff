@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { buildClaudeHooksConfig } from '../src/cli/init.mjs';
+import { buildClaudePluginHooksManifest } from '../src/cli/init.mjs';
 import {
   CLAUDE_CACHE_RESUME_MIN_VERSION,
   CLAUDE_WORKTREE_DEDUP_MIN_VERSION,
@@ -27,11 +27,13 @@ function makeTmpDir(t, prefix = 'burnoff-p10-') {
 }
 
 // 1. Track A: Strict hook matcher parity
-test('Track A: plugin hooks manifest and buildClaudeHooksConfig match on event names and matchers', () => {
+test('Track A: plugin hooks manifest and buildClaudePluginHooksManifest match on event names, matchers, and commands', () => {
   const manifestPath = path.join(REPO_ROOT, 'hooks', 'hooks.json');
   const disk = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  const generated = buildClaudeHooksConfig({ includeAllOptionalHooks: true, includeSubagentStop: false });
+  const expected = buildClaudePluginHooksManifest();
+  assert.deepEqual(disk, expected);
 
+  const generated = expected.hooks;
   assert.deepEqual(Object.keys(disk.hooks || {}).sort(), Object.keys(generated).sort());
   for (const eventName of Object.keys(generated)) {
     const genMatchers = (generated[eventName] || []).map((g) => g.matcher ?? null);

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildClaudeHooksConfig } from '../src/cli/init.mjs';
+import { buildClaudeHooksConfig, buildClaudePluginHooksManifest } from '../src/cli/init.mjs';
 import { recordSavingsReceipt } from '../src/storage/ledger.mjs';
 import { setWorkspacePauseAtomicSync } from '../src/guards/snooze.mjs';
 import { renderBurnoffStatusLine } from '../scripts/burnoff-statusline.mjs';
@@ -84,7 +84,7 @@ test('package.json has 0 runtime dependencies and clean ESM surface', () => {
     .flat()
     .flatMap((group) => group.hooks || [])
     .map((h) => String(h.command || ''));
-  assert.ok(commands.length >= 9);
+  assert.equal(commands.length, 6);
   for (const command of commands) {
     assert.ok(
       command.includes('${CLAUDE_PLUGIN_ROOT}/hooks/'),
@@ -100,23 +100,25 @@ test('hook wiring covers tool, session, model-switch, and prompt events', () => 
     ['PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreToolUse', 'SessionStart', 'SubagentStop']
   );
 
-  const generated = buildClaudeHooksConfig({ includeAllOptionalHooks: true, includeSubagentStop: false });
+  const optionalConfig = buildClaudeHooksConfig({ includeAllOptionalHooks: true });
   assert.deepEqual(
-    Object.keys(generated).sort(),
-    ['PostModelSwitch', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreModelSwitch', 'PreSkillShellCommand', 'PreToolUse', 'SessionStart', 'UserPromptSubmit']
+    Object.keys(optionalConfig).sort(),
+    ['PostModelSwitch', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreModelSwitch', 'PreSkillShellCommand', 'PreToolUse', 'SessionStart', 'SubagentStop', 'UserPromptSubmit']
   );
-  const postMatcher = generated.PostToolUse?.[0]?.matcher || '';
+  const postMatcher = defaultConfig.PostToolUse?.[0]?.matcher || '';
   assert.equal(/\bGrep\b|\bGlob\b/.test(postMatcher), false, 'POST_TOOL_MATCHER should exclude Grep|Glob');
 
   const hooksJsonPath = path.join(REPO_ROOT, 'hooks', 'hooks.json');
   if (fs.existsSync(hooksJsonPath)) {
     const disk = JSON.parse(fs.readFileSync(hooksJsonPath, 'utf8'));
+    const expectedManifest = buildClaudePluginHooksManifest();
+    assert.deepEqual(disk, expectedManifest, 'hooks/hooks.json must match buildClaudePluginHooksManifest()');
     assert.deepEqual(
       Object.keys(disk.hooks || {}).sort(),
-      ['PostModelSwitch', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreModelSwitch', 'PreSkillShellCommand', 'PreToolUse', 'SessionStart', 'UserPromptSubmit']
+      ['PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreToolUse', 'SessionStart', 'SubagentStop']
     );
-    for (const eventName of Object.keys(generated)) {
-      const genMatchers = (generated[eventName] || []).map((g) => g.matcher ?? null);
+    for (const eventName of Object.keys(expectedManifest.hooks)) {
+      const genMatchers = (expectedManifest.hooks[eventName] || []).map((g) => g.matcher ?? null);
       const diskMatchers = (disk.hooks?.[eventName] || []).map((g) => g.matcher ?? null);
       assert.deepEqual(diskMatchers, genMatchers, `hooks manifest matcher drift for ${eventName}`);
     }

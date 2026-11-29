@@ -1,7 +1,7 @@
 {
   "name": "burnoff",
-  "version": "2.1.0",
-  "description": "Deterministic circuit breakers, bounded file-read guards, Turn-0 CI linters, and PR spend gates for Claude Code (>= 2.1.332 required when enabling optional PreSkillShellCommand plugin hooks).",
+  "version": "2.1.1",
+  "description": "Deterministic circuit breakers, bounded file-read guards, Turn-0 CI linters, and PR spend gates for Claude Code.",
   "author": {
     "name": "Gizzant"
   },
