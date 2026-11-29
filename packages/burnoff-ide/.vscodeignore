@@ -1,0 +1,8 @@
+.vscode/**
+src/**
+test/**
+scripts/**
+node_modules/**
+*.vsix
+*.map
+package-lock.json

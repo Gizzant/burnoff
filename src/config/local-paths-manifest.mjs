@@ -81,13 +81,61 @@ export const BURNOFF_LOCAL_PATHS_MANIFEST = Object.freeze([
     path: '<repo>/.claude/locks/active_scopes.json',
     scope: 'workspace',
     access: 'read-write',
-    retention: 'Concurrent subagent scope locks (`DET-20`, 120s TTL, released on PostToolUse / SubagentStop)'
+    retention: 'Concurrent subagent scope locks (`DET-20`, 120s TTL, released on PostToolUse / PostToolUseFailure / SubagentStop / PermissionDenied / Stop)'
   },
   {
     path: '~/.burnoff/run/*.sock',
     scope: 'user-home / IPC',
-    access: 'read-write (opt-in daemon)',
+    access: 'read-write (auto-daemon)',
     retention: 'Also `/tmp/bo-*.sock` (POSIX `0600`) or `\\\\.\\pipe\\burnoff-*` (Windows); 15m idle auto-reap'
+  },
+  {
+    path: '~/.burnoff/run/daemon-*.pid',
+    scope: 'user-home / IPC',
+    access: 'read-write',
+    retention: 'Daemon PID marker & `daemon-spawn-*.lock` throttle; reaped on daemon close'
+  },
+  {
+    path: '<repo>/.claude/cache/burnoff_snoozes.json',
+    scope: 'workspace',
+    access: 'read-write',
+    retention: 'Workspace snooze & `softPause` state (`0600`, git-excluded; Antigravity in `~/.burnoff/state/<hash>/burnoff_snoozes.json`)'
+  },
+  {
+    path: '~/.burnoff/cache/*.idx.json',
+    scope: 'user-home',
+    access: 'read-write',
+    retention: 'Incremental transcript parse caches (`0600`); TTL-pruned & LRU-capped (100 max) by `burnoff doctor --gc`'
+  },
+  {
+    path: '~/.burnoff/cache/tool_logs_fallback.json',
+    scope: 'user-home',
+    access: 'read-write (Node 20 fallback)',
+    retention: 'Node 20 LTS JSON fallback store when `node:sqlite` is absent (`0600`); 30-day retention prune'
+  },
+  {
+    path: '~/.burnoff/state/<hash>/',
+    scope: 'user-home',
+    access: 'read-write',
+    retention: 'Antigravity workspace state (`burnoff_breaker_state_*`, `read_snapshots_*`, `active_scopes.json`, `burnoff_snoozes.json`)'
+  },
+  {
+    path: '~/.burnoff/bin/hook-shim.mjs',
+    scope: 'user-home / workspace',
+    access: 'read-write (when package path has spaces)',
+    retention: 'Space-free Antigravity shim (`~/.burnoff/bin/` or `.burnoff/hook-shim.mjs`); removed on `uninstall`'
+  },
+  {
+    path: '.burnoff-ci/pr-summary.json',
+    scope: 'workspace (explicit `--write-summary`)',
+    access: 'read-write',
+    retention: 'Zero-secret scrubbed PR usage summary for ephemeral GitHub Actions runners'
+  },
+  {
+    path: 'BURNOFF_HOOK_TRACE_PATH',
+    scope: 'opt-in debug env var',
+    access: 'write-only (when env var set)',
+    retention: 'Optional local JSONL hook timing trace; disabled by default'
   },
   {
     path: '~/.claude/projects/**/*.jsonl',

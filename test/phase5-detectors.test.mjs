@@ -101,12 +101,21 @@ test('DET-07: detects oversized log Read-clamp bypasses and allows bounded or ac
 test('DET-07: catches unbounded git/container/search commands and supports snooze, advisory, deny, and Antigravity', () => {
   const tmpDir = makeTmpDir();
   try {
-    // Git log / diff
-    for (const cmd of ['git log', 'git log --oneline', 'git diff', 'git diff --staged', 'git diff HEAD']) {
+    // Git log / diff: bare git log asks; routine git log --oneline and git diff default to non-blocking advisory in guard mode (ask in strict)
+    const bareGitLog = evaluateDet07CommandOutputGuard({ toolName: 'Bash', command: 'git log', cwd: tmpDir });
+    assert.equal(bareGitLog.triggered, true);
+    assert.equal(bareGitLog.decision, 'ask');
+    assert.equal(bareGitLog.subType, 'UNBOUNDED_GIT_OUTPUT');
+
+    for (const cmd of ['git log --oneline', 'git diff', 'git diff --staged', 'git diff HEAD']) {
       const r = evaluateDet07CommandOutputGuard({ toolName: 'Bash', command: cmd, cwd: tmpDir });
-      assert.equal(r.triggered, true, `Expected DET-07 to flag: ${cmd}`);
-      assert.equal(r.decision, 'ask');
+      assert.equal(r.triggered, true, `Expected DET-07 advisory for: ${cmd}`);
+      assert.equal(r.decision, 'allow');
+      assert.ok(r.additionalContext);
       assert.equal(r.subType, 'UNBOUNDED_GIT_OUTPUT');
+
+      const strictR = evaluateDet07CommandOutputGuard({ toolName: 'Bash', command: cmd, cwd: tmpDir, mode: 'strict' });
+      assert.equal(strictR.decision, 'deny');
     }
     for (const okCmd of [
       'git log -n 20 --oneline',

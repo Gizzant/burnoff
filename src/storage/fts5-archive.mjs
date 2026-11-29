@@ -409,9 +409,49 @@ export function compressCliOutputFts5Sync({
     };
   }
 
+  const resolvedDbPath = dbPath || getDefaultToolLogsDbPath(homeDir);
+  const summary = buildDeterministicSummary(rawStr, {
+    command,
+    exitCode,
+    turnId,
+    maxLines: FTS5_COMPRESSOR_CONSTANTS.MAX_SUMMARY_LINES
+  });
+  if (!forceCompress && summary.length >= rawStr.length) {
+    return {
+      compressed: false,
+      failOpen: false,
+      dbPath: resolvedDbPath,
+      output: rawStr,
+      lineCount: rawLines.length,
+      rawTokens,
+      compressedTokens: rawTokens,
+      tokensSaved: 0,
+      reductionPct: 0,
+      turnId: String(turnId),
+      queryHandle: null
+    };
+  }
+  const summaryLines = summary.split(/\r?\n/);
+  const compressedTokens = Math.ceil(summary.length / 4);
+  const tokensSaved = Math.max(0, rawTokens - compressedTokens);
+  if (!forceCompress && minTokensSaved > 0 && tokensSaved < Number(minTokensSaved)) {
+    return {
+      compressed: false,
+      failOpen: false,
+      dbPath: resolvedDbPath,
+      output: rawStr,
+      lineCount: rawLines.length,
+      rawTokens,
+      compressedTokens: rawTokens,
+      tokensSaved: 0,
+      reductionPct: 0,
+      turnId: String(turnId),
+      queryHandle: null
+    };
+  }
+
   let db = null;
   try {
-    const resolvedDbPath = dbPath || getDefaultToolLogsDbPath(homeDir);
     db = openBurnoffDb(resolvedDbPath, { readOnly: false, DatabaseSync });
 
     db.exec(`
@@ -446,46 +486,6 @@ export function compressCliOutputFts5Sync({
       pruneExpiredFts5LogsSync(db, Date.now(), Number(retentionDays ?? 30));
     } catch (pruneErr) {
       void pruneErr; // ignore: non-fatal background retention prune
-    }
-
-    const summary = buildDeterministicSummary(rawStr, {
-      command,
-      exitCode,
-      turnId,
-      maxLines: FTS5_COMPRESSOR_CONSTANTS.MAX_SUMMARY_LINES
-    });
-    if (!forceCompress && summary.length >= rawStr.length) {
-      return {
-        compressed: false,
-        failOpen: false,
-        dbPath: resolvedDbPath,
-        output: rawStr,
-        lineCount: rawLines.length,
-        rawTokens,
-        compressedTokens: rawTokens,
-        tokensSaved: 0,
-        reductionPct: 0,
-        turnId: String(turnId),
-        queryHandle: null
-      };
-    }
-    const summaryLines = summary.split(/\r?\n/);
-    const compressedTokens = Math.ceil(summary.length / 4);
-    const tokensSaved = Math.max(0, rawTokens - compressedTokens);
-    if (!forceCompress && minTokensSaved > 0 && tokensSaved < Number(minTokensSaved)) {
-      return {
-        compressed: false,
-        failOpen: false,
-        dbPath: resolvedDbPath,
-        output: rawStr,
-        lineCount: rawLines.length,
-        rawTokens,
-        compressedTokens: rawTokens,
-        tokensSaved: 0,
-        reductionPct: 0,
-        turnId: String(turnId),
-        queryHandle: null
-      };
     }
     const reductionPct = rawTokens > 0 ? Number(((tokensSaved / rawTokens) * 100).toFixed(1)) : 0;
 

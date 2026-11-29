@@ -14,6 +14,8 @@ import {
 import { readBreakerStateSnapshot } from '../src/guards/loop-breaker.mjs';
 import { resolveIpcPath } from '../src/ipc/protocol.mjs';
 import { resolveFastIpcPipePath } from '../src/ipc/fast-client.mjs';
+import { grantAskSnoozeAtomicSync, setWorkspacePauseAtomicSync, getWorkspacePauseStatus } from '../src/guards/snooze.mjs';
+import { writeCompactionBatonAtomicSync, consumeCompactionBatonSync } from '../src/guards/compaction-baton.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -166,5 +168,80 @@ test('workspace-scoped IPC paths differ across distinct workspaces', () => {
     assert.equal(a, resolveFastIpcPipePath({ cwd: path.join(os.tmpdir(), 'ws-alpha') }));
   } finally {
     if (prevEnv !== undefined) process.env.BURNOFF_IPC_PATH = prevEnv;
+  }
+});
+
+test('BUG-05: workspace allow-once / snooze preserves active softPause', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-bug05-'));
+  try {
+    const nowMs = 1_750_000_000_000;
+    setWorkspacePauseAtomicSync({ durationMs: 30 * 60_000, nowMs }, { cwd: tmpDir, homeDir: tmpDir });
+    const before = getWorkspacePauseStatus({ nowMs: nowMs + 1000 }, { cwd: tmpDir, homeDir: tmpDir });
+    assert.equal(before.active, true);
+
+    grantAskSnoozeAtomicSync(
+      { detectorId: 'DET-07', scope: 'huge.log', count: 1, ttlMs: 30 * 60_000, nowMs: nowMs + 2000 },
+      { cwd: tmpDir, homeDir: tmpDir }
+    );
+    const after = getWorkspacePauseStatus({ nowMs: nowMs + 3000 }, { cwd: tmpDir, homeDir: tmpDir });
+    assert.equal(after.active, true, 'softPause must survive workspace snooze grant');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('BUG-15: consumeCompactionBatonSync consumes baton atomically once', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-bug15-'));
+  try {
+    const nowMs = 1_750_000_000_000;
+    writeCompactionBatonAtomicSync(
+      tmpDir,
+      'baton-sess',
+      {
+        recentEditedFiles: ['src/app.mjs'],
+        recentCommands: ['[passed] npm test'],
+        activeConstraints: ['Keep single baton']
+      },
+      { homeDir: tmpDir, nowMs }
+    );
+    const first = consumeCompactionBatonSync(tmpDir, 'baton-sess', { homeDir: tmpDir, nowMs: nowMs + 100 });
+    const second = consumeCompactionBatonSync(tmpDir, 'baton-sess', { homeDir: tmpDir, nowMs: nowMs + 200 });
+    assert.ok(first?.context);
+    assert.equal(second, null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('BUG-07 & BUG-08: ledger appends lock against rotation and JsonlFallbackDatabaseSync serializes concurrent inserts', async () => {
+  const { recordSavingsReceipt, rotateMonthlyLedger, readLedgerEntries } = await import('../src/storage/ledger.mjs');
+  const { JsonlFallbackDatabaseSync } = await import('../src/storage/sqlite-client.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-bug0708-'));
+  try {
+    const ledgerPath = path.join(tmpDir, 'ledger.jsonl');
+    const nowMs = Date.parse('2026-11-15T12:00:00.000Z');
+    const oldMs = Date.parse('2026-10-10T12:00:00.000Z');
+    recordSavingsReceipt({ sessionId: 's-old', savedTokens: 100, timestamp: oldMs }, { ledgerPath, nowMs: oldMs });
+    rotateMonthlyLedger({ ledgerPath, nowMs });
+    recordSavingsReceipt({ sessionId: 's-cur', savedTokens: 250, timestamp: nowMs }, { ledgerPath, nowMs });
+    const entries = readLedgerEntries({ ledgerPath });
+    assert.equal(entries.length, 2);
+
+    // BUG-08: two independent fallback instances mutating the same file preserve both inserts
+    const dbPath = path.join(tmpDir, 'tool_logs.db');
+    const db1 = new JsonlFallbackDatabaseSync(dbPath);
+    const db2 = new JsonlFallbackDatabaseSync(dbPath);
+    db1.exec('CREATE VIRTUAL TABLE IF NOT EXISTS tool_logs USING fts5(session_id, turn_id, command, exit_code, raw_output, created_at);');
+    db1.prepare('INSERT INTO tool_logs (session_id, turn_id, command, exit_code, raw_output, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+      's1', 't1', 'npm test', '0', 'out1', '2026-11-29T00:00:00Z'
+    );
+    db2.prepare('INSERT INTO tool_logs (session_id, turn_id, command, exit_code, raw_output, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+      's2', 't2', 'git status', '0', 'out2', '2026-11-29T00:00:01Z'
+    );
+    const db3 = new JsonlFallbackDatabaseSync(dbPath);
+    const rows = db3.prepare('SELECT session_id, turn_id FROM tool_logs').all();
+    assert.equal(rows.length, 2, 'Concurrent fallback inserts must not overwrite each other');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

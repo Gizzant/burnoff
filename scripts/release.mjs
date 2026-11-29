@@ -4,7 +4,7 @@
  * Atomic Burnoff release orchestrator & version-pin verifier.
  *
  * Guarantees a git tag or `main` push can NEVER outrun npm publication:
- *   1. `--bump <X.Y.Z>`: Synchronizes all 8 version-pinned files in lockstep.
+ *   1. `--bump <X.Y.Z>`: Synchronizes all 9 version-pinned files in lockstep.
  *   2. `--check`: Verifies version-pin parity, plugin hooks manifest parity,
  *      and `CHANGELOG.md` section presence + heading uniqueness.
  *   3. `--dry-run`: Runs `--check`, verifies clean git index & unused tag,
@@ -94,6 +94,12 @@ const PINNED_FILES = Object.freeze([
     },
     bump: (content, ver) =>
       content.replace(/burnoff@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g, `burnoff@${ver}`)
+  },
+  {
+    relPath: 'src/cli/preview.mjs',
+    check: (content, ver) => content.includes(`return '${ver}';`),
+    bump: (content, ver) =>
+      content.replace(/return '\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?';/, `return '${ver}';`)
   }
 ]);
 
@@ -361,7 +367,7 @@ async function runCli() {
     process.exit(1);
   }
   if (checkOnly) {
-    process.stdout.write(`Release parity OK for v${parity.version} (all 8 pins + hooks + CHANGELOG verified).\n`);
+    process.stdout.write(`Release parity OK for v${parity.version} (all 9 pins + hooks + CHANGELOG verified).\n`);
     process.exit(0);
   }
 

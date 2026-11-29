@@ -470,3 +470,49 @@ test('didToolExecutionFail detects secondary shell exit-code markers without fal
     false
   );
 });
+
+test('BUG-16 & BUG-17: FTS5 skips SQLite insert when minTokensSaved is unmet and WebFetch enforces LRU artifact cap', async () => {
+  const { compressCliOutputFts5Sync } = await import('../src/storage/fts5-archive.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-bug1617-'));
+  try {
+    const dbPath = path.join(tmpDir, 'tool_logs_fts5.db');
+    const tinyOutput = 'line 1\nline 2\n'.repeat(10);
+    const skipped = compressCliOutputFts5Sync({
+      sessionId: 'b16',
+      turnId: 't1',
+      command: 'npm test',
+      exitCode: 0,
+      rawOutput: tinyOutput,
+      dbPath,
+      minBytes: 10,
+      minTokensSaved: 5000
+    });
+    assert.equal(skipped.compressed, false);
+    assert.equal(fs.existsSync(dbPath), false, 'SQLite DB must not be created/written when minTokensSaved fails');
+
+    // BUG-17: pre-populate 202 dummy artifacts, then trigger WebFetch digest -> cap enforces <= 200 files
+    const artifactsDir = path.join(tmpDir, '.claude', 'cache', 'artifacts');
+    fs.mkdirSync(artifactsDir, { recursive: true });
+    for (let i = 0; i < 202; i += 1) {
+      const f = path.join(artifactsDir, `burnoff_old_${String(i).padStart(3, '0')}.txt`);
+      fs.writeFileSync(f, 'old artifact payload\n', 'utf8');
+      const mtime = new Date(1_700_000_000_000 + i * 1000);
+      fs.utimesSync(f, mtime, mtime);
+    }
+    const bigHtml = Array.from({ length: 120 }, (_, i) => `## Heading ${i}\nParagraph content padding ${'x'.repeat(80)}`).join('\n');
+    const wfRes = runPostToolUseHook(
+      {
+        session_id: 'b17',
+        cwd: tmpDir,
+        tool_name: 'WebFetch',
+        tool_input: { url: 'https://example.com' },
+        tool_response: bigHtml
+      },
+      { persistState: false, recordLedger: false, webFetchMaxTokens: 500 }
+    );
+    assert.equal(wfRes.exitCode, 0);
+    assert.ok(fs.readdirSync(artifactsDir).length <= 200, 'WebFetch digest must enforce 200-file artifact LRU cap');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -41,6 +41,7 @@ export class BurnoffDaemon {
     this.methods = new Map();
     this.activeSockets = new Set();
     this.sessionQueues = new Map();
+    this.mtimeCache = new Map();
     this.startedAt = null;
     this.lastActivityAt = null;
     this.idleTimeoutMs = resolveIdleTimeoutMs(options);
@@ -48,6 +49,31 @@ export class BurnoffDaemon {
     this.requestCount = 0;
 
     this._registerDefaultMethods();
+  }
+
+  /**
+   * Reads and caches parsed file contents keyed by `(mtimeMs, size)` so repeated warm RPCs
+   * avoid re-parsing unchanged `.burnoff.yaml`, MCP configs, or transcript tails.
+   */
+  readCachedByMtime(filePath, parserFn = (raw) => raw) {
+    try {
+      const st = fs.statSync(filePath);
+      const cached = this.mtimeCache.get(filePath);
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        return cached.value;
+      }
+      const raw = fs.readFileSync(filePath, 'utf8');
+      const value = parserFn(raw);
+      if (this.mtimeCache.size >= 256) {
+        const oldestKey = this.mtimeCache.keys().next().value;
+        this.mtimeCache.delete(oldestKey);
+      }
+      this.mtimeCache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, value });
+      return value;
+    } catch {
+      this.mtimeCache.delete(filePath);
+      return null;
+    }
   }
 
   _armIdleTimer() {
@@ -345,6 +371,7 @@ export class BurnoffDaemon {
       }
     }
     this.activeSockets.clear();
+    this.mtimeCache.clear();
 
     return new Promise((resolve) => {
       if (!this.server) {

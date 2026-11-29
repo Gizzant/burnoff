@@ -390,6 +390,28 @@ export function buildClaudeHooksConfig(options = {}) {
           }
         ]
       }
+    ],
+    PermissionDenied: [
+      {
+        hooks: [
+          {
+            type: 'command',
+            command: sessionCmd,
+            timeout
+          }
+        ]
+      }
+    ],
+    Stop: [
+      {
+        hooks: [
+          {
+            type: 'command',
+            command: sessionCmd,
+            timeout
+          }
+        ]
+      }
     ]
   };
 
@@ -517,6 +539,34 @@ function isSpaceFreeCommandPath(filePath) {
 }
 
 /**
+ * Resolves a space-free Node executable path for shell-less hook runners (like Antigravity).
+ * On Windows, resolves the 8.3 short path (e.g., `C:/PROGRA~1/nodejs/node.exe`) when `execPath`
+ * contains whitespace; falls back to `'node'` only if 8.3 short names are unavailable.
+ */
+export function resolveSpaceFreeNodeBinary(execPath = process.execPath) {
+  const candidate = String(execPath || '').trim();
+  if (!candidate) return 'node';
+  if (isSpaceFreeCommandPath(candidate)) {
+    return normalizeCommandPath(candidate);
+  }
+  if (process.platform === 'win32') {
+    try {
+      const shortRaw = execFileSync(
+        'cmd.exe',
+        ['/d', '/s', '/c', `for %I in ("${candidate}") do @echo %~sI`],
+        { encoding: 'utf8', timeout: 1500, windowsHide: true }
+      ).trim();
+      if (shortRaw && isSpaceFreeCommandPath(shortRaw) && fs.existsSync(shortRaw)) {
+        return normalizeCommandPath(shortRaw);
+      }
+    } catch {
+      // ignore: fall back to bare `node` when 8.3 short paths are disabled
+    }
+  }
+  return 'node';
+}
+
+/**
  * Chooses where the Antigravity hook shim lives so the emitted command is always an
  * absolute, unquoted, space-free path (eliminating cwd ambiguity across `.agents/` vs workspace root).
  */
@@ -582,7 +632,11 @@ function resolveAntigravityHookCommand(hookFileName, shimArg, options = {}) {
     : path.join(root, 'hooks', hookFileName);
   const suffix = options.shimPath ? ` ${shimArg}` : '';
   const normAbs = normalizeCommandPath(absTarget);
-  return `node ${normAbs}${suffix}`;
+  const nodeBin =
+    typeof options.nodeBinary === 'string' && isSpaceFreeCommandPath(options.nodeBinary)
+      ? normalizeCommandPath(options.nodeBinary)
+      : resolveSpaceFreeNodeBinary(options.execPath || process.execPath);
+  return `${nodeBin} ${normAbs}${suffix}`;
 }
 
 /**

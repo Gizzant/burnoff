@@ -111,11 +111,19 @@ function safeReaddir(dirPath) {
   }
 }
 
-function safeAppendJsonl(filePath, entry) {
+function safeAppendJsonl(filePath, entry, options = {}) {
   try {
     ensureDirSync(path.dirname(filePath));
-    fs.appendFileSync(filePath, `${JSON.stringify(entry)}\n`, 'utf8');
-    return true;
+    const line = `${JSON.stringify(entry)}\n`;
+    const locked = withFileLockSync(
+      filePath,
+      () => {
+        fs.appendFileSync(filePath, line, 'utf8');
+        return true;
+      },
+      options
+    );
+    return locked === true;
   } catch (err) {
     void err; // ignore: best-effort append failure returns false
     return false;
@@ -463,7 +471,7 @@ export function recordSavingsReceipt(receipt = {}, options = {}) {
     sessionId: String(receipt.sessionId || 'default'),
     category,
     ledgerBucket,
-    modelId: String(receipt.modelId || 'claude-sonnet-4-5'),
+    modelId: String(receipt.modelId || 'claude-sonnet-5-5'),
     savedTokens,
     savedUSD,
     detail: String(receipt.detail || ''),
@@ -483,7 +491,7 @@ export function recordSavingsReceipt(receipt = {}, options = {}) {
     ...(receipt.turnId ? { turnId: String(receipt.turnId) } : {})
   };
 
-  const ok = safeAppendJsonl(filePath, entry);
+  const ok = safeAppendJsonl(filePath, entry, options);
   return { ok, entry, filePath };
 }
 
@@ -497,7 +505,7 @@ const recordedInterventionKeys = new Set();
 export function recordInterventionSavings(params = {}, options = {}) {
   const sessionId = String(params.sessionId || options.sessionId || 'default');
   const category = String(params.category || 'COLD_PREFILL_AVOIDED');
-  const modelId = String(params.modelId || 'claude-sonnet-4-5');
+  const modelId = String(params.modelId || 'claude-sonnet-5-5');
   const savedTokens = Math.max(0, Math.round(Number(params.savedTokens || 0)));
   let savedUSD = Math.max(0, Number(params.savedUSD || 0));
   const precomputedWallClock = estimateSavedWallClockSeconds({
@@ -652,7 +660,7 @@ export function computeExPostRealizedSavings(params = {}) {
 
 export function recordRealizedPromptBillSavings(params = {}, options = {}) {
   const sessionId = String(params.sessionId || options.sessionId || 'default');
-  const modelId = String(params.modelId || 'claude-sonnet-4-5');
+  const modelId = String(params.modelId || 'claude-sonnet-5-5');
   const exPost = computeExPostRealizedSavings({
     baselinePromptBillTokens:
       params.baselinePromptBillTokens ?? params.realizedPromptBillTokens ?? params.savedTokens ?? 0,

@@ -301,8 +301,10 @@ function inspectUnboundedGitSegment(segment, cwd) {
       /(?:^|\s)(?:-n\s*\d+|-\d+\b|--max-count(?:=|\s+)\d+|--since\b|--after\b|--until\b|-S\b|-G\b|--grep\b|--walk-reflogs\b|--shortlog\b)/i.test(rest) ||
       /\S+\.\.\S+/.test(rest);
     if (!isBounded) {
+      const isOneline = /(?:^|\s)--oneline\b/i.test(rest);
       return {
         subType: 'UNBOUNDED_GIT_OUTPUT',
+        defaultAdvisory: isOneline,
         reason:
           `[Burnoff DET-07 Stdout Flood Guard] Unbounded "git log" can dump full commit history to context. ` +
           `Add "-n 20 --oneline" or pipe to "| head -n 50".`
@@ -338,6 +340,7 @@ function inspectUnboundedGitSegment(segment, cwd) {
     if (!hasExplicitFileScope) {
       return {
         subType: 'UNBOUNDED_GIT_OUTPUT',
+        defaultAdvisory: true,
         reason:
           `[Burnoff DET-07 Stdout Flood Guard] Unbounded "git diff" can dump large patch hunks across the repository. ` +
           `Use "git diff --stat" first or scope to a single file path.`
@@ -497,7 +500,13 @@ export function evaluateDet07CommandOutputGuard(params = {}) {
     return basePass;
   }
 
-  const finalDecision = resolvedDecision === 'advisory' ? 'allow' : resolvedDecision;
+  const normGuardMode = String(guardMode || 'guard').trim().toUpperCase();
+  const isStrictMode =
+    normGuardMode === 'STRICT' || normGuardMode === 'AUTO' || normGuardMode === 'AUTO_PILOT';
+  const finalDecision =
+    resolvedDecision === 'advisory' || (hit.defaultAdvisory && params.action === undefined && !isStrictMode)
+      ? 'allow'
+      : resolvedDecision;
   return {
     detectorId: 'DET-07',
     triggered: true,

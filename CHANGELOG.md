@@ -1,5 +1,24 @@
 # Changelog
 
+## [2.2.0] - 2026-11-29
+
+### Added
+- **Deterministic Inline CLI Output Filters (`src/guards/cli-output-filters.mjs`):** Fast `<2 ms`, zero-dependency inline compression for `git`, `pytest`, `jest`/`vitest`/`node --test`, `cargo`, and `npm`/`pnpm`/`yarn` ahead of FTS5 archiving, preserving 100% of failures, stack traces, assertion diffs, and summaries verbatim.
+- **Cache-Preserving Local HTTP Proxy (`burnoff proxy`, `src/proxy/burnoff-proxy.mjs`):** Local loopback proxy forwarding requests while keeping `system` and `cache_control` prefix blocks bit-exact and compressing oversized uncached `tool_result` outputs in the latest turn.
+- **Multi-OS Live Hook Verification & Benchmark Evidence (`scripts/verify-hooks-fire.mjs`, `HOOKS-FIRE.md`, `bench/evidence/`):** End-to-end subprocess hook verification across Claude Code and Google Antigravity wired into `.github/workflows/ci.yml` (`ubuntu-latest`, `macos-latest`, `windows-latest`).
+- **Native IPC Micro-Shim & Daemon `mtime` Cache (`native/burnoff-shim.c`, `src/ipc/daemon.mjs`):** Optional zero-dependency C pipe/socket micro-client (`burnoff-shim`) and `(mtimeMs, size)` config/transcript cache (`readCachedByMtime`) in the warm daemon.
+- **Weekly LiteLLM Pricing Snapshot Sync (`scripts/sync-litellm-pricing.mjs`, `.github/workflows/update-pricing-snapshot.yml`) & Custom Rate Overrides (`src/config/pricing.mjs`):** Automated Monday pricing refresh PR workflow and unified custom-ceiling rate-card resolution in `resolveModelRateCard`.
+- **Human-Friendly Snooze Slugs (`src/guards/snooze.mjs`):** `burnoff allow-once` and `burnoff snooze` accept human-readable slugs (`edit-lock`, `git-output-guard`, `loop-breaker`, `edit-thrash`, `full-rewrite`, `protected-files`, `test-integrity`, `plan-first`) alongside `DET-*` IDs.
+- **OpenVSX IDE Companion (`packages/burnoff-ide/`):** Compiled CommonJS extension (`dist/extension.cjs`) with Antigravity Language Server quota polling, local `~/.burnoff/ledger/burnoff_ledger.jsonl` & `burnoff_snoozes.json` fallback HUD, Windows/POSIX `burnoff pause` status bar controls, unit tests, and `.vsix` packaging.
+
+### Changed
+- **Warm IPC Daemon Enabled by Default (`src/ipc/fast-client.mjs`):** Workspace-scoped background IPC daemon auto-starts by default (`BURNOFF_AUTO_DAEMON=0`, `BURNOFF_NO_AUTO_DAEMON=1`, or `.burnoff.yaml` `autoStart: false` to opt out).
+- **`burnoff init` Defaults to `--client auto` (`bin/burnoff.mjs`, `src/cli/init.mjs`):** Automatically detects and wires Claude Code and Google Antigravity hooks when present, and includes `PermissionDenied` and `Stop` session lifecycle hooks in default Claude Code & plugin manifests (`8` hook commands in `hooks/hooks.json`).
+
+### Fixed
+- **Windows & Antigravity Path/Shell Hardening (`src/cli/init.mjs`, `src/guards/shell-guard.mjs`, `src/clients/antigravity.mjs`, `src/storage/antigravity-parser.mjs`):** Added Windows 8.3 short-path Node binary resolution (`resolveSpaceFreeNodeBinary`), backslash `.env` and PowerShell `Remove-Item` blocks, explicit `DET-06` Antigravity clamp reasons, and `schema_changed_fallback` SQLite parser resilience.
+- **Doctor, Preview & Storage Concurrency Hardening (`src/cli/doctor.mjs`, `src/cli/preview.mjs`, `src/storage/fts5-archive.mjs`, `src/storage/sqlite-client.mjs`):** Added a 100-file `.idx.json` LRU cap in `burnoff doctor --gc`, Antigravity `.agents/hooks.json` `gitExcludeProtected` verification, actionable cache-rebuild waste calculations in `burnoff preview`, `readPackageVersionSafe()` fallback alignment in `src/cli/preview.mjs`, and FTS5 concurrency/locking hardening.
+
 ## [2.1.2] - 2026-11-29
 
 ### Added

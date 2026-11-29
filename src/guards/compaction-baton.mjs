@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getWorkspaceStateDir } from '../config/paths.mjs';
 import { atomicWriteFileSync } from '../storage/atomic-io.mjs';
+import { withFileLockSync } from '../storage/file-lock.mjs';
 import { sanitizeBreakerSessionId } from './loop-breaker.mjs';
 import { redactSecretsPure } from './credential-scrubber.mjs';
 
@@ -215,26 +216,35 @@ export function consumeCompactionBatonSync(cwd, sessionId = 'default', options =
 
   try {
     if (!batonPath || !fs.existsSync(batonPath)) return null;
-    const raw = fs.readFileSync(batonPath, 'utf8');
-    const baton = JSON.parse(raw);
-    if (!baton || typeof baton !== 'object' || baton.consumed === true) {
-      return null;
-    }
-    const createdAtMs = Number(baton.createdAtMs || 0);
-    if (createdAtMs > 0 && nowMs - createdAtMs > maxAgeMs) {
-      return null;
-    }
-    const updated = {
-      ...baton,
-      consumed: true,
-      consumedAtMs: nowMs
-    };
-    atomicWriteFileSync(batonPath, `${JSON.stringify(updated)}\n`, { encoding: 'utf8' });
-    return {
-      baton: updated,
-      context: formatCompactionBatonContext(updated),
-      path: batonPath
-    };
+    let consumedResult = null;
+    withFileLockSync(
+      batonPath,
+      () => {
+        if (!fs.existsSync(batonPath)) return;
+        const raw = fs.readFileSync(batonPath, 'utf8');
+        const baton = JSON.parse(raw);
+        if (!baton || typeof baton !== 'object' || baton.consumed === true) {
+          return;
+        }
+        const createdAtMs = Number(baton.createdAtMs || 0);
+        if (createdAtMs > 0 && nowMs - createdAtMs > maxAgeMs) {
+          return;
+        }
+        const updated = {
+          ...baton,
+          consumed: true,
+          consumedAtMs: nowMs
+        };
+        atomicWriteFileSync(batonPath, `${JSON.stringify(updated)}\n`, { encoding: 'utf8' });
+        consumedResult = {
+          baton: updated,
+          context: formatCompactionBatonContext(updated),
+          path: batonPath
+        };
+      },
+      options
+    );
+    return consumedResult;
   } catch (err) {
     void err; // ignore: fail-open compaction baton consumption
     return null;

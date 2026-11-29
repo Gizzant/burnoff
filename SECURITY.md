@@ -26,8 +26,16 @@ Burnoff only reads or writes local workspace and user-home files inside explicit
 | Breaker & pause/snooze state | `<repo>/.claude/cache/burnoff_breaker_state_<sid>.json` | Read-write (`0600`, git-excluded); reaped via `burnoff doctor --gc` |
 | Bounded-read interval snapshots | `<repo>/.claude/cache/read_snapshots_<sid>.json` | Read-write (`0600`, git-excluded); 30m / 15-turn expiry |
 | Scrubbed tool-output copies | `<repo>/.claude/cache/artifacts/` | Read-write; full credential-scrubbed copies (200 files / 50 MB cap, LRU-pruned, git-excluded) |
-| Concurrent subagent scope locks | `<repo>/.claude/locks/active_scopes.json` | Read-write (`DET-20`); 120s TTL, released on PostToolUse / SubagentStop |
-| Optional warm IPC daemon | `~/.burnoff/run/*.sock` | Opt-in (`BURNOFF_AUTO_DAEMON=1`); `/tmp/bo-*.sock` (`0600`) or `\\.\pipe\burnoff-*` (Windows), 15m idle reap |
+| Concurrent subagent scope locks | `<repo>/.claude/locks/active_scopes.json` | Read-write (`DET-20`); 120s TTL, released on PostToolUse / PostToolUseFailure / SubagentStop / PermissionDenied / Stop |
+| Workspace snooze & pause state | `<repo>/.claude/cache/burnoff_snoozes.json` | Read-write (`0600`, git-excluded; Antigravity copy in `~/.burnoff/state/<hash>/burnoff_snoozes.json`) |
+| Incremental transcript parse index | `~/.burnoff/cache/*.idx.json` | Read-write (`0600`); TTL-pruned & LRU-capped (100 max) by `burnoff doctor --gc` |
+| Node 20 LTS FTS5 JSON fallback | `~/.burnoff/cache/tool_logs_fallback.json` | Read-write (`0600`) on Node `<22.13` without `node:sqlite`; 30-day retention prune |
+| Antigravity workspace state | `~/.burnoff/state/<hash>/` | Read-write (`0600`): `burnoff_breaker_state_*`, `read_snapshots_*`, `active_scopes.json`, `burnoff_snoozes.json` |
+| Warm IPC daemon socket | `~/.burnoff/run/*.sock` | Enabled by default (`BURNOFF_AUTO_DAEMON=0` opt-out); `/tmp/bo-*.sock` (`0600`) or `\\.\pipe\burnoff-*`, 15m idle reap |
+| Warm daemon PID & spawn lock | `~/.burnoff/run/daemon-*.pid` | Read-write (`0600`, plus `daemon-spawn-*.lock`); cleaned up on daemon exit |
+| Space-free Antigravity hook shim | `~/.burnoff/bin/hook-shim.mjs` | Read-write when package path contains spaces (or `.burnoff/hook-shim.mjs`); removed on `uninstall` |
+| Zero-secret CI PR summary | `.burnoff-ci/pr-summary.json` | Written only via `burnoff pr-cost --write-summary` for ephemeral CI runners |
+| Opt-in hook debug trace | `BURNOFF_HOOK_TRACE_PATH` | Write-only local JSONL hook trace when `BURNOFF_HOOK_TRACE_PATH` is explicitly set |
 | Read-only Claude Code transcripts | `~/.claude/projects/**/*.jsonl` | Read-only during `preview`, `audit`, and `pr-cost` |
 | Read-only Antigravity transcripts/DBs | `~/.gemini/antigravity/` | Read-only during `preview`, `audit`, and `pr-cost` |
 

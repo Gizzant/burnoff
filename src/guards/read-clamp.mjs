@@ -610,7 +610,6 @@ export function evaluateShieldReadGuard({
   if (
     neverClampCodeOffCliff &&
     !nearCliff &&
-    !sightseeingMode &&
     isActiveSourceCodePath(absFile) &&
     targetBytes <= codeCeilingBytes
   ) {
@@ -672,7 +671,7 @@ export function evaluateShieldReadGuard({
   const clampEv = evaluateClampExpectedValue({
     clampSavedTokens,
     filePath: absFile,
-    nearCliff: nearCliff || sightseeingMode,
+    nearCliff: nearCliff || (!neverClampCodeOffCliff && sightseeingMode),
     promptTokens: promptTok,
     rates: rates && !rates.unknownModel ? rates : {}
   });

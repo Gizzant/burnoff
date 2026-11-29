@@ -1,0 +1,87 @@
+{
+  "name": "burnoff-ide",
+  "displayName": "Burnoff — Agent Quota & Guardrail HUD",
+  "description": "Live quota runway, prompt-cache health, active DET-* circuit breakers, and one-click Pause/Snooze for Google Antigravity & VS Code. 100% local, MIT, zero telemetry.",
+  "version": "0.1.0",
+  "publisher": "burnoff",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Gizzant/burnoff.git",
+    "directory": "packages/burnoff-ide"
+  },
+  "homepage": "https://github.com/Gizzant/burnoff/tree/main/packages/burnoff-ide#readme",
+  "bugs": {
+    "url": "https://github.com/Gizzant/burnoff/issues"
+  },
+  "keywords": [
+    "burnoff",
+    "antigravity",
+    "google-antigravity",
+    "claude-code",
+    "quota",
+    "guardrails",
+    "finops",
+    "circuit-breaker"
+  ],
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#0F172A",
+    "theme": "dark"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./dist/extension.cjs",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "burnoff.pause15m",
+        "title": "Burnoff: Pause Soft Gates (15m)"
+      },
+      {
+        "command": "burnoff.resume",
+        "title": "Burnoff: Resume All Guards"
+      },
+      {
+        "command": "burnoff.refreshQuota",
+        "title": "Burnoff: Refresh Quota & Cache HUD"
+      }
+    ],
+    "configuration": {
+      "title": "Burnoff",
+      "properties": {
+        "burnoff.pollIntervalSec": {
+          "type": "number",
+          "default": 60,
+          "minimum": 15,
+          "description": "Status bar quota & local ledger refresh interval in seconds."
+        },
+        "burnoff.languageServerPort": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Optional Antigravity Language Server loopback port (falls back to ANTIGRAVITY_LS_PORT env var)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "esbuild src/extension.mjs --bundle --platform=node --format=cjs --external:vscode --outfile=dist/extension.cjs",
+    "verify:bundle": "node scripts/verify-bundle.mjs",
+    "test": "node --test test/extension.test.mjs",
+    "package": "npm run build && npm run verify:bundle && vsce package --no-dependencies",
+    "publish:ovsx": "ovsx publish"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "ovsx": "^1.4.0"
+  }
+}

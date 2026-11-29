@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { tryTier1PreToolFastPath } from '../hooks/hook-io.mjs';
+import { tryTier1PreToolFastPath, canFastAllowBoundedRead } from '../hooks/hook-io.mjs';
 import { runPreToolUseHook } from '../src/guards/pre-tool-engine.mjs';
 import { DEFAULT_POLICY } from '../src/config/policy.mjs';
 
@@ -105,6 +105,40 @@ test('Task 10: PreToolUse Tier-1 fast-allows benign Grep, Glob, and WebFetch whi
     } finally {
       fs.rmSync(cleanDir, { recursive: true, force: true });
     }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('BUG-13: canFastAllowBoundedRead stays active on tool call #2+ when breaker state is healthy', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-bug13-'));
+  try {
+    const srcFile = path.join(tmpDir, 'app.mjs');
+    fs.writeFileSync(srcFile, 'export const ok = true;\n'.repeat(30), 'utf8');
+    // Simulate tool call #1 creating breaker state with 0 consecutive failures
+    const cacheDir = path.join(tmpDir, '.claude', 'cache');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cacheDir, 'burnoff_breaker_state_bug13-sess.json'),
+      JSON.stringify({ sessionId: 'bug13-sess', consecutiveFailures: 0, tripped: false }),
+      'utf8'
+    );
+
+    const payload = {
+      session_id: 'bug13-sess',
+      cwd: tmpDir,
+      tool_name: 'Read',
+      tool_input: { file_path: srcFile, offset: 1, limit: 20 }
+    };
+    assert.equal(canFastAllowBoundedRead(payload, { cwd: tmpDir, homeDir: tmpDir }), true);
+
+    // If breaker has failures or is tripped, fast path must bail out to full engine
+    fs.writeFileSync(
+      path.join(cacheDir, 'burnoff_breaker_state_bug13-sess.json'),
+      JSON.stringify({ sessionId: 'bug13-sess', consecutiveFailures: 3, tripped: true }),
+      'utf8'
+    );
+    assert.equal(canFastAllowBoundedRead(payload, { cwd: tmpDir, homeDir: tmpDir }), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

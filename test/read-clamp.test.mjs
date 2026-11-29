@@ -327,3 +327,37 @@ test('BUG-16: >=128 KB JSON, YAML, and Markdown snap at structural boundaries (i
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('BUG-02: neverClampCodeOffCliff=true is never overridden by sightseeing discovery calls', async () => {
+  const { runPreToolUseHook } = await import('../src/guards/pre-tool-engine.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-bug02-'));
+  try {
+    const srcFiles = [];
+    for (let i = 0; i < 12; i += 1) {
+      const f = path.join(tmpDir, 'src', `mod_${i}.mjs`);
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, Array.from({ length: 400 }, (_, j) => `export const v_${j} = ${j};`).join('\n') + '\n', 'utf8');
+      srcFiles.push(f);
+    }
+
+    for (let i = 0; i < srcFiles.length; i += 1) {
+      const res = runPreToolUseHook(
+        {
+          session_id: 'bug02-audit',
+          cwd: tmpDir,
+          tool_name: 'Read',
+          tool_input: { file_path: srcFiles[i] }
+        },
+        { cwd: tmpDir, homeDir: tmpDir, persistState: true, recordLedger: false }
+      );
+      assert.equal(res.exitCode, 0);
+      assert.equal(
+        res.verdict?.updatedInput?.limit,
+        undefined,
+        `Active source file #${i + 1} must not be silently clamped during read-only audit`
+      );
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

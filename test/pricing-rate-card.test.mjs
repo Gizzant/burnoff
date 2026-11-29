@@ -227,3 +227,62 @@ test('BUG-10: outputIncludesThinking: true prevents double-counting thinking tok
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('BUG-14: pricing.mjs honors catalog/customCeilings.json and pr-cost never fabricates $3/$15 for unknown models', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-bug14-'));
+  try {
+    // 1. Custom model override in ~/.burnoff/customCeilings.json must apply identically across loader and pricing
+    const burnoffDir = path.join(tmpDir, '.burnoff');
+    fs.mkdirSync(burnoffDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(burnoffDir, 'customCeilings.json'),
+      JSON.stringify({
+        'custom-enterprise-model': {
+          label: 'Custom Enterprise',
+          contextCeiling: 200000,
+          ratesPer1M: { input: 5, output: 20, write5m: 6.25, write1h: 10, read: 0.5 }
+        }
+      }),
+      'utf8'
+    );
+
+    const val = valuateCall({
+      model: 'custom-enterprise-model',
+      uncachedTokens: 1_000_000,
+      outputTokens: 0,
+      homeDir: tmpDir
+    });
+    assert.equal(val.card.unmappedModel, false);
+    assert.ok(Math.abs(val.totalEstimatedUsd - 5.0) < 1e-6);
+
+    // 2. pr-cost with an unknown named model must return $0 instead of fabricating $3/$15 Sonnet rates
+    const prUnknown = buildPrCostAttribution({
+      cwd: tmpDir,
+      homeDir: tmpDir,
+      readSessions: false,
+      readLedger: false,
+      commits: [
+        {
+          sha: 'deadbeef12345678',
+          shortSha: 'deadbee',
+          timestampIso: '2026-11-27T12:00:00Z',
+          timestampMs: Date.parse('2026-11-27T12:00:00Z'),
+          author: 'Dev',
+          subject: 'feat: unknown model check',
+          files: [{ filePath: 'src/a.mjs', additions: 5, deletions: 0 }]
+        }
+      ],
+      steps: [
+        {
+          model: 'unrecognized-future-model-99',
+          timestampMs: Date.parse('2026-11-27T11:55:00Z'),
+          inputTokens: 1_000_000,
+          outputTokens: 1_000_000
+        }
+      ]
+    });
+    assert.equal(prUnknown.summary.estimatedCostUsd, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

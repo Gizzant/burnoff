@@ -28,3 +28,6 @@ jobs:
 
       - name: Run test suite
         run: npm test
+
+      - name: Verify live multi-OS hook execution (HOOKS-FIRE)
+        run: node scripts/verify-hooks-fire.mjs

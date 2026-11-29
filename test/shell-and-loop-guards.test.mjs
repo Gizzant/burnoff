@@ -610,3 +610,57 @@ test('Task 4 (BUG-03, BUG-05, BUG-09): Stage-1 false-positive battery, TDD edit 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('BUG-01 / BUG-09 / BUG-10: Windows backslash paths, protected repo deletions, and inline non-I/O scripts', () => {
+  // BUG-01: unquoted Windows backslash paths on run_command / Bash / PowerShell must be blocked
+  const winSecretCases = [
+    { toolName: 'run_command', command: 'cat C:\\project\\.env' },
+    { toolName: 'Bash', command: 'type C:\\project\\.env' },
+    { toolName: 'run_command', command: 'Get-Content C:\\project\\.env' },
+    { toolName: 'Bash', command: 'cat .\\src\\.env' },
+    { toolName: 'run_command', command: 'cat C:\\Users\\frank\\.ssh\\id_rsa' },
+    { toolName: 'Bash', command: 'type C:\\Users\\frank\\.aws\\credentials' }
+  ];
+  for (const tc of winSecretCases) {
+    const res = evaluateDet02SecretBoundary(tc);
+    assert.equal(res.decision, 'deny', `Expected DET-02 deny for ${tc.toolName}: ${tc.command}`);
+  }
+
+  const winDeleteRes = evaluateDet01GitAndShellSafety({
+    toolName: 'run_command',
+    command: 'Remove-Item -Recurse -Force C:\\project\\src'
+  });
+  assert.equal(winDeleteRes.decision, 'deny');
+  assert.equal(winDeleteRes.subType, 'DESTRUCTIVE_FS_WIPE');
+
+  // BUG-09: .git, lib/, packages/, app/, bin/, and src/* subdirs must be blocked; disposable build dirs allowed
+  for (const blockedDel of [
+    'rm -rf .git',
+    'rm -rf C:\\project\\.git',
+    'rm -rf lib/',
+    'rm -rf packages/',
+    'rm -rf app/',
+    'rm -rf bin/',
+    'rm -rf ./src/guards'
+  ]) {
+    const r = evaluateDet01GitAndShellSafety({ toolName: 'Bash', command: blockedDel });
+    assert.equal(r.decision, 'deny', `Expected DET-01 deny for: ${blockedDel}`);
+  }
+  for (const safeDel of ['rm -rf dist/', 'rm -rf node_modules/', 'rm -rf packages/core/dist']) {
+    const r = evaluateDet01GitAndShellSafety({ toolName: 'Bash', command: safeDel });
+    assert.equal(r.decision, 'allow', `Expected DET-01 allow for: ${safeDel}`);
+  }
+
+  // BUG-10: inline scripts without file/process I/O primitives downgrade from deny to ask in guard mode
+  const nonIoInline = evaluateDet02SecretBoundary({
+    toolName: 'Bash',
+    command: 'node -e "console.log(/\\.env/.test(\'.env\'))"'
+  });
+  assert.equal(nonIoInline.decision, 'ask');
+
+  const ioInline = evaluateDet02SecretBoundary({
+    toolName: 'Bash',
+    command: 'node -e "console.log(fs.readFileSync(\'.env\', \'utf8\'))"'
+  });
+  assert.equal(ioInline.decision, 'deny');
+});

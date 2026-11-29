@@ -144,6 +144,22 @@ function detectPowerShellSyntax(toolName = 'Bash', command = '') {
 }
 
 /**
+ * Returns true when a shell command should preserve Windows path backslashes instead of
+ * interpreting `\` as a POSIX escape character (prevents `C:\project\.env` -> `C:project.env`).
+ */
+function isWindowsCommandContext(toolName = 'Bash', command = '') {
+  if (process.platform === 'win32') return true;
+  if (/^(?:run_command|PowerShell|pwsh|cmd(?:\.exe)?)$/i.test(String(toolName || '').trim())) {
+    return true;
+  }
+  const str = String(command || '');
+  return (
+    /(?:^|[\s"'=])(?:[A-Za-z]:\\|\.\\|\.\.\\|\\\\)/.test(str) ||
+    /\b(?:Get-Content|Remove-Item|Set-Content|Copy-Item|Move-Item)\b/i.test(str)
+  );
+}
+
+/**
  * Tokenizes a shell command line into tokens while preserving quoted strings as single tokens.
  * Supports both POSIX backslash escapes and PowerShell backtick escapes / `&` call operator.
  */
@@ -151,6 +167,7 @@ export function tokenizeShellSegment(commandSegment = '', options = {}) {
   const tokens = [];
   const str = String(commandSegment || '').trim();
   const isPowerShell = Boolean(options?.isPowerShell);
+  const preserveWindowsBackslash = Boolean(options?.preserveWindowsBackslash ?? isPowerShell);
   let current = '';
   let quoteChar = null;
 
@@ -172,10 +189,10 @@ export function tokenizeShellSegment(commandSegment = '', options = {}) {
         const next = str[i + 1];
         current += next === 'n' ? '\n' : next === 'r' ? '\r' : next === 't' ? '\t' : next;
         i += 1;
-      } else if (!isPowerShell && ch === '\\' && i + 1 < str.length && ['"', '\\', '$', '`'].includes(str[i + 1])) {
+      } else if (!isPowerShell && !preserveWindowsBackslash && ch === '\\' && i + 1 < str.length && ['"', '\\', '$', '`'].includes(str[i + 1])) {
         current += str[i + 1];
         i += 1;
-      } else if (isPowerShell && ch === '\\' && str[i + 1] === '"') {
+      } else if (ch === '\\' && str[i + 1] === '"') {
         current += '"';
         i += 1;
       } else if (ch === '"') {
@@ -189,7 +206,7 @@ export function tokenizeShellSegment(commandSegment = '', options = {}) {
       const next = str[i + 1];
       current += next === 'n' ? '\n' : next === 'r' ? '\r' : next === 't' ? '\t' : next;
       i += 1;
-    } else if (!isPowerShell && ch === '\\' && i + 1 < str.length) {
+    } else if (!isPowerShell && !preserveWindowsBackslash && ch === '\\' && i + 1 < str.length) {
       current += str[i + 1];
       i += 1;
     } else if (current.length === 0 && ch === '&' && str[i + 1] !== '&' && str[i + 1] !== '>') {
@@ -500,6 +517,7 @@ export function evaluateDet01GitAndShellSafety(params = {}, _depth = 0) {
   }
 
   const isPowerShell = detectPowerShellSyntax(toolName, command);
+  const preserveWindowsBackslash = isWindowsCommandContext(toolName, command);
   const nowMs = Number(params.nowMs ?? Date.now());
   const recentStashActive =
     /\bgit\s+stash\b[\s\S]*?(?:&&|;)\s*git\s+(?:checkout|restore)\b/i.test(command) ||
@@ -532,7 +550,7 @@ export function evaluateDet01GitAndShellSafety(params = {}, _depth = 0) {
   let sawGitStashInCommand = false;
   const segments = splitCommandSegments(command, { isPowerShell });
   for (const segment of segments) {
-    const rawTokens = tokenizeShellSegment(segment, { isPowerShell });
+    const rawTokens = tokenizeShellSegment(segment, { isPowerShell, preserveWindowsBackslash });
     if (rawTokens.length === 0) continue;
 
     let idx = 0;
@@ -732,6 +750,9 @@ function isExplicitTempTarget(normArg = '') {
   );
 }
 
+const SAFE_RECURSIVE_DELETE_ALLOWLIST =
+  /^(?:dist|build|out|target|coverage|node_modules|\.next|\.nuxt|\.turbo|\.cache|\.vite|\.parcel-cache|__pycache__|\.pytest_cache|tmp|temp)$/i;
+
 function isProtectedRecursiveDeleteTarget(rawArg = '') {
   const norm = String(rawArg || '').trim().replace(/^["']|["']$/g, '').replace(/\\/g, '/');
   if (!norm || norm.startsWith('-')) return false;
@@ -745,7 +766,19 @@ function isProtectedRecursiveDeleteTarget(rawArg = '') {
   if (norm === '.' || norm === './' || stripped === '' || stripped === '*') {
     return true;
   }
-  return /^(?:src|test|tests|__tests__)(?:\/\*|\/)?$/i.test(stripped);
+  if (/(?:^|\/)\.git(?:\/|$)/i.test(stripped)) {
+    return true;
+  }
+  const cleanNoGlob = stripped.replace(/\/\*$/, '');
+  const parts = cleanNoGlob.split('/').filter(Boolean);
+  const lastSegment = parts.length > 0 ? parts[parts.length - 1] : '';
+  if (SAFE_RECURSIVE_DELETE_ALLOWLIST.test(lastSegment)) {
+    return false;
+  }
+  if (/(?:^|\/)(?:src|test|tests|__tests__)(?:\/|$)/i.test(cleanNoGlob)) {
+    return true;
+  }
+  return /^(?:lib|app|bin|packages|cmd|internal|pkg|config)$/i.test(lastSegment);
 }
 
     if (bin === 'rm' || bin === 'rm.exe' || bin === 'unlink' || bin === 'unlink.exe') {
@@ -1419,6 +1452,14 @@ function extractInlineScriptPayloads(bin, rawTokens = [], binIdx = 0) {
   return payloads;
 }
 
+function hasInlineIoPrimitive(scriptText = '') {
+  return (
+    /\b(?:readFile(?:Sync)?|createReadStream|openSync|readdir(?:Sync)?|promises\.readFile|load_dotenv|dotenv|os\.environ|process\.env|exec(?:Sync|File)?|spawn(?:Sync)?|subprocess|os\.system|os\.popen|urllib|curl|wget|File\.read|IO\.read|Get-Content)\b/i.test(
+      String(scriptText || '')
+    ) || /\b(?:fs\.|(?:open|Path|fetch)\s*\()/i.test(String(scriptText || ''))
+  );
+}
+
 function extractInlineScriptCandidates(scriptText = '') {
   let normalized = String(scriptText || '');
   for (let pass = 0; pass < 4; pass += 1) {
@@ -1516,6 +1557,7 @@ export function evaluateDet02SecretBoundary(params = {}, _depth = 0) {
   if (params.command && SHELL_TOOL_REGEX.test(toolName)) {
     const command = String(params.command);
     const isPowerShell = detectPowerShellSyntax(toolName, command);
+    const preserveWindowsBackslash = isWindowsCommandContext(toolName, command);
 
     for (const subCmd of extractCommandSubstitutions(command, { isPowerShell })) {
       const subVerdict = evaluateDet02SecretBoundary(
@@ -1533,7 +1575,7 @@ export function evaluateDet02SecretBoundary(params = {}, _depth = 0) {
 
     const segments = splitCommandSegments(command, { isPowerShell });
     for (const seg of segments) {
-      const rawTokens = tokenizeShellSegment(seg, { isPowerShell });
+      const rawTokens = tokenizeShellSegment(seg, { isPowerShell, preserveWindowsBackslash });
       if (rawTokens.length === 0) continue;
 
       let binIdx = 0;
@@ -1593,11 +1635,15 @@ export function evaluateDet02SecretBoundary(params = {}, _depth = 0) {
       }
 
       for (const scriptBody of extractInlineScriptPayloads(bin, rawTokens, binIdx)) {
+        const hasIo = hasInlineIoPrimitive(scriptBody);
         for (const cand of extractInlineScriptCandidates(scriptBody)) {
           const norm = cand.replace(/\\/g, '/');
           if (!norm || !isConfidentalSecretPath(norm, secretAllow)) continue;
-          const decision = isNonPrivateCertPath(norm) ? gatedAskDecision : 'deny';
-          best = pickStricterVerdict(best, makeVerdict(decision, norm, `Inline ${bin} script referencing`));
+          const decision = hasIo && !isNonPrivateCertPath(norm) ? 'deny' : gatedAskDecision;
+          const hint = hasIo
+            ? `Inline ${bin} script referencing`
+            : `Inline ${bin} string literal (no file I/O detected) referencing`;
+          best = pickStricterVerdict(best, makeVerdict(decision, norm, hint));
         }
       }
 

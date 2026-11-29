@@ -30,6 +30,10 @@ import {
 import { resolveObservedTtlTier } from './prefix-guard.mjs';
 import { redactSecretsPure } from './credential-scrubber.mjs';
 import { compareSemver } from '../config/semver.mjs';
+import {
+  applyDeterministicCliFilter,
+  DEFAULT_INLINE_FILTER_MAX_TOKENS
+} from './cli-output-filters.mjs';
 
 export const OFFLOAD_TOKEN_THRESHOLD = 4000;
 export const DEFAULT_WEBFETCH_MAX_TOKENS = 4000;
@@ -542,6 +546,11 @@ function buildWebFetchBudgetDigest(cleanText, maxTokens, baseCwd) {
     const candidatePath = path.join(baseCwd, '.claude', 'cache', 'artifacts', `burnoff_${sha256}.txt`);
     try {
       atomicWriteFileSync(candidatePath, cleanText, { encoding: 'utf8', mode: 0o600, dirMode: 0o700 });
+      enforceArtifactDirCap(path.dirname(candidatePath), {
+        maxFiles: DEFAULT_ARTIFACT_MAX_FILES,
+        maxTotalBytes: DEFAULT_ARTIFACT_MAX_TOTAL_BYTES,
+        keepPath: candidatePath
+      });
       artifactPath = candidatePath;
     } catch (err) {
       void err; // ignore: fail-open still caps in-memory digest to token budget
@@ -1148,8 +1157,42 @@ function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
   const ftsEnabled =
     postCfg.fts5Enabled !== false && options.enableFts5CliCompression !== false;
   const minFtsBytes = Number(options.minBytes ?? postCfg.minBytesToCompress ?? 4096);
+  const inlineMaxTokens = Number(
+    options.inlineFilterMaxTokens ?? postCfg.inlineFilterMaxTokens ?? DEFAULT_INLINE_FILTER_MAX_TOKENS
+  );
 
-  if (ftsEnabled && hasExplicitCwd && isShellTool && cmdStr && shellPolicy.allowFts5 !== false) {
+  const canInlineShortCircuit = !ftsEnabled || !hasExplicitCwd || Buffer.byteLength(rawOutput, 'utf8') < minFtsBytes;
+  if (
+    canInlineShortCircuit &&
+    isShellTool &&
+    cmdStr &&
+    options.enableInlineCliFilters !== false &&
+    postCfg.inlineCliFilters !== false
+  ) {
+    const ansiCleanForFilter = redactSecretsPure(stripAnsiAndSpinners(rawOutput)).sanitized;
+    const inlineRes = applyDeterministicCliFilter(cmdStr, ansiCleanForFilter, {
+      minSavedTokens: Number(options.minInlineSavedTokens ?? 80)
+    });
+    if (inlineRes.applied && inlineRes.savedTokens > 0 && inlineRes.filteredTokens <= inlineMaxTokens) {
+      const inlineScrub = redactSecretsPure(inlineRes.output);
+      finalOutput = inlineScrub.sanitized;
+      ftsSavedTokens = inlineRes.savedTokens;
+      wasModified = true;
+      sanitized = {
+        ...sanitized,
+        sanitized: true,
+        offloaded: false,
+        inlineFiltered: true,
+        inlineFilterStrategy: inlineRes.strategy,
+        redactedSecrets: inlineScrub.redactedCount,
+        finalTokens: inlineRes.filteredTokens,
+        savedTokens: inlineRes.savedTokens,
+        updatedToolOutput: finalOutput
+      };
+    }
+  }
+
+  if (!wasModified && ftsEnabled && hasExplicitCwd && isShellTool && cmdStr && shellPolicy.allowFts5 !== false) {
     try {
       const ftsScrub = redactSecretsPure(stripAnsiAndSpinners(rawOutput));
       const ansiCleanShell = ftsScrub.sanitized;

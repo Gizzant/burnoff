@@ -301,6 +301,19 @@ export function readAntigravityConversationDbMetrics(dbPath) {
     } catch {
       // ignore: fallback to minimal steps schema
     }
+    const hasIdx = colNames.has('idx');
+    const hasMetadata = colNames.has('metadata');
+    if (colNames.size === 0 || !hasIdx || !hasMetadata) {
+      return {
+        ok: false,
+        reason: 'schema_changed_fallback',
+        telemetryStatus: 'schema_changed_fallback',
+        dbPath: resolved,
+        sessionId,
+        stepCount: 0,
+        steps: []
+      };
+    }
     const hasStepType = colNames.has('step_type');
     const hasStatus = colNames.has('status');
     const hasErrorDetails = colNames.has('error_details');
@@ -372,8 +385,22 @@ export function readAntigravityConversationDbMetrics(dbPath) {
       pendingCompaction = false;
     }
 
+    if (stepRows.length > 0 && steps.length === 0 && compactionStepIndices.length === 0 && errorSteps.length === 0 && hasStepType) {
+      return {
+        ok: false,
+        reason: 'schema_changed_fallback',
+        telemetryStatus: 'schema_changed_fallback',
+        dbPath: resolved,
+        sessionId,
+        trajectoryType,
+        stepCount: 0,
+        steps: []
+      };
+    }
+
     return {
       ok: true,
+      telemetryStatus: 'ok',
       dbPath: resolved,
       sessionId,
       trajectoryType,

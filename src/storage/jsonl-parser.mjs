@@ -785,7 +785,7 @@ export function parseClaudeCodeJsonl(rawContent = '') {
       outputTokens: last.outputTokens,
       totalContextTokens: last.inputTokens + last.cacheReadTokens,
       turnCount: userTurnCount,
-      model: last.model || latestModel || 'claude-sonnet-4-5',
+      model: last.model || latestModel || 'claude-sonnet-5-5',
       createdAt: last.createdAt || new Date().toISOString(),
       prefixBustDetected,
       prefixBustDeltaSec,
@@ -1088,7 +1088,14 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
       : (Number.isFinite(Number(rawTail)) && Number(rawTail) > 0 ? Number(rawTail) : DEFAULT_CLAUDE_TAIL_BYTES);
   const tailStart = tailBytes > 0 && stat.size > tailBytes ? Math.max(0, stat.size - tailBytes) : 0;
   let rawContent = readSliceUtf8FromFd(filePath, tailStart, stat.size);
+  let headMeta = null;
   if (tailStart > 0) {
+    try {
+      const headSlice = readSliceUtf8FromFd(filePath, 0, Math.min(16_384, tailStart));
+      headMeta = parseClaudeCodeJsonl(headSlice);
+    } catch {
+      headMeta = null;
+    }
     const nlIdx = rawContent.indexOf('\n');
     if (nlIdx !== -1) {
       rawContent = rawContent.slice(nlIdx + 1);
@@ -1096,6 +1103,17 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
   }
 
   const parsedClaude = parseClaudeCodeJsonl(rawContent);
+  if (headMeta) {
+    if (!parsedClaude.workspacePath && headMeta.workspacePath) {
+      parsedClaude.workspacePath = headMeta.workspacePath;
+    }
+    if (!parsedClaude.entrypoint && headMeta.entrypoint) {
+      parsedClaude.entrypoint = headMeta.entrypoint;
+    }
+    if (!parsedClaude.sessionTitle && headMeta.sessionTitle) {
+      parsedClaude.sessionTitle = headMeta.sessionTitle;
+    }
+  }
   const finalRewind = rewindDetected || Boolean(parsedClaude.rewindDetected);
   const updatedCachePayload = {
     schemaRev: SCHEMA_REV,

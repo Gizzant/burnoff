@@ -305,7 +305,7 @@ const CLAUDE_SHIM_ARG_MAP = {
 
 function parseNodeHookCommand(command = '') {
   const trimmed = String(command || '').trim();
-  const m = trimmed.match(/^(?:node|"[^"]*node(?:\.exe)?")\s+(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s+([^\s"']+))?/i);
+  const m = trimmed.match(/^(?:node|"[^"]*node(?:\.exe)?"|\S*node(?:\.exe)?)\s+(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s+([^\s"']+))?/i);
   if (!m) return null;
   const entry = m[1] || m[2] || m[3] || '';
   const arg = m[4] || '';
@@ -512,7 +512,8 @@ function inspectHookWiring(cwd, homeDir = getHomeDir(), options = {}) {
         excludePath = path.join(gitDir, 'info', 'exclude');
         if (fs.existsSync(excludePath)) {
           const text = fs.readFileSync(excludePath, 'utf8');
-          gitExcludeProtected = text.includes('.claude/settings.local.json');
+          gitExcludeProtected =
+            text.includes('.claude/settings.local.json') || text.includes('.agents/hooks.json');
         }
       }
     } catch (err) {
@@ -576,6 +577,37 @@ function reapStaleCacheFiles(dirPath, cutoffMs, skipNames = new Set()) {
   return { removedFiles, reclaimedBytes };
 }
 
+function enforceIdxCacheCap(cacheDir, maxIdxFiles = 100) {
+  let removedFiles = 0;
+  let reclaimedBytes = 0;
+  if (!cacheDir || !fs.existsSync(cacheDir)) {
+    return { removedFiles, reclaimedBytes };
+  }
+  try {
+    const idxFiles = fs
+      .readdirSync(cacheDir, { withFileTypes: true })
+      .filter((e) => e.isFile() && e.name.endsWith('.idx.json'))
+      .map((e) => {
+        const full = path.join(cacheDir, e.name);
+        const st = fs.statSync(full);
+        return { full, mtimeMs: st.mtimeMs, size: st.size };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const stale of idxFiles.slice(maxIdxFiles)) {
+      try {
+        fs.unlinkSync(stale.full);
+        removedFiles += 1;
+        reclaimedBytes += stale.size;
+      } catch {
+        // ignore: concurrent removal
+      }
+    }
+  } catch {
+    // ignore: unreadable cache dir
+  }
+  return { removedFiles, reclaimedBytes };
+}
+
 /**
  * Runs local Burnoff diagnostics and optional `--gc` cache/FTS5/ledger maintenance.
  */
@@ -635,7 +667,9 @@ export async function runDoctor(options = {}) {
       }
     }
     const cutoffMs = nowMs - maxCacheAgeDays * 24 * 60 * 60 * 1000;
-    const homeCacheReaped = reapStaleCacheFiles(getBurnoffCacheDir(explicitHomeDir), cutoffMs);
+    const homeCacheDir = getBurnoffCacheDir(explicitHomeDir);
+    const homeCacheReaped = reapStaleCacheFiles(homeCacheDir, cutoffMs);
+    const idxCapReaped = enforceIdxCacheCap(homeCacheDir, 100);
     const wsCacheReaped = reapStaleCacheFiles(path.join(cwd, '.claude', 'cache'), cutoffMs);
     const wsArtifactsReaped = reapStaleCacheFiles(path.join(cwd, '.claude', 'cache', 'artifacts'), cutoffMs);
     const stateRootDir = path.join(getBurnoffHomeDir(explicitHomeDir), 'state');
@@ -660,9 +694,17 @@ export async function runDoctor(options = {}) {
       maxCacheAgeDays,
       fts5Pruned,
       reapedCacheFiles:
-        homeCacheReaped.removedFiles + wsCacheReaped.removedFiles + wsArtifactsReaped.removedFiles + agStateRemoved,
+        homeCacheReaped.removedFiles +
+        idxCapReaped.removedFiles +
+        wsCacheReaped.removedFiles +
+        wsArtifactsReaped.removedFiles +
+        agStateRemoved,
       reclaimedBytes:
-        homeCacheReaped.reclaimedBytes + wsCacheReaped.reclaimedBytes + wsArtifactsReaped.reclaimedBytes + agStateBytes,
+        homeCacheReaped.reclaimedBytes +
+        idxCapReaped.reclaimedBytes +
+        wsCacheReaped.reclaimedBytes +
+        wsArtifactsReaped.reclaimedBytes +
+        agStateBytes,
       ledgerRotation
     };
   }

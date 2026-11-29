@@ -455,3 +455,10 @@ test('BUG-35 & BUG-36: initBurnoff refuses git-tracked .agents/hooks.json withou
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('resolveSpaceFreeNodeBinary returns a space-free executable token across platforms', async () => {
+  const { resolveSpaceFreeNodeBinary } = await import('../src/cli/init.mjs');
+  const resolved = resolveSpaceFreeNodeBinary(process.execPath);
+  assert.equal(/\s/.test(resolved), false, `Expected space-free node binary, got: ${resolved}`);
+  assert.ok(resolved.length > 0);
+});

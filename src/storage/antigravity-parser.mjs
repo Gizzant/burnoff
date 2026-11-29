@@ -226,6 +226,74 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
   };
 }
 
+function normalizeWorkspaceCompareKey(p = '') {
+  const resolved = path.resolve(String(p || '')).replace(/\\/g, '/').replace(/\/+$/, '');
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function pathBelongsToWorkspace(candidatePath, targetKey) {
+  if (!candidatePath || !targetKey) return false;
+  const s = String(candidatePath).trim();
+  if (!path.isAbsolute(s) && !/^[A-Za-z]:[\\/]/.test(s)) return false;
+  const candKey = normalizeWorkspaceCompareKey(s);
+  return candKey === targetKey || candKey.startsWith(`${targetKey}/`);
+}
+
+function transcriptMatchesWorkspace(filePath, targetCwd) {
+  if (!targetCwd) return true;
+  const targetKey = normalizeWorkspaceCompareKey(targetCwd);
+  let head = '';
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.allocUnsafe(32_768);
+      const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+      head = buf.subarray(0, bytesRead).toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return true;
+  }
+
+  const observedPaths = [];
+  for (const line of head.split(/\r?\n/)) {
+    const clean = line.trim();
+    if (!clean) continue;
+    try {
+      const row = JSON.parse(clean);
+      if (typeof row.workspacePath === 'string' && row.workspacePath.trim()) {
+        observedPaths.push(row.workspacePath);
+      }
+      if (typeof row.cwd === 'string' && row.cwd.trim()) {
+        observedPaths.push(row.cwd);
+      }
+      if (Array.isArray(row.workspacePaths)) {
+        for (const wp of row.workspacePaths) {
+          if (typeof wp === 'string' && wp.trim()) observedPaths.push(wp);
+        }
+      }
+      const toolCalls = row?.plannerResponse?.toolCalls || row?.toolCalls || [];
+      if (Array.isArray(toolCalls)) {
+        for (const tc of toolCalls) {
+          const args = tc?.args || tc?.arguments || {};
+          for (const k of ['Path', 'TargetFile', 'file_path', 'path', 'SearchPath', 'DirectoryPath', 'cwd']) {
+            if (typeof args[k] === 'string' && args[k].trim()) {
+              observedPaths.push(args[k]);
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore truncated tail line in 32 KB head slice
+    }
+  }
+
+  const absObserved = observedPaths.filter((p) => path.isAbsolute(p) || /^[A-Za-z]:[\\/]/.test(p));
+  if (absObserved.length === 0) return true;
+  return absObserved.some((p) => pathBelongsToWorkspace(p, targetKey));
+}
+
 /**
  * Discovers local Google Antigravity `transcript.jsonl` files across CLI, 2.0 App, and IDE brain directories.
  */
@@ -235,6 +303,7 @@ export function discoverAntigravityTranscripts(homeDirOrOptions = getHomeDir(), 
       ? homeDirOrOptions
       : { homeDir: homeDirOrOptions, ...extraOptions };
   const homeDir = opts.homeDir || getHomeDir();
+  const hasExplicitCwd = Boolean(opts.cwd && opts.allWorkspaces !== true);
   const cwd = opts.cwd || process.cwd();
   const brainDirs = Array.isArray(opts.brainDirs)
     ? opts.brainDirs
@@ -263,6 +332,9 @@ export function discoverAntigravityTranscripts(homeDirOrOptions = getHomeDir(), 
         try {
           const st = fs.statSync(filePath);
           if (!st.isFile() || st.size === 0) continue;
+          if (hasExplicitCwd && !transcriptMatchesWorkspace(filePath, cwd)) {
+            continue;
+          }
           discovered.push({
             filePath,
             sessionId: convDir.name,

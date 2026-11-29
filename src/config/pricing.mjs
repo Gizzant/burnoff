@@ -5,6 +5,7 @@
  */
 
 import fs from 'node:fs';
+import { resolveEffectiveRates, loadCustomCeilings } from './loader.mjs';
 
 export const RATE_CARD_VERSION = '2026-11-27';
 export const DEFAULT_UNMAPPED_CACHED_WEIGHT = 0.05;
@@ -753,7 +754,9 @@ export function resolveModelRateCard({
   label = '',
   timestampMs = null,
   promptTokens = 0,
-  serviceTier = 'standard'
+  serviceTier = 'standard',
+  cwd = null,
+  homeDir = null
 } = {}) {
   const rawModel = String(model || label || '').trim() || 'unknown';
   const canonicalId = resolveCanonicalModelId(model, label);
@@ -761,6 +764,59 @@ export function resolveModelRateCard({
   const catalogEntry = lookupCatalogEntry(canonicalId || model, label) || lookupCatalogEntry(model, label);
   const evalTsMs = toEpochMs(timestampMs, Date.now());
   const prompt = Math.max(0, Number(promptTokens || 0));
+
+  const customCeilings = (cwd || homeDir) ? loadCustomCeilings({ cwd, homeDir }) : loadCustomCeilings({});
+  const hasCustomOverride = Boolean(
+    customCeilings &&
+      typeof customCeilings === 'object' &&
+      Object.keys(customCeilings).some((k) => {
+        const lk = k.toLowerCase();
+        return lk === rawModel.toLowerCase() || (canonicalId && lk === canonicalId.toLowerCase());
+      })
+  );
+
+  if (!entry || hasCustomOverride) {
+    const loaderRates = resolveEffectiveRates(model || label || '', prompt, {
+      cwd,
+      homeDir,
+      timestampMs: evalTsMs
+    });
+    if (loaderRates && !loaderRates.unknownModel && Number.isFinite(loaderRates.inputPer1M)) {
+      const weight =
+        loaderRates.inputPer1M > 0 && Number.isFinite(loaderRates.readPer1M)
+          ? Number((loaderRates.readPer1M / loaderRates.inputPer1M).toFixed(4))
+          : DEFAULT_UNMAPPED_CACHED_WEIGHT;
+      return {
+        modelId: loaderRates.modelId || rawModel,
+        rawModel,
+        label: loaderRates.label || (label ? String(label).trim() : null),
+        unmappedModel: false,
+        unmapped_model: false,
+        cachedReadWeight: weight,
+        inputPer1M: loaderRates.inputPer1M,
+        cachedReadPer1M: loaderRates.readPer1M,
+        write5mPer1M: loaderRates.write5mPer1M ?? loaderRates.inputPer1M * 1.25,
+        write1hPer1M: loaderRates.write1hPer1M ?? loaderRates.inputPer1M * 2.0,
+        outputPer1M: loaderRates.outputPer1M,
+        baseInputPer1M: loaderRates.inputPer1M,
+        baseCachedReadPer1M: loaderRates.readPer1M,
+        baseWrite5mPer1M: loaderRates.write5mPer1M ?? loaderRates.inputPer1M * 1.25,
+        baseWrite1hPer1M: loaderRates.write1hPer1M ?? loaderRates.inputPer1M * 2.0,
+        baseOutputPer1M: loaderRates.outputPer1M,
+        hasLongContextCliff: Boolean(loaderRates.cliffThresholdTokens),
+        cliffThresholdTokens: loaderRates.cliffThresholdTokens ?? null,
+        inLongContextCliff: Boolean(loaderRates.cliffTriggered),
+        cliffTriggered: Boolean(loaderRates.cliffTriggered),
+        minCacheableTokens: catalogEntry?.minCacheableTokens ?? entry?.minCacheableTokens ?? 4096,
+        minCacheableSourceUrl: catalogEntry?.minCacheableSourceUrl ?? entry?.minCacheableSourceUrl ?? null,
+        minCacheableCheckedOn: catalogEntry?.minCacheableCheckedOn ?? entry?.minCacheableCheckedOn ?? null,
+        sharedPoolCeiling: entry?.sharedPoolCeiling ?? null,
+        outputIncludesThinking: loaderRates.outputIncludesThinking !== false,
+        scheduleId: hasCustomOverride ? 'custom-override' : 'catalog-unified',
+        upcomingChange: null
+      };
+    }
+  }
 
   if (!entry) {
     return {
@@ -951,7 +1007,9 @@ export function valuateCall(call = {}) {
     label: call.label || '',
     timestampMs,
     promptTokens,
-    serviceTier: call.serviceTier || call.service_tier || 'standard'
+    serviceTier: call.serviceTier || call.service_tier || 'standard',
+    cwd: call.cwd ?? null,
+    homeDir: call.homeDir ?? null
   });
 
   const includesThinking =
@@ -1063,7 +1121,7 @@ export function valuateCall(call = {}) {
 /**
  * Aggregates valuation, model breakdown, quota-weighted burn, unmapped counts, and upcoming 14-day rate step-up alerts across a batch of calls.
  */
-export function valuateBatch(calls = [], { nowMs = Date.now(), days = 7, entrypoint = null, acpCustomAgent = false, clientVersion = null } = {}) {
+export function valuateBatch(calls = [], { nowMs = Date.now(), days = 7, entrypoint = null, acpCustomAgent = false, clientVersion = null, cwd = null, homeDir = null } = {}) {
   const byModelMap = new Map();
   const unmappedModels = new Set();
   const futureDeltaMap = new Map();
@@ -1088,7 +1146,9 @@ export function valuateBatch(calls = [], { nowMs = Date.now(), days = 7, entrypo
           ...rawCall,
           ...(rawCall.entrypoint === undefined && entrypoint !== null ? { entrypoint } : {}),
           ...(rawCall.acpCustomAgent === undefined && rawCall.acpAgent === undefined && acpCustomAgent ? { acpCustomAgent: true } : {}),
-          ...(rawCall.clientVersion === undefined && clientVersion !== null ? { clientVersion } : {})
+          ...(rawCall.clientVersion === undefined && clientVersion !== null ? { clientVersion } : {}),
+          ...(rawCall.cwd === undefined && cwd !== null ? { cwd } : {}),
+          ...(rawCall.homeDir === undefined && homeDir !== null ? { homeDir } : {})
         }
       : {};
     const val = valuateCall(hydratedCall);

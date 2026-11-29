@@ -350,33 +350,53 @@ export class JsonlFallbackDatabaseSync {
     }
   }
 
+  _flushUnlocked() {
+    if (this.isMemory || this.readOnly) return;
+    fs.mkdirSync(path.dirname(this.storagePath), { recursive: true, mode: 0o700 });
+    const payload = JSON.stringify({ fallbackFormat: 'json-v1', tables: this.tables });
+    atomicWriteFileSync(this.storagePath, payload, { encoding: 'utf8', mode: 0o600 });
+    enforceOwnerOnlyDbPermissions(this.storagePath);
+  }
+
   _flush() {
     if (this.isMemory || this.readOnly) return;
     try {
-      fs.mkdirSync(path.dirname(this.storagePath), { recursive: true, mode: 0o700 });
-      const payload = JSON.stringify({ fallbackFormat: 'json-v1', tables: this.tables });
       withFileLockSync(this.storagePath, () => {
-        atomicWriteFileSync(this.storagePath, payload, { encoding: 'utf8', mode: 0o600 });
-        enforceOwnerOnlyDbPermissions(this.storagePath);
+        this._flushUnlocked();
       });
     } catch {
       // ignore: best-effort persistence in fallback mode
     }
   }
 
-  exec(sql = '') {
-    const createMatches = String(sql || '').matchAll(
-      /CREATE\s+(?:VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z0-9_]+)/gi
-    );
-    let mutated = false;
-    for (const m of createMatches) {
-      const tbl = m[1];
-      if (tbl && !Array.isArray(this.tables[tbl])) {
-        this.tables[tbl] = [];
-        mutated = true;
-      }
+  _mutateLocked(mutatorFn) {
+    if (this.isMemory || this.readOnly) {
+      return mutatorFn();
     }
-    if (mutated) this._flush();
+    let result;
+    withFileLockSync(this.storagePath, () => {
+      this._load();
+      result = mutatorFn();
+      this._flushUnlocked();
+    });
+    return result;
+  }
+
+  exec(sql = '') {
+    const createMatches = [
+      ...String(sql || '').matchAll(
+        /CREATE\s+(?:VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z0-9_]+)/gi
+      )
+    ];
+    if (createMatches.length === 0) return;
+    this._mutateLocked(() => {
+      for (const m of createMatches) {
+        const tbl = m[1];
+        if (tbl && !Array.isArray(this.tables[tbl])) {
+          this.tables[tbl] = [];
+        }
+      }
+    });
   }
 
   prepare(sql = '') {
@@ -396,18 +416,20 @@ export class JsonlFallbackDatabaseSync {
           const cols = insMatch[2]
             ? insMatch[2].split(',').map((c) => c.trim())
             : ['session_id', 'turn_id', 'command', 'exit_code', 'raw_output', 'created_at'];
-          if (!Array.isArray(self.tables[table])) self.tables[table] = [];
           const row = {};
           cols.forEach((c, idx) => {
             row[c] = args[idx] ?? null;
           });
           const pkCol = cols[0];
-          if (/OR\s+REPLACE/i.test(normSql) && pkCol) {
-            self.tables[table] = self.tables[table].filter((r) => r[pkCol] !== row[pkCol]);
-          }
-          self.tables[table].push(row);
-          self._flush();
-          return { changes: 1, lastInsertRowid: self.tables[table].length };
+          const isReplace = /OR\s+REPLACE/i.test(normSql);
+          return self._mutateLocked(() => {
+            if (!Array.isArray(self.tables[table])) self.tables[table] = [];
+            if (isReplace && pkCol) {
+              self.tables[table] = self.tables[table].filter((r) => r[pkCol] !== row[pkCol]);
+            }
+            self.tables[table].push(row);
+            return { changes: 1, lastInsertRowid: self.tables[table].length };
+          });
         }
 
         const delMatch = normSql.match(
@@ -417,9 +439,12 @@ export class JsonlFallbackDatabaseSync {
           const table = delMatch[1];
           const whereCol = delMatch[2];
           const op = delMatch[3] || '=';
-          if (Array.isArray(self.tables[table])) {
+          const rhs = args[0];
+          return self._mutateLocked(() => {
+            if (!Array.isArray(self.tables[table])) {
+              return { changes: 0 };
+            }
             const before = self.tables[table].length;
-            const rhs = args[0];
             self.tables[table] = whereCol
               ? self.tables[table].filter((r) => {
                   const lhs = r[whereCol];
@@ -434,10 +459,8 @@ export class JsonlFallbackDatabaseSync {
                   return lhs !== rhs;
                 })
               : [];
-            self._flush();
             return { changes: before - self.tables[table].length };
-          }
-          return { changes: 0 };
+          });
         }
 
         self._flush();

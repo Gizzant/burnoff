@@ -418,8 +418,14 @@ export function auditClaudeSessions(options = {}) {
   } else {
     const includeClaude = clientOpt !== 'antigravity' && clientOpt !== 'ag';
     const claudeList = includeClaude ? discoverClaudeCodeSessions(homeDir, options) : [];
-    const agList = includeAg ? discoverAntigravityTranscripts({ homeDir, cwd: options.cwd }) : [];
+    const agList = includeAg ? discoverAntigravityTranscripts({ homeDir, cwd: options.cwd, allWorkspaces: options.allWorkspaces }) : [];
+    const daysFilter = Number(options.days);
+    const cutoffMs =
+      Number.isFinite(daysFilter) && daysFilter > 0
+        ? (options.nowMs ?? Date.now()) - daysFilter * 86_400_000
+        : null;
     candidates = [...claudeList, ...agList]
+      .filter((m) => cutoffMs === null || !m.mtimeMs || m.mtimeMs >= cutoffMs)
       .sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0))
       .slice(0, limit);
   }
@@ -536,7 +542,9 @@ export function auditClaudeSessions(options = {}) {
   const allAttributionCalls = sessions.flatMap((s) => s.attributionCalls || []);
   const valuation = valuateBatch(allAttributionCalls, {
     nowMs: options.nowMs ?? Date.now(),
-    days: options.days ?? 7
+    days: options.days ?? 7,
+    cwd: options.cwd ?? null,
+    homeDir: explicitHomeDir ?? null
   });
   const sdkCliSessions = sessions.filter((s) => s.entrypoint === 'sdk-cli').length;
   totals.normalizedQuotaBurnUnits = valuation.totalNormalizedQuotaBurnUnits;

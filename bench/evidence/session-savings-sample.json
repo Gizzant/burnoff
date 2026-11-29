@@ -1,0 +1,41 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedBy": "node scripts/bench-savings.mjs --json && node scripts/verify-hooks-fire.mjs",
+  "disclaimer": "Token counts use bytes / 4 heuristic unless read directly from provider JSONL usage fields; ±20-40% variance applies on dense code/JSON.",
+  "scenarios": [
+    {
+      "id": "ring0-windows-secret-block",
+      "client": "claude-code",
+      "toolName": "Bash",
+      "input": { "command": "cat C:\\project\\.env" },
+      "expectedDecision": "deny",
+      "expectedExitCode": 2,
+      "detector": "DET-02"
+    },
+    {
+      "id": "ring0-antigravity-rm-src",
+      "client": "antigravity",
+      "toolName": "run_command",
+      "input": { "CommandLine": "Remove-Item -Recurse -Force C:\\project\\src" },
+      "expectedDecision": "deny",
+      "expectedExitCode": 0,
+      "detector": "DET-01"
+    },
+    {
+      "id": "inline-pytest-filter",
+      "client": "claude-code",
+      "toolName": "Bash",
+      "command": "pytest",
+      "rawBytes": 2343,
+      "filteredBytes": 154,
+      "reductionPct": 93.4,
+      "failurePreserved": "FAILED tests/test_core.py::test_invariant - AssertionError: boom"
+    },
+    {
+      "id": "det04-loop-break-and-turn0",
+      "workloads": ["DET-06 800-line log clamp", "DET-04 3x failing test break + FTS5 offload", "Turn-0 CLAUDE.md/.mcp.json bloat lint", "3/3 Ring-0 blocks"],
+      "tokensSaved": 65825,
+      "note": "Reproduce locally via: node scripts/bench-savings.mjs --json"
+    }
+  ]
+}

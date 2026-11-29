@@ -226,9 +226,9 @@ export function renderPre(engineResult = {}) {
         EndLine: endLine
       }
     };
-    if (verdict.reason) {
-      out.reason = String(verdict.reason).trim();
-    }
+    out.reason = verdict.reason
+      ? String(verdict.reason).trim()
+      : `[Burnoff DET-06] Bounded read clamped to lines ${startLine}-${endLine}.`;
     return {
       ...engineResult,
       exitCode: 0,

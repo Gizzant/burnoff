@@ -843,7 +843,10 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     2,
     Number(options.explorationBudgetCalls ?? guardsCfg.explorationBudgetCalls ?? 10)
   );
-  if (!isSubagent && discoveryCallsSinceLastMutation >= 8 && mutationCallsTotal === 0) {
+  const sightseeingClampEnabled = Boolean(
+    options.sightseeingClampEnabled ?? guardsCfg.sightseeingClampEnabled === true
+  );
+  if (sightseeingClampEnabled && !isSubagent && discoveryCallsSinceLastMutation >= 8 && mutationCallsTotal === 0) {
     sightseeingMode = true;
   }
   if (

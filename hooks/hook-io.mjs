@@ -496,11 +496,21 @@ export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null
     return false;
   }
 
-  if (
-    fs.existsSync(path.join(baseCwd, '.burnoff.yaml')) ||
-    fs.existsSync(path.join(baseCwd, '.burnoff.yml'))
-  ) {
-    return false;
+  for (const policyName of ['.burnoff.yaml', '.burnoff.yml']) {
+    const policyPath = path.join(baseCwd, policyName);
+    if (!fs.existsSync(policyPath)) continue;
+    try {
+      const policyText = fs.readFileSync(policyPath, 'utf8');
+      if (
+        /^\s*(?:mode\s*:\s*(?:strict|auto)|readClamp\s*:|secretAllow\s*:|sightseeingClampEnabled\s*:\s*true)/im.test(
+          policyText
+        )
+      ) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
   }
 
   const wsStateDir = getWorkspaceStateDir(baseCwd, homeDir);
@@ -513,11 +523,30 @@ export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null
 
   const sessionId = String(payload.session_id || payload.sessionId || payload.conversationId || 'default');
   const safeSid = sessionId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'default';
-  if (
-    fs.existsSync(path.join(baseCwd, '.claude', 'cache', `burnoff_breaker_state_${safeSid}.json`)) ||
-    fs.existsSync(path.join(wsStateDir, `burnoff_breaker_state_${safeSid}.json`))
-  ) {
-    return false;
+  const breakerCandidates = [
+    path.join(baseCwd, '.claude', 'cache', `burnoff_breaker_state_${safeSid}.json`),
+    path.join(wsStateDir, `burnoff_breaker_state_${safeSid}.json`)
+  ];
+  for (const breakerPath of breakerCandidates) {
+    if (!fs.existsSync(breakerPath)) continue;
+    try {
+      const state = JSON.parse(fs.readFileSync(breakerPath, 'utf8'));
+      const pendingSubagents =
+        state?.pendingSubagents && typeof state.pendingSubagents === 'object'
+          ? Object.keys(state.pendingSubagents).length
+          : 0;
+      if (
+        !state ||
+        typeof state !== 'object' ||
+        Number(state.consecutiveFailures || 0) > 0 ||
+        state.tripped === true ||
+        pendingSubagents > 0
+      ) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
   }
 
   const snapCandidates = [

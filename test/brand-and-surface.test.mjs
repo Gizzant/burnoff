@@ -84,7 +84,7 @@ test('package.json has 0 runtime dependencies and clean ESM surface', () => {
     .flat()
     .flatMap((group) => group.hooks || [])
     .map((h) => String(h.command || ''));
-  assert.equal(commands.length, 6);
+  assert.equal(commands.length, 8);
   for (const command of commands) {
     assert.ok(
       command.includes('${CLAUDE_PLUGIN_ROOT}/hooks/'),
@@ -97,13 +97,13 @@ test('hook wiring covers tool, session, model-switch, and prompt events', () => 
   const defaultConfig = buildClaudeHooksConfig();
   assert.deepEqual(
     Object.keys(defaultConfig).sort(),
-    ['PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreToolUse', 'SessionStart', 'SubagentStop']
+    ['PermissionDenied', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreToolUse', 'SessionStart', 'Stop', 'SubagentStop']
   );
 
   const optionalConfig = buildClaudeHooksConfig({ includeAllOptionalHooks: true });
   assert.deepEqual(
     Object.keys(optionalConfig).sort(),
-    ['PostModelSwitch', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreModelSwitch', 'PreSkillShellCommand', 'PreToolUse', 'SessionStart', 'SubagentStop', 'UserPromptSubmit']
+    ['PermissionDenied', 'PostModelSwitch', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreModelSwitch', 'PreSkillShellCommand', 'PreToolUse', 'SessionStart', 'Stop', 'SubagentStop', 'UserPromptSubmit']
   );
   const postMatcher = defaultConfig.PostToolUse?.[0]?.matcher || '';
   assert.equal(/\bGrep\b|\bGlob\b/.test(postMatcher), false, 'POST_TOOL_MATCHER should exclude Grep|Glob');
@@ -115,7 +115,7 @@ test('hook wiring covers tool, session, model-switch, and prompt events', () => 
     assert.deepEqual(disk, expectedManifest, 'hooks/hooks.json must match buildClaudePluginHooksManifest()');
     assert.deepEqual(
       Object.keys(disk.hooks || {}).sort(),
-      ['PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreToolUse', 'SessionStart', 'SubagentStop']
+      ['PermissionDenied', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreToolUse', 'SessionStart', 'Stop', 'SubagentStop']
     );
     for (const eventName of Object.keys(expectedManifest.hooks)) {
       const genMatchers = (expectedManifest.hooks[eventName] || []).map((g) => g.matcher ?? null);

@@ -251,3 +251,30 @@ test('scanAntigravityHookFailures decodes protobuf field-2 hook errors read-only
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('readAntigravityConversationDbMetrics returns schema_changed_fallback when upstream steps schema diverges', async () => {
+  const { readAntigravityConversationDbMetrics } = await import('../src/storage/telemetry-metrics.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-ag-schema-'));
+  try {
+    const fakeDb = path.join(tmpDir, 'schema-drift.db');
+    fs.writeFileSync(fakeDb, 'stub', 'utf8');
+    const origModule = await import('node:sqlite');
+    // Verify missing/corrupt DB returns clean fail-open response
+    const missing = readAntigravityConversationDbMetrics(path.join(tmpDir, 'nonexistent.db'));
+    assert.equal(missing.ok, false);
+    assert.equal(missing.reason, 'missing_db');
+
+    if (origModule.DatabaseSync) {
+      const realDbPath = path.join(tmpDir, 'drifted-schema.db');
+      const db = new origModule.DatabaseSync(realDbPath);
+      db.exec('CREATE TABLE steps (id INTEGER PRIMARY KEY, payload BLOB);');
+      db.prepare('INSERT INTO steps (id, payload) VALUES (1, ?)').run(Buffer.from('abc'));
+      db.close();
+      const drifted = readAntigravityConversationDbMetrics(realDbPath);
+      assert.equal(drifted.ok, false);
+      assert.equal(drifted.telemetryStatus, 'schema_changed_fallback');
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

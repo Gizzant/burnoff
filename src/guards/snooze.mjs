@@ -39,8 +39,26 @@ function readJsonSafe(filePath, fallback = null) {
   }
 }
 
+const SNOOZE_HUMAN_SLUGS = Object.freeze({
+  'SHELL-SAFETY': 'DET-01',
+  'DESTRUCTIVE-SHELL': 'DET-01',
+  'SECRET-GUARD': 'DET-02',
+  'SECRET-BOUNDARY': 'DET-02',
+  'PROTECTED-FILES': 'DET-03',
+  'LOOP-BREAKER': 'DET-04',
+  'GIT-OUTPUT-GUARD': 'DET-07',
+  'STDOUT-GUARD': 'DET-07',
+  'TEST-INTEGRITY': 'DET-08',
+  'EDIT-THRASH': 'DET-09',
+  'FULL-REWRITE': 'DET-10',
+  'PLAN-FIRST': 'DET-17',
+  'EDIT-LOCK': 'DET-20',
+  'SCOPE-LOCK': 'DET-20'
+});
+
 /**
- * Normalizes a detector identifier for ask snooze grants (`DET-01`..`DET-04`, `DET-07`..`DET-10`, `DET-17`, `DET-20`, or `*`).
+ * Normalizes a detector identifier or human-friendly slug for ask snooze grants
+ * (`DET-01`..`DET-04`, `DET-07`..`DET-10`, `DET-17`, `DET-20`, human slugs like `edit-lock`, or `*`).
  * Returns `null` for unsupported or invalid IDs (such as `DET-05`, `DET-06`, or invalid input).
  */
 export function normalizeSnoozeDetectorId(raw = '*') {
@@ -48,6 +66,8 @@ export function normalizeSnoozeDetectorId(raw = '*') {
   const s = String(raw).trim().toUpperCase();
   if (!s || s === '*' || s === 'ALL') return '*';
   if (/^DET-(?:0[1-47-9]|10|17|20)$/.test(s)) return s;
+  const slugKey = s.replace(/[\s_]+/g, '-');
+  if (SNOOZE_HUMAN_SLUGS[slugKey]) return SNOOZE_HUMAN_SLUGS[slugKey];
   return null;
 }
 
@@ -226,6 +246,7 @@ export function grantAskSnoozeAtomicSync(
           }
         : {
             schemaVersion: '1.0.0',
+            ...base,
             snoozes: nextSnoozes,
             updatedAt: nowMs
           };

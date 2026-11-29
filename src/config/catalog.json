@@ -374,7 +374,7 @@
         "write1h": 1,
         "read": 0.05
       },
-      "source": "config/modelCatalog.json",
+      "source": "src/config/catalog.json",
       "dateRead": "2026-11-27",
       "minCacheableTokens": 4096,
       "minCacheableSourceUrl": "https://ai.google.dev/gemini-api/docs/caching",
@@ -433,7 +433,7 @@
         "write1h": 1,
         "read": 0.05
       },
-      "source": "config/modelCatalog.json",
+      "source": "src/config/catalog.json",
       "dateRead": "2026-11-27",
       "minCacheableTokens": 4096,
       "minCacheableSourceUrl": "https://ai.google.dev/gemini-api/docs/caching",
@@ -464,7 +464,7 @@
         "write1h": 1,
         "read": 0.05
       },
-      "source": "config/modelCatalog.json",
+      "source": "src/config/catalog.json",
       "dateRead": "2026-11-27",
       "minCacheableTokens": 4096,
       "minCacheableSourceUrl": "https://ai.google.dev/gemini-api/docs/caching",
@@ -498,7 +498,7 @@
         "write1h": 1,
         "read": 0.05
       },
-      "source": "config/modelCatalog.json",
+      "source": "src/config/catalog.json",
       "dateRead": "2026-11-27",
       "minCacheableTokens": 4096,
       "minCacheableSourceUrl": "https://ai.google.dev/gemini-api/docs/caching",
@@ -557,7 +557,7 @@
         "write1h": 1,
         "read": 0.1
       },
-      "source": "config/modelCatalog.json",
+      "source": "src/config/catalog.json",
       "dateRead": "2026-11-27",
       "minCacheableTokens": 4096,
       "minCacheableSourceUrl": "https://ai.google.dev/gemini-api/docs/caching",
@@ -1117,7 +1117,7 @@
         "write1h": 1.25,
         "read": 0.05
       },
-      "source": "config/modelCatalog.json",
+      "source": "src/config/catalog.json",
       "dateRead": "2026-11-27",
       "pricingCliff": null
     },

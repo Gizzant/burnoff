@@ -21,7 +21,7 @@ function readPackageVersionSafe() {
   } catch (err) {
     void err; // ignore: version lookup fallback
   }
-  return '2.0.0';
+  return '2.2.0';
 }
 
 function readJsonSafeReadOnly(filePath) {
@@ -67,8 +67,8 @@ export function detectClientsReadOnly({ cwd = process.cwd(), homeDir = getHomeDi
   const agGlobalHooks = path.join(resolvedHome, '.gemini', 'config', 'hooks.json');
   const agLocalDoc = readJsonSafeReadOnly(agLocalHooks);
   const agGlobalDoc = readJsonSafeReadOnly(agGlobalHooks);
-  const agLocalWired = hooksContainBurnoff(agLocalDoc?.hooks);
-  const agGlobalWired = hooksContainBurnoff(agGlobalDoc?.hooks);
+  const agLocalWired = hooksContainBurnoff(agLocalDoc?.burnoff || agLocalDoc?.hooks || agLocalDoc);
+  const agGlobalWired = hooksContainBurnoff(agGlobalDoc?.burnoff || agGlobalDoc?.hooks || agGlobalDoc);
   const agPresent =
     agLocalWired ||
     agGlobalWired ||
@@ -166,12 +166,28 @@ export function runQuickPreview({
 
   const totals = transcriptReport?.totals || {};
   const uncachedAttr = transcriptReport?.uncachedAttribution || {};
-  const ledger = transcriptReport?.ledger || {};
-  const coldCalls = Array.isArray(uncachedAttr?.causes)
-    ? uncachedAttr.causes.reduce((sum, c) => sum + Number(c?.calls || 0), 0)
+  const ledger = reportLedgerOrFallback(transcriptReport?.ledger);
+  const buckets = uncachedAttr?.buckets && typeof uncachedAttr.buckets === 'object' ? uncachedAttr.buckets : null;
+  const actionableRebuildBuckets = [
+    'compaction_rebuild',
+    'model_or_effort_switch',
+    'idle_ttl_miss',
+    'unexplained_prefix_reset'
+  ];
+  const coldCalls = buckets
+    ? actionableRebuildBuckets.reduce((sum, key) => sum + Number(buckets[key]?.calls || 0), 0)
     : Number(totals.cliffTurns || 0);
-  const missedCacheTokens = Number(uncachedAttr?.totalUncachedTokens || 0);
-  const estMissedUsd = Number(uncachedAttr?.totalExtraCostUsd || 0);
+  const actionableWasteTokens = Number(uncachedAttr?.wasteSummary?.actionableWasteTokens || 0);
+  const missedCacheTokens = actionableWasteTokens || Number(uncachedAttr?.totalUncachedTokens || 0);
+  const bucketUsd = buckets
+    ? actionableRebuildBuckets.reduce((sum, key) => sum + Number(buckets[key]?.estimatedUsd || 0), 0)
+    : 0;
+  const estMissedUsd =
+    bucketUsd > 0
+      ? Number(bucketUsd.toFixed(4))
+      : actionableWasteTokens > 0
+        ? Number(((actionableWasteTokens / 1_000_000) * 3.0).toFixed(4))
+        : 0;
   const lints = Array.isArray(startupReport?.lints) ? startupReport.lints : [];
 
   const elapsedMs = Math.max(0, Date.now() - startedAt);
@@ -223,11 +239,15 @@ function truncateLine(text, maxLen = 68) {
   return s.length <= maxLen ? s : `${s.slice(0, maxLen - 3)}...`;
 }
 
+function reportLedgerOrFallback(ledger) {
+  return ledger && typeof ledger === 'object' ? ledger : {};
+}
+
 /**
  * Formats a compact, <=72-column screenshot-worthy read-only preview receipt.
  */
 export function formatPreviewReceipt(report = {}) {
-  const version = report.version || '2.0.0';
+  const version = report.version || readPackageVersionSafe();
   const det = report.detection || {};
   const tr = report.transcripts || {};
   const st = report.startup || {};

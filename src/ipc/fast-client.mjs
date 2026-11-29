@@ -307,13 +307,16 @@ function isAutoDaemonEnabledInPolicy(cwd) {
 
 /**
  * Fires off a detached background Burnoff IPC daemon when none is running for the workspace.
- * Opt-in by default (`options.autoStart === true`, `BURNOFF_AUTO_DAEMON=1`, or `.burnoff.yaml` `autoStart: true`).
+ * Enabled by default (`autoStart !== false`); opt out via `BURNOFF_AUTO_DAEMON=0`,
+ * `BURNOFF_NO_AUTO_DAEMON=1`, or `.burnoff.yaml` `autoStart: false`.
  * Throttled via a 30-second guard file so parallel hooks never spawn duplicate daemons.
  */
 export function maybeSpawnAutoDaemon(options = {}) {
   try {
     if (options.autoStart === false) return { spawned: false, reason: 'option_disabled' };
-    if (process.env.BURNOFF_NO_AUTO_DAEMON === '1') return { spawned: false, reason: 'env_disabled' };
+    if (process.env.BURNOFF_NO_AUTO_DAEMON === '1' || process.env.BURNOFF_AUTO_DAEMON === '0') {
+      return { spawned: false, reason: 'env_disabled' };
+    }
     if (process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true') {
       return { spawned: false, reason: 'ci_disabled' };
     }
@@ -327,13 +330,6 @@ export function maybeSpawnAutoDaemon(options = {}) {
     const cwd = path.resolve(options.cwd || process.cwd());
     if (isAutoDaemonDisabledInPolicy(cwd)) {
       return { spawned: false, reason: 'policy_disabled' };
-    }
-    const optedIn =
-      options.autoStart === true ||
-      process.env.BURNOFF_AUTO_DAEMON === '1' ||
-      isAutoDaemonEnabledInPolicy(cwd);
-    if (!optedIn) {
-      return { spawned: false, reason: 'opt_in_disabled' };
     }
 
     const pipePath = resolveFastIpcPipePath({ ...options, cwd });

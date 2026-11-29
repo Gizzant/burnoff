@@ -248,7 +248,7 @@ test('BUG-22: Claude <2.1.332 omits PreSkillShellCommand cleanly, strips stale B
   const defaultCfg = buildClaudeHooksConfig();
   assert.deepEqual(
     Object.keys(defaultCfg).sort(),
-    ['PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreToolUse', 'SessionStart', 'SubagentStop']
+    ['PermissionDenied', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreToolUse', 'SessionStart', 'Stop', 'SubagentStop']
   );
 
   const dir = makeTmpDir(t, 'burnoff-b22-');
@@ -322,25 +322,23 @@ test('BUG-23 & BUG-32: BURNOFF_LOCAL_PATHS_MANIFEST, README.md, and SECURITY.md 
   assert.equal(/14-day TTL/i.test(readmeFtsLine), false);
   assert.equal(/14-day TTL/i.test(securityFtsLine), false);
 
-  // Claim 3: Scope-lock release docs only reference hook events wired by default (PostToolUse / SubagentStop).
+  // Claim 3: Scope-lock release docs match wired hook events (PostToolUse / PostToolUseFailure / SubagentStop / PermissionDenied / Stop).
   const defaultEvents = Object.keys(buildClaudeHooksConfig());
   assert.ok(defaultEvents.includes('PostToolUse'));
+  assert.ok(defaultEvents.includes('PostToolUseFailure'));
   assert.ok(defaultEvents.includes('SubagentStop'));
-  assert.equal(defaultEvents.includes('Stop'), false);
-  assert.equal(defaultEvents.includes('PermissionDenied'), false);
+  assert.ok(defaultEvents.includes('Stop'));
+  assert.ok(defaultEvents.includes('PermissionDenied'));
   const lockEntry = BURNOFF_LOCAL_PATHS_MANIFEST.find((e) => e.path.includes('active_scopes.json'));
   assert.ok(lockEntry);
-  assert.match(lockEntry.retention, /PostToolUse.*SubagentStop/);
-  assert.equal(/Stop \/ PermissionDenied/i.test(lockEntry.retention), false);
+  assert.match(lockEntry.retention, /PostToolUse.*PermissionDenied.*Stop/);
   const readmeLockLine = readme.split(/\r?\n/).find((l) => l.includes('active_scopes.json')) || '';
   const securityLockLine = security.split(/\r?\n/).find((l) => l.includes('active_scopes.json')) || '';
-  assert.match(readmeLockLine, /PostToolUse.*SubagentStop/);
-  assert.match(securityLockLine, /PostToolUse.*SubagentStop/);
-  assert.equal(/PermissionDenied/i.test(readmeLockLine), false);
-  assert.equal(/PermissionDenied/i.test(securityLockLine), false);
+  assert.match(readmeLockLine, /PostToolUse.*PermissionDenied.*Stop/);
+  assert.match(securityLockLine, /PostToolUse.*PermissionDenied.*Stop/);
 });
 
-test('BUG-24: auto-daemon is opt-in by default and README.md does not headline 8 ms end-to-end hook latency', (t) => {
+test('BUG-24: auto-daemon defaults on with BURNOFF_AUTO_DAEMON=0 opt-out and README.md does not headline 8 ms end-to-end hook latency', (t) => {
   const prevAuto = process.env.BURNOFF_AUTO_DAEMON;
   const prevNoAuto = process.env.BURNOFF_NO_AUTO_DAEMON;
   const prevCi = process.env.CI;
@@ -361,9 +359,17 @@ test('BUG-24: auto-daemon is opt-in by default and README.md does not headline 8
   });
 
   const tmpDir = makeTmpDir(t, 'burnoff-b24-');
-  const defaultRes = maybeSpawnAutoDaemon({ cwd: tmpDir, homeDir: tmpDir });
-  assert.equal(defaultRes.spawned, false);
-  assert.equal(defaultRes.reason, 'opt_in_disabled');
+  const spawnedDefault = maybeSpawnAutoDaemon({
+    cwd: tmpDir,
+    homeDir: tmpDir,
+    spawnFn: () => ({ pid: 99999, unref() {} })
+  });
+  assert.equal(spawnedDefault.spawned, true);
+
+  process.env.BURNOFF_AUTO_DAEMON = '0';
+  const optOutRes = maybeSpawnAutoDaemon({ cwd: tmpDir, homeDir: tmpDir });
+  assert.equal(optOutRes.spawned, false);
+  assert.equal(optOutRes.reason, 'env_disabled');
 
   const readmeFirstLines = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8').split(/\r?\n/).slice(0, 25).join('\n');
   assert.equal(/8\.0\s*ms/i.test(readmeFirstLines), false);
@@ -590,4 +596,33 @@ test('BUG-33 & Wave 1: PreToolUse emits BO-TTL-03 on silent 1h -> 5m TTL downgra
   assert.equal(turn2.exitCode, 0);
   assert.match(turn2.stdout, /BO-TTL-03/);
   assert.match(turn2.stdout, /Silent TTL Downgrade/);
+});
+
+test('BUG-18: human-slug snooze aliases, Antigravity gitExcludeProtected, doctor --gc idx cap, and FUNDING.yml', async (t) => {
+  const { normalizeSnoozeDetectorId } = await import('../src/guards/snooze.mjs');
+  assert.equal(normalizeSnoozeDetectorId('edit-lock'), 'DET-20');
+  assert.equal(normalizeSnoozeDetectorId('git-output-guard'), 'DET-07');
+  assert.equal(normalizeSnoozeDetectorId('loop-breaker'), 'DET-04');
+  assert.equal(normalizeSnoozeDetectorId('edit-thrash'), 'DET-09');
+
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, '.github', 'FUNDING.yml')), true);
+
+  const dir = makeTmpDir(t, 'burnoff-b18-');
+  const repoAg = path.join(dir, 'repo-ag');
+  initTempGitRepo(repoAg);
+  initBurnoff({ cwd: repoAg, homeDir: dir, client: 'antigravity', useShim: false, packageRoot: REPO_ROOT });
+
+  const cacheDir = path.join(dir, '.burnoff', 'cache');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  for (let i = 0; i < 105; i += 1) {
+    const idxFile = path.join(cacheDir, `sess_${String(i).padStart(3, '0')}.abc123.idx.json`);
+    fs.writeFileSync(idxFile, '{}', 'utf8');
+    const ts = new Date(Date.now() - (200 - i) * 1000);
+    fs.utimesSync(idxFile, ts, ts);
+  }
+
+  const doc = await runDoctor({ cwd: repoAg, homeDir: dir, gc: true, skipDaemonCheck: true, skipHookHealth: true });
+  assert.equal(doc.hooks.gitExcludeProtected, true, 'Antigravity-only repo should report gitExcludeProtected=true');
+  const remainingIdx = fs.readdirSync(cacheDir).filter((f) => f.endsWith('.idx.json'));
+  assert.ok(remainingIdx.length <= 100, `Expected <=100 .idx.json files after doctor --gc, got ${remainingIdx.length}`);
 });

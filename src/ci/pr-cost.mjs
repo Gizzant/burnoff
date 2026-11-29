@@ -420,7 +420,7 @@ function computeStepCostUsd(inTok, cacheReadTok, outTok, pricePerMillionUsd = 3.
   ) * pricePerMillionUsd;
 }
 
-function computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride) {
+function computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, pathOpts = {}) {
   const val = valuateCall({
     model: st?.model || null,
     label: st?.label || null,
@@ -435,14 +435,26 @@ function computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride) 
     effort: st?.effort || '',
     thinkingEffort: st?.thinkingEffort || '',
     acpCustomAgent: Boolean(st?.acpCustomAgent),
-    clientVersion: st?.clientVersion || null
+    clientVersion: st?.clientVersion || null,
+    cwd: pathOpts.cwd ?? null,
+    homeDir: pathOpts.homeDir ?? null
   });
-  if (!hasExplicitPriceOverride && st?.model && val.totalEstimatedUsd !== null) {
+  if (!hasExplicitPriceOverride && st?.model) {
+    if (val.totalEstimatedUsd !== null) {
+      return {
+        usd: val.totalEstimatedUsd,
+        unknownModel: false,
+        quotaUnits:
+          val.normalizedQuotaBurnUnits ??
+          Number((val.totalEstimatedUsd * (val.quotaWeight?.combinedQuotaMultiplier || 1)).toFixed(6)),
+        quotaWeight: val.quotaWeight
+      };
+    }
     return {
-      usd: val.totalEstimatedUsd,
-      quotaUnits:
-        val.normalizedQuotaBurnUnits ??
-        Number((val.totalEstimatedUsd * (val.quotaWeight?.combinedQuotaMultiplier || 1)).toFixed(6)),
+      usd: 0,
+      unknownModel: true,
+      unknownModelId: String(st.model),
+      quotaUnits: 0,
       quotaWeight: val.quotaWeight
     };
   }
@@ -463,7 +475,7 @@ function computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride) 
     clientVersion: st?.clientVersion || null
   });
   const quotaUnits = Number((usd * (quotaWeight?.combinedQuotaMultiplier || 1)).toFixed(6));
-  return { usd, quotaUnits, quotaWeight };
+  return { usd, unknownModel: false, quotaUnits, quotaWeight };
 }
 
 /**
@@ -707,7 +719,10 @@ export function buildPrCostAttribution(options = {}) {
       commitBuckets.get(assignedIdx).push(st);
       if (!st.hasExplicitWaste) matchedAttrSteps.push(st);
     } else if (sortedCommits.length > 0 && st.tsMs === null) {
-      const val = computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride);
+      const val = computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, {
+        cwd,
+        homeDir: explicitHomeDir
+      });
       unmatchedIn += st.inTok;
       unmatchedWrite += st.cacheWriteTok;
       unmatchedCache += st.cacheReadTok;
@@ -782,7 +797,10 @@ export function buildPrCostAttribution(options = {}) {
     let bucketUsdSum = 0;
     let bucketQuotaSum = 0;
     for (const st of bucket) {
-      const val = computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride);
+      const val = computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, {
+        cwd,
+        homeDir: explicitHomeDir
+      });
       bucketUsdSum += val.usd;
       bucketQuotaSum += val.quotaUnits;
       recordQuotaWeight(val.quotaWeight);

@@ -1,0 +1,45 @@
+name: Weekly LiteLLM Pricing Snapshot
+
+on:
+  schedule:
+    - cron: '0 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync-pricing:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+
+      - name: Refresh catalog.json from LiteLLM pricing snapshot
+        run: node scripts/sync-litellm-pricing.mjs
+
+      - name: Run pricing and full test suite
+        run: npm test
+
+      - name: Open PR if catalog.json changed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git diff --quiet src/config/catalog.json; then
+            echo "No pricing updates."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          BRANCH="chore/sync-litellm-pricing-$(date +%Y%m%d)"
+          git checkout -b "$BRANCH"
+          git add src/config/catalog.json
+          git commit -m "chore(pricing): sync weekly LiteLLM pricing snapshot"
+          git push origin "$BRANCH"
+          gh pr create --title "chore(pricing): sync weekly LiteLLM pricing snapshot" --body "Automated weekly refresh of \`src/config/catalog.json\` from LiteLLM pricing data. Zero runtime network calls." --base main --head "$BRANCH"
