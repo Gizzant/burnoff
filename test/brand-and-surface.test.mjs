@@ -244,3 +244,91 @@ test('Release script parity check and PR gate repo-local fallback stay enforced'
   assert.match(prGateYml, /node bin\/burnoff\.mjs pr-cost/);
   assert.match(prGateYml, /node bin\/burnoff\.mjs ci-gate/);
 });
+
+test('BUG-37: release.mjs verifies per-version endpoint + gitHead and fails closed', async () => {
+  const { fetchPublishedVersionMeta, verifyPublishedOnNpm } = await import('../scripts/release.mjs');
+  const expectedSha = '7ecadf8844c961702f4e95c84274d2ddbe58ea05';
+
+  // 1. Retries 404s on the per-version endpoint until matching version + gitHead arrive
+  let seenUrls = [];
+  let calls = 0;
+  const retryingFetch = async (url, init) => {
+    seenUrls.push({ url, cacheControl: init?.headers?.['cache-control'] });
+    calls += 1;
+    if (calls < 3) {
+      return { ok: false, status: 404, json: async () => ({ error: 'not found' }) };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ version: '2.1.3', gitHead: expectedSha })
+    };
+  };
+  const verified = await verifyPublishedOnNpm('2.1.3', expectedSha, {
+    maxAttempts: 5,
+    intervalMs: 1,
+    sleepImpl: async () => {},
+    fetchImpl: retryingFetch
+  });
+  assert.equal(verified.ok, true);
+  assert.equal(verified.reason, 'VERIFIED');
+  assert.equal(verified.attempts, 3);
+  assert.equal(verified.gitHead, expectedSha);
+  assert.equal(seenUrls[0].url, 'https://registry.npmjs.org/burnoff/2.1.3');
+  assert.equal(seenUrls[0].cacheControl, 'no-cache');
+
+  // 2. Fails fast on gitHead mismatch (stale/wrong commit already on npm)
+  const mismatch = await verifyPublishedOnNpm('2.1.3', expectedSha, {
+    maxAttempts: 5,
+    intervalMs: 1,
+    sleepImpl: async () => {},
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ version: '2.1.3', gitHead: '0000000000000000000000000000000000000000' })
+    })
+  });
+  assert.equal(mismatch.ok, false);
+  assert.equal(mismatch.reason, 'GIT_HEAD_MISMATCH');
+  assert.equal(mismatch.attempts, 1);
+
+  // 3. Fails fast when gitHead is missing from registry metadata
+  const missingHead = await verifyPublishedOnNpm('2.1.3', expectedSha, {
+    maxAttempts: 5,
+    intervalMs: 1,
+    sleepImpl: async () => {},
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ version: '2.1.3' })
+    })
+  });
+  assert.equal(missingHead.ok, false);
+  assert.equal(missingHead.reason, 'GIT_HEAD_MISSING');
+  assert.equal(missingHead.attempts, 1);
+
+  // 4. Fails closed with VERIFICATION_TIMEOUT after exhausting retries
+  const timedOut = await verifyPublishedOnNpm('2.1.3', expectedSha, {
+    maxAttempts: 3,
+    intervalMs: 1,
+    sleepImpl: async () => {},
+    fetchImpl: async () => ({ ok: false, status: 404, json: async () => ({}) })
+  });
+  assert.equal(timedOut.ok, false);
+  assert.equal(timedOut.reason, 'VERIFICATION_TIMEOUT');
+  assert.equal(timedOut.attempts, 3);
+
+  // 5. fetchPublishedVersionMeta handles network errors cleanly without throwing
+  const netErr = await fetchPublishedVersionMeta('2.1.3', {
+    fetchImpl: async () => {
+      throw new Error('ECONNRESET');
+    }
+  });
+  assert.equal(netErr.ok, false);
+  assert.match(netErr.error, /ECONNRESET/);
+
+  // 6. Release script fails closed before tagging (no warning-and-continue path)
+  const releaseSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'release.mjs'), 'utf8');
+  assert.equal(/Release warning:/.test(releaseSrc), false);
+  assert.match(releaseSrc, /if \(!verification\.ok\) \{[\s\S]*?process\.exit\(1\);/);
+});

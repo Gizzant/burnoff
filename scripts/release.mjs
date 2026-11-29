@@ -10,8 +10,10 @@
  *   3. `--dry-run`: Runs `--check`, verifies clean git index & unused tag,
  *      executes `npm test` and `npm pack --dry-run`.
  *   4. Default (`npm run release`): Runs full preflight, publishes to npm FIRST,
- *      verifies registry availability, creates annotated git tag `v<version>`,
- *      pushes `HEAD` + tag, and creates the GitHub Release from `CHANGELOG.md`.
+ *      verifies per-version registry availability AND `gitHead === HEAD`
+ *      (failing closed with exit 1 if unverified or mismatched), creates
+ *      annotated git tag `v<version>`, pushes `HEAD` + tag, and creates the
+ *      GitHub Release from `CHANGELOG.md`.
  */
 
 import fs from 'node:fs';
@@ -196,17 +198,135 @@ function runNpm(args, { cwd = REPO_ROOT, inherit = false } = {}) {
 }
 
 function sleepMs(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function isPublishedOnNpm(version, cwd = REPO_ROOT) {
-  const res = runNpm(['view', `burnoff@${version}`, 'version', '--json'], { cwd, inherit: false });
-  if (res.status !== 0) return false;
-  const out = String(res.stdout || '').trim().replace(/^"|"$/g, '');
-  return out === version;
+export async function fetchPublishedVersionMeta(
+  version,
+  {
+    packageName = 'burnoff',
+    registryUrl = 'https://registry.npmjs.org',
+    fetchImpl = globalThis.fetch,
+    timeoutMs = 10_000
+  } = {}
+) {
+  const base = String(registryUrl || 'https://registry.npmjs.org').replace(/\/+$/, '');
+  const url = `${base}/${encodeURIComponent(packageName)}/${encodeURIComponent(version)}`;
+  try {
+    const res = await fetchImpl(url, {
+      headers: {
+        accept: 'application/json',
+        'cache-control': 'no-cache'
+      },
+      signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        version: null,
+        gitHead: null,
+        error: `HTTP ${res.status} from ${url}`
+      };
+    }
+    const data = await res.json();
+    const publishedVersion = typeof data?.version === 'string' ? data.version.trim() : null;
+    const gitHead = typeof data?.gitHead === 'string' ? data.gitHead.trim() : null;
+    if (publishedVersion !== version) {
+      return {
+        ok: false,
+        status: res.status,
+        version: publishedVersion,
+        gitHead,
+        error: `Registry returned version "${publishedVersion || ''}" instead of "${version}"`
+      };
+    }
+    return {
+      ok: true,
+      status: res.status,
+      version: publishedVersion,
+      gitHead,
+      error: null
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      version: null,
+      gitHead: null,
+      error: err?.message || String(err)
+    };
+  }
 }
 
-function runCli() {
+export async function verifyPublishedOnNpm(
+  version,
+  expectedGitHead,
+  {
+    maxAttempts = 20,
+    intervalMs = 3000,
+    sleepImpl = sleepMs,
+    fetchMeta = fetchPublishedVersionMeta,
+    packageName = 'burnoff',
+    registryUrl = 'https://registry.npmjs.org',
+    fetchImpl = globalThis.fetch
+  } = {}
+) {
+  const expectedSha = String(expectedGitHead || '').trim();
+  const attemptsLimit = Math.max(1, Number(maxAttempts) || 1);
+  let lastError = 'unknown registry error';
+
+  for (let attempt = 1; attempt <= attemptsLimit; attempt++) {
+    const meta = await fetchMeta(version, { packageName, registryUrl, fetchImpl });
+    if (meta.ok && meta.version === version) {
+      if (expectedSha) {
+        if (!meta.gitHead) {
+          return {
+            ok: false,
+            attempts: attempt,
+            version: meta.version,
+            gitHead: null,
+            reason: 'GIT_HEAD_MISSING',
+            error: `Registry metadata for ${packageName}@${version} is missing gitHead (expected ${expectedSha})`
+          };
+        }
+        if (meta.gitHead !== expectedSha) {
+          return {
+            ok: false,
+            attempts: attempt,
+            version: meta.version,
+            gitHead: meta.gitHead,
+            reason: 'GIT_HEAD_MISMATCH',
+            error: `Registry ${packageName}@${version} has gitHead ${meta.gitHead}, expected local HEAD ${expectedSha}`
+          };
+        }
+      }
+      return {
+        ok: true,
+        attempts: attempt,
+        version: meta.version,
+        gitHead: meta.gitHead,
+        reason: 'VERIFIED',
+        error: null
+      };
+    }
+    lastError = meta.error || `HTTP ${meta.status || 0}`;
+    if (attempt < attemptsLimit && intervalMs > 0) {
+      await sleepImpl(intervalMs);
+    }
+  }
+
+  return {
+    ok: false,
+    attempts: attemptsLimit,
+    version: null,
+    gitHead: null,
+    reason: 'VERIFICATION_TIMEOUT',
+    error: `Timed out after ${attemptsLimit} attempts verifying ${packageName}@${version}: ${lastError}`
+  };
+}
+
+async function runCli() {
   const argv = process.argv.slice(2);
   const bumpIdx = argv.indexOf('--bump');
   if (bumpIdx !== -1) {
@@ -279,10 +399,28 @@ function runCli() {
     process.exit(0);
   }
 
+  const headRes = runCmd('git', ['rev-parse', 'HEAD']);
+  const headSha = headRes.status === 0 ? String(headRes.stdout || '').trim() : '';
+  if (!headSha) {
+    process.stderr.write('Release aborted: unable to resolve git HEAD SHA.\n');
+    process.exit(1);
+  }
+
   // Publish to npm BEFORE creating/pushing git tag so origin/main never references an unpublished version.
-  process.stdout.write(`[3/5] Publishing burnoff@${parity.version} to npm...\n`);
-  if (isPublishedOnNpm(parity.version)) {
-    process.stdout.write(`  burnoff@${parity.version} is already live on npm.\n`);
+  process.stdout.write(`[3/5] Publishing burnoff@${parity.version} to npm (HEAD ${headSha.slice(0, 12)})...\n`);
+  const preCheck = await fetchPublishedVersionMeta(parity.version);
+  if (preCheck.ok && preCheck.version === parity.version) {
+    if (preCheck.gitHead !== headSha) {
+      process.stderr.write(
+        `Release aborted: burnoff@${parity.version} is already published on npm with gitHead ` +
+          `${preCheck.gitHead || '(missing)'}, which does not match local HEAD ${headSha}. ` +
+          'No git tag created and main was not pushed.\n'
+      );
+      process.exit(1);
+    }
+    process.stdout.write(
+      `  burnoff@${parity.version} is already live on npm with matching gitHead (${headSha.slice(0, 12)}).\n`
+    );
   } else {
     const publishArgs = otp ? ['publish', `--otp=${otp}`] : ['publish'];
     if (runNpm(publishArgs, { inherit: true }).status !== 0) {
@@ -291,19 +429,17 @@ function runCli() {
       );
       process.exit(1);
     }
-    let verified = false;
-    for (let attempt = 0; attempt < 10; attempt++) {
-      if (isPublishedOnNpm(parity.version)) {
-        verified = true;
-        break;
-      }
-      sleepMs(2000);
-    }
-    if (!verified) {
+    const verification = await verifyPublishedOnNpm(parity.version, headSha);
+    if (!verification.ok) {
       process.stderr.write(
-        `Release warning: npm publish exited 0, waiting for registry propagation of burnoff@${parity.version}.\n`
+        `Release aborted: could not verify burnoff@${parity.version} on npm for HEAD ${headSha} ` +
+          `(${verification.reason}: ${verification.error}). No git tag created and main was not pushed.\n`
       );
+      process.exit(1);
     }
+    process.stdout.write(
+      `  Verified burnoff@${parity.version} on npm (gitHead ${verification.gitHead.slice(0, 12)}, attempt ${verification.attempts}).\n`
+    );
   }
 
   process.stdout.write(`[4/5] Creating annotated tag ${tag} and pushing HEAD + tag to origin...\n`);
@@ -344,5 +480,8 @@ function runCli() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  runCli();
+  runCli().catch((err) => {
+    process.stderr.write(`Release error: ${err?.message || String(err)}\n`);
+    process.exit(1);
+  });
 }
