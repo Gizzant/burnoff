@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.3.0] - 2026-11-30
+
+### Added
+- **Round-Trip Efficiency Guards (`BO-CMD-01`, `BO-POL-01`, `BO-TTL-05`, `src/guards/round-trip-detectors.mjs`, `src/guards/pre-tool-engine.mjs`, `src/guards/post-tool-engine.mjs`):** Added quote/subshell-aware repeated heavy-command re-filtering detection (`BO-CMD-01`, with FTS5 `burnoff search` handles and Bash edit resets ignoring temp/log/null redirections), cross-platform sleep-and-check poll loop detection (`BO-POL-01` covering `sleep`, `Start-Sleep`, `timeout /t`, `ping -n ... 127.0.0.1`), and TTL-aware long-sleep cache-expiry advisories (`BO-TTL-05`).
+- **`burnoff audit` Round-Trip & Subagent Spawn Summaries (`src/cli/audit.mjs`):** Added per-session and aggregate round-trip metrics (API calls, tool calls, distinct edited files, intermediate no-tool turns excluding final answers, avg context/call, est. cost/call, worst edited sessions by calls/file, and worst 0-edit sessions by total cost) plus subagent first-request cache-write metrics (`#108628`).
+- **Startup Audit `BO-CFG-27` & Sonnet 4.5 API Retirement (`src/cli/startup-audit.mjs`, `src/cli/startup-audit/hook-audit.mjs`, `src/cli/startup-audit/telemetry-scan.mjs`):** Added `CLAUDE_CONFIG_DIR` ancestor `CLAUDE.md` leak detection (`#80580`), marked `claude-sonnet-4-5` retired on the Claude API (`2026-11-30`), and clarified Antigravity ACP eager-MCP drop behavior (`#2055`/`#1530`).
+
+### Changed
+- **Confirmed Gemini 2.5 Auto-Reroutes (`src/config/pricing.mjs`):** Flipped `gemini-2.5-pro` (`-> gemini-3.8-flash`) and `gemini-2.5-flash` (`-> gemini-3.5-flash-lite`) `MODEL_REROUTES` entries to `status: 'confirmed'` effective `2026-12-01` per Google's deprecations page.
+- **Proxy Multi-Turn Prefix Replay Stability (`src/proxy/burnoff-proxy.mjs`):** Replays prior proxy compressions by `tool_use_id` + `rawHash` so cached multi-turn prefixes remain byte-exact.
+- **Benchmark Documentation (`README.md`, `docs/BENCHMARKS.md`):** Clarified in-process warm daemon RPC latency (`8.0–8.87 ms`) vs. end-to-end spawned Node hook latency (`80.7–82.6 ms`).
+
 ## [2.2.1] - 2026-11-30
 
 ### Changed

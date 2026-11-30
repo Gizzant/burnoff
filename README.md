@@ -83,7 +83,7 @@ Hooks run locally with a **warm workspace IPC daemon enabled by default** (`BURN
 
 ## How Burnoff Compares
 
-| Capability | **Burnoff (`v2.2.1`)** | Native Defaults (`/cost`, `/compact`, `/usage`) | CLI Output Compressors (`RTK`, `Context Mode`) | Usage Viewers (`ccusage`) | Cloud / Local Proxies (`Headroom`) |
+| Capability | **Burnoff (`v2.3.0`)** | Native Defaults (`/cost`, `/compact`, `/usage`) | CLI Output Compressors (`RTK`, `Context Mode`) | Usage Viewers (`ccusage`) | Cloud / Local Proxies (`Headroom`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Deterministic Loop / Thrash / Rewrite Breakers** | **Yes (`DET-04/09/10/20`)** | No | No | No | No |
 | **Ring-0 Secret & Destructive Shell Blocks** | **Yes (Win & POSIX)** | Partial permissions | Gateway/manual only | No | No |
