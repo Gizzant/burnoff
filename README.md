@@ -14,7 +14,7 @@ Built-in `/cost` and `/compact` tell you what you spent after the fact; **Burnof
 
 ![Burnoff DET-06 Read-clamp demo](docs/assets/read-clamp-demo.gif)
 
-*Reproducible evidence in [`HOOKS-FIRE.md`](HOOKS-FIRE.md) and [`bench/evidence/`](bench/evidence/README.md) (`287/287` tests passing; `pytest` inline filter `2,343 B -> 154 B`; warm daemon RPC `8.87 ms` median on Windows 11).*
+*Reproducible evidence in [`HOOKS-FIRE.md`](HOOKS-FIRE.md) and [`bench/evidence/`](bench/evidence/README.md) (`304/304` tests passing; `pytest` inline filter `2,343 B -> 154 B`; warm daemon RPC `8.87 ms` median on Windows 11).*
 
 ## Zero-Commitment Quickstart (`< 30 Seconds`)
 
@@ -134,7 +134,7 @@ Every single file path read or written by Burnoff in production (`src/config/loc
 | **DET-04 / 09 / 10 / 20** (Loop, thrash, rewrite & scope-lock breakers) | Yes (`PermissionDenied`/`Stop` wired) | Yes (`PostToolUse.error` + TTL) |
 | **DET-06** (Bounded file-read clamp & overlap trim) | Yes (`updatedInput`) | Yes (`overwrite` + clear `reason`) |
 | **Inline CLI Filters + FTS5 + Local Proxy** | Yes (`PostToolUse` + `burnoff search`) | Yes via `burnoff proxy` (`PostToolUse` `{}`) |
-| **IDE / Quota HUD** | Terminal `statusLine` | [`packages/burnoff-ide/`](packages/burnoff-ide/README.md) (OpenVSX Language Server client) |
+| **IDE / Quota HUD** | Terminal `statusLine` | [`burnoff.burnoff-ide`](https://open-vsx.org/extension/burnoff/burnoff-ide) ([`packages/burnoff-ide/`](packages/burnoff-ide/README.md)) |
 | **Turn-0 Lint & FinOps (`audit`, `pr-cost`, `ci-gate`)** | Yes | Yes (workspace-scoped + `schema_changed_fallback`) |
 
 </details>
@@ -150,7 +150,8 @@ Every single file path read or written by Burnoff in production (`src/config/loc
 | `burnoff bypass [--grant <substr> \| -- <cmd...>]` | Grant a 1-use `git-output-guard` (`DET-07`) override or run a command directly outside clamps. |
 | `burnoff allow-once <DET-ID\|slug> --scope <substr>` | Single-use scoped `ask` override using `DET-*` or human slug (`edit-lock`, `git-output-guard`, `loop-breaker`). |
 | `burnoff doctor [--gc] [--json]` | Run Node, SQLite FTS5, hook, warm daemon, `*.idx.json` cap, and ledger diagnostics. |
-| `burnoff audit [--startup [--ci] [--strict] [--github-annotations]]` | Audit local sessions or lint Turn-0 `CLAUDE.md`/`GEMINI.md`/`.mcp.json` bloat. |
+| `burnoff audit [--startup [--ci] [--strict] [--github-annotations]]` | Audit local sessions (`BO-READ-01`, `BO-CMP-02`) or lint Turn-0 configs & subagents (`BO-CFG-24..26`). |
+| `burnoff probe-usage [--samples 3] [--interval-sec 90] [--json]` | Opt-in local Antigravity `/usage` 5h quota sampler for A/B experiments (`0` direct network calls). |
 | `burnoff pr-cost [--base main] [--write-summary [file]]` / `burnoff ci-gate` | Attribute branch spend, export zero-secret `.burnoff-ci/pr-summary.json`, & enforce `.burnoff.yaml` CI thresholds. |
 | `burnoff team-digest [--days 7]` / `burnoff search <turnId> [kw]` | 5-line EM spend summary & FTS5 log search. |
 | `burnoff proxy [--port 8787] [--target <url>]` | Start cache-preserving local HTTP proxy compressing uncached `tool_result` outputs. |
