@@ -34,6 +34,7 @@ import {
   applyDeterministicCliFilter,
   DEFAULT_INLINE_FILTER_MAX_TOKENS
 } from './cli-output-filters.mjs';
+import { normalizeBaseShellCommand } from './round-trip-detectors.mjs';
 
 export const OFFLOAD_TOKEN_THRESHOLD = 4000;
 export const DEFAULT_WEBFETCH_MAX_TOKENS = 4000;
@@ -1217,6 +1218,35 @@ function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
       });
 
       if (ftsComp.compressed && ftsComp.tokensSaved > 0) {
+        if (shouldPersistState) {
+          try {
+            const { baseCommand, isStaticFileRead } = normalizeBaseShellCommand(cmdStr);
+            if (baseCommand && !isStaticFileRead) {
+              updateBreakerStateAtomicSync(
+                sessionId,
+                (prior) => {
+                  const base = prior && typeof prior === 'object' ? { ...prior } : {};
+                  const prevMap =
+                    base.archivedCommandKeys && typeof base.archivedCommandKeys === 'object'
+                      ? { ...base.archivedCommandKeys }
+                      : {};
+                  delete prevMap[baseCommand];
+                  const entries = [...Object.entries(prevMap), [baseCommand, turnId]].slice(-16);
+                  return {
+                    ...base,
+                    schemaVersion: '1.0.0',
+                    sessionId,
+                    archivedCommandKeys: Object.fromEntries(entries),
+                    updatedAt: options.nowMs ?? Date.now()
+                  };
+                },
+                cwdOptions
+              );
+            }
+          } catch (archErr) {
+            void archErr; // ignore: non-fatal archived command index update
+          }
+        }
         const guaranteedOutput = redactSecretsPure(
           appendMissingCriticalLines(ftsComp.output, criticalLines)
         ).sanitized;

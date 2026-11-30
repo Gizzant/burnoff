@@ -60,11 +60,18 @@ import {
   resolveObservedTtlTier
 } from './prefix-guard.mjs';
 import { effortChangePreservesCache, resolveEffortLevel } from '../config/effort.mjs';
+import {
+  evaluateRepeatedCommandFilter,
+  evaluateSleepAndPoll,
+  isBashWorkspaceEditCommand
+} from './round-trip-detectors.mjs';
 
 const READ_TOOL_REGEX = /^(?:Read|read_file|view_file)$/i;
 const DISCOVERY_TOOL_REGEX = /^(?:Read|Grep|Glob|read_file|view_file|grep_search|find_by_name|list_dir)$/i;
 const EDIT_WRITE_OR_READ_REGEX = /^(?:Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|read_file|view_file|grep_search)$/i;
 const EDIT_WRITE_SCOPE_LOCK_REGEX = /^(?:Edit|Write|MultiEdit|NotebookEdit)$/i;
+const ANY_WORKSPACE_EDIT_TOOL_RE =
+  /^(?:Edit|Write|MultiEdit|NotebookEdit|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content)$/i;
 const RASTER_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|tiff)$/i;
 const PDF_EXT_RE = /\.pdf$/i;
 const ALWAYS_ON_RULES_OR_MCP_RE = /(?:^|\/)(?:claude\.md|agents\.md|gemini\.md|\.mcp\.json)$/i;
@@ -847,6 +854,9 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
   let serialSingleReadStreak = Number(priorSnap?.serialSingleReadStreak || 0);
   let lastSerialReadTailKey = String(priorSnap?.lastSerialReadTailKey || '');
   let det19WarnedCommitTs = priorSnap?.det19WarnedCommitTs ?? null;
+  let cmdRerunTracker = priorSnap?.cmdRerunTracker || null;
+  let sleepPollStreak = Number(priorSnap?.sleepPollStreak || 0);
+  let lastSleepPollWarnCount = Number(priorSnap?.lastSleepPollWarnCount || 0);
 
   if (isDiscoveryTool) {
     discoveryCallsTotal += 1;
@@ -1121,6 +1131,35 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     });
   }
   const effectiveTtlMs = ttlTier === '1h' ? 60 * 60 * 1000 : 5 * 60 * 1000;
+  const isShellInvocation = SHELL_TOOL_REGEX.test(toolName);
+  const isAnyWorkspaceEdit = ANY_WORKSPACE_EDIT_TOOL_RE.test(toolName);
+  if (isAnyWorkspaceEdit || (isShellInvocation && command && isBashWorkspaceEditCommand(command))) {
+    cmdRerunTracker = null;
+    sleepPollStreak = 0;
+    lastSleepPollWarnCount = 0;
+  } else if (isShellInvocation && command && !isSubagent) {
+    const cmdEval = evaluateRepeatedCommandFilter({
+      command,
+      priorState: priorSnap,
+      threshold: options.cmdRefilterThreshold ?? guardsCfg.cmdRefilterThreshold
+    });
+    cmdRerunTracker = cmdEval.nextTracker;
+    if (cmdEval.finding) {
+      advisoryNotice = appendAdvisory(advisoryNotice, cmdEval.finding);
+    }
+
+    const pollEval = evaluateSleepAndPoll({
+      command,
+      priorState: priorSnap,
+      effectiveTtlMs,
+      threshold: options.sleepPollThreshold ?? guardsCfg.sleepPollThreshold
+    });
+    sleepPollStreak = pollEval.nextSleepPollStreak;
+    lastSleepPollWarnCount = pollEval.nextLastSleepPollWarnCount;
+    for (const finding of pollEval.findings) {
+      advisoryNotice = appendAdvisory(advisoryNotice, finding);
+    }
+  }
   const prefixEval = evaluatePrefixIntegrity({
     event,
     prior: priorSnap,
@@ -1215,6 +1254,9 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
             lastMcpIdleWarnTurn,
             lastDet15WarnCount,
             serialSingleReadStreak,
+            cmdRerunTracker,
+            sleepPollStreak,
+            lastSleepPollWarnCount,
             ...(lastSerialReadTailKey ? { lastSerialReadTailKey } : {}),
             ...(det19WarnedCommitTs !== null ? { det19WarnedCommitTs } : {}),
             ...(observedTtlTier || event.cacheTtlTier ? { cacheTtlTier: ttlTier } : {}),

@@ -32,6 +32,9 @@ import {
   aggregateTelemetryMetrics
 } from '../storage/telemetry-metrics.mjs';
 
+const AUDIT_EDIT_TOOL_RE =
+  /^(?:Edit|Write|MultiEdit|NotebookEdit|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content)$/i;
+
 function summarizeParsedSession(meta, parsed, options = {}) {
   const steps = Array.isArray(parsed?.steps) ? parsed.steps : [];
   let inputTokens = 0;
@@ -54,6 +57,10 @@ function summarizeParsedSession(meta, parsed, options = {}) {
   let prevWasSidechain = false;
   const subagentSpawnWrites = [];
   let subagentSpawnReadTokens = 0;
+  let apiCalls = 0;
+  let toolCallsCount = 0;
+  let sumPromptTokens = 0;
+  const editedFilesSet = new Set();
   let lastModel = 'claude-sonnet-5-5';
   const sessionId = meta.sessionId || path.basename(meta.filePath || 'session.jsonl', '.jsonl');
   const entrypoint =
@@ -75,9 +82,24 @@ function summarizeParsedSession(meta, parsed, options = {}) {
     const thinkTok = Number(u.thinkingTokens ?? 0);
     if (inTok + cwTok + crTok + outTok + thinkTok === 0) continue;
 
+    apiCalls += 1;
+    const stepToolCalls = Array.isArray(step.toolCalls) ? step.toolCalls : [];
+    const stepToolCount = Number(
+      step.toolCallsInTurn ?? step.toolUseCount ?? stepToolCalls.length
+    );
+    toolCallsCount += stepToolCount;
+    for (const tc of stepToolCalls) {
+      if (!tc || !AUDIT_EDIT_TOOL_RE.test(String(tc.name || ''))) continue;
+      const args = tc.args && typeof tc.args === 'object' ? tc.args : {};
+      const rawFile = args.file_path ?? args.notebook_path ?? args.path ?? args.TargetFile ?? args.filePath ?? '';
+      const normFile = String(rawFile).trim().replace(/\\/g, '/');
+      if (normFile) editedFilesSet.add(normFile);
+    }
+
     if (step.model) lastModel = step.model;
     const effectiveModel = step.model || lastModel;
     const stepPromptTokens = inTok + cwTok + crTok;
+    sumPromptTokens += stepPromptTokens;
     if (stepPromptTokens > peakPromptTokens) {
       peakPromptTokens = stepPromptTokens;
     }
@@ -183,6 +205,51 @@ function summarizeParsedSession(meta, parsed, options = {}) {
   const cacheHitPct = cacheDenom > 0 ? Math.round((cacheReadTokens / cacheDenom) * 100) : 0;
   const cacheReadShareOfCostPct =
     estimatedCostUsd > 0 ? Number(((cacheReadCostUsd / estimatedCostUsd) * 100).toFixed(1)) : 0;
+
+  // Count text-only assistant turns between tool calls (excluding final answers to user prompts).
+  let intermediateNoToolTurns = 0;
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i];
+    if (!step) continue;
+    const u = step?.tokenUsage || step || {};
+    const stepTokSum =
+      Number(u.freshInputTokens ?? u.inputTokens ?? 0) +
+      Number(u.cacheCreationTokens ?? 0) +
+      Number(u.cacheReadTokens ?? 0) +
+      Number(u.outputTokens ?? 0) +
+      Number(u.thinkingTokens ?? 0);
+    if (stepTokSum === 0) continue;
+    const isModelStep = step.source ? step.source === 'MODEL' : true;
+    const stepToolCount = Number(
+      step.toolCallsInTurn ??
+        step.toolUseCount ??
+        (Array.isArray(step.toolCalls) ? step.toolCalls.length : 0)
+    );
+    if (!isModelStep || stepToolCount > 0) continue;
+
+    const sidechainFlag = Boolean(step.isSidechain);
+    let nextSameThread = null;
+    for (let j = i + 1; j < steps.length; j += 1) {
+      const candidate = steps[j];
+      if (!candidate) continue;
+      if (candidate.source === 'SYSTEM' || candidate.type === 'CHECKPOINT') continue;
+      if (Boolean(candidate.isSidechain) !== sidechainFlag) continue;
+      nextSameThread = candidate;
+      break;
+    }
+    if (nextSameThread && nextSameThread.source !== 'USER_EXPLICIT') {
+      intermediateNoToolTurns += 1;
+    }
+  }
+
+  const editedFilesCount = editedFilesSet.size;
+  const avgPromptTokensPerCall = apiCalls > 0 ? Math.round(sumPromptTokens / apiCalls) : 0;
+  const estimatedCostPerCallUsd =
+    apiCalls > 0 ? Number((estimatedCostUsd / apiCalls).toFixed(4)) : 0;
+  const callsPerEditedFile =
+    editedFilesCount > 0 ? Number((apiCalls / editedFilesCount).toFixed(1)) : null;
+  const intermediateNoToolSharePct =
+    apiCalls > 0 ? Number(((intermediateNoToolTurns / apiCalls) * 100).toFixed(1)) : 0;
   const compactionCycles = explicitCompactionCycles > 0 ? explicitCompactionCycles : heuristicCompactionCycles;
   const compactionCyclesSource =
     explicitCompactionCycles > 0 ? 'explicit' : (heuristicCompactionCycles > 0 ? 'heuristic_shrink' : 'none');
@@ -235,6 +302,16 @@ function summarizeParsedSession(meta, parsed, options = {}) {
     subagentSpawnCacheWriteTokens: subagentSpawnWrites.reduce((a, b) => a + b, 0),
     subagentSpawnCacheReadTokens: subagentSpawnReadTokens,
     _subagentSpawnWrites: subagentSpawnWrites,
+    apiCalls,
+    toolCalls: toolCallsCount,
+    editedFilesCount,
+    callsPerEditedFile,
+    callsPerEditedFileLabel: callsPerEditedFile === null ? 'n/a (no edits)' : `${callsPerEditedFile}`,
+    intermediateNoToolTurns,
+    intermediateNoToolSharePct,
+    avgPromptTokensPerCall,
+    estimatedCostPerCallUsd,
+    _sumPromptTokens: sumPromptTokens,
     entrypoint,
     mtimeMs: meta.mtimeMs || 0,
     telemetry: {
@@ -824,8 +901,80 @@ export function auditClaudeSessions(options = {}) {
     reference: 'https://github.com/anthropics/claude-code/issues/108628'
   };
 
+  const totalApiCalls = sessions.reduce((a, s) => a + Number(s.apiCalls || 0), 0);
+  const totalToolCalls = sessions.reduce((a, s) => a + Number(s.toolCalls || 0), 0);
+  const totalEditedFiles = sessions.reduce((a, s) => a + Number(s.editedFilesCount || 0), 0);
+  const totalIntermediateNoToolTurns = sessions.reduce(
+    (a, s) => a + Number(s.intermediateNoToolTurns || 0),
+    0
+  );
+  const totalPromptTokensAcrossCalls = sessions.reduce(
+    (a, s) => a + Number(s._sumPromptTokens || 0),
+    0
+  );
+  const toRoundTripEntry = (s) => ({
+    sessionId: s.sessionId,
+    sessionTitle: s.sessionTitle || '',
+    apiCalls: s.apiCalls,
+    toolCalls: s.toolCalls,
+    editedFilesCount: s.editedFilesCount,
+    callsPerEditedFile: s.callsPerEditedFile,
+    callsPerEditedFileLabel: s.callsPerEditedFileLabel,
+    intermediateNoToolTurns: s.intermediateNoToolTurns,
+    intermediateNoToolSharePct: s.intermediateNoToolSharePct,
+    avgPromptTokensPerCall: s.avgPromptTokensPerCall,
+    estimatedCostPerCallUsd: s.estimatedCostPerCallUsd,
+    estimatedCostUsd: s.estimatedCostUsd
+  });
+  const worstEditedSessions = sessions
+    .filter((s) => Number(s.editedFilesCount || 0) > 0 && Number(s.apiCalls || 0) > 0)
+    .sort(
+      (a, b) =>
+        Number(b.callsPerEditedFile || 0) - Number(a.callsPerEditedFile || 0) ||
+        Number(b.estimatedCostUsd || 0) - Number(a.estimatedCostUsd || 0)
+    )
+    .slice(0, 3)
+    .map(toRoundTripEntry);
+  const worstReadOnlySessions = sessions
+    .filter((s) => Number(s.editedFilesCount || 0) === 0 && Number(s.apiCalls || 0) > 0)
+    .sort(
+      (a, b) =>
+        Number(b.estimatedCostUsd || 0) - Number(a.estimatedCostUsd || 0) ||
+        Number(b.apiCalls || 0) - Number(a.apiCalls || 0)
+    )
+    .slice(0, 3)
+    .map(toRoundTripEntry);
+  const roundTripSummary = {
+    apiCalls: totalApiCalls,
+    toolCalls: totalToolCalls,
+    editedFiles: totalEditedFiles,
+    callsPerEditedFile:
+      totalEditedFiles > 0 ? Number((totalApiCalls / totalEditedFiles).toFixed(1)) : null,
+    callsPerEditedFileLabel:
+      totalEditedFiles > 0 ? `${Number((totalApiCalls / totalEditedFiles).toFixed(1))}` : 'n/a (no edits)',
+    intermediateNoToolTurns: totalIntermediateNoToolTurns,
+    intermediateNoToolSharePct:
+      totalApiCalls > 0
+        ? Number(((totalIntermediateNoToolTurns / totalApiCalls) * 100).toFixed(1))
+        : 0,
+    avgPromptTokensPerCall:
+      totalApiCalls > 0 ? Math.round(totalPromptTokensAcrossCalls / totalApiCalls) : 0,
+    estimatedCostPerCallUsd:
+      totalApiCalls > 0 ? Number((totals.estimatedCostUsd / totalApiCalls).toFixed(4)) : 0,
+    worstEditedSessions,
+    worstReadOnlySessions,
+    note: 'Edited file counts reflect edit/write tool calls; edits made via Bash may be undercounted.'
+  };
+
   const cleanSessions = sessions.map(
-    ({ attributionCalls: _calls, _stepTimings: _timings, _steps: _rawSteps, _subagentSpawnWrites: _spawnWrites, ...rest }) => rest
+    ({
+      attributionCalls: _calls,
+      _stepTimings: _timings,
+      _steps: _rawSteps,
+      _subagentSpawnWrites: _spawnWrites,
+      _sumPromptTokens: _sumPrompt,
+      ...rest
+    }) => rest
   );
 
   return {
@@ -839,6 +988,7 @@ export function auditClaudeSessions(options = {}) {
     compactionAudit,
     cacheReadSummary,
     subagentSpawnCache,
+    roundTripSummary,
     truncationLoops: uncachedAttribution.truncationLoops,
     gemini4GapHitRates,
     telemetry,
@@ -905,6 +1055,29 @@ export function formatAuditReport(report = {}) {
         `vs read ${Number(sp.cacheReadTokens || 0).toLocaleString('en-US')} tok (median write ${Number(sp.medianWriteTokens || 0).toLocaleString('en-US')}, ` +
         `p90 ${Number(sp.p90WriteTokens || 0).toLocaleString('en-US')}; ${sp.shareOfAllCacheWritesPct}% of all cache writes). ` +
         'Trim skills and CLAUDE.md for subagents (omitClaudeMd) if this share is high.'
+    );
+  }
+  const rtSum = report.roundTripSummary;
+  if (rtSum && Number(rtSum.apiCalls || 0) > 0) {
+    const worstEdited = rtSum.worstEditedSessions?.[0];
+    const worstReadOnly = rtSum.worstReadOnlySessions?.[0];
+    const worstParts = [];
+    if (worstEdited) {
+      worstParts.push(
+        `worst edited: ${worstEdited.sessionId.slice(0, 12)} (${worstEdited.callsPerEditedFile} calls/file, ${worstEdited.apiCalls} calls/${worstEdited.editedFilesCount} files)`
+      );
+    }
+    if (worstReadOnly) {
+      worstParts.push(
+        `worst 0-edit: ${worstReadOnly.sessionId.slice(0, 12)} (${worstReadOnly.callsPerEditedFileLabel}, $${Number(worstReadOnly.estimatedCostUsd || 0).toFixed(4)} total, $${Number(worstReadOnly.estimatedCostPerCallUsd || 0).toFixed(4)}/call)`
+      );
+    }
+    const worstTag = worstParts.length > 0 ? ` | ${worstParts.join('; ')}` : '';
+    lines.push(
+      `  Round Trips    : ${rtSum.apiCalls} API calls, ${rtSum.toolCalls} tool calls, ${rtSum.editedFiles} distinct files edited ` +
+        `(${rtSum.callsPerEditedFileLabel} calls/file; Bash edits may be undercounted) | ` +
+        `mid-turn no-tool=${rtSum.intermediateNoToolTurns} (${rtSum.intermediateNoToolSharePct}%) | ` +
+        `avg ctx=${(Number(rtSum.avgPromptTokensPerCall || 0) / 1000).toFixed(1)}k tok/call ($${Number(rtSum.estimatedCostPerCallUsd || 0).toFixed(4)}/call)${worstTag}`
     );
   }
   const cs = report.counterSources;
