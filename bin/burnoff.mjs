@@ -114,6 +114,7 @@ function formatHelp() {
     '  uninstall [--client claude|antigravity|both|auto] [--global] [--dry-run] [--cwd <dir>]  Remove Burnoff hooks',
     '  doctor [--gc] [--json]                    Run Node/SQLite/hooks/daemon/FTS5/ledger diagnostics',
     '  audit [--startup [--ci] [--strict] [--github-annotations]] [--client auto|claude|antigravity|both] [--session <file>] [--otel <path>] [--json]  Audit transcripts or Turn-0 config',
+    '  probe-usage [--samples 3] [--interval-sec 90] [--json]  Opt-in Antigravity /usage 5h quota sampler for A/B checks',
     '  allow-once [DET-01..DET-04,DET-07..DET-10,DET-17,DET-20|*] [--scope <substr>] [--minutes <N>] [--session <id>] [--client claude|antigravity|both|auto] [--list|--clear]  Temporary ask-gate override',
     '  snooze [DET-01..DET-04,DET-07..DET-10,DET-17,DET-20|*] [--minutes 15] [--scope <substr>] [--session <id>] [--client claude|antigravity|both|auto] [--list|--clear]  Timed ask-gate snooze',
     '  pause [15m|1h|status|off] [--client claude|antigravity|both|auto] [--json]  Soft-pause ask gates & read clamps (Ring-0 denies stay active)',
@@ -866,6 +867,21 @@ async function handleHook(positionals, _flags, io) {
   return exitCode;
 }
 
+async function handleProbeUsage(flags, io) {
+  const { probeAntigravityUsage, formatUsageProbeReport } = await import('../src/cli/usage-probe.mjs');
+  const res = probeAntigravityUsage({
+    samples: flags.samples !== undefined ? Number(flags.samples) : 3,
+    intervalSec: flags['interval-sec'] !== undefined ? Number(flags['interval-sec']) : 90,
+    ...(typeof flags.bin === 'string' && flags.bin ? { cliBin: flags.bin } : {})
+  });
+  if (flags.json) {
+    io.stdout.write(JSON.stringify(res, null, 2) + '\n');
+  } else {
+    io.stdout.write(formatUsageProbeReport(res));
+  }
+  return res.ok ? 0 : 1;
+}
+
 async function handleProxy(flags, io) {
   const { createBurnoffProxyServer } = await import('../src/proxy/burnoff-proxy.mjs');
   const port = Number(flags.port || 8787);
@@ -934,6 +950,8 @@ export async function runCli(argv = process.argv.slice(2), io = { stdout: proces
       return handleDoctor(flags, io);
     case 'audit':
       return handleAudit(flags, io);
+    case 'probe-usage':
+      return handleProbeUsage(flags, io);
     case 'allow-once':
     case 'snooze':
       return handleAllowOnce(cmd, positionals, flags, io);

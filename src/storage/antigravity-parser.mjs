@@ -108,6 +108,21 @@ export function isAntigravityTranscriptFile(filePath) {
 }
 
 /**
+ * Classifies an Antigravity `CHECKPOINT` transcript entry into `'compaction'`, `'browser'`, or `'other'`.
+ * Only `'compaction'` checkpoints mark context resets; browser session checkpoints are ignored for compaction counts.
+ */
+export function classifyAntigravityCheckpoint(entry = {}) {
+  const content = String(entry?.content || '');
+  if (/^\s*#\s*Resuming from a compaction\b/i.test(content) || /\bcompaction\s+summary\b/i.test(content)) {
+    return 'compaction';
+  }
+  if (/^\s*#\s*Browser Session Checkpoint\b/i.test(content)) {
+    return 'browser';
+  }
+  return 'other';
+}
+
+/**
  * Parses an Antigravity `transcript.jsonl` string or file path into Burnoff's normalized `steps[]` contract.
  */
 export function parseAntigravityTranscript(filePathOrContent = '', options = {}) {
@@ -129,6 +144,9 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
   let sessionTitle = '';
   let lastModel = null;
   const toolsUsedSet = new Set();
+  let pendingCompaction = false;
+  let compactionCheckpoints = 0;
+  let browserCheckpoints = 0;
 
   for (let i = 0; i < lines.length; i += 1) {
     let entry = null;
@@ -141,6 +159,17 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
 
     if (entry.type === 'USER_INPUT' && !sessionTitle && entry.content) {
       sessionTitle = extractSessionTitleFromUserInput(entry.content);
+    }
+
+    if (entry.type === 'CHECKPOINT') {
+      const kind = classifyAntigravityCheckpoint(entry);
+      if (kind === 'compaction') {
+        pendingCompaction = true;
+        compactionCheckpoints += 1;
+      } else if (kind === 'browser') {
+        browserCheckpoints += 1;
+      }
+      continue;
     }
 
     if (entry.type !== 'PLANNER_RESPONSE') continue;
@@ -185,6 +214,9 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
     const rawTtft = Number(entry.ttft_ms ?? entry.ttftMs);
     const ttftMs = Number.isFinite(rawTtft) && rawTtft > 0 ? Number(rawTtft.toFixed(2)) : null;
 
+    const hadCompactionBefore = pendingCompaction;
+    pendingCompaction = false;
+
     steps.push({
       stepIndex: Number.isFinite(Number(entry.step_index)) ? Number(entry.step_index) : steps.length,
       type: 'assistant',
@@ -196,6 +228,7 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
       durationMs,
       ttftMs,
       model,
+      hadCompactionBefore,
       freshInputTokens,
       cacheReadTokens,
       cacheCreationTokens: 0,
@@ -221,6 +254,8 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
     sessionId: options.sessionId || (resolvedPath ? path.basename(path.dirname(path.dirname(path.dirname(resolvedPath)))) : 'antigravity-session'),
     sessionTitle,
     entrypoint: 'antigravity',
+    compactionCheckpoints,
+    browserCheckpoints,
     toolsUsed: Array.from(toolsUsedSet),
     steps
   };
@@ -356,6 +391,7 @@ export function discoverAntigravityTranscripts(homeDirOrOptions = getHomeDir(), 
 export default {
   isAntigravityTranscriptContent,
   isAntigravityTranscriptFile,
+  classifyAntigravityCheckpoint,
   parseAntigravityTranscript,
   discoverAntigravityTranscripts
 };

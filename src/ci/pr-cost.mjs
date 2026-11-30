@@ -468,6 +468,7 @@ function computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, 
   const quotaWeight = resolveSubscriptionQuotaWeight({
     model: st?.model || '',
     label: st?.label || '',
+    timestampMs: st?.tsMs ?? null,
     effort: st?.effort || '',
     thinkingEffort: st?.thinkingEffort || '',
     entrypoint: st?.entrypoint || null,

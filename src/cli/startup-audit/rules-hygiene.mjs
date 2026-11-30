@@ -503,13 +503,37 @@ export function auditSkillFrontmatterLimits({ cwd, harness = 'claude-code' } = {
   const lints = [];
 
   for (const fp of allFiles) {
-    const normPath = fp.replace(/\\/g, '/');
-    let text = '';
-    try {
-      text = fs.readFileSync(fp, 'utf8');
-    } catch {
-      continue; // ignore: skip unreadable SKILL.md file
-    }
+    lints.push(...lintSkillMarkdownFile(fp, harness));
+  }
+
+  if (harness === 'claude-code' && agentsFiles.length > 0 && claudeFiles.length === 0) {
+    const normAgentsDir = agentsSkillsDir.replace(/\\/g, '/');
+    lints.push({
+      ruleId: 'BO-CFG-16',
+      severity: 'info',
+      harness: 'claude-code',
+      file: normAgentsDir,
+      message: `Skills Path Placement Note (BO-CFG-16): ${agentsFiles.length} project SKILL.md file(s) exist only under .agents/skills/, while Claude Code discovers project skills under .claude/skills/.`,
+      remediation: 'Mirror or symlink project skills you want Claude Code to load into .claude/skills/.'
+    });
+  }
+
+  return lints;
+}
+
+/**
+ * Per-file BO-CFG-16 checks: missing frontmatter name/description, overlong description, broad trigger hijacking.
+ */
+function lintSkillMarkdownFile(fp, harness = 'claude-code') {
+  const lints = [];
+  const normPath = fp.replace(/\\/g, '/');
+  let text = '';
+  try {
+    text = fs.readFileSync(fp, 'utf8');
+  } catch {
+    return lints; // ignore: skip unreadable SKILL.md file
+  }
+  {
     const fm = parseSkillFrontmatter(text);
     if (!fm.hasFrontmatter || !fm.name || !fm.description) {
       lints.push({
@@ -521,7 +545,7 @@ export function auditSkillFrontmatterLimits({ cwd, harness = 'claude-code' } = {
         remediation:
           'Add YAML frontmatter with concise "name" and "description" fields so host harnesses discover the skill reliably.'
       });
-      continue;
+      return lints;
     }
     if (fm.description.length > SKILL_DESCRIPTION_MAX_CHARS) {
       lints.push({
@@ -546,17 +570,75 @@ export function auditSkillFrontmatterLimits({ cwd, harness = 'claude-code' } = {
       });
     }
   }
+  return lints;
+}
 
-  if (harness === 'claude-code' && agentsFiles.length > 0 && claudeFiles.length === 0) {
-    const normAgentsDir = agentsSkillsDir.replace(/\\/g, '/');
-    lints.push({
-      ruleId: 'BO-CFG-16',
-      severity: 'info',
-      harness: 'claude-code',
-      file: normAgentsDir,
-      message: `Skills Path Placement Note (BO-CFG-16): ${agentsFiles.length} project SKILL.md file(s) exist only under .agents/skills/, while Claude Code discovers project skills under .claude/skills/.`,
-      remediation: 'Mirror or symlink project skills you want Claude Code to load into .claude/skills/.'
-    });
+function realpathKey(fp) {
+  try {
+    return canonicalizePath(fs.realpathSync(fp));
+  } catch {
+    return canonicalizePath(fp); // ignore: fallback to canonicalized path when realpath fails
+  }
+}
+
+function skillIdentity(fp) {
+  let name = '';
+  try {
+    name = parseSkillFrontmatter(fs.readFileSync(fp, 'utf8')).name || '';
+  } catch {
+    name = ''; // ignore: unreadable SKILL.md falls back to its directory name
+  }
+  return String(name || path.basename(path.dirname(fp))).trim().toLowerCase();
+}
+
+/**
+ * BO-CFG-16 (Antigravity): frontmatter checks for project `.agents/skills` and, outside repo-only/CI mode,
+ * user-level `~/.agents/skills` (discovered since Antigravity v2.36.0, 2026-11-27), plus same-name collisions
+ * where the `~/.gemini` copy takes precedence and silently shadows the `~/.agents` copy.
+ */
+export function auditAntigravitySkillDirs({ cwd = '', homeDir = '', geminiSkillsDir = '', repoOnly = false } = {}) {
+  const lints = [];
+  const projectDir = cwd ? path.join(cwd, '.agents', 'skills') : '';
+  const userAgentsDir = !repoOnly && homeDir ? path.join(homeDir, '.agents', 'skills') : '';
+  const geminiDir = repoOnly
+    ? ''
+    : geminiSkillsDir || (homeDir ? path.join(homeDir, '.gemini', 'config', 'skills') : '');
+
+  const seen = new Set();
+  const files = [];
+  for (const fp of [...collectSkillMarkdownFiles(projectDir), ...collectSkillMarkdownFiles(userAgentsDir)]) {
+    const key = realpathKey(fp);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    files.push(fp);
+  }
+  for (const fp of files) {
+    lints.push(...lintSkillMarkdownFile(fp, 'antigravity'));
+  }
+
+  if (userAgentsDir && geminiDir) {
+    const geminiByName = new Map();
+    for (const fp of collectSkillMarkdownFiles(geminiDir)) {
+      const id = skillIdentity(fp);
+      if (id && !geminiByName.has(id)) geminiByName.set(id, fp);
+    }
+    for (const fp of collectSkillMarkdownFiles(userAgentsDir)) {
+      const id = skillIdentity(fp);
+      const winner = id ? geminiByName.get(id) : null;
+      if (!winner || realpathKey(winner) === realpathKey(fp)) continue;
+      const normLoser = fp.replace(/\\/g, '/');
+      const normWinner = winner.replace(/\\/g, '/');
+      lints.push({
+        ruleId: 'BO-CFG-16',
+        severity: 'info',
+        harness: 'antigravity',
+        file: normLoser,
+        message:
+          `Shadowed Skill (BO-CFG-16): ${normLoser} shares the name "${id}" with ${normWinner}. ` +
+          'Antigravity (v2.36.0+) loads the ~/.gemini copy on name collisions, so edits to the ~/.agents copy have no effect.',
+        remediation: 'Rename one of the skills, or keep a single copy (use ~/.gemini only for deliberate overrides).'
+      });
+    }
   }
 
   return lints;

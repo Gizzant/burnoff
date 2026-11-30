@@ -42,9 +42,15 @@ function summarizeParsedSession(meta, parsed, options = {}) {
   let thinkingTokensEstimated = false;
   let billedOutputTokens = 0;
   let estimatedCostUsd = 0;
+  let cacheReadCostUsd = 0;
   let thinkingCostUsd = 0;
   let cliffTurns = 0;
   let unknownModelTurns = 0;
+  let peakPromptTokens = 0;
+  let explicitCompactionCycles = 0;
+  let heuristicCompactionCycles = 0;
+  let prevPromptTokens = 0;
+  let prevModelForShrink = null;
   let lastModel = 'claude-sonnet-5-5';
   const sessionId = meta.sessionId || path.basename(meta.filePath || 'session.jsonl', '.jsonl');
   const entrypoint =
@@ -68,6 +74,23 @@ function summarizeParsedSession(meta, parsed, options = {}) {
 
     if (step.model) lastModel = step.model;
     const effectiveModel = step.model || lastModel;
+    const stepPromptTokens = inTok + cwTok + crTok;
+    if (stepPromptTokens > peakPromptTokens) {
+      peakPromptTokens = stepPromptTokens;
+    }
+    if (Boolean(step.hadCompactionBefore || step.isCompactSummary || step.isCompactionBoundary)) {
+      explicitCompactionCycles += 1;
+    }
+    if (
+      prevPromptTokens >= 50_000 &&
+      stepPromptTokens <= prevPromptTokens * 0.80 &&
+      prevPromptTokens - stepPromptTokens >= 20_000 &&
+      prevModelForShrink === effectiveModel
+    ) {
+      heuristicCompactionCycles += 1;
+    }
+    prevPromptTokens = stepPromptTokens;
+    prevModelForShrink = effectiveModel;
     attributionCalls.push({
       conv: sessionId,
       idx: step.stepIndex ?? attributionCalls.length,
@@ -136,6 +159,7 @@ function summarizeParsedSession(meta, parsed, options = {}) {
       unknownModelTurns += 1;
     } else {
       estimatedCostUsd += Number(costRes.costsUSD.totalActualSpendUSD || 0);
+      cacheReadCostUsd += Number(costRes.costsUSD.cacheRead || 0);
       if (thinkTok > 0 && Number.isFinite(costRes.rates?.outputPer1M)) {
         thinkingCostUsd += (thinkTok / 1_000_000) * costRes.rates.outputPer1M;
       }
@@ -146,6 +170,11 @@ function summarizeParsedSession(meta, parsed, options = {}) {
   const totalTokens = inputTokens + cacheWriteTokens + cacheReadTokens + billedOutputTokens;
   const cacheDenom = inputTokens + cacheWriteTokens + cacheReadTokens;
   const cacheHitPct = cacheDenom > 0 ? Math.round((cacheReadTokens / cacheDenom) * 100) : 0;
+  const cacheReadShareOfCostPct =
+    estimatedCostUsd > 0 ? Number(((cacheReadCostUsd / estimatedCostUsd) * 100).toFixed(1)) : 0;
+  const compactionCycles = explicitCompactionCycles > 0 ? explicitCompactionCycles : heuristicCompactionCycles;
+  const compactionCyclesSource =
+    explicitCompactionCycles > 0 ? 'explicit' : (heuristicCompactionCycles > 0 ? 'heuristic_shrink' : 'none');
 
   const uncachedAttribution = attributeUncachedTokens(attributionCalls, {
     claudeCodeVersion: options.claudeCodeVersion || null
@@ -181,7 +210,12 @@ function summarizeParsedSession(meta, parsed, options = {}) {
     totalTokens,
     cacheHitPct,
     estimatedCostUsd: Number(estimatedCostUsd.toFixed(4)),
+    cacheReadCostUsd: Number(cacheReadCostUsd.toFixed(4)),
+    cacheReadShareOfCostPct,
     thinkingCostUsd: Number(thinkingCostUsd.toFixed(4)),
+    peakPromptTokens,
+    compactionCycles,
+    compactionCyclesSource,
     cliffTurns,
     unknownModelTurns,
     rewindBranches: rawRewindBranches.length,
@@ -390,6 +424,103 @@ export function computeGemini4GapHitRates(attributionCalls = []) {
   return { totalPairs, bands };
 }
 
+const SERIAL_READ_TOOL_REGEX =
+  /^(?:read|read_file|view_file|view_file_outline|view_code_item|grep|grep_search|glob|find_by_name|list_dir|ls)$/i;
+
+/**
+ * Detects O(N^2) serial single-read streaks (`>= minStreak` consecutive assistant turns with
+ * exactly 1 read/grep/glob tool call on prefixes `>= minPromptTokens` tokens).
+ */
+export function detectSerialReadTriangles(sessions = [], options = {}) {
+  const minStreak = Math.max(2, Number(options.minStreak ?? 8));
+  const minPromptTokens = Math.max(1000, Number(options.minPromptTokens ?? 50_000));
+  const findings = [];
+
+  for (const s of Array.isArray(sessions) ? sessions : []) {
+    if (!s || typeof s !== 'object') continue;
+    const steps = Array.isArray(s._steps) ? s._steps : (Array.isArray(s.steps) ? s.steps : []);
+    let run = [];
+
+    const flushRun = () => {
+      if (run.length >= minStreak) {
+        const tools = [];
+        const seenTools = new Set();
+        let peakPrompt = 0;
+        let cacheReadInStreak = 0;
+        for (const item of run) {
+          if (item.promptTokens > peakPrompt) peakPrompt = item.promptTokens;
+          cacheReadInStreak += item.cacheReadTokens;
+          if (item.toolName && !seenTools.has(item.toolName)) {
+            seenTools.add(item.toolName);
+            tools.push(item.toolName);
+          }
+        }
+        findings.push({
+          ruleId: 'BO-READ-01',
+          severity: 'warn',
+          sessionId: s.sessionId || 'unknown',
+          sessionTitle: s.sessionTitle || '',
+          streakLength: run.length,
+          startStepIndex: run[0].stepIndex,
+          endStepIndex: run[run.length - 1].stepIndex,
+          peakPromptTokens: peakPrompt,
+          cacheReadTokensInStreak: cacheReadInStreak,
+          tools
+        });
+      }
+      run = [];
+    };
+
+    for (let i = 0; i < steps.length; i += 1) {
+      const st = steps[i];
+      if (!st || typeof st !== 'object') continue;
+      if (st.type === 'USER_INPUT' || st.type === 'CHECKPOINT' || st.type === 'user' || st.type === 'system') {
+        continue;
+      }
+      const u = st.tokenUsage || st;
+      const inTok = Number(u.freshInputTokens ?? u.inputTokens ?? 0);
+      const cwTok = Number(u.cacheCreationTokens ?? 0);
+      const crTok = Number(u.cacheReadTokens ?? 0);
+      const outTok = Number(u.outputTokens ?? 0);
+      const promptTokens = Number(st.totalPromptTokens ?? inTok + cwTok + crTok);
+      const toolCalls = Array.isArray(st.toolCalls) ? st.toolCalls : [];
+      if (promptTokens === 0 && outTok === 0 && toolCalls.length === 0) continue;
+
+      const singleToolName = toolCalls.length === 1 ? String(toolCalls[0]?.name || '').trim() : '';
+      if (singleToolName && SERIAL_READ_TOOL_REGEX.test(singleToolName) && promptTokens >= minPromptTokens) {
+        run.push({
+          stepIndex: st.stepIndex ?? i,
+          promptTokens,
+          cacheReadTokens: crTok,
+          toolName: singleToolName
+        });
+      } else {
+        flushRun();
+      }
+    }
+    flushRun();
+  }
+
+  findings.sort(
+    (a, b) =>
+      b.cacheReadTokensInStreak - a.cacheReadTokensInStreak ||
+      b.streakLength - a.streakLength
+  );
+
+  return {
+    ruleId: 'BO-READ-01',
+    minStreak,
+    minPromptTokens,
+    totalStreaks: findings.length,
+    affectedSessions: new Set(findings.map((f) => f.sessionId)).size,
+    maxStreak: findings.reduce((m, f) => Math.max(m, f.streakLength), 0),
+    totalCacheReadTokensInStreaks: findings.reduce((sum, f) => sum + f.cacheReadTokensInStreak, 0),
+    guidance:
+      'Batch 5-10 reads into one turn, grep for line ranges first, or chunk exploration through short-lived subagents to avoid O(N^2) cache re-reads.',
+    findings
+  };
+}
+
 /**
  * Audits local Claude Code and/or Google Antigravity JSONL transcripts (or a single `--session <path>` file).
  */
@@ -506,7 +637,11 @@ export function auditClaudeSessions(options = {}) {
       acc.thinkingTokensEstimated = Boolean(acc.thinkingTokensEstimated || s.thinkingTokensEstimated);
       acc.totalTokens += s.totalTokens;
       acc.estimatedCostUsd = Number((acc.estimatedCostUsd + s.estimatedCostUsd).toFixed(4));
+      acc.cacheReadCostUsd = Number((acc.cacheReadCostUsd + (s.cacheReadCostUsd || 0)).toFixed(4));
       acc.thinkingCostUsd = Number((acc.thinkingCostUsd + (s.thinkingCostUsd || 0)).toFixed(4));
+      acc.peakPromptTokens = Math.max(acc.peakPromptTokens, Number(s.peakPromptTokens || 0));
+      acc.totalCompactionCycles += Number(s.compactionCycles || 0);
+      if (Number(s.compactionCycles || 0) >= 3) acc.highCompactionSessions += 1;
       acc.cliffTurns += s.cliffTurns;
       acc.rewindBranches += s.rewindBranches;
       acc.rewindAbandonedTokens += Number(s.rewindAbandonedTokens || 0);
@@ -524,8 +659,13 @@ export function auditClaudeSessions(options = {}) {
       totalTokens: 0,
       cacheHitPct: 0,
       estimatedCostUsd: 0,
+      cacheReadCostUsd: 0,
+      cacheReadShareOfCostPct: 0,
       thinkingCostUsd: 0,
       thinkingCostSharePct: 0,
+      peakPromptTokens: 0,
+      totalCompactionCycles: 0,
+      highCompactionSessions: 0,
       cliffTurns: 0,
       rewindBranches: 0,
       rewindAbandonedTokens: 0
@@ -534,6 +674,10 @@ export function auditClaudeSessions(options = {}) {
   totals.thinkingCostSharePct =
     totals.estimatedCostUsd > 0
       ? Number(((totals.thinkingCostUsd / totals.estimatedCostUsd) * 100).toFixed(1))
+      : 0;
+  totals.cacheReadShareOfCostPct =
+    totals.estimatedCostUsd > 0
+      ? Number(((totals.cacheReadCostUsd / totals.estimatedCostUsd) * 100).toFixed(1))
       : 0;
   const denom = totals.inputTokens + totals.cacheWriteTokens + totals.cacheReadTokens;
   totals.cacheHitPct = denom > 0 ? Math.round((totals.cacheReadTokens / denom) * 100) : 0;
@@ -610,6 +754,46 @@ export function auditClaudeSessions(options = {}) {
     antigravityDbsScanned
   });
 
+  const serialReadTriangles = detectSerialReadTriangles(sessions, options);
+  const COMPACTION_WARN_THRESHOLD = 3;
+  const flaggedCompactionSessions = sessions
+    .filter((s) => Number(s.compactionCycles || 0) >= COMPACTION_WARN_THRESHOLD)
+    .sort((a, b) => b.compactionCycles - a.compactionCycles || b.peakPromptTokens - a.peakPromptTokens)
+    .map((s) => ({
+      sessionId: s.sessionId,
+      sessionTitle: s.sessionTitle || '',
+      compactionCycles: s.compactionCycles,
+      compactionCyclesSource: s.compactionCyclesSource,
+      peakPromptTokens: s.peakPromptTokens
+    }));
+  const compactionAudit = {
+    ruleId: 'BO-CMP-02',
+    warnThreshold: COMPACTION_WARN_THRESHOLD,
+    totalCycles: totals.totalCompactionCycles,
+    maxCyclesInSession: sessions.reduce((m, s) => Math.max(m, Number(s.compactionCycles || 0)), 0),
+    peakPromptTokens: totals.peakPromptTokens,
+    flaggedSessions: flaggedCompactionSessions,
+    guidance: 'Split long tasks or start a fresh tab once a session hits >= 3 compaction cycles.'
+  };
+  const worstCacheReadSessions = sessions
+    .filter((s) => Number(s.cacheReadCostUsd || 0) > 0)
+    .sort((a, b) => b.cacheReadCostUsd - a.cacheReadCostUsd || b.cacheReadTokens - a.cacheReadTokens)
+    .slice(0, 3)
+    .map((s) => ({
+      sessionId: s.sessionId,
+      sessionTitle: s.sessionTitle || '',
+      cacheReadTokens: s.cacheReadTokens,
+      cacheReadCostUsd: s.cacheReadCostUsd,
+      cacheReadShareOfCostPct: s.cacheReadShareOfCostPct
+    }));
+  const cacheReadSummary = {
+    cacheReadCostUsd: totals.cacheReadCostUsd,
+    cacheReadShareOfCostPct: totals.cacheReadShareOfCostPct,
+    valuationCachedReadUsd: valuation.inputCachedReadUsd,
+    cachedShareOfInputSpendPct: valuation.cachedShareOfInputSpendPct,
+    worstSessions: worstCacheReadSessions
+  };
+
   const cleanSessions = sessions.map(({ attributionCalls: _calls, _stepTimings: _timings, _steps: _rawSteps, ...rest }) => rest);
 
   return {
@@ -619,6 +803,9 @@ export function auditClaudeSessions(options = {}) {
     notices: allNotices,
     harnessQuirks,
     gatewayDiagnostics,
+    serialReadTriangles,
+    compactionAudit,
+    cacheReadSummary,
     truncationLoops: uncachedAttribution.truncationLoops,
     gemini4GapHitRates,
     telemetry,
@@ -652,11 +839,30 @@ export function formatAuditReport(report = {}) {
     `  Estimated Cost : $${Number(t.estimatedCostUsd || 0).toFixed(4)} | 200k-cliff turns=${t.cliffTurns ?? 0} | rewind branches=${t.rewindBranches ?? 0}${rewindTokensTag}${quotaTag}`,
     `  Guard Savings  : $${Number(report.ledger?.avoidedWriteUSD || 0).toFixed(4)} avoided (${(report.ledger?.avoidedWriteTokens || 0).toLocaleString('en-US')} tok)`
   ];
+  if (Number(t.cacheReadCostUsd || 0) > 0) {
+    const worst = report.cacheReadSummary?.worstSessions?.[0];
+    const worstSuffix = worst
+      ? ` | worst: ${worst.sessionId.slice(0, 12)} ($${Number(worst.cacheReadCostUsd || 0).toFixed(4)}, ${Number(worst.cacheReadShareOfCostPct || 0)}%)`
+      : '';
+    lines.push(
+      `  Cache Re-Reads : $${Number(t.cacheReadCostUsd).toFixed(4)} (${Number(t.cacheReadShareOfCostPct || 0)}% of est. cost; ${Number(t.cacheReadTokens || 0).toLocaleString('en-US')} tok)${worstSuffix}`
+    );
+  }
   if (Number(t.thinkingTokens || 0) > 0) {
     const estSuffix = t.thinkingTokensEstimated ? 'est. upper bound; ' : '';
     const prefixTilde = t.thinkingTokensEstimated ? '~' : '';
     lines.push(
       `  Thinking Spend : ${prefixTilde}${Number(t.thinkingTokens || 0).toLocaleString('en-US')} tok (${estSuffix}~$${Number(t.thinkingCostUsd || 0).toFixed(4)}, ${Number(t.thinkingCostSharePct || 0)}% of est. cost at output rate)`
+    );
+  }
+  const ca = report.compactionAudit;
+  if (ca && Array.isArray(ca.flaggedSessions) && ca.flaggedSessions.length > 0) {
+    lines.push(
+      `  Compaction Warn: [BO-CMP-02] ${ca.flaggedSessions.length} session(s) hit >= ${ca.warnThreshold} compaction cycles (max ${ca.maxCyclesInSession} cycles, peak ${(Number(ca.peakPromptTokens || 0) / 1000).toFixed(1)}k tok) -- ${ca.guidance}`
+    );
+  } else if (Number(t.peakPromptTokens || 0) > 0 || Number(t.totalCompactionCycles || 0) > 0) {
+    lines.push(
+      `  Context Peak   : ${(Number(t.peakPromptTokens || 0) / 1000).toFixed(1)}k max prompt | ${Number(t.totalCompactionCycles || 0)} compaction cycle(s)`
     );
   }
   const cs = report.counterSources;
@@ -716,6 +922,12 @@ export function formatAuditReport(report = {}) {
   if (tl && Number(tl.loops || 0) > 0) {
     lines.push(
       `  Output Audit   : [BO-OUT-01] ${tl.loops} output truncation loop(s) (${tl.calls} calls, max streak ${tl.maxConsecutive}, ${Number(tl.outputTokens || 0).toLocaleString('en-US')} output tok, ${Number(tl.uncachedTokens || 0).toLocaleString('en-US')} uncached tok) -- ${tl.guidance}`
+    );
+  }
+  const rt = report.serialReadTriangles;
+  if (rt && Number(rt.totalStreaks || 0) > 0) {
+    lines.push(
+      `  Read Triangle  : [BO-READ-01] ${rt.totalStreaks} serial single-read streak(s) across ${rt.affectedSessions} session(s) (max ${rt.maxStreak} turns >= ${(rt.minPromptTokens / 1000).toFixed(0)}k prefix, ${Number(rt.totalCacheReadTokensInStreaks || 0).toLocaleString('en-US')} cache-read tok) -- ${rt.guidance}`
     );
   }
   const g4 = report.gemini4GapHitRates;
@@ -847,6 +1059,7 @@ export function formatAuditReport(report = {}) {
 
 export default {
   detectGatewayCacheDiagnostics,
+  detectSerialReadTriangles,
   computeGemini4GapHitRates,
   auditClaudeSessions,
   formatAuditReport

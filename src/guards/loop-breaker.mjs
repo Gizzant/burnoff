@@ -12,6 +12,7 @@ import { getBurnoffRuntimeDir, getHomeDir, getWorkspaceStateDir } from '../confi
 import { isVerificationShellCommand, normalizeEditThrashPath } from './phase5-detectors.mjs';
 import { isOpenAiModel } from './prefix-guard.mjs';
 import { redactSecretsPure } from './credential-scrubber.mjs';
+import { resolveModelRateCard, resolveSubscriptionQuotaWeight } from '../config/pricing.mjs';
 
 export const DEFAULT_MAX_CONSECUTIVE_FAILURES = 3;
 export const RECENT_COMMANDS_MAX = 8;
@@ -999,6 +1000,93 @@ export function evaluateDet05SubagentFanout(params = {}) {
 }
 
 /**
+ * Evaluates whether a subagent spawn omits an explicit model (or sets `inherit`) while the
+ * parent session is running a high-tier model, returning a non-blocking advisory.
+ */
+export function evaluateSubagentModelInheritance(params = {}) {
+  const toolName = String(params.toolName || '');
+  if (!SUBAGENT_TOOL_REGEX.test(toolName)) {
+    return {
+      detectorId: 'DET-05',
+      triggered: false,
+      decision: 'allow',
+      advisory: false,
+      subType: null,
+      reason: null,
+      additionalContext: null
+    };
+  }
+
+  const child = String(params.childModel || '').trim().toLowerCase();
+  if (child && child !== 'inherit') {
+    return {
+      detectorId: 'DET-05',
+      triggered: false,
+      decision: 'allow',
+      advisory: false,
+      subType: null,
+      reason: null,
+      additionalContext: null
+    };
+  }
+
+  const parent = String(params.parentModel || '').trim();
+  if (!parent) {
+    return {
+      detectorId: 'DET-05',
+      triggered: false,
+      decision: 'allow',
+      advisory: false,
+      subType: null,
+      reason: null,
+      additionalContext: null
+    };
+  }
+
+  const quota = resolveSubscriptionQuotaWeight({ model: parent });
+  const card = resolveModelRateCard({ model: parent });
+  const isHighTierParent =
+    quota.subscriptionQuotaWeightPerUsd > 1 ||
+    (!card?.unmappedModel && Number(card?.inputPer1M || 0) >= 3.0) ||
+    (card?.unmappedModel && /\b(?:carbon|argon|neon|opus|fable)\b/i.test(parent));
+
+  if (!isHighTierParent) {
+    return {
+      detectorId: 'DET-05',
+      triggered: false,
+      decision: 'allow',
+      advisory: false,
+      subType: null,
+      reason: null,
+      additionalContext: null
+    };
+  }
+
+  const isAntigravityCall =
+    String(params.client || '').trim().toLowerCase() === 'antigravity' ||
+    String(params.rawToolName || '').trim().toLowerCase() === 'invoke_subagent';
+  const roleLabel = String(params.subagentRole || '').trim();
+  const roleTag = roleLabel ? ` (${roleLabel})` : '';
+  const childTag = child === 'inherit' ? 'sets model="inherit"' : 'omits explicit model (defaults to inherit)';
+  const recommendation = isAntigravityCall
+    ? 'Pass Model: "flash" (documented Antigravity tiers: inherit, flash, or pro) for read-only/lookup subagents.'
+    : 'Pass model: "haiku" (or "sonnet") for read-only/lookup subagents.';
+  const reason =
+    `[Burnoff DET-05 Subagent Model Inherit] Subagent call${roleTag} on high-tier parent "${parent}" ${childTag}. ${recommendation}`;
+
+  return {
+    detectorId: 'DET-05',
+    triggered: true,
+    decision: 'allow',
+    advisory: true,
+    subType: 'SUBAGENT_MODEL_INHERIT',
+    parentModel: card?.modelId || parent,
+    reason,
+    additionalContext: reason
+  };
+}
+
+/**
  * Atomically records a subagent spawn timestamp and scope metadata within the active burst window.
  */
 export function recordSubagentSpawnAtomicSync(
@@ -1060,6 +1148,7 @@ export default {
   extractModuleDir,
   evaluateDet04ConsecutiveFailures,
   evaluateDet05SubagentFanout,
+  evaluateSubagentModelInheritance,
   recordSubagentSpawnAtomicSync,
   sanitizeBreakerSessionId,
   getBreakerStateFilePath,

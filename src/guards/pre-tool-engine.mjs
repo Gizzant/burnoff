@@ -24,6 +24,7 @@ import {
   acquireScopeLock,
   evaluateDet04ConsecutiveFailures,
   evaluateDet05SubagentFanout,
+  evaluateSubagentModelInheritance,
   evaluateScopeAndQuotaBrake,
   extractModuleDir,
   normalizeScopePath,
@@ -53,7 +54,11 @@ import {
   evaluateDet09EditThrash,
   evaluateDet10FullFileRewriteGuard
 } from './phase5-detectors.mjs';
-import { evaluatePrefixIntegrity, resolveObservedTtlTier } from './prefix-guard.mjs';
+import {
+  evaluatePrefixIntegrity,
+  readLatestTranscriptTailMeta,
+  resolveObservedTtlTier
+} from './prefix-guard.mjs';
 import { effortChangePreservesCache, resolveEffortLevel } from '../config/effort.mjs';
 
 const READ_TOOL_REGEX = /^(?:Read|read_file|view_file)$/i;
@@ -617,7 +622,9 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     const subagentPromptText = String(
       tIn.prompt || tIn.Prompt || tIn.instructions || tIn.description || ''
     );
-    const subagentType = String(tIn.subagent_type || tIn.subagentType || '');
+    const subagentType = String(
+      tIn.subagent_type || tIn.subagentType || tIn.TypeName || tIn.typeName || tIn.Role || tIn.role || ''
+    );
     const burstWindowSec = Number(
       options.subagentBurstWindowSec ?? guardsCfg.subagentBurstWindowSec ?? 60
     );
@@ -688,6 +695,18 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
 
     if (det05.triggered) {
       advisoryNotice = appendAdvisory(advisoryNotice, det05);
+    }
+
+    const subagentInherit = evaluateSubagentModelInheritance({
+      toolName,
+      rawToolName: canonical.rawToolName || event.rawToolName || '',
+      client: client || canonical.client || event.client || '',
+      parentModel: explicitEventModel || priorSnap?.lastModel || '',
+      childModel: String(tIn.Model ?? tIn.model ?? ''),
+      subagentRole: String(tIn.Role || tIn.role || tIn.TypeName || tIn.typeName || subagentType || '')
+    });
+    if (subagentInherit.triggered) {
+      advisoryNotice = appendAdvisory(advisoryNotice, subagentInherit);
     }
   }
 
@@ -825,13 +844,35 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
   let mcpCallsTotal = Number(priorSnap?.mcpCallsTotal || 0);
   let lastMcpIdleWarnTurn = Number(priorSnap?.lastMcpIdleWarnTurn || 0);
   let lastDet15WarnCount = Number(priorSnap?.lastDet15WarnCount || 0);
+  let serialSingleReadStreak = Number(priorSnap?.serialSingleReadStreak || 0);
+  let lastSerialReadTailKey = String(priorSnap?.lastSerialReadTailKey || '');
   let det19WarnedCommitTs = priorSnap?.det19WarnedCommitTs ?? null;
 
   if (isDiscoveryTool) {
     discoveryCallsTotal += 1;
     discoveryCallsSinceLastMutation += 1;
+    if (!isSubagent && canonical.transcriptPath) {
+      const tailMeta = readLatestTranscriptTailMeta(canonical.transcriptPath);
+      if (tailMeta) {
+        const tailKey = String(
+          tailMeta.messageId ||
+            (tailMeta.stepIndex !== null && tailMeta.stepIndex !== undefined ? `step:${tailMeta.stepIndex}` : '') ||
+            ''
+        );
+        if (tailMeta.toolCallCount >= 2) {
+          serialSingleReadStreak = 0;
+          lastSerialReadTailKey = tailKey;
+        } else if (tailMeta.toolCallCount === 1 && Number(tailMeta.totalPromptTokens || 0) >= 50_000) {
+          if (!tailKey || tailKey !== lastSerialReadTailKey) {
+            serialSingleReadStreak += 1;
+            if (tailKey) lastSerialReadTailKey = tailKey;
+          }
+        }
+      }
+    }
   } else if (isMutationTool) {
     discoveryCallsSinceLastMutation = 0;
+    serialSingleReadStreak = 0;
     mutationCallsTotal += 1;
     if (normRelTarget && !editedFiles.includes(normRelTarget)) {
       editedFiles = [...editedFiles, normRelTarget].slice(-32);
@@ -849,22 +890,27 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
   if (sightseeingClampEnabled && !isSubagent && discoveryCallsSinceLastMutation >= 8 && mutationCallsTotal === 0) {
     sightseeingMode = true;
   }
+  const budgetTripped = discoveryCallsSinceLastMutation >= explorationBudget;
+  const serialTriangleTripped = serialSingleReadStreak >= 8;
   if (
     isDiscoveryTool &&
     !isSubagent &&
     shouldPersistState &&
-    discoveryCallsSinceLastMutation >= explorationBudget &&
+    (budgetTripped || serialTriangleTripped) &&
     (lastDet15WarnCount === 0 || discoveryCallsSinceLastMutation - lastDet15WarnCount >= 5)
   ) {
     lastDet15WarnCount = discoveryCallsSinceLastMutation;
+    const isSerialTriangle = serialTriangleTripped || (budgetTripped && serialSingleReadStreak >= 4);
     advisoryNotice = appendAdvisory(advisoryNotice, {
       detectorId: 'DET-15',
       triggered: true,
       decision: 'allow',
-      subType: 'EXPLORATION_BUDGET_EXCEEDED',
-      reason:
-        `[Burnoff DET-15 Exploration Budget] ${discoveryCallsSinceLastMutation} consecutive discovery calls without an edit/write. ` +
-        `Switch from broad sightseeing to targeted symbol search or a concrete plan.`
+      subType: isSerialTriangle ? 'SERIAL_READ_TRIANGLE' : 'EXPLORATION_BUDGET_EXCEEDED',
+      reason: isSerialTriangle
+        ? `[Burnoff DET-15 Serial Read Triangle] ${serialSingleReadStreak} consecutive single-read turns on a >=50k prefix (O(N^2) cache re-reads). ` +
+          `Batch 5-10 reads per turn, grep for line ranges first, or delegate exploration to a short-lived subagent.`
+        : `[Burnoff DET-15 Exploration Budget] ${discoveryCallsSinceLastMutation} consecutive discovery calls without an edit/write. ` +
+          `Switch from broad sightseeing to targeted symbol search or a concrete plan.`
     });
   }
 
@@ -1168,6 +1214,8 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
             mcpCallsTotal,
             lastMcpIdleWarnTurn,
             lastDet15WarnCount,
+            serialSingleReadStreak,
+            ...(lastSerialReadTailKey ? { lastSerialReadTailKey } : {}),
             ...(det19WarnedCommitTs !== null ? { det19WarnedCommitTs } : {}),
             ...(observedTtlTier || event.cacheTtlTier ? { cacheTtlTier: ttlTier } : {}),
             ...(explicitEventModel ? { lastModel: explicitEventModel } : {}),

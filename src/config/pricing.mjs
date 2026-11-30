@@ -225,6 +225,69 @@ export const RATE_CARD_MODELS = Object.freeze({
       )
     ])
   }),
+  // Reference: https://ai.google.dev/gemini-api/docs/pricing (gemini-2.5-flash $0.30 / $2.50, $0.03 cached;
+  // priority $0.54 / $4.50, $0.054 cached). Billed at its own rates until the 2026-12-01 reroute (MODEL_REROUTES).
+  'gemini-2.5-flash': Object.freeze({
+    modelId: 'gemini-2.5-flash',
+    label: 'Gemini 2.5 Flash',
+    cachedReadWeight: 0.10,
+    // Reference: https://ai.google.dev/gemini-api/docs/caching (Gemini 2.5 Flash/Pro minimum is 2,048)
+    minCacheableTokens: 2048,
+    sharedPoolCeiling: 1048576,
+    cliffThresholdTokens: null,
+    outputIncludesThinking: true,
+    schedules: Object.freeze([
+      freezeSchedule(
+        'gemini-2-5-flash-standard',
+        null,
+        null,
+        freezeRates(0.30, 0.03, 2.50),
+        freezeRates(0.54, 0.054, 4.50)
+      )
+    ])
+  }),
+  // Reference: https://ai.google.dev/gemini-api/docs/pricing#gemini-2.5-flash-lite (text/image/video:
+  // $0.10 / $0.40, $0.01 cached; priority $0.18 / $0.72, $0.018 cached). Not deprecated or rerouted.
+  'gemini-2.5-flash-lite': Object.freeze({
+    modelId: 'gemini-2.5-flash-lite',
+    label: 'Gemini 2.5 Flash-Lite',
+    cachedReadWeight: 0.10,
+    // Not listed on https://ai.google.dev/gemini-api/docs/caching as of 2026-11-30; 2,048 assumed to match 2.5 Flash/Pro.
+    minCacheableTokens: 2048,
+    sharedPoolCeiling: 1048576,
+    cliffThresholdTokens: null,
+    outputIncludesThinking: true,
+    schedules: Object.freeze([
+      freezeSchedule(
+        'gemini-2-5-flash-lite-standard',
+        null,
+        null,
+        freezeRates(0.10, 0.01, 0.40),
+        freezeRates(0.18, 0.018, 0.72)
+      )
+    ])
+  }),
+  // Reference: https://ai.google.dev/gemini-api/docs/pricing (gemini-3.5-flash-lite $0.30 / $2.50, $0.03 cached;
+  // priority $0.54 / $4.50, $0.05 cached). Reroute target for gemini-2.5-flash from 2026-12-01.
+  'gemini-3.5-flash-lite': Object.freeze({
+    modelId: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash-Lite',
+    cachedReadWeight: 0.10,
+    // Not listed on https://ai.google.dev/gemini-api/docs/caching as of 2026-11-30; 4,096 assumed to match 3.x Flash.
+    minCacheableTokens: 4096,
+    sharedPoolCeiling: 1048576,
+    cliffThresholdTokens: null,
+    outputIncludesThinking: true,
+    schedules: Object.freeze([
+      freezeSchedule(
+        'gemini-3-5-flash-lite-standard',
+        null,
+        null,
+        freezeRates(0.30, 0.03, 2.50),
+        freezeRates(0.54, 0.05, 4.50)
+      )
+    ])
+  }),
   'claude-opus-5-5': Object.freeze({
     modelId: 'claude-opus-5-5',
     label: 'Claude Opus 5.5',
@@ -595,6 +658,37 @@ function cleanModelString(raw = '') {
     .replace(/-(?:thinking|fast|latest|xhigh|extra-high|high|medium|med|low)$/i, '');
 }
 
+/**
+ * Provider-side model reroutes: from `effectiveFromUtc`, requests naming `fromModelId` are served by and billed
+ * as `toModelId`. Gemini API deprecated gemini-2.5-pro / gemini-2.5-flash on 2026-11-02 and auto-routes them from
+ * 2026-12-01 (gemini-2.5-flash-lite is unaffected). Midnight UTC is used as the cutover instant.
+ */
+export const MODEL_REROUTES = Object.freeze({
+  'gemini-2.5-pro': Object.freeze({
+    toModelId: 'gemini-3.8-flash',
+    effectiveFromUtc: '2026-12-01T00:00:00Z',
+    sourceUrl: 'https://ai.google.dev/gemini-api/docs/deprecations'
+  }),
+  'gemini-2.5-flash': Object.freeze({
+    toModelId: 'gemini-3.5-flash-lite',
+    effectiveFromUtc: '2026-12-01T00:00:00Z',
+    sourceUrl: 'https://ai.google.dev/gemini-api/docs/deprecations'
+  })
+});
+
+/**
+ * Returns the active reroute for a canonical model id at `timestampMs`, or null.
+ */
+export function resolveScheduledReroute(canonicalModelId = '', timestampMs = Date.now()) {
+  const spec = canonicalModelId ? MODEL_REROUTES[canonicalModelId] : null;
+  if (!spec) return null;
+  const fromMs = Date.parse(spec.effectiveFromUtc);
+  const ts = Number(timestampMs);
+  if (!Number.isFinite(fromMs) || !Number.isFinite(ts) || ts < fromMs) return null;
+  if (!RATE_CARD_MODELS[spec.toModelId]) return null;
+  return { fromModelId: canonicalModelId, ...spec };
+}
+
 const DIRECT_ALIASES = Object.freeze({
   m427: 'gemini-4-carbon',
   m437: 'gemini-4-carbon',
@@ -616,6 +710,12 @@ const DIRECT_ALIASES = Object.freeze({
   'gemini-3.1-pro': 'gemini-3.1-pro',
   'gemini-2-5-pro': 'gemini-2.5-pro',
   'gemini-2.5-pro': 'gemini-2.5-pro',
+  'gemini-2-5-flash': 'gemini-2.5-flash',
+  'gemini-2.5-flash': 'gemini-2.5-flash',
+  'gemini-2-5-flash-lite': 'gemini-2.5-flash-lite',
+  'gemini-2.5-flash-lite': 'gemini-2.5-flash-lite',
+  'gemini-3-5-flash-lite': 'gemini-3.5-flash-lite',
+  'gemini-3.5-flash-lite': 'gemini-3.5-flash-lite',
   'claude-opus-5.5': 'claude-opus-5-5',
   'opus-5-5': 'claude-opus-5-5',
   'opus-5.5': 'claude-opus-5-5',
@@ -670,6 +770,14 @@ function detectFamilyFromText(cleanedText) {
   if (cleanedText.includes('3-8-flash') || cleanedText.includes('3.8-flash')) return 'gemini-3.8-flash';
   if (cleanedText.includes('3-1-pro') || cleanedText.includes('3.1-pro')) return 'gemini-3.1-pro';
   if (cleanedText.includes('2-5-pro') || cleanedText.includes('2.5-pro')) return 'gemini-2.5-pro';
+  if (cleanedText.includes('3-5-flash-lite') || cleanedText.includes('3.5-flash-lite')) return 'gemini-3.5-flash-lite';
+  if (cleanedText.includes('2-5-flash-lite') || cleanedText.includes('2.5-flash-lite')) return 'gemini-2.5-flash-lite';
+  if (
+    (cleanedText.includes('2-5-flash') || cleanedText.includes('2.5-flash')) &&
+    !cleanedText.includes('flash-lite')
+  ) {
+    return 'gemini-2.5-flash';
+  }
   if (cleanedText.includes('opus-5-5') || cleanedText.includes('opus-5.5')) return 'claude-opus-5-5';
   if (cleanedText.includes('sonnet-5-5') || cleanedText.includes('sonnet-5.5')) return 'claude-sonnet-5-5';
   if (cleanedText.includes('fable-5-2') || cleanedText.includes('fable-5.2')) return 'claude-fable-5-2';
@@ -713,7 +821,7 @@ function resolveCanonicalModelId(model, label) {
     if (RATE_CARD_MODELS[altClaude]) return altClaude;
     const matched = detectFamilyFromText(candidate);
     if (matched) return matched;
-    if (candidate === 'gemini-flash' || candidate.endsWith('-flash')) return 'gemini-3.8-flash';
+    if (candidate === 'gemini-flash') return 'gemini-3.8-flash';
   }
   return null;
 }
@@ -759,10 +867,14 @@ export function resolveModelRateCard({
   homeDir = null
 } = {}) {
   const rawModel = String(model || label || '').trim() || 'unknown';
-  const canonicalId = resolveCanonicalModelId(model, label);
-  const entry = canonicalId ? RATE_CARD_MODELS[canonicalId] : null;
-  const catalogEntry = lookupCatalogEntry(canonicalId || model, label) || lookupCatalogEntry(model, label);
   const evalTsMs = toEpochMs(timestampMs, Date.now());
+  const requestedCanonicalId = resolveCanonicalModelId(model, label);
+  const reroute = resolveScheduledReroute(requestedCanonicalId, evalTsMs);
+  const canonicalId = reroute ? reroute.toModelId : requestedCanonicalId;
+  const entry = canonicalId ? RATE_CARD_MODELS[canonicalId] : null;
+  const catalogEntry = reroute
+    ? lookupCatalogEntry(canonicalId, '')
+    : lookupCatalogEntry(canonicalId || model, label) || lookupCatalogEntry(model, label);
   const prompt = Math.max(0, Number(promptTokens || 0));
 
   const customCeilings = (cwd || homeDir) ? loadCustomCeilings({ cwd, homeDir }) : loadCustomCeilings({});
@@ -895,7 +1007,9 @@ export function resolveModelRateCard({
     sharedPoolCeiling: entry.sharedPoolCeiling,
     outputIncludesThinking: entry.outputIncludesThinking,
     scheduleId: sched.id,
-    upcomingChange
+    upcomingChange,
+    reroutedFrom: reroute ? reroute.fromModelId : null,
+    rerouteEffectiveFromUtc: reroute ? reroute.effectiveFromUtc : null
   };
 }
 
@@ -929,13 +1043,20 @@ export function inferEffortTier({ effort = '', thinkingEffort = '', label = '', 
 export function resolveSubscriptionQuotaWeight({
   model = '',
   label = '',
+  timestampMs = null,
   effort = '',
   thinkingEffort = '',
   entrypoint = null,
   acpCustomAgent = false,
   clientVersion = null
 } = {}) {
-  const canonicalId = resolveCanonicalModelId(model, label) || String(model || label || 'unknown').trim() || 'unknown';
+  const evalTsMs = toEpochMs(timestampMs, Date.now());
+  const requestedCanonicalId = resolveCanonicalModelId(model, label);
+  const reroute = resolveScheduledReroute(requestedCanonicalId, evalTsMs);
+  const canonicalId =
+    (reroute ? reroute.toModelId : requestedCanonicalId) ||
+    String(model || label || 'unknown').trim() ||
+    'unknown';
   const effortTier = inferEffortTier({ effort, thinkingEffort, label, model });
   const subscriptionQuotaWeightPerUsd =
     canonicalId === 'gemini-4-carbon' || canonicalId === 'gemini-4-argon'
@@ -1021,6 +1142,7 @@ export function valuateCall(call = {}) {
   const quotaWeight = resolveSubscriptionQuotaWeight({
     model: call.model || call.modelId || call.rawModel || '',
     label: call.label || '',
+    timestampMs,
     effort: call.effort || '',
     thinkingEffort: call.thinkingEffort || '',
     entrypoint: call.entrypoint || null,
@@ -1314,6 +1436,8 @@ export default {
   SUBSCRIPTION_QUOTA_CONSTANTS,
   CATALOG_QUOTA_MULTIPLIERS,
   RATE_CARD_MODELS,
+  MODEL_REROUTES,
+  resolveScheduledReroute,
   inferEffortTier,
   resolveSubscriptionQuotaWeight,
   resolveModelRateCard,

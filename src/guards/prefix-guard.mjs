@@ -265,6 +265,36 @@ export function readLatestTranscriptTailMeta(transcriptPath = '') {
         continue; // ignore: partial or malformed transcript JSONL line
       }
       if (!row || typeof row !== 'object') continue;
+      if (row.type === 'PLANNER_RESPONSE') {
+        const inputTok = Math.max(0, Number(row.input_tokens ?? row.inputTokens ?? 0));
+        const cacheReadTok = Math.max(0, Number(row.cache_read_tokens ?? row.cacheReadTokens ?? 0));
+        const outputTok = Math.max(0, Number(row.output_tokens ?? row.outputTokens ?? 0));
+        const rawCalls = Array.isArray(row.tool_calls)
+          ? row.tool_calls
+          : Array.isArray(row.toolCalls)
+            ? row.toolCalls
+            : [];
+        const stepIdx = row.step_index ?? row.stepIndex ?? null;
+        result = {
+          observedTtlTier: null,
+          cacheWrite5mTokens: 0,
+          cacheWrite1hTokens: 0,
+          speed: null,
+          stopReason: String(row.stop_reason ?? row.stopReason ?? '').trim() || null,
+          model: String(row.model || '').trim(),
+          messageId: String(row.message_id || row.messageId || (stepIdx !== null ? `step:${stepIdx}` : '')).trim(),
+          stepIndex: stepIdx,
+          cacheRead: cacheReadTok,
+          cacheCreation: 0,
+          inputTokens: inputTok,
+          outputTokens: outputTok,
+          totalPromptTokens: inputTok + cacheReadTok,
+          toolCallCount: rawCalls.length,
+          promptCacheRequested: null,
+          hasCacheUsageFields: true
+        };
+        break;
+      }
       const usageObj = row.message?.usage || row.usage;
       const isAssistant =
         row.type === 'assistant' ||
@@ -277,6 +307,13 @@ export function readLatestTranscriptTailMeta(transcriptPath = '') {
         stop_reason: row.message?.stop_reason ?? row.stop_reason,
         speed: usageObj.speed ?? row.speed
       });
+      const contentArr = Array.isArray(row.message?.content)
+        ? row.message.content
+        : Array.isArray(row.content)
+          ? row.content
+          : [];
+      const toolCallCount = contentArr.filter((b) => b && typeof b === 'object' && b.type === 'tool_use').length;
+      const stepIdx = row.step_index ?? row.stepIndex ?? null;
       result = {
         observedTtlTier: metrics.observedTtlTier,
         cacheWrite5mTokens: metrics.cacheWrite5mTokens,
@@ -285,10 +322,13 @@ export function readLatestTranscriptTailMeta(transcriptPath = '') {
         stopReason: metrics.stopReason,
         model: String(row.message?.model || row.model || '').trim(),
         messageId: String(row.message?.id || row.uuid || '').trim(),
+        stepIndex: stepIdx,
         cacheRead: metrics.cacheRead,
         cacheCreation: metrics.cacheCreation,
         inputTokens: metrics.uncached,
         outputTokens: metrics.outputTokens,
+        totalPromptTokens: metrics.uncached + metrics.cacheRead + metrics.cacheCreation,
+        toolCallCount,
         promptCacheRequested: row.promptCacheRequested ?? row.message?.promptCacheRequested ?? null,
         hasCacheUsageFields: metrics.hasCacheUsageFields
       };

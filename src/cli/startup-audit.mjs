@@ -41,6 +41,7 @@ import {
   auditVolatilePromptPrefix,
   parseSkillFrontmatter,
   auditSkillFrontmatterLimits,
+  auditAntigravitySkillDirs,
   auditModelSwitchConfigRisks,
   listMarkdownFilesInDir,
   auditAntigravityRulesFiles
@@ -67,6 +68,8 @@ import {
   RETIRED_MODELS_SPEC,
   scanClaudeTelemetrySummary,
   scanClaudeCustomAgentSpecs,
+  scanAntigravityCustomAgentSpecs,
+  scanAntigravityTelemetrySummary,
   detectAnthropicSdkMarkers,
   auditRetiredModelsAndDeprecatedFlags,
   auditIdleCompactionConfig,
@@ -753,7 +756,8 @@ export function runAntigravityStartupAudit({
   env = process.env,
   manifestDirs = [],
   acpStdio = false,
-  acpAgentCommand = null
+  acpAgentCommand = null,
+  antigravityVersion = null
 } = {}) {
   const isRepoOnly = Boolean(repoOnly || ci);
   const paths = resolveAntigravityConfigPaths({ homeDir, cwd, platform: hostPlatform });
@@ -886,6 +890,7 @@ export function runAntigravityStartupAudit({
     ? Buffer.byteLength(JSON.stringify({ mcpServers: activeServersMap }), 'utf8')
     : 0;
   let installedPluginCount = 0;
+  let installedSkillCount = 0;
   if (!isRepoOnly) {
     const pluginsDir = path.join(paths.geminiConfigDir, 'plugins');
     if (fs.existsSync(pluginsDir)) {
@@ -893,6 +898,16 @@ export function runAntigravityStartupAudit({
         installedPluginCount = fs.readdirSync(pluginsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).length;
       } catch {
         installedPluginCount = 0; // ignore: unreadable Antigravity plugins dir
+      }
+    }
+    const skillsDir = path.join(paths.geminiConfigDir, 'skills');
+    if (fs.existsSync(skillsDir)) {
+      try {
+        installedSkillCount = fs
+          .readdirSync(skillsDir, { withFileTypes: true })
+          .filter((d) => d.isDirectory() || (d.isFile() && /\.md$/i.test(d.name))).length;
+      } catch {
+        installedSkillCount = 0; // ignore: unreadable Antigravity skills dir
       }
     }
   }
@@ -986,16 +1001,114 @@ export function runAntigravityStartupAudit({
       remediation: 'Prune unused MCP servers or trim schema descriptions before running ACP --stdio.'
     });
   }
+  const detectedAgVersion =
+    typeof antigravityVersion === 'string' && antigravityVersion.trim()
+      ? antigravityVersion.trim()
+      : null;
+  const affectedCustomAgentVersions = SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_AFFECTED_VERSIONS || [
+    SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_AFFECTED_VERSION
+  ];
+  const matchesKnownCustomAgent4xVersion =
+    !detectedAgVersion ||
+    affectedCustomAgentVersions.some((v) => detectedAgVersion === v || detectedAgVersion.startsWith(v));
+
   for (const hit of customAgentMatches) {
+    const verNote = detectedAgVersion && !matchesKnownCustomAgent4xVersion
+      ? `unconfirmed on detected Antigravity ${detectedAgVersion}; reported on 1.5.17/1.5.18 -- verify locally with "burnoff probe-usage"`
+      : 'unconfirmed outside 1.5.17/1.5.18; verify locally with "burnoff probe-usage"';
     lints.push({
       ruleId: 'BO-CFG-19',
-      severity: 'warn',
+      severity: matchesKnownCustomAgent4xVersion ? 'warn' : 'info',
       harness: 'antigravity',
       file: hit.source,
-      message: `Antigravity Custom Agent Quota Multiplier (#1890): Antigravity 1.5.17/1.5.18 "${hit.cliForm || 'acp'} --agent ${hit.agentName}" incurs ~${SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_MULTIPLIER.toFixed(1)}x (est.) quota burn vs default workspace agent.`,
+      message: `Antigravity Custom Agent Quota Multiplier (#1890): Antigravity 1.5.17/1.5.18 "${hit.cliForm || 'acp'} --agent ${hit.agentName}" incurs ~${SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_MULTIPLIER.toFixed(1)}x (est.) quota burn vs default workspace agent (${verNote}).`,
       remediation: 'Prefer standard workspace sessions unless custom agent isolation is required.'
     });
   }
+
+  const agCustomAgents = scanAntigravityCustomAgentSpecs({
+    homeDir: paths.homeDir,
+    cwd: paths.cwd,
+    repoOnly: isRepoOnly
+  });
+  const scriptedAgentNames = new Set(
+    customAgentMatches.map((m) => String(m.agentName || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const excludeDefaultComponentsCandidates = agCustomAgents.agents.filter(
+    (a) => !a.excludeDefaultComponents && (scriptedAgentNames.has(a.name.toLowerCase()) || a.hasNarrowTools)
+  );
+  agCustomAgents.excludeDefaultComponentsCandidates = excludeDefaultComponentsCandidates;
+
+  if (agCustomAgents.inheritModelCandidates.length > 0) {
+    const names = agCustomAgents.inheritModelCandidates.map((a) => a.name).join(', ');
+    lints.push({
+      ruleId: 'BO-CFG-24',
+      severity: 'warn',
+      harness: 'antigravity',
+      file: agCustomAgents.inheritModelCandidates[0].path,
+      message: `Subagent Model Inherit Overhead (BO-CFG-24): Lookup/search/research agent(s) [${names}] omit "model:" (or set "model: inherit"), silently inheriting expensive parent models (e.g., Carbon/Neon) on spawn.`,
+      remediation: 'Set "model: flash" (documented Antigravity subagent tier: inherit, flash, or pro) in .agents/agents/*.md or ~/.gemini/config/agents/*.md frontmatter for read-only lookup subagents.'
+    });
+  }
+
+  if (excludeDefaultComponentsCandidates.length > 0) {
+    const names = excludeDefaultComponentsCandidates.map((a) => a.name).join(', ');
+    lints.push({
+      ruleId: 'BO-CFG-25',
+      severity: 'info',
+      harness: 'antigravity',
+      file: excludeDefaultComponentsCandidates[0].path,
+      message: `Antigravity Custom Agent excludeDefaultComponents Opportunity (BO-CFG-25): Custom agent(s) [${names}] omit "excludeDefaultComponents: true" in frontmatter, sending default prompt sections on every invocation.`,
+      remediation: 'Add "excludeDefaultComponents: true" in .agents/agents/*.md or ~/.gemini/config/agents/*.md frontmatter for minimal scripted or narrow-tool agents (trade-off: this also removes built-in tools while preserving post-invocation hooks).'
+    });
+  }
+
+  const agTelemetry = isRepoOnly
+    ? {
+        sessionsScanned: 0,
+        bytesScanned: 0,
+        scanTruncated: false,
+        subagentSpawns: 0,
+        medianColdStartInputTokens: 0,
+        totalColdStartInputTokens: 0,
+        minColdStartInputTokens: 0,
+        maxColdStartInputTokens: 0
+      }
+    : scanAntigravityTelemetrySummary({ homeDir: paths.homeDir, cwd: paths.cwd });
+  const coldSubagentTriggered = Boolean(
+    !isRepoOnly &&
+      agTelemetry.subagentSpawns >= 3 &&
+      agTelemetry.medianColdStartInputTokens >= 12_000 &&
+      installedSkillCount + installedPluginCount > 0
+  );
+  const coldSubagentTax = {
+    status: coldSubagentTriggered ? 'info' : 'pass',
+    subagentSpawns: agTelemetry.subagentSpawns,
+    medianColdStartInputTokens: agTelemetry.medianColdStartInputTokens,
+    totalColdStartInputTokens: agTelemetry.totalColdStartInputTokens,
+    installedSkillCount,
+    installedPluginCount
+  };
+  if (coldSubagentTriggered) {
+    lints.push({
+      ruleId: 'BO-CFG-26',
+      severity: 'info',
+      harness: 'antigravity',
+      file: path.join(paths.geminiConfigDir, 'skills').replace(/\\/g, '/'),
+      message: `Cold Subagent Prompt Tax (BO-CFG-26): ${agTelemetry.subagentSpawns} cold subagent transcript(s) measured median ${agTelemetry.medianColdStartInputTokens.toLocaleString('en-US')} step-1 input tok (${agTelemetry.totalColdStartInputTokens.toLocaleString('en-US')} tok total) with ${installedSkillCount} global skill(s) and ${installedPluginCount} plugin(s) installed.`,
+      remediation: 'Prune unused global skills/plugins in ~/.gemini/config/skills/ and ~/.gemini/config/plugins/ to lower every cold subagent\'s Turn-0 input tokens.'
+    });
+  }
+
+  // BO-CFG-16: project .agents/skills + user ~/.agents/skills (Antigravity v2.36.0+) frontmatter and ~/.gemini shadowing.
+  lints.push(
+    ...auditAntigravitySkillDirs({
+      cwd: paths.cwd || cwd,
+      homeDir,
+      geminiSkillsDir: path.join(paths.geminiConfigDir, 'skills'),
+      repoOnly: isRepoOnly
+    })
+  );
 
   let issueCount = lints.filter((l) => l.severity !== 'info').length;
   let estimatedTurn0ReclaimableTokens = 0;
@@ -1026,6 +1139,8 @@ export function runAntigravityStartupAudit({
         mcpListChanged,
         acpStdioManifest,
         acpCustomAgent,
+        customAgents: agCustomAgents,
+        coldSubagentTax,
         deprecatedModelsAndFlags,
         strictJsonSyntax,
         volatilePrefix

@@ -8,6 +8,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { compareSemver } from '../../config/semver.mjs';
 import { getHomeDir, canonicalizePath } from '../../config/paths.mjs';
+import { discoverAntigravityTranscripts } from '../../storage/antigravity-parser.mjs';
 import { parseJsoncReadOnly } from './jsonc.mjs';
 import { parseSkillFrontmatter, listMarkdownFilesInDir } from './rules-hygiene.mjs';
 
@@ -363,6 +364,96 @@ export function scanClaudeCustomAgentSpecs({ homeDir = getHomeDir(), cwd = proce
     totalAgents: agents.length,
     narrowToolsAgents,
     omitClaudeMdCandidates: agents.filter((a) => a.isLookupSearchLogCandidate && !a.omitClaudeMd),
+    agents
+  };
+}
+
+/**
+ * Strictly read-only scan of `~/.gemini/config/agents/*.md` and `<cwd>/.agents/agents/*.md`
+ * to identify lookup/search/research Antigravity subagents that omit `model:` (or set `model: inherit`).
+ */
+export function scanAntigravityCustomAgentSpecs({ homeDir = getHomeDir(), cwd = process.cwd(), repoOnly = false } = {}) {
+  const dirs = repoOnly || !homeDir
+    ? [path.join(cwd, '.agents', 'agents')]
+    : [path.join(homeDir, '.gemini', 'config', 'agents'), path.join(cwd, '.agents', 'agents')];
+  const seen = new Set();
+  const agents = [];
+
+  for (const dir of dirs) {
+    if (!fs.existsSync(dir)) continue;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue; // ignore: unreadable Antigravity agents directory
+    }
+    for (const ent of entries) {
+      if (!ent.isFile() || !/\.md$/i.test(ent.name)) continue;
+      const fullPath = path.join(dir, ent.name);
+      let key = canonicalizePath(fullPath);
+      try {
+        key = canonicalizePath(fs.realpathSync(fullPath));
+      } catch {
+        // ignore: fallback to canonicalized path when realpath fails
+      }
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      let agentName = ent.name.replace(/\.md$/i, '');
+      let description = '';
+      let model = '';
+      let hasNarrowTools = false;
+      let excludeDefaultComponents = false;
+      try {
+        const raw = fs.readFileSync(fullPath, 'utf8');
+        const fm = parseSkillFrontmatter(raw);
+        if (fm.name) agentName = fm.name;
+        if (fm.description) description = fm.description;
+        const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+        if (fmMatch) {
+          const modelMatch = fmMatch[1].match(/(?:^|\r?\n)model\s*:\s*([^\r\n#]+)/i);
+          if (modelMatch && modelMatch[1]) {
+            model = modelMatch[1].trim().replace(/^["']|["']$/g, '').trim();
+          }
+          if (/(?:^|\r?\n)tools\s*:/i.test(fmMatch[1])) {
+            hasNarrowTools = true;
+          }
+          if (/(?:^|\r?\n)excludeDefaultComponents\s*:\s*true\b/i.test(fmMatch[1])) {
+            excludeDefaultComponents = true;
+          }
+        }
+      } catch {
+        // ignore: unreadable custom Antigravity agent markdown file
+      }
+
+      const roleText = `${agentName} ${description}`;
+      const isBuiltIn = /^(?:explore|plan)$/i.test(agentName.trim());
+      const isReviewOrEditRole =
+        /\b(?:review|reviewer|code-review|audit|architect|implement|refactor|edit|writer|coder|developer)\b/i.test(
+          roleText
+        );
+      const isLookupSearchLogRole =
+        /\b(?:search|lookup|look-up|finder|grep|log|logs|log-read|log-reader|log-triage|scout|fetch|query|index|research|researcher|explorer|read-only|readonly)\b/i.test(
+          roleText
+        );
+      const isLookupSearchLogCandidate = !isBuiltIn && !isReviewOrEditRole && isLookupSearchLogRole;
+      const inheritsParentModel = !model || model.toLowerCase() === 'inherit';
+
+      agents.push({
+        name: agentName,
+        path: fullPath.replace(/\\/g, '/'),
+        model: model || null,
+        inheritsParentModel,
+        hasNarrowTools,
+        excludeDefaultComponents,
+        isLookupSearchLogCandidate
+      });
+    }
+  }
+
+  return {
+    totalAgents: agents.length,
+    inheritModelCandidates: agents.filter((a) => a.isLookupSearchLogCandidate && a.inheritsParentModel),
     agents
   };
 }
@@ -980,6 +1071,123 @@ function createEmptyClaudeTelemetryStub() {
     sdkCliSessions7d: 0,
     idleGapsOver5m7d: 0,
     claudeCodeVersion: null
+  };
+}
+
+/**
+ * Strictly read-only, bounded telemetry scan across local Antigravity transcripts to measure
+ * cold-start step-1 `input_tokens` on spawned subagent conversations (`SYSTEM_MESSAGE` with no
+ * preceding `USER_INPUT` and `cache_read_tokens === 0` on the first `PLANNER_RESPONSE`).
+ */
+export function scanAntigravityTelemetrySummary({
+  homeDir = getHomeDir(),
+  cwd = process.cwd(),
+  maxFiles = 30,
+  maxBytes = 2 * 1024 * 1024
+} = {}) {
+  const discovered = discoverAntigravityTranscripts({
+    homeDir,
+    cwd,
+    allWorkspaces: true
+  });
+  const candidates = Array.isArray(discovered) ? discovered.slice(0, Math.max(1, Number(maxFiles) || 30)) : [];
+  const headProbeBytes = 65_536;
+  let sessionsScanned = 0;
+  let bytesScanned = 0;
+  let scanTruncated = discovered.length > candidates.length;
+  const coldStartSamples = [];
+
+  for (const item of candidates) {
+    if (!item?.filePath) continue;
+    const remainingBudget = Math.max(0, maxBytes - bytesScanned);
+    if (remainingBudget <= 0) {
+      scanTruncated = true;
+      break;
+    }
+    const readCap = Math.min(headProbeBytes, remainingBudget);
+    let fd = null;
+    let headText = '';
+    try {
+      const st = fs.statSync(item.filePath);
+      if (!st.isFile() || st.size === 0) continue;
+      const toRead = Math.min(st.size, readCap);
+      const buf = Buffer.allocUnsafe(toRead);
+      fd = fs.openSync(item.filePath, 'r');
+      const bytesRead = fs.readSync(fd, buf, 0, toRead, 0);
+      bytesScanned += bytesRead;
+      sessionsScanned += 1;
+      headText = bytesRead > 0 ? buf.subarray(0, bytesRead).toString('utf8') : '';
+    } catch {
+      continue; // ignore: unreadable Antigravity transcript during telemetry scan
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // ignore: fd close guard
+        }
+      }
+    }
+
+    if (!headText) continue;
+    const lines = headText.split(/\r?\n/);
+    let firstEntryType = null;
+    let firstEntrySource = null;
+    let sawUserInputBeforePlanner = false;
+    let firstPlanner = null;
+
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      let row;
+      try {
+        row = JSON.parse(trimmed);
+      } catch {
+        continue; // ignore: partial tail line in bounded head slice
+      }
+      if (!row || typeof row !== 'object') continue;
+      if (firstEntryType === null) {
+        firstEntryType = String(row.type || '');
+        firstEntrySource = String(row.source || '');
+      }
+      if (row.type === 'USER_INPUT') {
+        sawUserInputBeforePlanner = true;
+        break;
+      }
+      if (row.type === 'PLANNER_RESPONSE') {
+        firstPlanner = row;
+        break;
+      }
+    }
+
+    const isSystemSubagent = firstEntryType === 'SYSTEM_MESSAGE' || firstEntrySource === 'SYSTEM';
+    if (!isSystemSubagent || sawUserInputBeforePlanner || !firstPlanner) continue;
+
+    const inputTok = Number(firstPlanner.input_tokens ?? firstPlanner.inputTokens ?? 0);
+    const cacheReadTok = Number(firstPlanner.cache_read_tokens ?? firstPlanner.cacheReadTokens ?? 0);
+    if (Number.isFinite(inputTok) && inputTok > 0 && Number.isFinite(cacheReadTok) && cacheReadTok === 0) {
+      coldStartSamples.push(inputTok);
+    }
+  }
+
+  const sorted = [...coldStartSamples].sort((a, b) => a - b);
+  let medianColdStartInputTokens = 0;
+  if (sorted.length > 0) {
+    const mid = Math.floor(sorted.length / 2);
+    medianColdStartInputTokens =
+      sorted.length % 2 === 1 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+  }
+  const totalColdStartInputTokens = sorted.reduce((sum, n) => sum + n, 0);
+
+  return {
+    sessionsScanned,
+    bytesScanned,
+    scanTruncated,
+    subagentSpawns: sorted.length,
+    medianColdStartInputTokens,
+    totalColdStartInputTokens,
+    minColdStartInputTokens: sorted.length > 0 ? sorted[0] : 0,
+    maxColdStartInputTokens: sorted.length > 0 ? sorted[sorted.length - 1] : 0
   };
 }
 

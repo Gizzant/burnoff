@@ -113,6 +113,12 @@ export function formatAntigravityStartupAuditReport(report) {
   if (c?.mcpProxyAndMetaTool?.coachingNote) {
     lines.push(`  - [${c.mcpProxyAndMetaTool.status}] ${c.mcpProxyAndMetaTool.coachingNote}`);
   }
+  if (Number(c?.coldSubagentTax?.subagentSpawns || 0) > 0) {
+    const cst = c.coldSubagentTax;
+    lines.push(
+      `  - Cold Subagents [${cst.status}]: ${cst.subagentSpawns} spawn(s), median ${Number(cst.medianColdStartInputTokens || 0).toLocaleString('en-US')} step-1 input tok (${cst.installedSkillCount} skills, ${cst.installedPluginCount} plugins)`
+    );
+  }
   if (r) {
     lines.push(
       `  - Rules [${r.status}]: ${r.files.length} file(s), ${r.totalRuleCount} always-on rules (${r.onDemandCount} on-demand), ~${r.totalTokensEst.toLocaleString('en-US')} est. tokens`
