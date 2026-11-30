@@ -226,7 +226,7 @@ export const RATE_CARD_MODELS = Object.freeze({
     ])
   }),
   // Reference: https://ai.google.dev/gemini-api/docs/pricing (gemini-2.5-flash $0.30 / $2.50, $0.03 cached;
-  // priority $0.54 / $4.50, $0.054 cached). Billed at its own rates until the 2026-12-01 reroute (MODEL_REROUTES).
+  // priority $0.54 / $4.50, $0.054 cached). See MODEL_REROUTES for the unconfirmed 2026-12-01 reroute claim.
   'gemini-2.5-flash': Object.freeze({
     modelId: 'gemini-2.5-flash',
     label: 'Gemini 2.5 Flash',
@@ -268,7 +268,7 @@ export const RATE_CARD_MODELS = Object.freeze({
     ])
   }),
   // Reference: https://ai.google.dev/gemini-api/docs/pricing (gemini-3.5-flash-lite $0.30 / $2.50, $0.03 cached;
-  // priority $0.54 / $4.50, $0.05 cached). Reroute target for gemini-2.5-flash from 2026-12-01.
+  // priority $0.54 / $4.50, $0.05 cached).
   'gemini-3.5-flash-lite': Object.freeze({
     modelId: 'gemini-3.5-flash-lite',
     label: 'Gemini 3.5 Flash-Lite',
@@ -660,17 +660,24 @@ function cleanModelString(raw = '') {
 
 /**
  * Provider-side model reroutes: from `effectiveFromUtc`, requests naming `fromModelId` are served by and billed
- * as `toModelId`. Gemini API deprecated gemini-2.5-pro / gemini-2.5-flash on 2026-11-02 and auto-routes them from
- * 2026-12-01 (gemini-2.5-flash-lite is unaffected). Midnight UTC is used as the cutover instant.
+ * as `toModelId`. Only entries with `status: 'confirmed'` (verified on a primary provider page) are applied.
+ *
+ * The 2.5 entries below are UNCONFIRMED: secondary write-ups (Nov 2026) claim a 2026-11-02 deprecation and a
+ * 2026-12-01 auto-route, but on 2026-11-30 the primary pages contradicted them: ai.google.dev/gemini-api/docs/deprecations
+ * listed both models with "No shutdown date announced", and the Gemini API changelog had no 2026-11-02 entry
+ * (its 2026-09-18 entry says the 2.5 models "will continue to be served until further notice"). Flip `status` to
+ * 'confirmed' only after a primary source states the reroute.
  */
 export const MODEL_REROUTES = Object.freeze({
   'gemini-2.5-pro': Object.freeze({
     toModelId: 'gemini-3.8-flash',
+    status: 'unconfirmed',
     effectiveFromUtc: '2026-12-01T00:00:00Z',
     sourceUrl: 'https://ai.google.dev/gemini-api/docs/deprecations'
   }),
   'gemini-2.5-flash': Object.freeze({
     toModelId: 'gemini-3.5-flash-lite',
+    status: 'unconfirmed',
     effectiveFromUtc: '2026-12-01T00:00:00Z',
     sourceUrl: 'https://ai.google.dev/gemini-api/docs/deprecations'
   })
@@ -681,7 +688,7 @@ export const MODEL_REROUTES = Object.freeze({
  */
 export function resolveScheduledReroute(canonicalModelId = '', timestampMs = Date.now()) {
   const spec = canonicalModelId ? MODEL_REROUTES[canonicalModelId] : null;
-  if (!spec) return null;
+  if (!spec || spec.status !== 'confirmed') return null;
   const fromMs = Date.parse(spec.effectiveFromUtc);
   const ts = Number(timestampMs);
   if (!Number.isFinite(fromMs) || !Number.isFinite(ts) || ts < fromMs) return null;
