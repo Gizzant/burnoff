@@ -13,13 +13,18 @@ npm run test:bench
 
 | Scenario | Median (`p50`) | `p95` | Min | Max |
 | :--- | :---: | :---: | :---: | :---: |
-| **Warm Auto-Daemon IPC (`PreToolUse` `Bash`)** | **`8.0 ms`** | **`12.1 ms`** | `6.3 ms` | `12.1 ms` |
+| **Warm Auto-Daemon IPC (`PreToolUse` `Bash`, in-process RPC only — no Node boot)** | **`8.0 ms`** | **`12.1 ms`** | `6.3 ms` | `12.1 ms` |
+| End-to-end `node hooks/pre-tool-use.mjs` (Warm Daemon, `Bash`, 7 runs) | **`80.7 ms`** | **`83.1 ms`** | `77.9 ms` | `83.1 ms` |
+| End-to-end `node hooks/pre-tool-use.mjs` (Warm Daemon, `Read`, 7 runs) | **`82.6 ms`** | **`89.1 ms`** | `79.6 ms` | `89.1 ms` |
+| Raw `node -e ""` process startup floor (7 runs) | `49.5 ms` | `52.7 ms` | `49.0 ms` | `52.7 ms` |
 | `PreToolUse` (`Grep` Tier-1 fast allow) | `95.7 ms` | `103.3 ms` | `94.0 ms` | `103.3 ms` |
 | `SessionStart` (Claude) | `121.8 ms` | `124.5 ms` | `116.3 ms` | `124.5 ms` |
 | `PreToolUse` (Claude `Bash` cold) | `128.8 ms` | `140.0 ms` | `127.2 ms` | `140.0 ms` |
 | `PreToolUse` (Antigravity `run_command` cold) | `136.7 ms` | `162.5 ms` | `127.3 ms` | `162.5 ms` |
 | `PostToolUse` (Claude `Bash` cold + FTS5 archive) | `143.5 ms` | `159.2 ms` | `136.0 ms` | `159.2 ms` |
 | `PreToolUse` (Claude `Read` bounded cold) | `146.6 ms` | `165.4 ms` | `143.5 ms` | `165.4 ms` |
+
+> **Latency Clarification:** `8.0 ms` measures the in-process daemon RPC round-trip (`tryFastDaemonRpc`) without Node startup overhead. True sub-`15 ms` end-to-end command-hook latency requires precompiled `native/burnoff-shim.c` binaries (otherwise Windows V8 process startup adds a `~49.5 ms` floor, putting full spawned warm hooks at `80.7–82.6 ms`).
 
 ## 2. Reproducible 4-Workload Savings & Hard-Block Suite (`scripts/bench-savings.mjs`)
 

@@ -1,7 +1,7 @@
 /**
  * @file test/gemini-reroute-and-agents-skills.test.mjs
  * - Gemini rate cards: gemini-2.5-flash (own rates, not the generic 3.8 Flash fallback) and gemini-3.5-flash-lite.
- * - Claimed 2026-12-01 2.5 reroute stays UNCONFIRMED (contradicted by primary pages on 2026-11-30) and is not applied.
+ * - 2026-12-01 Gemini 2.5 reroutes (confirmed on Google's deprecations page 2026-11-30) apply by call timestamp.
  * - Antigravity v2.36.0 user-level ~/.agents/skills discovery: BO-CFG-16 frontmatter checks and ~/.gemini shadowing.
  */
 
@@ -39,19 +39,27 @@ function writeSkill(dir, folder, frontmatter) {
 // Gemini 2.5 reroute pricing
 // ============================================================================
 
-test('unconfirmed 2.5 reroute claims are recorded but never applied to pricing', () => {
-  // Primary pages on 2026-11-30 contradicted the secondary "Dec 1 reroute" reports; see MODEL_REROUTES.
+test('confirmed 2.5 reroutes: gemini-2.5-pro bills as itself until 2026-12-01, then as gemini-3.8-flash', () => {
   assert.deepEqual(Object.keys(MODEL_REROUTES).sort(), ['gemini-2.5-flash', 'gemini-2.5-pro']);
-  for (const spec of Object.values(MODEL_REROUTES)) assert.equal(spec.status, 'unconfirmed');
-  assert.equal(resolveScheduledReroute('gemini-2.5-pro', ts('2026-12-15T00:00:00Z')), null);
-  assert.equal(resolveScheduledReroute('gemini-2.5-flash', ts('2026-12-15T00:00:00Z')), null);
+  for (const spec of Object.values(MODEL_REROUTES)) assert.equal(spec.status, 'confirmed');
 
-  const pro = card('gemini-2.5-pro', '2026-12-15T00:00:00Z');
-  assert.equal(pro.modelId, 'gemini-2.5-pro');
-  assert.equal(pro.inputPer1M, 1.25);
-  assert.equal(pro.outputPer1M, 10);
-  assert.equal(pro.minCacheableTokens, 2048);
-  assert.equal(pro.reroutedFrom, null);
+  const before = card('gemini-2.5-pro', '2026-11-30T23:59:59Z');
+  assert.equal(before.modelId, 'gemini-2.5-pro');
+  assert.equal(before.inputPer1M, 1.25);
+  assert.equal(before.outputPer1M, 10);
+  assert.equal(before.minCacheableTokens, 2048);
+  assert.equal(before.reroutedFrom, null);
+
+  const dec = card('gemini-2.5-pro', '2026-12-01T00:00:00Z');
+  assert.equal(dec.modelId, 'gemini-3.8-flash');
+  assert.equal(dec.reroutedFrom, 'gemini-2.5-pro');
+  assert.equal(dec.inputPer1M, 0.75);
+  assert.equal(dec.outputPer1M, 3.75);
+  assert.equal(dec.minCacheableTokens, 4096);
+
+  const jan = card('gemini-2-5-pro', '2027-01-15T00:00:00Z');
+  assert.equal(jan.modelId, 'gemini-3.8-flash');
+  assert.equal(jan.inputPer1M, 1.5);
 
   const val = valuateCall({
     model: 'gemini-2.5-pro',
@@ -59,21 +67,24 @@ test('unconfirmed 2.5 reroute claims are recorded but never applied to pricing',
     freshInputTokens: 100_000,
     outputTokens: 100_000
   });
-  // Under the 200K long-context cliff: 0.1M x $1.25 + 0.1M x $10 = $1.125 (2.5 Pro rates, not 3.8 Flash).
-  assert.equal(Number(val.totalEstimatedUsd.toFixed(4)), 1.125);
+  // 0.1M x $0.75 + 0.1M x $3.75 = $0.45 at Gemini 3.8 Flash December rates.
+  assert.equal(Number(val.totalEstimatedUsd.toFixed(4)), 0.45);
 });
 
-test('gemini-2.5-flash uses its own rates instead of the generic 3.8 Flash fallback', () => {
+test('gemini-2.5-flash uses its own rates until 2026-12-01 (not the generic 3.8 Flash fallback), then 3.5 Flash-Lite', () => {
   for (const id of ['gemini-2.5-flash', 'gemini-2-5-flash', 'Gemini 2.5 Flash']) {
-    for (const iso of ['2026-11-20T12:00:00Z', '2026-12-15T12:00:00Z']) {
-      const c = card(id, iso);
-      assert.equal(c.modelId, 'gemini-2.5-flash', `${id} ${iso}`);
-      assert.equal(c.inputPer1M, 0.3);
-      assert.equal(c.outputPer1M, 2.5);
-      assert.equal(c.cachedReadPer1M, 0.03);
-      assert.equal(c.minCacheableTokens, 2048);
-    }
+    const c = card(id, '2026-11-20T12:00:00Z');
+    assert.equal(c.modelId, 'gemini-2.5-flash', id);
+    assert.equal(c.inputPer1M, 0.3);
+    assert.equal(c.outputPer1M, 2.5);
+    assert.equal(c.cachedReadPer1M, 0.03);
+    assert.equal(c.minCacheableTokens, 2048);
   }
+  const after = card('gemini-2.5-flash', '2026-12-15T12:00:00Z');
+  assert.equal(after.modelId, 'gemini-3.5-flash-lite');
+  assert.equal(after.reroutedFrom, 'gemini-2.5-flash');
+  assert.equal(after.inputPer1M, 0.3);
+  assert.equal(after.outputPer1M, 2.5);
 });
 
 test('gemini-3.5-flash-lite has a rate card; gemini-2.5-flash-lite and gemini-3.8-flash are unchanged', () => {
@@ -91,7 +102,17 @@ test('gemini-3.5-flash-lite has a rate card; gemini-2.5-flash-lite and gemini-3.
   assert.equal(flash38.inputPer1M, 1.5);
   assert.equal(flash38.reroutedFrom, null);
 
-  // 3,000-token prompts stay cacheable on 2.5 Pro's 2,048 floor (no reroute to a 4,096 floor).
+  // 3,000-token prompts: cacheable on 2.5 Pro's 2,048 floor before Dec 1; sub-threshold on 3.8 Flash (4,096) after.
+  const nov = [0, 1, 2, 3].map((idx) => ({
+    conv: 'nov',
+    idx,
+    model: 'gemini-2.5-pro',
+    freshInputTokens: 3_000,
+    cacheCreationTokens: 0,
+    cacheReadTokens: 0,
+    timestampSec: Math.floor(ts('2026-11-20T12:00:00Z') / 1000) + idx * 10
+  }));
+  assert.equal(attributeUncachedTokens(nov).subThresholdSummary.calls, 0);
   const series = [0, 1, 2, 3].map((idx) => ({
     conv: 'dec',
     idx,
@@ -101,7 +122,7 @@ test('gemini-3.5-flash-lite has a rate card; gemini-2.5-flash-lite and gemini-3.
     cacheReadTokens: 0,
     timestampSec: Math.floor(ts('2026-12-15T12:00:00Z') / 1000) + idx * 10
   }));
-  assert.equal(attributeUncachedTokens(series).subThresholdSummary.calls, 0);
+  assert.equal(attributeUncachedTokens(series).subThresholdSummary.calls, 4);
 });
 
 // ============================================================================

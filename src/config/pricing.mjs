@@ -662,22 +662,22 @@ function cleanModelString(raw = '') {
  * Provider-side model reroutes: from `effectiveFromUtc`, requests naming `fromModelId` are served by and billed
  * as `toModelId`. Only entries with `status: 'confirmed'` (verified on a primary provider page) are applied.
  *
- * The 2.5 entries below are UNCONFIRMED: secondary write-ups (Nov 2026) claim a 2026-11-02 deprecation and a
- * 2026-12-01 auto-route, but on 2026-11-30 the primary pages contradicted them: ai.google.dev/gemini-api/docs/deprecations
- * listed both models with "No shutdown date announced", and the Gemini API changelog had no 2026-11-02 entry
- * (its 2026-09-18 entry says the 2.5 models "will continue to be served until further notice"). Flip `status` to
- * 'confirmed' only after a primary source states the reroute.
+ * The 2.5 entries are CONFIRMED (2026-11-30, ~19:38-20:37 UTC) on Google's deprecations page, which states:
+ * "Effective December 1, 2026, all API requests to gemini-2.5-pro will automatically route to gemini-3.8-flash
+ * and be billed at Gemini 3.8 Flash rates" (and gemini-2.5-flash -> gemini-3.5-flash-lite). An earlier fetch the
+ * same day (~17:30 UTC) still listed "No shutdown date announced"; the page was updated that afternoon. Only
+ * secondary write-ups existed before then, so entries stay 'unconfirmed' until a primary page states them.
  */
 export const MODEL_REROUTES = Object.freeze({
   'gemini-2.5-pro': Object.freeze({
     toModelId: 'gemini-3.8-flash',
-    status: 'unconfirmed',
+    status: 'confirmed',
     effectiveFromUtc: '2026-12-01T00:00:00Z',
     sourceUrl: 'https://ai.google.dev/gemini-api/docs/deprecations'
   }),
   'gemini-2.5-flash': Object.freeze({
     toModelId: 'gemini-3.5-flash-lite',
-    status: 'unconfirmed',
+    status: 'confirmed',
     effectiveFromUtc: '2026-12-01T00:00:00Z',
     sourceUrl: 'https://ai.google.dev/gemini-api/docs/deprecations'
   })

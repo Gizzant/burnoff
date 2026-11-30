@@ -73,7 +73,8 @@ Hooks run locally with a **warm workspace IPC daemon enabled by default** (`BURN
 
 | Check / Path | Mode | Observed Windows 11 (`Node v25.6.0`) | Evidence / Reproduction |
 | :--- | :--- | :---: | :--- |
-| Warm IPC daemon `PreToolUse` RPC | Default auto-daemon | **`8.87 ms` median** | `node scripts/verify-hooks-fire.mjs` ([`HOOKS-FIRE.md`](HOOKS-FIRE.md)) |
+| Warm IPC daemon `PreToolUse` RPC | In-process RPC only (excludes Node spawn) | **`8.87 ms` median** | `node scripts/verify-hooks-fire.mjs` ([`HOOKS-FIRE.md`](HOOKS-FIRE.md)) |
+| End-to-end `node hooks/pre-tool-use.mjs` (warm daemon) | Full spawned Node hook (`~49.5 ms` raw Node floor; sub-`15 ms` needs compiled `native/burnoff-shim.c`) | **`80.7–82.6 ms` median** | 7-run `Bash`/`Read` warm-daemon check ([`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)) |
 | Cold `PreToolUse` CLI subprocess | Fallback when daemon cold | **`120–133 ms`** | `node scripts/verify-hooks-fire.mjs` ([`HOOKS-FIRE.md`](HOOKS-FIRE.md)) |
 | `PostToolUse` inline `pytest` filter | `<4 KB` inline compression | **`2,343 B -> 154 B`** | Preserves `FAILED` / tracebacks verbatim ([`cli-output-filters.mjs`](src/guards/cli-output-filters.mjs)) |
 | Multi-workload savings replay | Offline deterministic suite | **`65,825` est. tokens saved** | `node scripts/bench-savings.mjs` ([`bench/evidence/`](bench/evidence/README.md)) |

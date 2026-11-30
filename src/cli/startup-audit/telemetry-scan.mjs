@@ -549,6 +549,18 @@ export const RETIRED_MODELS_SPEC = Object.freeze({
     }),
     anthropicApi: null
   }),
+  'claude-sonnet-4-5': Object.freeze({
+    replacement: 'claude-sonnet-5-5',
+    antigravity: null,
+    anthropicApi: Object.freeze({
+      status: 'retired',
+      deprecationUtc: null,
+      retirementUtc: '2026-11-30T00:00:00Z',
+      notSoonerThanUtc: '2026-11-30T00:00:00Z',
+      sourceUrl: 'https://platform.claude.com/docs/en/release-notes/overview',
+      checkedOn: '2026-11-30'
+    })
+  }),
   'claude-opus-4-5': Object.freeze({
     replacement: 'claude-opus-5-5',
     antigravity: null,

@@ -51,6 +51,9 @@ function summarizeParsedSession(meta, parsed, options = {}) {
   let heuristicCompactionCycles = 0;
   let prevPromptTokens = 0;
   let prevModelForShrink = null;
+  let prevWasSidechain = false;
+  const subagentSpawnWrites = [];
+  let subagentSpawnReadTokens = 0;
   let lastModel = 'claude-sonnet-5-5';
   const sessionId = meta.sessionId || path.basename(meta.filePath || 'session.jsonl', '.jsonl');
   const entrypoint =
@@ -91,6 +94,14 @@ function summarizeParsedSession(meta, parsed, options = {}) {
     }
     prevPromptTokens = stepPromptTokens;
     prevModelForShrink = effectiveModel;
+    // A subagent's first request: a sidechain step that does not follow another sidechain step
+    // (covers both inline sidechains and per-subagent transcript files).
+    const isSidechainStep = Boolean(step.isSidechain);
+    if (isSidechainStep && !prevWasSidechain && (cwTok > 0 || crTok > 0 || inTok > 0)) {
+      subagentSpawnWrites.push(cwTok);
+      subagentSpawnReadTokens += crTok;
+    }
+    prevWasSidechain = isSidechainStep;
     attributionCalls.push({
       conv: sessionId,
       idx: step.stepIndex ?? attributionCalls.length,
@@ -220,6 +231,10 @@ function summarizeParsedSession(meta, parsed, options = {}) {
     unknownModelTurns,
     rewindBranches: rawRewindBranches.length,
     rewindAbandonedTokens,
+    subagentSpawns: subagentSpawnWrites.length,
+    subagentSpawnCacheWriteTokens: subagentSpawnWrites.reduce((a, b) => a + b, 0),
+    subagentSpawnCacheReadTokens: subagentSpawnReadTokens,
+    _subagentSpawnWrites: subagentSpawnWrites,
     entrypoint,
     mtimeMs: meta.mtimeMs || 0,
     telemetry: {
@@ -794,7 +809,24 @@ export function auditClaudeSessions(options = {}) {
     worstSessions: worstCacheReadSessions
   };
 
-  const cleanSessions = sessions.map(({ attributionCalls: _calls, _stepTimings: _timings, _steps: _rawSteps, ...rest }) => rest);
+  const allSpawnWrites = sessions.flatMap((s) => (Array.isArray(s._subagentSpawnWrites) ? s._subagentSpawnWrites : []));
+  const sortedSpawnWrites = [...allSpawnWrites].sort((a, b) => a - b);
+  const pickPct = (arr, q) => (arr.length ? arr[Math.min(arr.length - 1, Math.floor(q * (arr.length - 1) + 0.5))] : 0);
+  const spawnWriteTotal = allSpawnWrites.reduce((a, b) => a + b, 0);
+  const subagentSpawnCache = {
+    spawns: allSpawnWrites.length,
+    cacheWriteTokens: spawnWriteTotal,
+    cacheReadTokens: sessions.reduce((a, s) => a + Number(s.subagentSpawnCacheReadTokens || 0), 0),
+    medianWriteTokens: pickPct(sortedSpawnWrites, 0.5),
+    p90WriteTokens: pickPct(sortedSpawnWrites, 0.9),
+    shareOfAllCacheWritesPct:
+      totals.cacheWriteTokens > 0 ? Number(((spawnWriteTotal / totals.cacheWriteTokens) * 100).toFixed(1)) : 0,
+    reference: 'https://github.com/anthropics/claude-code/issues/108628'
+  };
+
+  const cleanSessions = sessions.map(
+    ({ attributionCalls: _calls, _stepTimings: _timings, _steps: _rawSteps, _subagentSpawnWrites: _spawnWrites, ...rest }) => rest
+  );
 
   return {
     ok: true,
@@ -806,6 +838,7 @@ export function auditClaudeSessions(options = {}) {
     serialReadTriangles,
     compactionAudit,
     cacheReadSummary,
+    subagentSpawnCache,
     truncationLoops: uncachedAttribution.truncationLoops,
     gemini4GapHitRates,
     telemetry,
@@ -863,6 +896,15 @@ export function formatAuditReport(report = {}) {
   } else if (Number(t.peakPromptTokens || 0) > 0 || Number(t.totalCompactionCycles || 0) > 0) {
     lines.push(
       `  Context Peak   : ${(Number(t.peakPromptTokens || 0) / 1000).toFixed(1)}k max prompt | ${Number(t.totalCompactionCycles || 0)} compaction cycle(s)`
+    );
+  }
+  const sp = report.subagentSpawnCache;
+  if (sp && Number(sp.spawns || 0) > 0) {
+    lines.push(
+      `  Subagent Spawns: ${sp.spawns} spawn(s); first requests wrote ${Number(sp.cacheWriteTokens || 0).toLocaleString('en-US')} tok to cache ` +
+        `vs read ${Number(sp.cacheReadTokens || 0).toLocaleString('en-US')} tok (median write ${Number(sp.medianWriteTokens || 0).toLocaleString('en-US')}, ` +
+        `p90 ${Number(sp.p90WriteTokens || 0).toLocaleString('en-US')}; ${sp.shareOfAllCacheWritesPct}% of all cache writes). ` +
+        'Trim skills and CLAUDE.md for subagents (omitClaudeMd) if this share is high.'
     );
   }
   const cs = report.counterSources;

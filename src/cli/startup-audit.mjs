@@ -79,6 +79,7 @@ import {
   isBurnoffHookCommand,
   auditConfiguredHooks,
   auditPromptCachingEnvAndTtl,
+  auditClaudeConfigDirAncestorLeak,
   KNOWN_LSP_PLUGIN_BINARIES,
   auditCodeIntelPluginBinaries
 } from './startup-audit/hook-audit.mjs';
@@ -164,6 +165,7 @@ export {
   isBurnoffHookCommand,
   auditConfiguredHooks,
   auditPromptCachingEnvAndTtl,
+  auditClaudeConfigDirAncestorLeak,
   KNOWN_LSP_PLUGIN_BINARIES,
   auditCodeIntelPluginBinaries,
   formatClaudeStartupAuditReport,
@@ -407,6 +409,13 @@ export function runClaudeStartupAudit({
     telemetry,
     repoOnly: isRepoOnly
   });
+  const configDirLeak = auditClaudeConfigDirAncestorLeak({
+    settingsLayers,
+    env,
+    cwd: paths.cwd,
+    homeDir: paths.homeDir,
+    repoOnly: isRepoOnly
+  });
   const codeIntelPlugins = auditCodeIntelPluginBinaries({
     settingsLayers,
     homeDir: paths.homeDir,
@@ -531,6 +540,7 @@ export function runClaudeStartupAudit({
   lints.push(...mcpProxyAndMetaTool.lints);
   lints.push(...hookInjectionAudit.lints);
   lints.push(...promptCachingEnv.lints);
+  lints.push(...configDirLeak.lints);
   lints.push(...codeIntelPlugins.lints);
   lints.push(...modelSwitchConfig.lints);
 
@@ -718,6 +728,7 @@ export function runClaudeStartupAudit({
         volatilePrefix,
         hookInjectionAudit,
         promptCachingEnv,
+        configDirLeak,
         codeIntelPlugins,
         modelSwitchConfig,
         mcpProxyAndMetaTool,
@@ -997,8 +1008,8 @@ export function runAntigravityStartupAudit({
       severity: 'warn',
       harness: 'antigravity',
       file: primaryMcpFile,
-      message: `ACP --stdio ForceAllToolsEager Manifest Overflow (#1530): Active MCP manifest (${totalMcpManifestBytes.toLocaleString('en-US')} bytes > ${ANTIGRAVITY_ACP_STDIO_MANIFEST_MAX_BYTES.toLocaleString('en-US')} bytes) risks truncation/tool eviction under ACP --stdio${pluginNote}.`,
-      remediation: 'Prune unused MCP servers or trim schema descriptions before running ACP --stdio.'
+      message: `ACP --stdio ForceAllToolsEager Manifest Overflow (#1530): Active MCP manifest (${totalMcpManifestBytes.toLocaleString('en-US')} bytes > ${ANTIGRAVITY_ACP_STDIO_MANIFEST_MAX_BYTES.toLocaleString('en-US')} bytes) risks dropped tools under ACP --stdio${pluginNote}. ACP loads every MCP tool eagerly, and tools that do not fit the shared token budget are dropped rather than left available through call_mcp_tool (acknowledged by a collaborator on #2055, a duplicate of #1530).`,
+      remediation: 'Prune unused MCP servers, plugins, and skills for ACP sessions, or trim schema descriptions, so every tool you need fits the eager budget.'
     });
   }
   const detectedAgVersion =

@@ -350,6 +350,95 @@ export function auditPromptCachingEnvAndTtl({
   };
 }
 
+/**
+ * BO-CFG-27: With a custom `CLAUDE_CONFIG_DIR`, Claude Code still walks parent directories for
+ * `<ancestor>/.claude/CLAUDE.md`, so a project under the home directory picks up `~/.claude/CLAUDE.md`
+ * as an ancestor project file (anthropics/claude-code#80580, acknowledged and kept open). Flags that leak
+ * unless the file is listed in `claudeMdExcludes`. Read-only; never modifies settings.
+ */
+export function auditClaudeConfigDirAncestorLeak({
+  settingsLayers = [],
+  env = process.env,
+  cwd = '',
+  homeDir = '',
+  repoOnly = false
+} = {}) {
+  const result = { status: 'pass', configDir: null, leakedFile: null, estTokens: 0, lints: [] };
+  if (repoOnly || !homeDir || !cwd) return result;
+
+  let configDir = '';
+  let configSource = 'env';
+  const excludes = [];
+  for (const layer of settingsLayers) {
+    const parsed = layer?.doc?.parsed;
+    if (!parsed || typeof parsed !== 'object') continue;
+    const label = String(layer?.label || layer?.doc?.path || 'settings.json').replace(/\\/g, '/');
+    const v = parsed.env && typeof parsed.env === 'object' ? parsed.env.CLAUDE_CONFIG_DIR : undefined;
+    if (typeof v === 'string' && v.trim()) {
+      configDir = v.trim();
+      configSource = label;
+    }
+    if (Array.isArray(parsed.claudeMdExcludes)) {
+      for (const e of parsed.claudeMdExcludes) if (typeof e === 'string' && e.trim()) excludes.push(e.trim());
+    }
+  }
+  if (env && typeof env.CLAUDE_CONFIG_DIR === 'string' && env.CLAUDE_CONFIG_DIR.trim()) {
+    configDir = env.CLAUDE_CONFIG_DIR.trim();
+    configSource = 'env';
+  }
+  if (!configDir) return result;
+
+  const norm = (p) => path.resolve(String(p)).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const expandHome = (p) => String(p).replace(/^~(?=$|[\\/])/, homeDir);
+  const resolvedConfigDir = path.resolve(expandHome(configDir));
+  const defaultDir = path.join(homeDir, '.claude');
+  // Using the default profile location is not a separate profile, so there is nothing to leak.
+  if (norm(resolvedConfigDir) === norm(defaultDir)) return result;
+
+  const homeNorm = norm(homeDir);
+  const cwdNorm = norm(cwd);
+  if (cwdNorm === homeNorm || !cwdNorm.startsWith(`${homeNorm}/`)) return result;
+
+  const leaked = path.join(defaultDir, 'CLAUDE.md');
+  if (!fs.existsSync(leaked)) return result;
+  let configDirSettings = null;
+  try {
+    configDirSettings = JSON.parse(fs.readFileSync(path.join(resolvedConfigDir, 'settings.json'), 'utf8'));
+  } catch {
+    configDirSettings = null; // ignore: missing or unparsable profile settings
+  }
+  if (configDirSettings && Array.isArray(configDirSettings.claudeMdExcludes)) {
+    for (const e of configDirSettings.claudeMdExcludes) if (typeof e === 'string' && e.trim()) excludes.push(e.trim());
+  }
+  const leakedNorm = norm(leaked);
+  if (excludes.some((e) => norm(expandHome(e)) === leakedNorm)) return result;
+
+  let estTokens = 0;
+  try {
+    estTokens = Math.ceil(fs.statSync(leaked).size / 4);
+  } catch {
+    estTokens = 0; // ignore: unreadable size
+  }
+  const leakedLabel = leaked.replace(/\\/g, '/');
+  result.status = 'warn';
+  result.configDir = resolvedConfigDir.replace(/\\/g, '/');
+  result.leakedFile = leakedLabel;
+  result.estTokens = estTokens;
+  result.lints.push({
+    ruleId: 'BO-CFG-27',
+    severity: 'warn',
+    harness: 'claude-code',
+    file: configSource,
+    message:
+      `CLAUDE_CONFIG_DIR Ancestor CLAUDE.md Leak (BO-CFG-27): CLAUDE_CONFIG_DIR=${result.configDir} is set, but this project is under your home directory, ` +
+      `so Claude Code also loads ${leakedLabel} (~${estTokens.toLocaleString('en-US')} est. tok) as an ancestor project file every session (anthropics/claude-code#80580).`,
+    remediation:
+      `Add "${leakedLabel}" to "claudeMdExcludes" in ${result.configDir}/settings.json, or keep isolated projects outside your home directory. ` +
+      'One report on #80580 says the exclude did not take effect in the VS Code extension; verify with a fresh session.'
+  });
+  return result;
+}
+
 export const KNOWN_LSP_PLUGIN_BINARIES = Object.freeze({
   'typescript-lsp': Object.freeze(['typescript-language-server', 'vtsls']),
   'vtsls-lsp': Object.freeze(['vtsls', 'typescript-language-server']),
