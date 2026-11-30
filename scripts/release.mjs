@@ -269,7 +269,7 @@ export async function verifyPublishedOnNpm(
   version,
   expectedGitHead,
   {
-    maxAttempts = 20,
+    maxAttempts = 60,
     intervalMs = 3000,
     sleepImpl = sleepMs,
     fetchMeta = fetchPublishedVersionMeta,

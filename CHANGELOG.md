@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.2.1] - 2026-11-30
+
+### Changed
+- **CI Workflow Node 24 Action Pins (`.github/workflows/*.yml`):** Upgraded SHA-pinned `actions/checkout` (`v7.0.1`) and `actions/setup-node` (`v7.1.0`) across all GitHub Actions workflows to eliminate Node 20 runner deprecation warnings.
+- **Release Registry Propagation Headroom (`scripts/release.mjs`):** Raised `verifyPublishedOnNpm` default retry budget from `20` (`60s`) to `60` attempts (`180s`) to accommodate async npm registry indexing without false timeouts.
+
+### Fixed
+- **Windows 8.3 Short-Path Node Resolution (`src/cli/init.mjs`):** Fixed `resolveSpaceFreeNodeBinary()` on Windows by guarding `cmd.exe` metacharacters and enabling `windowsVerbatimArguments: true`, cleanly resolving spaced Node installs (such as `C:\Program Files\nodejs\node.exe` -> `C:/PROGRA~1/nodejs/node.exe`) for shell-less Antigravity hooks.
+- **Cross-Platform & Node 20 LTS CI Test Guards (`src/storage/telemetry-metrics.mjs`, `test/hook-health.test.mjs`, `test/v211-audit-remediation.test.mjs`, `test/antigravity-init.test.mjs`):** Added `DatabaseSyncClass` injection to `readAntigravityConversationDbMetrics`, replaced the unguarded `node:sqlite` import on Node 20 LTS, and aligned `BUG-19` Antigravity hook command assertions with space-free absolute Node binaries across Linux, macOS, and Windows.
+
 ## [2.2.0] - 2026-11-29
 
 ### Added

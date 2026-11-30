@@ -21,7 +21,7 @@ function readPackageVersionSafe() {
   } catch (err) {
     void err; // ignore: version lookup fallback
   }
-  return '2.2.0';
+  return '2.2.1';
 }
 
 function readJsonSafeReadOnly(filePath) {
