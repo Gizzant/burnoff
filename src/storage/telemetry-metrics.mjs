@@ -249,12 +249,13 @@ function decodeErrorDetailsText(blob) {
  * Reads an Antigravity conversation SQLite `.db` strictly read-only to extract
  * step `durationMs`, `ttftMs`, token counts, and `tokensPerSec`.
  */
-export function readAntigravityConversationDbMetrics(dbPath) {
+export function readAntigravityConversationDbMetrics(dbPath, options = {}) {
   if (!dbPath || !fs.existsSync(dbPath)) {
     return { ok: false, reason: 'missing_db', dbPath: dbPath || '', stepCount: 0, steps: [] };
   }
   const resolved = path.resolve(dbPath);
-  const DbCtor = getDatabaseSyncClass();
+  const DbCtor =
+    options.DatabaseSyncClass !== undefined ? options.DatabaseSyncClass : getDatabaseSyncClass();
   if (!DbCtor) {
     return { ok: false, reason: 'sqlite_unavailable', dbPath: resolved, stepCount: 0, steps: [] };
   }

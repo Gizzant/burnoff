@@ -549,12 +549,12 @@ export function resolveSpaceFreeNodeBinary(execPath = process.execPath) {
   if (isSpaceFreeCommandPath(candidate)) {
     return normalizeCommandPath(candidate);
   }
-  if (process.platform === 'win32') {
+  if (process.platform === 'win32' && !/["%&|^<>!\r\n]/.test(candidate)) {
     try {
       const shortRaw = execFileSync(
         'cmd.exe',
-        ['/d', '/s', '/c', `for %I in ("${candidate}") do @echo %~sI`],
-        { encoding: 'utf8', timeout: 1500, windowsHide: true }
+        ['/d', '/s', '/c', `"for %I in ("${candidate}") do @echo %~sI"`],
+        { encoding: 'utf8', timeout: 1500, windowsVerbatimArguments: true, windowsHide: true }
       ).trim();
       if (shortRaw && isSpaceFreeCommandPath(shortRaw) && fs.existsSync(shortRaw)) {
         return normalizeCommandPath(shortRaw);

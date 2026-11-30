@@ -458,7 +458,19 @@ test('BUG-35 & BUG-36: initBurnoff refuses git-tracked .agents/hooks.json withou
 
 test('resolveSpaceFreeNodeBinary returns a space-free executable token across platforms', async () => {
   const { resolveSpaceFreeNodeBinary } = await import('../src/cli/init.mjs');
+  if (process.platform === 'win32') {
+    assert.equal(
+      resolveSpaceFreeNodeBinary('C:\\hostedtoolcache\\windows\\node\\22.23.5\\x64\\node.exe'),
+      'C:/hostedtoolcache/windows/node/22.23.5/x64/node.exe'
+    );
+  } else {
+    assert.equal(
+      resolveSpaceFreeNodeBinary('/opt/hostedtoolcache/node/22.23.5/x64/bin/node'),
+      '/opt/hostedtoolcache/node/22.23.5/x64/bin/node'
+    );
+  }
+  assert.equal(resolveSpaceFreeNodeBinary(''), 'node');
   const resolved = resolveSpaceFreeNodeBinary(process.execPath);
   assert.equal(/\s/.test(resolved), false, `Expected space-free node binary, got: ${resolved}`);
-  assert.ok(resolved.length > 0);
+  assert.match(resolved, /^(?:[^\s]*\/)?node(?:\.exe)?$/i);
 });

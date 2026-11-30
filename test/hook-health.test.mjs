@@ -15,6 +15,7 @@ import {
 import { initBurnoff } from '../src/cli/init.mjs';
 import { runDoctor, formatDoctorReport } from '../src/cli/doctor.mjs';
 import { hasNativeNodeSqlite } from '../src/config/paths.mjs';
+import { getDatabaseSyncClass } from '../src/storage/sqlite-client.mjs';
 
 test('scanClaudeTranscriptHooks counts Burnoff hook runs, durations, errors, and ignores unrelated hooks', () => {
   assert.equal(isBurnoffHookCommand('node "/repo/hooks/pre-tool-use.mjs"'), true);
@@ -258,15 +259,34 @@ test('readAntigravityConversationDbMetrics returns schema_changed_fallback when 
   try {
     const fakeDb = path.join(tmpDir, 'schema-drift.db');
     fs.writeFileSync(fakeDb, 'stub', 'utf8');
-    const origModule = await import('node:sqlite');
     // Verify missing/corrupt DB returns clean fail-open response
     const missing = readAntigravityConversationDbMetrics(path.join(tmpDir, 'nonexistent.db'));
     assert.equal(missing.ok, false);
     assert.equal(missing.reason, 'missing_db');
 
-    if (origModule.DatabaseSync) {
+    const noSqlite = readAntigravityConversationDbMetrics(fakeDb, { DatabaseSyncClass: null });
+    assert.equal(noSqlite.ok, false);
+    assert.equal(noSqlite.reason, 'sqlite_unavailable');
+
+    class MockDriftedDb {
+      prepare(sql) {
+        return {
+          get: () => null,
+          all: () => (String(sql).includes('table_info(steps)') ? [{ name: 'id' }, { name: 'payload' }] : [])
+        };
+      }
+      close() {}
+    }
+    const mockDrifted = readAntigravityConversationDbMetrics(fakeDb, {
+      DatabaseSyncClass: MockDriftedDb
+    });
+    assert.equal(mockDrifted.ok, false);
+    assert.equal(mockDrifted.telemetryStatus, 'schema_changed_fallback');
+
+    const NativeDbCtor = getDatabaseSyncClass();
+    if (NativeDbCtor) {
       const realDbPath = path.join(tmpDir, 'drifted-schema.db');
-      const db = new origModule.DatabaseSync(realDbPath);
+      const db = new NativeDbCtor(realDbPath);
       db.exec('CREATE TABLE steps (id INTEGER PRIMARY KEY, payload BLOB);');
       db.prepare('INSERT INTO steps (id, payload) VALUES (1, ?)').run(Buffer.from('abc'));
       db.close();

@@ -121,13 +121,16 @@ test('BUG-19: planAntigravityShim & initBurnoff emit absolute space-free command
   assert.ok(initRes.antigravityHooksPath);
   const hooksDoc = JSON.parse(fs.readFileSync(initRes.antigravityHooksPath, 'utf8'));
   const preCmd = hooksDoc.burnoff.PreToolUse[0].hooks[0].command;
-  assert.match(preCmd, /^node [^\s]+ pre$/);
-  const scriptPath = preCmd.split(/\s+/)[1];
+  const cmdTokens = preCmd.trim().split(/\s+/);
+  assert.equal(cmdTokens.length, 3, `Expected 3 space-free tokens, got: ${preCmd}`);
+  assert.match(cmdTokens[0], /^(?:[^\s]*\/)?node(?:\.exe)?$/i);
+  assert.equal(cmdTokens[2], 'pre');
+  const scriptPath = cmdTokens[1];
   t.after(() => fs.rmSync(scriptPath, { force: true }));
   assert.equal(path.isAbsolute(scriptPath), true);
 
   for (const execCwd of [ws, path.join(ws, '.agents')]) {
-    const probe = spawnSync(process.execPath, [scriptPath, 'pre'], {
+    const probe = spawnSync(cmdTokens[0], [scriptPath, 'pre'], {
       cwd: execCwd,
       input: JSON.stringify({
         conversationId: 'b19-probe',
