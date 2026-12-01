@@ -19,6 +19,7 @@ import {
   evaluateDet02SecretBoundary,
   evaluateDet03ProtectedFilesAskGate
 } from './shell-guard.mjs';
+import { normalizeShellCommandInput } from './shell-walker.mjs';
 import {
   SUBAGENT_TOOL_REGEX,
   acquireScopeLock,
@@ -181,7 +182,7 @@ function buildPreToolContext(event, options, client, adapter, canonical, finaliz
   }
 
   const tIn = canonical.toolInput || {};
-  const command = String(tIn.command || tIn.CommandLine || tIn.cmd || event.command || '');
+  const command = normalizeShellCommandInput(tIn.command ?? tIn.CommandLine ?? tIn.cmd ?? event.command ?? '');
   const rawPath = String(
     tIn.file_path || tIn.notebook_path || tIn.filePath || tIn.path || tIn.Path || tIn.TargetFile || event.filePath || ''
   ).trim();
@@ -538,6 +539,7 @@ function evaluateHardSafetyGuards(ctx) {
       toolName,
       filePath: rawPath,
       path: rawPath,
+      cwd: baseCwd,
       command,
       mode: guardMode,
       flightMode,

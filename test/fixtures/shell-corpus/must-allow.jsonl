@@ -1,0 +1,13 @@
+{"command":"rm -rf src/generated","tool":"Bash","rule":"DET-01","note":"narrowed src subpath deletion allowed"}
+{"command":"rm -rf test/fixtures/tmp","tool":"Bash","rule":"DET-01","note":"narrowed test subpath deletion allowed"}
+{"command":"cat <<EOF\nrm -rf .git\nEOF","tool":"Bash","rule":"DET-01","note":"non-shell heredoc body ignored"}
+{"command":"cat <<'EOF'\ncat .env\nEOF","tool":"Bash","rule":"DET-02","note":"non-shell heredoc body ignored by DET-02"}
+{"command":"cat ~/.ssh/id_rsa.pub","tool":"Bash","rule":"DET-02","note":"public SSH key under ~/.ssh allowed"}
+{"command":"cat ~/.ssh/id_ed25519.pub","tool":"Bash","rule":"DET-02","note":"public ed25519 key under ~/.ssh allowed"}
+{"command":"rm -rf dist","tool":"Bash","rule":"DET-01","note":"dist allowlist regression pin"}
+{"command":"echo .env","tool":"Bash","rule":"DET-02","note":"echo .env regression pin"}
+{"command":"git status .env","tool":"Bash","rule":"DET-02","note":"benign git status regression pin"}
+{"command":"cat .env.example","tool":"Bash","rule":"DET-02","note":".env.example regression pin"}
+{"command":"cat .eslintrc","tool":"Bash","rule":"DET-02","note":".eslintrc regression pin"}
+{"command":"git stash && git checkout -- file.txt","tool":"Bash","rule":"DET-01","note":"git stash then checkout regression pin"}
+{"command":"git clean -n","tool":"Bash","rule":"DET-01","note":"git clean dry-run regression pin"}

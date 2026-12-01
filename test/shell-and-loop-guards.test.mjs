@@ -633,7 +633,7 @@ test('BUG-01 / BUG-09 / BUG-10: Windows backslash paths, protected repo deletion
   assert.equal(winDeleteRes.decision, 'deny');
   assert.equal(winDeleteRes.subType, 'DESTRUCTIVE_FS_WIPE');
 
-  // BUG-09: .git, lib/, packages/, app/, bin/, and src/* subdirs must be blocked; disposable build dirs allowed
+  // BUG-09: .git, lib/, packages/, app/, bin/, and root src/ must be blocked; disposable build dirs allowed
   for (const blockedDel of [
     'rm -rf .git',
     'rm -rf C:\\project\\.git',
@@ -641,7 +641,7 @@ test('BUG-01 / BUG-09 / BUG-10: Windows backslash paths, protected repo deletion
     'rm -rf packages/',
     'rm -rf app/',
     'rm -rf bin/',
-    'rm -rf ./src/guards'
+    'rm -rf ./src/'
   ]) {
     const r = evaluateDet01GitAndShellSafety({ toolName: 'Bash', command: blockedDel });
     assert.equal(r.decision, 'deny', `Expected DET-01 deny for: ${blockedDel}`);

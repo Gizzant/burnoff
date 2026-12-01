@@ -21,6 +21,7 @@ import {
   matchesNeverClampExt
 } from './read-clamp.mjs';
 import { SHELL_TOOL_REGEX } from './shell-guard.mjs';
+import { splitCommandSegments } from './shell-walker.mjs';
 import { normalizePlatformPathKey } from '../../hooks/hook-io.mjs';
 
 export const PHASE5_DEFAULTS = Object.freeze({
@@ -103,54 +104,6 @@ export function normalizeEditThrashPath(filePath = '', cwd = '') {
 function isExemptMcpConfigFile(filePath = '') {
   const base = path.basename(String(filePath || '').trim());
   return EXEMPT_MCP_CONFIG_RE.test(base);
-}
-
-function splitCommandSegments(command = '') {
-  const segments = [];
-  let current = '';
-  let inSingle = false;
-  let inDouble = false;
-  const text = String(command || '');
-
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    const next = text[i + 1] || '';
-
-    if (ch === '\\' && !inSingle && i + 1 < text.length) {
-      current += ch + next;
-      i += 1;
-      continue;
-    }
-    if (ch === '\'' && !inDouble) {
-      inSingle = !inSingle;
-      current += ch;
-      continue;
-    }
-    if (ch === '"' && !inSingle) {
-      inDouble = !inDouble;
-      current += ch;
-      continue;
-    }
-
-    if (!inSingle && !inDouble) {
-      if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
-        if (current.trim()) segments.push(current.trim());
-        current = '';
-        i += 1;
-        continue;
-      }
-      if (ch === ';' || ch === '\n') {
-        if (current.trim()) segments.push(current.trim());
-        current = '';
-        continue;
-      }
-    }
-
-    current += ch;
-  }
-
-  if (current.trim()) segments.push(current.trim());
-  return segments;
 }
 
 function tokenizeSimpleArgs(segment = '') {
@@ -489,7 +442,7 @@ export function evaluateDet07CommandOutputGuard(params = {}) {
 
   const maxBytes = Math.max(1024, Number(params.maxBytes ?? PHASE5_DEFAULTS.det07ReadBypassMaxBytes));
   const maxLines = Math.max(20, Number(params.maxLines ?? PHASE5_DEFAULTS.det07ReadBypassMaxLines));
-  const segments = splitCommandSegments(command);
+  const segments = splitCommandSegments(command, { splitPipes: false });
 
   let hit = null;
   for (const segment of segments) {

@@ -1,0 +1,7 @@
+{"command":"echo .git | xargs rm -rf","tool":"Bash","rule":"DET-01","note":"xargs destructive target"}
+{"command":"echo .env | xargs cat","tool":"Bash","rule":"DET-02","note":"xargs secret read"}
+{"command":"rm -rf $UNKNOWN_TARGET","tool":"Bash","rule":"DET-01","note":"unresolved variable in recursive delete"}
+{"command":"rm -r $UNKNOWN_DIR","tool":"Bash","rule":"DET-01","note":"unresolved variable in rm -r"}
+{"command":"cp .env.example .env","tool":"Bash","rule":"DET-02","note":"copy to .env ask regression pin"}
+{"command":"openssl x509 -in cert.pem","tool":"Bash","rule":"DET-02","note":"non-private cert ask regression pin"}
+{"command":"trash .git","tool":"Bash","rule":"DET-01","note":"trash protected .git regression pin"}

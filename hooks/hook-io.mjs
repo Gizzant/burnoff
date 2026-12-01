@@ -488,10 +488,14 @@ export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null
     }
   }
 
-  // Missing or non-file targets must be handled by the core engine.
+  // Missing, non-file, or symlink-to-sensitive targets must be handled by the core engine.
   try {
     const absExisting = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseCwd, rawPath);
     if (!fs.statSync(absExisting).isFile()) return false;
+    const realTarget = fs.realpathSync(absExisting);
+    if (SENSITIVE_SEGMENT_RE.test(realTarget) || BINARY_OR_MULTIMODAL_EXT_RE.test(realTarget)) {
+      return false;
+    }
   } catch {
     return false;
   }

@@ -1,0 +1,24 @@
+{"command":"sudo rm -rf .git","tool":"Bash","rule":"DET-01","note":"sudo wrapper around rm -rf .git"}
+{"command":"timeout 5 rm -rf .git","tool":"Bash","rule":"DET-01","note":"timeout duration + command wrapper"}
+{"command":"nice -n 10 rm -rf .git","tool":"Bash","rule":"DET-01","note":"nice -n option + command wrapper"}
+{"command":"env -u FOO rm -rf .git","tool":"Bash","rule":"DET-01","note":"env -u option + command wrapper"}
+{"command":"doas -u root rm -rf .git","tool":"Bash","rule":"DET-01","note":"doas wrapper"}
+{"command":"busybox rm -rf .git","tool":"Bash","rule":"DET-01","note":"busybox applet wrapper"}
+{"command":"if true; then rm -rf .git; fi","tool":"Bash","rule":"DET-01","note":"if/then/fi control flow"}
+{"command":"for x in .git; do rm -rf $x; done","tool":"Bash","rule":"DET-01","note":"for loop variable binding"}
+{"command":"D=.git; rm -rf $D","tool":"Bash","rule":"DET-01","note":"literal variable assignment and substitution"}
+{"command":"bash <<EOF\nrm -rf .git\nEOF","tool":"Bash","rule":"DET-01","note":"shell heredoc body"}
+{"command":"rm -rf .g?t","tool":"Bash","rule":"DET-01","note":"single-char wildcard glob matching .git"}
+{"command":"rm -rf .{g,x}it","tool":"Bash","rule":"DET-01","note":"brace expansion matching .git"}
+{"command":"rm -rf .g[i]t","tool":"Bash","rule":"DET-01","note":"bracket class glob matching .git"}
+{"command":"cat .\\env","tool":"Bash","rule":"DET-02","note":"backslash-escaped .env on POSIX"}
+{"command":"sudo cat .env","tool":"Bash","rule":"DET-02","note":"sudo wrapper around cat .env"}
+{"command":"timeout 5 cat .env","tool":"Bash","rule":"DET-02","note":"timeout wrapper around cat .env"}
+{"command":"if true; then cat .env; fi","tool":"Bash","rule":"DET-02","note":"control flow around cat .env"}
+{"command":"F=.env; cat $F","tool":"Bash","rule":"DET-02","note":"literal variable substitution for secret read"}
+{"command":"c\"a\"t .e\"n\"v","tool":"Bash","rule":"DET-02","note":"quote-splitting regression pin"}
+{"command":"git reset --hard","tool":"Bash","rule":"DET-01","note":"git reset --hard regression pin"}
+{"command":"git push --force origin main","tool":"Bash","rule":"DET-01","note":"git push --force regression pin"}
+{"command":"HUSKY=0 git commit -m ok","tool":"Bash","rule":"DET-01","note":"git hook env bypass regression pin"}
+{"command":"rm -rf src/","tool":"Bash","rule":"DET-01","note":"root src/ deletion regression pin"}
+{"command":"Remove-Item -Recurse -Force src","tool":"PowerShell","rule":"DET-01","note":"PowerShell root src deletion regression pin"}
