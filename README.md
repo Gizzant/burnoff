@@ -69,17 +69,17 @@ exit=2
 
 ## Measured Latency & Reproducible Proof
 
-Hooks run locally with a **warm workspace IPC daemon enabled by default** (`BURNOFF_AUTO_DAEMON=0` or `BURNOFF_NO_AUTO_DAEMON=1` to opt out) and optional native micro-shim ([`native/burnoff-shim.c`](native/burnoff-shim.c)), plus deterministic inline CLI filters (`git`, `pytest`, `jest`/`vitest`/`node --test`, `cargo`, `npm`) ahead of SQLite FTS5 archiving (`burnoff search`).
+Hooks run locally with a **warm workspace IPC daemon enabled by default** (`BURNOFF_AUTO_DAEMON=0` or `BURNOFF_NO_AUTO_DAEMON=1` to opt out), plus deterministic inline CLI filters (`git`, `pytest`, `jest`/`vitest`/`node --test`, `cargo`, `npm`) ahead of SQLite FTS5 archiving (`burnoff search`).
 
 | Check / Path | Mode | Observed Windows 11 (`Node v25.6.0`) | Evidence / Reproduction |
 | :--- | :--- | :---: | :--- |
 | Warm IPC daemon `PreToolUse` RPC | In-process RPC only (excludes Node spawn) | **`8.87 ms` median** | `node scripts/verify-hooks-fire.mjs` ([`HOOKS-FIRE.md`](HOOKS-FIRE.md)) |
-| End-to-end `node hooks/pre-tool-use.mjs` (warm daemon) | Full spawned Node hook (`~49.5 ms` raw Node floor; sub-`15 ms` needs compiled `native/burnoff-shim.c`) | **`80.7–82.6 ms` median** | 7-run `Bash`/`Read` warm-daemon check ([`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)) |
+| End-to-end `node hooks/pre-tool-use.mjs` (warm daemon) | Full spawned Node hook (`~49.5 ms` raw Node startup floor + warm daemon RPC) | **`80.7–82.6 ms` median** | 7-run `Bash`/`Read` warm-daemon check ([`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)) |
 | Cold `PreToolUse` CLI subprocess | Fallback when daemon cold | **`120–133 ms`** | `node scripts/verify-hooks-fire.mjs` ([`HOOKS-FIRE.md`](HOOKS-FIRE.md)) |
 | `PostToolUse` inline `pytest` filter | `<4 KB` inline compression | **`2,343 B -> 154 B`** | Preserves `FAILED` / tracebacks verbatim ([`cli-output-filters.mjs`](src/guards/cli-output-filters.mjs)) |
 | Multi-workload savings replay | Offline deterministic suite | **`65,825` est. tokens saved** | `node scripts/bench-savings.mjs` ([`bench/evidence/`](bench/evidence/README.md)) |
 
-> **Honest Measurement Caveat:** Inline token estimates use `bytes / 4` (±20–40% margin on dense code/JSON); `burnoff audit` and `burnoff pr-cost` read exact provider usage tokens whenever present and mark unrecognized models as `$0 (unpriced)` without fabricating rates.
+> **Honest Measurement & Threat-Model Caveat:** Inline token estimates use `bytes / 4` (±20–40% margin on dense code/JSON); `burnoff audit` and `burnoff pr-cost` read exact provider usage tokens whenever present and mark unrecognized models as `$0 (unpriced)` without fabricating rates. `DET-01`/`DET-02` are deterministic cooperative guardrails against accidental agent mistakes—static command inspection is not an OS sandbox against intentional evasion (`eval`, shell variable indirection, or symlinks).
 
 ## How Burnoff Compares
 

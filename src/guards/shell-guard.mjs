@@ -88,6 +88,7 @@ const SECRET_READ_EXFIL_BINS = new Set([
   'tr',
   'tee',
   'get-content',
+  'get-item',
   'gc',
   'type',
   'select-string',
@@ -426,6 +427,95 @@ function splitCommandSegments(commandLine = '', options = {}) {
   return segments;
 }
 
+function countUnquotedParenBalance(str = '', options = {}) {
+  const isPowerShell = Boolean(options?.isPowerShell);
+  let balance = 0;
+  let quoteChar = null;
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i];
+    if (quoteChar === "'") {
+      if (ch === "'") {
+        if (isPowerShell && str[i + 1] === "'") i += 1;
+        else quoteChar = null;
+      }
+      continue;
+    }
+    if (quoteChar === '"') {
+      if ((ch === '\\' || (isPowerShell && ch === '`')) && i + 1 < str.length) {
+        i += 1;
+      } else if (ch === '"') {
+        quoteChar = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quoteChar = ch;
+      continue;
+    }
+    if ((ch === '\\' || (isPowerShell && ch === '`')) && i + 1 < str.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === '(') balance += 1;
+    else if (ch === ')') balance -= 1;
+  }
+  return balance;
+}
+
+function stripOuterGroupTokens(segment = '', options = {}) {
+  let cur = String(segment || '').trim();
+  let changed = false;
+  for (let pass = 0; pass < 8 && cur; pass += 1) {
+    let didStep = false;
+    if (cur.startsWith('(')) {
+      cur = cur.slice(1).trimStart();
+      didStep = true;
+    } else if (cur === '{') {
+      cur = '';
+      didStep = true;
+    } else if (cur.startsWith('{') && /\s/.test(cur[1] || '')) {
+      cur = cur.slice(1).trimStart();
+      didStep = true;
+    }
+
+    if (cur === '}') {
+      cur = '';
+      didStep = true;
+    } else if (cur.endsWith(')') && countUnquotedParenBalance(cur, options) < 0) {
+      cur = cur.slice(0, -1).trimEnd();
+      didStep = true;
+    } else if (/[\s;]\}$/.test(cur)) {
+      cur = cur.slice(0, -1).trimEnd();
+      didStep = true;
+    }
+
+    if (!didStep) break;
+    changed = true;
+  }
+  return { text: cur, changed };
+}
+
+function expandGroupedSegments(commandLine = '', options = {}) {
+  const queue = splitCommandSegments(commandLine, options).map((s) => ({ text: s, depth: 0 }));
+  const out = [];
+  while (queue.length > 0) {
+    const item = queue.shift();
+    const { text, changed } = stripOuterGroupTokens(item.text, options);
+    if (!text) continue;
+    if (changed && item.depth < 6) {
+      const subSegments = splitCommandSegments(text, options);
+      if (subSegments.length > 1 || (subSegments.length === 1 && subSegments[0] !== item.text)) {
+        for (let i = subSegments.length - 1; i >= 0; i -= 1) {
+          queue.unshift({ text: subSegments[i], depth: item.depth + 1 });
+        }
+        continue;
+      }
+    }
+    out.push(text);
+  }
+  return out;
+}
+
 function checkForbiddenGitEnvAssignment(rawKey, rawVal) {
   const key = String(rawKey || '').trim().toUpperCase();
   const val = String(rawVal ?? '')
@@ -546,9 +636,9 @@ export function evaluateDet01GitAndShellSafety(params = {}, _depth = 0) {
     if (subVerdict.triggered) return subVerdict;
   }
 
-  // 2. Inspect individual segments after splitting on ;, &&, ||, |, newlines, &
+  // 2. Inspect individual segments after splitting on ;, &&, ||, |, newlines, & (and unwrapping (...) / { ... })
   let sawGitStashInCommand = false;
-  const segments = splitCommandSegments(command, { isPowerShell });
+  const segments = expandGroupedSegments(command, { isPowerShell });
   for (const segment of segments) {
     const rawTokens = tokenizeShellSegment(segment, { isPowerShell, preserveWindowsBackslash });
     if (rawTokens.length === 0) continue;
@@ -816,6 +906,44 @@ function isProtectedRecursiveDeleteTarget(rawArg = '') {
             decision: isStrictAutoMode ? 'deny' : 'ask',
             subType: 'TEST_FILE_DELETION',
             reason: `[Burnoff DET-01 Test Integrity Lock] Deleting test file "${deletedTestTarget}" via shell without explicit user instruction requires confirmation.`
+          };
+        }
+      }
+      continue;
+    }
+
+    if (bin === 'find' || bin === 'find.exe') {
+      const findArgs = rawTokens.slice(idx + 1);
+      const searchRoots = [];
+      for (const a of findArgs) {
+        if (a.startsWith('-') || a === '!' || a === '(') break;
+        searchRoots.push(a);
+      }
+      const hasDeleteFlag = findArgs.some((a) => String(a).toLowerCase() === '-delete');
+      let hasExecDelete = false;
+      for (let fi = 0; fi < findArgs.length - 1; fi += 1) {
+        const flag = String(findArgs[fi]).toLowerCase();
+        if (flag === '-exec' || flag === '-execdir') {
+          const execBin = String(findArgs[fi + 1] || '')
+            .replace(/^.*[\\/]/, '')
+            .toLowerCase();
+          if (['rm', 'rm.exe', 'unlink', 'unlink.exe', 'shred', 'rmdir'].includes(execBin)) {
+            hasExecDelete = true;
+            break;
+          }
+        }
+      }
+      if (hasDeleteFlag || hasExecDelete) {
+        const allExplicitTemp =
+          searchRoots.length > 0 &&
+          searchRoots.every((r) => isExplicitTempTarget(String(r).replace(/^['"]|['"]$/g, '')));
+        if (!allExplicitTemp) {
+          return {
+            detectorId: 'DET-01',
+            triggered: true,
+            decision: 'deny',
+            subType: 'DESTRUCTIVE_FS_WIPE',
+            reason: '[Burnoff DET-01 Destructive Shell Blocked] Destructive "find -delete" / "-exec rm" outside explicit temporary directories is forbidden.'
           };
         }
       }
@@ -1321,9 +1449,7 @@ const BENIGN_GLOB_SAMPLES = [
   'README.md',
   'package.json',
   'notes.txt',
-  '.gitignore',
-  '.eslintrc',
-  '.editorconfig'
+  '.gitignore'
 ];
 
 function shellGlobToRegExp(pattern = '') {
@@ -1573,7 +1699,7 @@ export function evaluateDet02SecretBoundary(params = {}, _depth = 0) {
       best = pickStricterVerdict(best, subVerdict);
     }
 
-    const segments = splitCommandSegments(command, { isPowerShell });
+    const segments = expandGroupedSegments(command, { isPowerShell });
     for (const seg of segments) {
       const rawTokens = tokenizeShellSegment(seg, { isPowerShell, preserveWindowsBackslash });
       if (rawTokens.length === 0) continue;
@@ -1605,6 +1731,26 @@ export function evaluateDet02SecretBoundary(params = {}, _depth = 0) {
               {
                 toolName: 'Bash',
                 command: rawTokens[cPos + 1],
+                mode: params.mode,
+                flightMode: params.flightMode,
+                secretAllow
+              },
+              _depth + 1
+            )
+          );
+        }
+      } else if (bin === 'cmd' || bin === 'cmd.exe') {
+        const cPos = rawTokens.findIndex(
+          (t, ti) => ti > binIdx && /^\/[ck]$/i.test(String(t || ''))
+        );
+        if (cPos !== -1 && cPos + 1 < rawTokens.length) {
+          const nestedCmd = rawTokens.slice(cPos + 1).join(' ');
+          best = pickStricterVerdict(
+            best,
+            evaluateDet02SecretBoundary(
+              {
+                toolName: 'cmd',
+                command: nestedCmd,
                 mode: params.mode,
                 flightMode: params.flightMode,
                 secretAllow

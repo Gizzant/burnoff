@@ -10,7 +10,7 @@ export const DEFAULT_INLINE_FILTER_MAX_TOKENS = 1500;
 export const DEFAULT_INLINE_FILTER_MIN_SAVED_TOKENS = 80;
 
 const ERROR_OR_SUMMARY_RE =
-  /(?:^|\b)(?:ERR!|ERROR|FAIL(?:ED|URES?)?|AssertionError|SyntaxError|TypeError|ReferenceError|Traceback|panic:|error\[E\d+\]|warning:|ERESOLVE|EEXIST|ENOENT|EPERM|Summary:|Short test summary info|\d+\s+(?:failed|passed|skipped|error))/i;
+  /(?:^|\b)(?:ERR!|ERROR|FAIL(?:ED|URES?)?|Traceback|panic:|error\[E\d+\]|warning:|ERESOLVE|EEXIST|ENOENT|EPERM|Summary:|Short test summary info|\d+\s+(?:failed|passed|skipped|error))|[A-Za-z0-9_]*(?:Error|Exception)\b|^\s*File\s+".*",\s+line\s+\d+|^\s*at\s+\S+.*:\d+/i;
 
 function extractPrimaryCommand(command = '') {
   const tokens = String(command || '').trim().split(/\s+/).filter(Boolean);
@@ -27,8 +27,21 @@ function filterGitOutput(rawOutput = '', sub = '') {
   const lines = String(rawOutput || '').split(/\r?\n/);
   if (sub === 'diff' || sub === 'show') {
     const out = [];
-    let contextStreak = 0;
+    const pendingContext = [];
     let collapsedLines = 0;
+    const flushContext = () => {
+      if (pendingContext.length === 0) return;
+      if (pendingContext.length <= 4) {
+        out.push(...pendingContext);
+      } else {
+        out.push(pendingContext[0], pendingContext[1]);
+        const omitted = pendingContext.length - 4;
+        out.push(`  [... ${omitted} unchanged context lines omitted ...]`);
+        out.push(pendingContext[pendingContext.length - 2], pendingContext[pendingContext.length - 1]);
+        collapsedLines += omitted;
+      }
+      pendingContext.length = 0;
+    };
     for (const line of lines) {
       if (
         line.startsWith('diff --git ') ||
@@ -39,23 +52,13 @@ function filterGitOutput(rawOutput = '', sub = '') {
         line.startsWith('+') ||
         line.startsWith('-')
       ) {
-        if (contextStreak > 4) {
-          out.push(`  [... ${contextStreak - 2} unchanged context lines omitted ...]`);
-          collapsedLines += contextStreak - 2;
-        }
-        contextStreak = 0;
+        flushContext();
         out.push(line);
       } else {
-        contextStreak += 1;
-        if (contextStreak <= 2) {
-          out.push(line);
-        }
+        pendingContext.push(line);
       }
     }
-    if (contextStreak > 4) {
-      out.push(`  [... ${contextStreak - 2} unchanged context lines omitted ...]`);
-      collapsedLines += contextStreak - 2;
-    }
+    flushContext();
     return { filtered: out.join('\n'), strategy: 'git-diff-context-trim', collapsedLines };
   }
 
@@ -83,11 +86,13 @@ function filterPytestOutput(rawOutput = '') {
   const lines = String(rawOutput || '').split(/\r?\n/);
   const out = [];
   let inFailureSection = false;
+  let inTraceback = false;
   let passedCount = 0;
 
   for (const line of lines) {
     if (/^={3,}\s*(?:FAILURES|ERRORS|short test summary info)\s*={3,}/i.test(line)) {
       inFailureSection = true;
+      inTraceback = false;
       out.push(line);
       continue;
     }
@@ -96,7 +101,20 @@ function filterPytestOutput(rawOutput = '') {
       continue;
     }
     if (/^\S+::\S+\s+PASSED(?:\s+\[\s*\d+%\])?$/i.test(line) || /^[.\s]+(?:\[\s*\d+%\])?$/.test(line.trim())) {
+      inTraceback = false;
       passedCount += 1;
+      continue;
+    }
+    if (
+      /^Traceback\s+\(most recent call last\):/i.test(line) ||
+      /^(?:[A-Za-z0-9_]*(?:Error|Exception)\b|ERROR collecting\b)/.test(line)
+    ) {
+      inTraceback = true;
+      out.push(line);
+      continue;
+    }
+    if (inTraceback) {
+      out.push(line);
       continue;
     }
     if (
@@ -122,7 +140,7 @@ function filterJsTestOutput(rawOutput = '') {
 
   for (const line of lines) {
     const trimmed = line.trim();
-    if (/^(?:✖|FAIL\s+|●\s+|not ok\s+\d+)/i.test(trimmed)) {
+    if (/^(?:✖|FAIL\s+|●\s+|not ok\s+\d+|ℹ\s+failing tests:)/i.test(trimmed)) {
       inFailBlock = true;
       out.push(line);
       continue;
@@ -135,7 +153,9 @@ function filterJsTestOutput(rawOutput = '') {
     if (
       inFailBlock ||
       ERROR_OR_SUMMARY_RE.test(line) ||
-      /^(?:ℹ|Test Files|Tests|Duration|Suites|pass|fail)\b/i.test(trimmed)
+      /^(?:ℹ|Test Files|Tests|Duration|Suites|pass|fail)\b/i.test(trimmed) ||
+      /^test at\b/i.test(trimmed) ||
+      /^\s*at\s+\S+/.test(line)
     ) {
       out.push(line);
     }

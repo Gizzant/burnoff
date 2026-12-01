@@ -96,3 +96,57 @@ test('PostToolUse emits inline filtered output directly without FTS5 second-turn
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Phase 1: preserves pre-collection pytest tracebacks, node --test failure blocks, and git diff pre-hunk context', () => {
+  // 1. Pre-collection pytest ImportError / ModuleNotFoundError / ValueError must keep full traceback + exception
+  const pyCrash = [
+    'ImportError while loading conftest while testing',
+    'Traceback (most recent call last):',
+    '  File "/app/tests/conftest.py", line 4, in <module>',
+    '    import missing_pkg',
+    "ModuleNotFoundError: No module named 'missing_pkg'",
+    ...Array.from({ length: 35 }, (_, i) => `tests/test_ok_${i}.py::test_pass PASSED`)
+  ].join('\n');
+  const pyCrashRes = applyDeterministicCliFilter('pytest', pyCrash, { minSavedTokens: 1 });
+  assert.equal(pyCrashRes.applied, true);
+  assert.match(pyCrashRes.output, /ImportError while loading conftest/);
+  assert.match(pyCrashRes.output, /File "\/app\/tests\/conftest\.py", line 4/);
+  assert.match(pyCrashRes.output, /import missing_pkg/);
+  assert.match(pyCrashRes.output, /ModuleNotFoundError: No module named 'missing_pkg'/);
+
+  // 2. node --test failure summary block & stack frames must remain intact
+  const nodeTestOut = [
+    ...Array.from({ length: 45 }, (_, i) => `✔ passes spec #${i + 1} (1.0ms)`),
+    'ℹ tests 46',
+    'ℹ pass 45',
+    'ℹ fail 1',
+    'ℹ failing tests:',
+    'test at test/sample.test.mjs:12:1',
+    '✖ broken invariant (3.1ms)',
+    '  AssertionError [ERR_ASSERTION]: 1 == 2',
+    '      at TestContext.<anonymous> (file:///app/test/sample.test.mjs:13:12)'
+  ].join('\n');
+  const nodeRes = applyDeterministicCliFilter('node --test', nodeTestOut, { minSavedTokens: 1 });
+  assert.equal(nodeRes.applied, true);
+  assert.match(nodeRes.output, /ℹ failing tests:/);
+  assert.match(nodeRes.output, /test at test\/sample\.test\.mjs:12:1/);
+  assert.match(nodeRes.output, /at TestContext\.<anonymous>/);
+
+  // 3. git diff must preserve 2 context lines immediately preceding the +/- hunk
+  const gitDiff = [
+    'diff --git a/src/app.mjs b/src/app.mjs',
+    'index 1111111..2222222 100644',
+    '--- a/src/app.mjs',
+    '+++ b/src/app.mjs',
+    '@@ -1,25 +1,26 @@',
+    ...Array.from({ length: 20 }, (_, i) => ` const ctx_${i} = ${i};`),
+    '-const oldVal = 1;',
+    '+const newVal = 2;'
+  ].join('\n');
+  const gitRes = applyDeterministicCliFilter('git diff', gitDiff, { minSavedTokens: 1 });
+  assert.equal(gitRes.applied, true);
+  assert.match(gitRes.output, /const ctx_0 = 0;/);
+  assert.match(gitRes.output, /const ctx_18 = 18;/);
+  assert.match(gitRes.output, /const ctx_19 = 19;/);
+  assert.match(gitRes.output, /\+const newVal = 2;/);
+});

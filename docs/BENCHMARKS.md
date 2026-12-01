@@ -24,7 +24,7 @@ npm run test:bench
 | `PostToolUse` (Claude `Bash` cold + FTS5 archive) | `143.5 ms` | `159.2 ms` | `136.0 ms` | `159.2 ms` |
 | `PreToolUse` (Claude `Read` bounded cold) | `146.6 ms` | `165.4 ms` | `143.5 ms` | `165.4 ms` |
 
-> **Latency Clarification:** `8.0 ms` measures the in-process daemon RPC round-trip (`tryFastDaemonRpc`) without Node startup overhead. True sub-`15 ms` end-to-end command-hook latency requires precompiled `native/burnoff-shim.c` binaries (otherwise Windows V8 process startup adds a `~49.5 ms` floor, putting full spawned warm hooks at `80.7–82.6 ms`).
+> **Latency Clarification:** `8.0 ms` measures the in-process daemon RPC round-trip (`tryFastDaemonRpc`) without Node startup overhead. Full spawned Node command hooks reflect the `~49.5 ms` Windows V8 process startup floor plus warm daemon RPC (`80.7–82.6 ms` end-to-end).
 
 ## 2. Reproducible 4-Workload Savings & Hard-Block Suite (`scripts/bench-savings.mjs`)
 

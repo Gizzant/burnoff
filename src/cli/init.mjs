@@ -694,6 +694,21 @@ export function resolveInitClients(clientOpt = 'claude', { cwd = process.cwd(), 
   return ['claude'];
 }
 
+const MANAGED_CLAUDE_HOOK_EVENTS = Object.freeze([
+  'PreToolUse',
+  'PreSkillShellCommand',
+  'PostToolUse',
+  'PostToolUseFailure',
+  'SessionStart',
+  'PreCompact',
+  'PermissionDenied',
+  'Stop',
+  'SubagentStop',
+  'PreModelSwitch',
+  'PostModelSwitch',
+  'UserPromptSubmit'
+]);
+
 /**
  * Installs Burnoff hooks for Claude Code (`.claude/settings.local.json`) and/or
  * Google Antigravity (`.agents/hooks.json` or `--global` `~/.gemini/config/hooks.json`).
@@ -799,19 +814,7 @@ export function initBurnoff(options = {}) {
         ? { ...current.hooks }
         : {};
 
-    const managedEvents = [
-      'PreToolUse',
-      'PreSkillShellCommand',
-      'PostToolUse',
-      'PostToolUseFailure',
-      'SessionStart',
-      'PreCompact',
-      'SubagentStop',
-      'PreModelSwitch',
-      'PostModelSwitch',
-      'UserPromptSubmit'
-    ];
-    for (const evt of managedEvents) {
+    for (const evt of MANAGED_CLAUDE_HOOK_EVENTS) {
       const prev = filterOutBurnoffMatcherGroups(nextHooks[evt]);
       const added = Array.isArray(hooks[evt]) ? hooks[evt] : null;
       if (added) {
@@ -952,52 +955,12 @@ export function uninstallBurnoff(options = {}) {
           ? { ...current.hooks }
           : {};
 
-      if (nextHooks.PreToolUse) {
-        const keptPre = filterOutBurnoffMatcherGroups(nextHooks.PreToolUse);
-        if (keptPre.length > 0) nextHooks.PreToolUse = keptPre;
-        else delete nextHooks.PreToolUse;
-      }
-      if (nextHooks.PreSkillShellCommand) {
-        const keptPreSkillShell = filterOutBurnoffMatcherGroups(nextHooks.PreSkillShellCommand);
-        if (keptPreSkillShell.length > 0) nextHooks.PreSkillShellCommand = keptPreSkillShell;
-        else delete nextHooks.PreSkillShellCommand;
-      }
-      if (nextHooks.PostToolUse) {
-        const keptPost = filterOutBurnoffMatcherGroups(nextHooks.PostToolUse);
-        if (keptPost.length > 0) nextHooks.PostToolUse = keptPost;
-        else delete nextHooks.PostToolUse;
-      }
-      if (nextHooks.PostToolUseFailure) {
-        const keptPostFail = filterOutBurnoffMatcherGroups(nextHooks.PostToolUseFailure);
-        if (keptPostFail.length > 0) nextHooks.PostToolUseFailure = keptPostFail;
-        else delete nextHooks.PostToolUseFailure;
-      }
-      if (nextHooks.SessionStart) {
-        const keptSessionStart = filterOutBurnoffMatcherGroups(nextHooks.SessionStart);
-        if (keptSessionStart.length > 0) nextHooks.SessionStart = keptSessionStart;
-        else delete nextHooks.SessionStart;
-      }
-      if (nextHooks.PreCompact) {
-        const keptPreCompact = filterOutBurnoffMatcherGroups(nextHooks.PreCompact);
-        if (keptPreCompact.length > 0) nextHooks.PreCompact = keptPreCompact;
-        else delete nextHooks.PreCompact;
-      }
-      if (nextHooks.SubagentStop) {
-        const keptSubagentStop = filterOutBurnoffMatcherGroups(nextHooks.SubagentStop);
-        if (keptSubagentStop.length > 0) nextHooks.SubagentStop = keptSubagentStop;
-        else delete nextHooks.SubagentStop;
-      }
-      for (const modelSwitchEvent of ['PreModelSwitch', 'PostModelSwitch']) {
-        if (nextHooks[modelSwitchEvent]) {
-          const keptModelSwitch = filterOutBurnoffMatcherGroups(nextHooks[modelSwitchEvent]);
-          if (keptModelSwitch.length > 0) nextHooks[modelSwitchEvent] = keptModelSwitch;
-          else delete nextHooks[modelSwitchEvent];
+      for (const evt of MANAGED_CLAUDE_HOOK_EVENTS) {
+        if (nextHooks[evt]) {
+          const kept = filterOutBurnoffMatcherGroups(nextHooks[evt]);
+          if (kept.length > 0) nextHooks[evt] = kept;
+          else delete nextHooks[evt];
         }
-      }
-      if (nextHooks.UserPromptSubmit) {
-        const keptUserPrompt = filterOutBurnoffMatcherGroups(nextHooks.UserPromptSubmit);
-        if (keptUserPrompt.length > 0) nextHooks.UserPromptSubmit = keptUserPrompt;
-        else delete nextHooks.UserPromptSubmit;
       }
 
       const nextSettings = { ...current };

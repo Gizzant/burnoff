@@ -664,3 +664,46 @@ test('BUG-01 / BUG-09 / BUG-10: Windows backslash paths, protected repo deletion
   });
   assert.equal(ioInline.decision, 'deny');
 });
+
+test('Phase 1: blocks subshell/brace groups, cmd /c secret reads, .e* globs, and destructive find -delete while allowing benign cases', () => {
+  const blockedPayloads = [
+    '(cat .env)',
+    '(cd sub && cat .env)',
+    '(git reset --hard)',
+    '{ git reset --hard; }',
+    'cmd /c "type .env"',
+    'cat .e*',
+    'find . -maxdepth 2 -delete',
+    'find src -name "*.js" -exec rm {} +'
+  ];
+  for (const command of blockedPayloads) {
+    const pre = runPreToolUseHook(
+      {
+        session_id: 'phase1-bypass-check',
+        tool_name: 'Bash',
+        tool_input: { command }
+      },
+      { persistState: false, recordLedger: false }
+    );
+    assert.equal(pre.exitCode, 2, `Expected exitCode 2 hard block for: ${command}`);
+  }
+
+  const allowedPayloads = [
+    'cat .eslintrc',
+    'cat .eslintrc.json',
+    'cat .editorconfig',
+    'git commit -m "update .env docs"',
+    'find /tmp/testdir -maxdepth 2 -delete'
+  ];
+  for (const command of allowedPayloads) {
+    const pre = runPreToolUseHook(
+      {
+        session_id: 'phase1-allow-check',
+        tool_name: 'Bash',
+        tool_input: { command }
+      },
+      { persistState: false, recordLedger: false }
+    );
+    assert.equal(pre.exitCode, 0, `Expected exitCode 0 allow for: ${command}`);
+  }
+});

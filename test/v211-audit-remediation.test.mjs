@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import {
   buildClaudeHooksConfig,
   initBurnoff,
-  planAntigravityShim
+  planAntigravityShim,
+  uninstallBurnoff
 } from '../src/cli/init.mjs';
 import { runDoctor } from '../src/cli/doctor.mjs';
 import { maybeSpawnAutoDaemon } from '../src/ipc/fast-client.mjs';
@@ -628,4 +629,34 @@ test('BUG-18: human-slug snooze aliases, Antigravity gitExcludeProtected, doctor
   assert.equal(doc.hooks.gitExcludeProtected, true, 'Antigravity-only repo should report gitExcludeProtected=true');
   const remainingIdx = fs.readdirSync(cacheDir).filter((f) => f.endsWith('.idx.json'));
   assert.ok(remainingIdx.length <= 100, `Expected <=100 .idx.json files after doctor --gc, got ${remainingIdx.length}`);
+});
+
+test('Phase 1: initBurnoff persists PermissionDenied & Stop hooks to settings.local.json and uninstallBurnoff removes them', (t) => {
+  const dir = makeTmpDir(t, 'burnoff-p1-init-');
+  const repo = path.join(dir, 'repo');
+  initTempGitRepo(repo);
+
+  initBurnoff({
+    cwd: repo,
+    homeDir: dir,
+    client: 'claude',
+    useShim: false,
+    packageRoot: REPO_ROOT,
+    claudeVersion: '2.1.332'
+  });
+
+  const settingsPath = path.join(repo, '.claude', 'settings.local.json');
+  const installed = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  assert.ok(Array.isArray(installed.hooks?.PermissionDenied) && installed.hooks.PermissionDenied.length > 0);
+  assert.ok(Array.isArray(installed.hooks?.Stop) && installed.hooks.Stop.length > 0);
+
+  // Add a custom non-Burnoff setting so settings.local.json stays on disk after uninstallBurnoff
+  installed.customFlag = true;
+  fs.writeFileSync(settingsPath, JSON.stringify(installed, null, 2), 'utf8');
+
+  uninstallBurnoff({ cwd: repo, homeDir: dir, client: 'claude' });
+  const afterUninstall = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  assert.equal(afterUninstall.customFlag, true);
+  assert.equal(afterUninstall.hooks?.PermissionDenied, undefined);
+  assert.equal(afterUninstall.hooks?.Stop, undefined);
 });
