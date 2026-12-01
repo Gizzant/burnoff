@@ -55,6 +55,13 @@
  * @property {Record<string, any>} [updatedInput]
  * @property {boolean} [ring0]
  * @property {string} [subType]
+ * @property {string} [snoozeTarget]
+ * @property {boolean} [continueOnSnooze]
+ * @property {string} [ledgerCategory]
+ * @property {boolean} [ring0Violation]
+ * @property {boolean} [recordLedgerOnDeny]
+ * @property {boolean} [recordLedgerOnAsk]
+ * @property {Record<string, any>} [rawResponse]
  */
 
 /**
@@ -106,6 +113,7 @@
  * @property {string} stage
  * @property {string[] | RegExp | '*'} tools
  * @property {(ctx: PreToolContext) => Verdict | null} evaluate
+ * @property {(ctx: PreToolContext, verdict?: Verdict) => void} [onSnoozed]
  */
 
 /**

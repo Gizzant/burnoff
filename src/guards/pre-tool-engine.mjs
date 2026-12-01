@@ -14,12 +14,7 @@ import { getHomeDir } from '../config/paths.mjs';
 import { computeTotalPromptTokens } from '../config/loader.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { recordInterventionSavings, recordSavingsReceipt } from '../storage/ledger.mjs';
-import {
-  SHELL_TOOL_REGEX,
-  evaluateDet01GitAndShellSafety,
-  evaluateDet02SecretBoundary,
-  evaluateDet03ProtectedFilesAskGate
-} from './shell-guard.mjs';
+import { SHELL_TOOL_REGEX } from './shell-guard.mjs';
 import { normalizeShellCommandInput } from './shell-walker.mjs';
 import {
   SUBAGENT_TOOL_REGEX,
@@ -27,7 +22,6 @@ import {
   evaluateDet04ConsecutiveFailures,
   evaluateDet05SubagentFanout,
   evaluateSubagentModelInheritance,
-  evaluateScopeAndQuotaBrake,
   extractModuleDir,
   normalizeScopePath,
   readBreakerStateSnapshot,
@@ -61,11 +55,10 @@ import {
   evaluateSleepAndPoll,
   isBashWorkspaceEditCommand
 } from './round-trip-detectors.mjs';
+import { runPreToolRules } from './rules/index.mjs';
 
 const READ_TOOL_REGEX = /^(?:Read|read_file|view_file)$/i;
 const DISCOVERY_TOOL_REGEX = /^(?:Read|Grep|Glob|read_file|view_file|grep_search|find_by_name|list_dir)$/i;
-const EDIT_WRITE_OR_READ_REGEX =
-  /^(?:Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|read_file|view_file|grep_search)$/i;
 const EDIT_WRITE_SCOPE_LOCK_REGEX = /^(?:Edit|Write|MultiEdit|NotebookEdit)$/i;
 const ANY_WORKSPACE_EDIT_TOOL_RE =
   /^(?:Edit|Write|MultiEdit|NotebookEdit|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content)$/i;
@@ -73,7 +66,6 @@ const RASTER_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|tiff)$/i;
 const PDF_EXT_RE = /\.pdf$/i;
 const ALWAYS_ON_RULES_OR_MCP_RE = /(?:^|\/)(?:claude\.md|agents\.md|gemini\.md|\.mcp\.json)$/i;
 const SUBAGENT_DEFINITION_FILE_RE = /(?:^|\/)\.claude\/agents\/[^/]+\.md$/i;
-const SELF_TRANSCRIPT_JSONL_RE = /(?:^|[\\/])\.claude[\\/]projects[\\/][^\r\n'"]*?\.jsonl(?:\b|['"\s]|$)/i;
 
 function countConfiguredMcpServers(baseCwd, homeDirOption) {
   const names = new Set();
@@ -408,187 +400,6 @@ function buildPreToolContext(event, options, client, adapter, canonical, finaliz
     appendAdvisory,
     handlePhase5Verdict
   };
-}
-
-function evaluateHardSafetyGuards(ctx) {
-  const {
-    event,
-    options,
-    toolName,
-    sessionId,
-    cwdOptions,
-    baseCwd,
-    guardsCfg,
-    shouldPersistState,
-    canRecordLedger,
-    priorSnap,
-    command,
-    rawPath,
-    modelId,
-    lastUserInput,
-    guardMode,
-    flightMode,
-    ownerId,
-    isSubagent,
-    strictScopeLockDeny,
-    finalize,
-    evaluateAskWithSnooze,
-    appendAdvisory,
-    state
-  } = ctx;
-
-  // 1. DET-20: Concurrent file-scope locks & quota hard brakes
-  if (guardsCfg.scopeLockEnabled !== false) {
-    const isReadOp = READ_TOOL_REGEX.test(toolName);
-    const det20 = evaluateScopeAndQuotaBrake(
-      {
-        targetFilePath: EDIT_WRITE_OR_READ_REGEX.test(toolName) ? rawPath : '',
-        isRead: isReadOp,
-        isSubagent,
-        toolName,
-        ownerId,
-        rateLimits: event.rateLimits || options.rateLimits || {}
-      },
-      {
-        ...cwdOptions,
-        persistReadScope: shouldPersistState,
-        scopeLockStrictDeny: strictScopeLockDeny
-      }
-    );
-    if (det20.triggered) {
-      if (det20.decision === 'deny') {
-        return finalize({
-          exitCode: 2,
-          stdout: '',
-          stderr: det20.reason,
-          verdict: det20
-        });
-      }
-      if (det20.decision === 'ask') {
-        const evaluated = evaluateAskWithSnooze(det20, rawPath);
-        if (!evaluated.snoozed) {
-          return evaluated.response;
-        }
-        state.det20SnoozedOrPaused = true;
-      } else {
-        state.advisoryNotice = det20;
-      }
-    }
-  }
-
-  // 2. DET-01: Destructive Shell & Git Safety
-  if (guardsCfg.det01Enabled !== false && SHELL_TOOL_REGEX.test(toolName) && command) {
-    const det01 = evaluateDet01GitAndShellSafety({
-      toolName,
-      command,
-      mode: event.mode ?? options.mode ?? guardsCfg.mode ?? 'guard',
-      flightMode: event.flightMode ?? options.flightMode,
-      recentGitStashAtMs: event.recentGitStashAtMs ?? options.recentGitStashAtMs ?? priorSnap?.lastGitStashAtMs ?? null,
-      strictTestIntegrity:
-        options.strictTestIntegrity ?? event.strictTestIntegrity ?? guardsCfg.strictTestIntegrity ?? false,
-      lastUserInput,
-      nowMs: options.nowMs
-    });
-    if (det01.triggered) {
-      if (det01.decision === 'ask') {
-        return evaluateAskWithSnooze(det01, command).response;
-      }
-      if (canRecordLedger) {
-        recordSavingsReceipt(
-          {
-            sessionId,
-            cwd: baseCwd,
-            category: 'RING0_VIOLATION_BLOCKED',
-            detectorId: det01.detectorId,
-            ring0Violation: true,
-            modelId,
-            savedTokens: 0,
-            savedUSD: 0,
-            detail: det01.reason
-          },
-          cwdOptions
-        );
-      }
-      return finalize({
-        exitCode: 2,
-        stdout: '',
-        stderr: det01.reason,
-        verdict: det01
-      });
-    }
-  }
-
-  // 3. DET-02: Secret & Credential Boundary
-  if (guardsCfg.det02Enabled !== false) {
-    const det02 = evaluateDet02SecretBoundary({
-      toolName,
-      filePath: rawPath,
-      path: rawPath,
-      cwd: baseCwd,
-      command,
-      mode: guardMode,
-      flightMode,
-      secretAllow: options.secretAllow ?? guardsCfg.secretAllow ?? []
-    });
-    if (det02.triggered) {
-      if (det02.decision === 'ask') {
-        return evaluateAskWithSnooze(det02, rawPath || command).response;
-      }
-      if (canRecordLedger) {
-        recordSavingsReceipt(
-          {
-            sessionId,
-            cwd: baseCwd,
-            category: 'RING0_VIOLATION_BLOCKED',
-            detectorId: det02.detectorId,
-            ring0Violation: true,
-            modelId,
-            savedTokens: 0,
-            savedUSD: 0,
-            detail: det02.reason
-          },
-          cwdOptions
-        );
-      }
-      return finalize({
-        exitCode: 2,
-        stdout: '',
-        stderr: det02.reason,
-        verdict: det02
-      });
-    }
-  }
-
-  // 3b. BO-SEC-09: Self-transcript JSONL read advisory (prevents cch= billing hash echo)
-  if (guardsCfg.selfTranscriptReadGuardEnabled !== false) {
-    const isSelfTranscriptTarget =
-      ((READ_TOOL_REGEX.test(toolName) || /^(?:Grep|Glob)$/i.test(toolName)) &&
-        SELF_TRANSCRIPT_JSONL_RE.test(rawPath)) ||
-      (SHELL_TOOL_REGEX.test(toolName) && SELF_TRANSCRIPT_JSONL_RE.test(command));
-    if (isSelfTranscriptTarget) {
-      state.advisoryNotice = appendAdvisory(state.advisoryNotice, {
-        detectorId: 'BO-SEC-09',
-        triggered: true,
-        decision: 'allow',
-        subType: 'SELF_TRANSCRIPT_READ',
-        reason:
-          '[Burnoff BO-SEC-09 Self-Transcript Read Advisory] Reading or shelling into ~/.claude/projects/.../*.jsonl risks echoing per-request cch= billing hashes back into context and busting the prompt cache (#40652). Prefer `npx burnoff audit` or strip cch= tokens before printing.'
-      });
-    }
-  }
-
-  // 4. DET-03: Protected Migration, Lockfile & Workflow Ask Gate
-  if (guardsCfg.det03Enabled !== false) {
-    const det03 = evaluateDet03ProtectedFilesAskGate({
-      toolName,
-      filePath: rawPath
-    });
-    if (det03.triggered && det03.decision === 'ask') {
-      return evaluateAskWithSnooze(det03, rawPath).response;
-    }
-  }
-
-  return null;
 }
 
 function evaluateLoopAndEditGuards(ctx) {
@@ -1955,7 +1766,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
 
   const ctx = buildPreToolContext(event, options, client, adapter, canonical, finalize);
   return (
-    evaluateHardSafetyGuards(ctx) ||
+    runPreToolRules(ctx, { stages: ['hard_safety'] }) ||
     evaluateLoopAndEditGuards(ctx) ||
     evaluateRuntimeTelemetryAndHabitGuards(ctx) ||
     evaluateBoundedReadAndIntervalCache(ctx) ||
