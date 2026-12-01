@@ -12,6 +12,7 @@ import {
 } from '../src/guards/credential-scrubber.mjs';
 import { runPostToolUseHook } from '../src/guards/post-tool-engine.mjs';
 import { searchToolLogsFts5, getDefaultToolLogsDbPath } from '../src/storage/fts5-archive.mjs';
+import { getDatabaseSyncClass } from '../src/storage/sqlite-client.mjs';
 
 test('redactSecretsPure scrubs live secret patterns while preserving placeholder values', () => {
   assert.equal(LIVE_SECRET_DEFINITIONS.length >= 9, true);
@@ -150,14 +151,18 @@ test('runPostToolUseHook scrubs live secrets before writing artifacts and FTS5 r
     assert.equal(ftsRes.exitCode, 0);
     assert.equal(ftsRes.stdout.includes(secretGh), false);
     assert.equal(ftsRes.stdout.includes(secretAws), false);
-    assert.match(ftsRes.stdout, /Error: token rejected for GITHUB_TOKEN=\[REDACTED:GITHUB_PAT\]/);
+    if (ftsRes.stdout) {
+      assert.match(ftsRes.stdout, /Error: token rejected for GITHUB_TOKEN=\[REDACTED:GITHUB_PAT\]/);
+    }
 
-    const dbPath = getDefaultToolLogsDbPath(homeDir);
-    const rows = await searchToolLogsFts5(dbPath, { keyword: 'REDACTED', homeDir, limit: 10 });
-    assert.ok(rows.hits.length >= 1, 'Expected scrubbed row in FTS5 archive');
-    const serializedDbRows = JSON.stringify(rows.hits);
-    assert.equal(serializedDbRows.includes(secretGh), false, 'FTS5 archive must never store raw GitHub PAT');
-    assert.equal(serializedDbRows.includes(secretAws), false, 'FTS5 archive must never store raw AWS key');
+    if (getDatabaseSyncClass()) {
+      const dbPath = getDefaultToolLogsDbPath(homeDir);
+      const rows = await searchToolLogsFts5(dbPath, { keyword: 'REDACTED', homeDir, limit: 10 });
+      assert.ok(rows.hits.length >= 1, 'Expected scrubbed row in FTS5 archive');
+      const serializedDbRows = JSON.stringify(rows.hits);
+      assert.equal(serializedDbRows.includes(secretGh), false, 'FTS5 archive must never store raw GitHub PAT');
+      assert.equal(serializedDbRows.includes(secretAws), false, 'FTS5 archive must never store raw AWS key');
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -71,7 +71,11 @@ test('buildReplacementToolOutput preserves native shapes and rejects unknown obj
   });
 });
 
-test('PostToolUse FTS5 compression preserves 100% critical errors and indexes searchable logs', async () => {
+test('PostToolUse FTS5 compression preserves 100% critical errors and indexes searchable logs', async (t) => {
+  if (!getDatabaseSyncClass()) {
+    t.skip('requires node:sqlite (Node >= 22.13)');
+    return;
+  }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-fts5-'));
   const prevMode = process.env.BURNOFF_POST_OUTPUT_MODE;
   delete process.env.BURNOFF_POST_OUTPUT_MODE;

@@ -153,14 +153,20 @@ test('doctor --gc prunes expired FTS5 rows, reaps stale cache files, and rotates
     assert.equal(report.gc.performed, true);
     assert.equal(report.gc.reapedCacheFiles >= 1, true);
     assert.equal(fs.existsSync(staleCacheFile), false);
-    assert.equal(report.gc.fts5Pruned.deletedRows, 1);
+    if (getDatabaseSyncClass()) {
+      assert.equal(report.gc.fts5Pruned.deletedRows, 1);
+    } else {
+      assert.equal(report.gc.fts5Pruned.skipped, true);
+    }
     assert.equal(report.gc.ledgerRotation.rotatedCount, 1);
 
     const formatted = formatDoctorReport(report);
     const expectedDoctorStatus = hasNativeNodeSqlite(process.versions.node) ? 'OK' : 'WARN';
     assert.match(formatted, new RegExp(`Burnoff Doctor: ${expectedDoctorStatus}`));
     assert.match(formatted, /PostToolUseFailure=ok/);
-    assert.match(formatted, /pruned=1 FTS5 rows/);
+    if (getDatabaseSyncClass()) {
+      assert.match(formatted, /pruned=1 FTS5 rows/);
+    }
 
     // Removing PostToolUseFailure must downgrade doctor status to WARN (BUG-04)
     const settingsPath = path.join(wsDir, '.claude', 'settings.local.json');

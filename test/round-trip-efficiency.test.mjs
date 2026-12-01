@@ -20,6 +20,7 @@ import {
 import { runPreToolUseHook } from '../src/guards/pre-tool-engine.mjs';
 import { runPostToolUseHook } from '../src/guards/post-tool-engine.mjs';
 import { auditClaudeSessions, formatAuditReport } from '../src/cli/audit.mjs';
+import { getDatabaseSyncClass } from '../src/storage/sqlite-client.mjs';
 
 function makeTmpDir(prefix = 'burnoff-rt-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -164,7 +165,11 @@ test('BO-CMD-01 trips at 3 re-filtered runs in PreToolUse, ignores > build.log, 
   }
 });
 
-test('BO-CMD-01 catches previously archived non-verification commands and points to burnoff search', () => {
+test('BO-CMD-01 catches previously archived non-verification commands and points to burnoff search', (t) => {
+  if (!getDatabaseSyncClass()) {
+    t.skip('requires node:sqlite (Node >= 22.13)');
+    return;
+  }
   const tmp = makeTmpDir('burnoff-cmd01-arch-');
   try {
     const dbPath = path.join(tmp, 'tool_logs.db');

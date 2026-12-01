@@ -31,6 +31,7 @@ import {
 } from '../src/storage/fts5-archive.mjs';
 import {
   detectLegacyFallbackDb,
+  getDatabaseSyncClass,
   isSqliteUnavailable,
   openBurnoffDb
 } from '../src/storage/sqlite-client.mjs';
@@ -292,7 +293,9 @@ test('BUG-05 & BUG-06: hook ledger & FTS5 writes go to homeDir, appear in doctor
 
     const docReport = await runDoctor({ cwd: repoDir, homeDir, skipDaemonCheck: true });
     assert.equal(docReport.status, hasNativeNodeSqlite(process.versions.node) ? 'OK' : 'WARN');
-    assert.ok(docReport.fts5.logCount >= 1);
+    if (getDatabaseSyncClass()) {
+      assert.ok(docReport.fts5.logCount >= 1);
+    }
     assert.ok(docReport.ledger.avoidedWriteUSD > 0);
     assert.ok(docReport.ledger.entryCount >= 1);
   } finally {
@@ -419,7 +422,11 @@ test('BUG-11, BUG-12, BUG-21: offset-only Read rejected, chained/extension secre
   assert.equal(rmSrc.decision, 'deny');
 });
 
-test('BUG-14 & BUG-17: burnoff search --json turn-12 needle finds row past limit=10', async () => {
+test('BUG-14 & BUG-17: burnoff search --json turn-12 needle finds row past limit=10', async (t) => {
+  if (!getDatabaseSyncClass()) {
+    t.skip('requires node:sqlite (Node >= 22.13)');
+    return;
+  }
   const tmpDir = makeTmp('burnoff-bug1417-');
   const homeDir = path.join(tmpDir, 'home');
   const dbPath = path.join(homeDir, '.burnoff', 'cache', 'tool_logs_fts5.db');
