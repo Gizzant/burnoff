@@ -7,14 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { compileGlobRegExp } from '../config/glob.mjs';
-import {
-  detectPowerShellSyntax,
-  normalizeShellCommandInput,
-  tokenizeShellSegment,
-  walkCommands
-} from './shell-walker.mjs';
-
-export { tokenizeShellSegment };
+import { detectPowerShellSyntax, normalizeShellCommandInput, walkCommands } from './shell-walker.mjs';
 
 export const SHELL_TOOL_REGEX = /^(Bash|PowerShell|pwsh|cmd|sh|Shell|run_command|execute_bash|mcp__.*shell.*)$/i;
 export const EDIT_WRITE_TOOL_REGEX = /^(Edit|Write|MultiEdit|NotebookEdit)$/i;
@@ -269,7 +262,7 @@ function isSingleProtectedDeleteTarget(rawArg = '') {
     return true;
   }
   const stripped = norm.replace(/\/+$/, '').replace(/^\.\//, '');
-  if (norm === '.' || norm === './' || stripped === '' || stripped === '*') {
+  if (norm === '.' || norm === './' || stripped === '..' || stripped === '' || stripped === '*') {
     return true;
   }
   if (/(?:^|\/)\.git(?:\/|$)/i.test(stripped)) {
@@ -624,7 +617,7 @@ function checkGitCommand(cmd, ctx) {
       }
       if (
         subcommand === 'push' &&
-        (arg === '--force' || arg === '-f') &&
+        (arg === '--force' || arg === '-f' || /^\+[A-Za-z0-9_./:-]+$/.test(arg)) &&
         !subArgs.some((a) => a.startsWith('--force-with-lease'))
       ) {
         return det01Deny(
@@ -1178,7 +1171,6 @@ export default {
   EDIT_WRITE_TOOL_REGEX,
   SEARCH_READ_TOOL_REGEX,
   isShellToolName,
-  tokenizeShellSegment,
   hasExplicitTestModifyIntent,
   evaluateDet01GitAndShellSafety,
   evaluateDet02SecretBoundary,

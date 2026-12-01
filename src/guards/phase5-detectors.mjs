@@ -21,7 +21,7 @@ import {
   matchesNeverClampExt
 } from './read-clamp.mjs';
 import { SHELL_TOOL_REGEX } from './shell-guard.mjs';
-import { splitCommandSegments } from './shell-walker.mjs';
+import { walkCommands } from './shell-walker.mjs';
 import { normalizePlatformPathKey } from '../../hooks/hook-io.mjs';
 
 export const PHASE5_DEFAULTS = Object.freeze({
@@ -53,6 +53,30 @@ const TEST_FILE_PATH_RE = /(?:^|\/)(?:tests?|__tests__|spec)(?:\/|$)|\.(?:test|s
 
 const VERIFICATION_SHELL_RE =
   /\b(?:npm\s+(?:test|run\s+(?:test|build|lint|check|typecheck)\b)|npx\s+(?:vitest|jest|mocha|tsc|eslint|prettier|playwright|cypress|burnoff\s+(?:doctor|audit))\b|pnpm\s+(?:test|build|lint)|yarn\s+(?:test|build|lint)|node\s+--test\b|pytest\b|python(?:3)?\s+-m\s+(?:pytest|unittest)\b|cargo\s+(?:test|check|build|clippy)\b|go\s+(?:test|vet|build)\b|dotnet\s+(?:test|build)\b|mvn\s+test\b|gradle\s+test\b|tsc\b|eslint\b|ruff\b|mypy\b|git\s+(?:stash|commit|status|diff)\b)/i;
+
+const BOUNDING_PIPE_BINS = new Set([
+  'head',
+  'tail',
+  'wc',
+  'grep',
+  'egrep',
+  'fgrep',
+  'rg',
+  'jq',
+  'awk',
+  'sed',
+  'cut',
+  'sort',
+  'uniq',
+  'less',
+  'more',
+  'select-object',
+  'measure-object',
+  'select-string',
+  'out-null',
+  'out-file',
+  'format-table'
+]);
 
 const BOUNDING_PIPE_RE =
   /\|\s*(?:head|tail|wc|grep|egrep|fgrep|rg|jq|awk|sed|cut|sort|uniq|less|more|Select-Object|Measure-Object|Select-String|Out-Null|Out-File|Format-Table)\b/i;
@@ -444,10 +468,23 @@ export function evaluateDet07CommandOutputGuard(params = {}) {
 
   const maxBytes = Math.max(1024, Number(params.maxBytes ?? PHASE5_DEFAULTS.det07ReadBypassMaxBytes));
   const maxLines = Math.max(20, Number(params.maxLines ?? PHASE5_DEFAULTS.det07ReadBypassMaxLines));
-  const segments = splitCommandSegments(command, { splitPipes: false });
 
   let hit = null;
-  for (const segment of segments) {
+  for (const inv of walkCommands(command, { toolName })) {
+    if (inv.pipedTo && BOUNDING_PIPE_BINS.has(String(inv.pipedTo).toLowerCase())) {
+      continue;
+    }
+    if ((inv.redirects || []).some((r) => /^(?:>>?|1>>?|&>>?)$/.test(String(r?.op || '')))) {
+      continue;
+    }
+    if (/<</.test(String(inv.rawSegment || ''))) {
+      continue;
+    }
+    const segment = inv.bin
+      ? [inv.rawBin || inv.bin, ...(inv.rawArgs || [])].join(' ').trim()
+      : String(inv.rawSegment || '').trim();
+    if (!segment) continue;
+
     hit =
       inspectReadBypassSegment(segment, {
         cwd: params.cwd,

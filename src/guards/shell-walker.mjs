@@ -4,6 +4,9 @@
  * Zero external dependencies.
  */
 
+export const MAX_WALK_INPUT_CHARS = 32_768;
+export const MAX_WALK_INVOCATIONS = 256;
+
 export function normalizeShellCommandInput(command) {
   if (Array.isArray(command)) {
     return command
@@ -86,7 +89,7 @@ function unescapePosixToken(token = '') {
  * Supports both POSIX backslash escapes and PowerShell backtick escapes / `&` call operator.
  * When `preserveWindowsBackslash === 'auto'`, Windows drive/UNC/relative paths preserve `\` per token.
  */
-export function tokenizeShellSegment(commandSegment = '', options = {}) {
+function tokenizeShellSegment(commandSegment = '', options = {}) {
   const tokens = [];
   const str = String(commandSegment || '').trim();
   const isPowerShell = Boolean(options?.isPowerShell);
@@ -263,7 +266,7 @@ export function extractCommandSubstitutions(commandLine = '', options = {}) {
   return extracted;
 }
 
-export function splitCommandSegments(commandLine = '', options = {}) {
+function splitCommandSegmentsWithMeta(commandLine = '', options = {}) {
   const segments = [];
   const str = String(commandLine || '');
   const isPowerShell = Boolean(options?.isPowerShell);
@@ -271,6 +274,14 @@ export function splitCommandSegments(commandLine = '', options = {}) {
   let current = '';
   let quoteChar = null;
   let subshellDepth = 0;
+
+  const pushSeg = (pipedToNext = false) => {
+    const trimmed = current.trim();
+    if (trimmed) {
+      segments.push({ text: trimmed, pipedToNext });
+    }
+    current = '';
+  };
 
   for (let i = 0; i < str.length; i++) {
     const ch = str[i];
@@ -323,21 +334,18 @@ export function splitCommandSegments(commandLine = '', options = {}) {
     }
 
     if (ch === ';' || ch === '\n' || ch === '\r') {
-      if (current.trim()) segments.push(current.trim());
-      current = '';
+      pushSeg(false);
       continue;
     }
 
     if ((ch === '&' && str[i + 1] === '&') || (ch === '|' && str[i + 1] === '|')) {
-      if (current.trim()) segments.push(current.trim());
-      current = '';
+      pushSeg(false);
       i += 1;
       continue;
     }
 
     if (ch === '|' && splitPipes) {
-      if (current.trim()) segments.push(current.trim());
-      current = '';
+      pushSeg(true);
       if (str[i + 1] === '&') i += 1;
       continue;
     }
@@ -353,17 +361,14 @@ export function splitCommandSegments(commandLine = '', options = {}) {
       nextChar !== '>' &&
       nextChar !== '&'
     ) {
-      segments.push(current.trim());
-      current = '';
+      pushSeg(false);
       continue;
     }
 
     current += ch;
   }
 
-  if (current.trim()) {
-    segments.push(current.trim());
-  }
+  pushSeg(false);
   return segments;
 }
 
@@ -435,25 +440,34 @@ function stripOuterGroupTokens(segment = '', options = {}) {
   return { text: cur, changed };
 }
 
-export function expandGroupedSegments(commandLine = '', options = {}) {
-  const queue = splitCommandSegments(commandLine, options).map((s) => ({ text: s, depth: 0 }));
+function expandGroupedSegmentsWithMeta(commandLine = '', options = {}) {
+  const queue = splitCommandSegmentsWithMeta(commandLine, options).map((s) => ({ ...s, depth: 0 }));
   const out = [];
   while (queue.length > 0) {
     const item = queue.shift();
     const { text, changed } = stripOuterGroupTokens(item.text, options);
     if (!text) continue;
     if (changed && item.depth < 6) {
-      const subSegments = splitCommandSegments(text, options);
-      if (subSegments.length > 1 || (subSegments.length === 1 && subSegments[0] !== item.text)) {
+      const subSegments = splitCommandSegmentsWithMeta(text, options);
+      if (subSegments.length > 1 || (subSegments.length === 1 && subSegments[0].text !== item.text)) {
         for (let i = subSegments.length - 1; i >= 0; i -= 1) {
-          queue.unshift({ text: subSegments[i], depth: item.depth + 1 });
+          const isLastSub = i === subSegments.length - 1;
+          queue.unshift({
+            text: subSegments[i].text,
+            pipedToNext: isLastSub ? item.pipedToNext || subSegments[i].pipedToNext : subSegments[i].pipedToNext,
+            depth: item.depth + 1
+          });
         }
         continue;
       }
     }
-    out.push(text);
+    out.push({ text, pipedToNext: item.pipedToNext });
   }
   return out;
+}
+
+export function expandGroupedSegments(commandLine = '', options = {}) {
+  return expandGroupedSegmentsWithMeta(commandLine, options).map((s) => s.text);
 }
 
 /**
@@ -556,7 +570,7 @@ const WRAPPER_OPT_SPECS = new Map([
     }
   ],
   ['doas', { flagsWithArg: new Set(['-u', '-C']) }],
-  ['command', { flagsWithArg: new Set(['-p']) }],
+  ['command', { flagsWithArg: new Set() }],
   ['builtin', { flagsWithArg: new Set() }],
   ['exec', { flagsWithArg: new Set(['-a']) }],
   ['nohup', { flagsWithArg: new Set() }],
@@ -574,6 +588,7 @@ const WRAPPER_OPT_SPECS = new Map([
   ['timeout', { flagsWithArg: new Set(['-k', '--kill-after', '-s', '--signal']), positionalPrefixCount: 1 }],
   ['stdbuf', { flagsWithArg: new Set(['-i', '--input', '-o', '--output', '-e', '--error']) }],
   ['watch', { flagsWithArg: new Set(['-n', '--interval']) }],
+  ['chrt', { flagsWithArg: new Set(), positionalPrefixCount: 1 }],
   ['busybox', { flagsWithArg: new Set() }]
 ]);
 
@@ -649,8 +664,21 @@ function expandVariablesInSegment(segment = '', literalEnv = new Map(), isPowerS
       continue;
     }
     if (ch === '$' && i + 1 < segment.length) {
-      if (segment.slice(i, i + 5).toLowerCase() === '$env:' || segment.slice(i, i + 6).toLowerCase() === '${env:') {
+      if (segment[i + 1] === '(') {
+        unresolved = true;
+        unresolvedArgs.push('$(...)');
         out += ch;
+        continue;
+      }
+      const psEnvMatch = segment.slice(i).match(/^\$\{?env:([A-Za-z_][A-Za-z0-9_]*)\}?/i);
+      if (psEnvMatch) {
+        const psName = psEnvMatch[1];
+        if (!SPECIAL_ENV_VARS.has(psName.toUpperCase())) {
+          unresolved = true;
+          unresolvedArgs.push(psEnvMatch[0]);
+        }
+        out += psEnvMatch[0];
+        i += psEnvMatch[0].length - 1;
         continue;
       }
       const braced = segment[i + 1] === '{';
@@ -743,6 +771,14 @@ function unwrapWrappersAndPrefixes(tokens, literalEnv, envAssignments) {
     const t = tokens[idx];
     const lower = t.toLowerCase();
     if (t === '&' || CONTROL_FLOW_KEYWORDS.has(lower)) {
+      if (lower === 'case') {
+        idx += 1;
+        while (idx < tokens.length && tokens[idx].toLowerCase() !== 'in') idx += 1;
+        if (tokens[idx]?.toLowerCase() === 'in') idx += 1;
+        while (idx < tokens.length && !tokens[idx].endsWith(')')) idx += 1;
+        if (tokens[idx]?.endsWith(')')) idx += 1;
+        continue;
+      }
       if (lower === 'function' && idx + 1 < tokens.length) {
         idx += 2;
         continue;
@@ -896,6 +932,36 @@ function unwrapWrappersAndPrefixes(tokens, literalEnv, envAssignments) {
   return { binIdx: idx, bin: null, rawBin: null, isXargs: false, unresolved, unresolvedArgs };
 }
 
+function makeUnresolvedEntry(via, depth, rawSegment) {
+  return {
+    bin: null,
+    rawBin: null,
+    args: [],
+    altArgs: [],
+    rawArgs: [],
+    rawTokens: [],
+    redirects: [],
+    envAssignments: [],
+    depth,
+    via,
+    unresolved: true,
+    unresolvedArgs: [],
+    pipedTo: null,
+    rawSegment
+  };
+}
+
+function peekPipedTargetBin(nextSeg, literalEnv, isPowerShell, preserveWinSetting) {
+  if (!nextSeg?.text) return null;
+  const expanded = expandVariablesInSegment(nextSeg.text, new Map(literalEnv), isPowerShell);
+  const rawTokens = tokenizeShellSegment(expanded.text, {
+    isPowerShell,
+    preserveWindowsBackslash: preserveWinSetting
+  });
+  if (rawTokens.length === 0) return null;
+  return unwrapWrappersAndPrefixes(rawTokens, new Map(literalEnv), []).bin || null;
+}
+
 /**
  * Generator yielding normalized command invocations across substitutions, pipes/chains,
  * control-flow keywords, wrappers (`sudo`/`timeout`/`nice`/`env`/`doas`/`busybox`/`xargs`),
@@ -904,28 +970,24 @@ function unwrapWrappersAndPrefixes(tokens, literalEnv, envAssignments) {
 export function* walkCommands(commandLine, options = {}) {
   const toolName = String(options.toolName || 'Bash');
   const maxDepth = Number.isInteger(options.maxDepth) ? options.maxDepth : 4;
+  const maxInputChars = Number.isInteger(options.maxInputChars) ? options.maxInputChars : MAX_WALK_INPUT_CHARS;
+  const budget = options._budget || {
+    remaining: Number.isInteger(options.maxInvocations) ? options.maxInvocations : MAX_WALK_INVOCATIONS,
+    capped: false
+  };
   const depth = Number.isInteger(options._depth) ? options._depth : 0;
   const via = options._via || 'direct';
   const literalEnv = options._literalEnv || new Map(Object.entries(options.env || {}));
   const rawStr = normalizeShellCommandInput(commandLine);
-  if (!rawStr) return;
+  if (!rawStr || budget.capped) return;
+
+  if (rawStr.length > maxInputChars) {
+    yield makeUnresolvedEntry('length-cap', depth, rawStr.slice(0, 256));
+    return;
+  }
 
   if (depth > maxDepth) {
-    yield {
-      bin: null,
-      rawBin: null,
-      args: [],
-      rawArgs: [],
-      rawTokens: [],
-      altTokens: [],
-      redirects: [],
-      envAssignments: [],
-      depth,
-      via: 'depth-cap',
-      unresolved: true,
-      unresolvedArgs: [],
-      rawSegment: rawStr
-    };
+    yield makeUnresolvedEntry('depth-cap', depth, rawStr);
     return;
   }
 
@@ -939,9 +1001,12 @@ export function* walkCommands(commandLine, options = {}) {
         : false;
 
   for (const subCmd of extractCommandSubstitutions(cleanedCommand, { isPowerShell })) {
+    if (budget.capped) return;
     yield* walkCommands(subCmd, {
       toolName: isPowerShell ? 'PowerShell' : toolName,
       maxDepth,
+      maxInputChars,
+      _budget: budget,
       _depth: depth + 1,
       _via: 'substitution',
       _literalEnv: new Map(literalEnv)
@@ -954,11 +1019,18 @@ export function* walkCommands(commandLine, options = {}) {
       : [{ line: cleanedCommand, heredocs: [] }];
 
   for (const block of lineBlocks) {
-    const segments = expandGroupedSegments(block.line, { isPowerShell });
+    const segments = expandGroupedSegmentsWithMeta(block.line, { isPowerShell });
     let blockConsumerIsShell = false;
 
-    for (const segment of segments) {
-      const expanded = expandVariablesInSegment(segment, literalEnv, isPowerShell);
+    for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      if (budget.capped) return;
+      if (budget.remaining <= 0) {
+        budget.capped = true;
+        yield makeUnresolvedEntry('step-cap', depth, segments[segIdx].text);
+        return;
+      }
+      const segItem = segments[segIdx];
+      const expanded = expandVariablesInSegment(segItem.text, literalEnv, isPowerShell);
       const rawTokens = tokenizeShellSegment(expanded.text, {
         isPowerShell,
         preserveWindowsBackslash: preserveWinSetting
@@ -975,11 +1047,15 @@ export function* walkCommands(commandLine, options = {}) {
         : cleanArgs;
       const unresolved = expanded.unresolved || unwrapped.unresolved;
       const unresolvedArgs = [...expanded.unresolvedArgs, ...unwrapped.unresolvedArgs];
+      const pipedTo = segItem.pipedToNext
+        ? peekPipedTargetBin(segments[segIdx + 1], literalEnv, isPowerShell, preserveWinSetting)
+        : null;
 
       if (unwrapped.bin && SHELL_CONSUMER_BINS.has(unwrapped.bin)) {
         blockConsumerIsShell = true;
       }
 
+      budget.remaining -= 1;
       yield {
         bin: unwrapped.bin,
         rawBin: unwrapped.rawBin,
@@ -993,7 +1069,8 @@ export function* walkCommands(commandLine, options = {}) {
         via: unwrapped.isXargs ? 'xargs' : via,
         unresolved,
         unresolvedArgs,
-        rawSegment: segment
+        pipedTo,
+        rawSegment: segItem.text
       };
 
       // Descend into nested shell commands (`sh -c`, `bash -c`, `eval`, `cmd /c`, `powershell -c`)
@@ -1001,6 +1078,8 @@ export function* walkCommands(commandLine, options = {}) {
         yield* walkCommands(cleanArgs.join(' '), {
           toolName: 'Bash',
           maxDepth,
+          maxInputChars,
+          _budget: budget,
           _depth: depth + 1,
           _via: 'nested-shell',
           _literalEnv: new Map(literalEnv)
@@ -1011,6 +1090,8 @@ export function* walkCommands(commandLine, options = {}) {
           yield* walkCommands(rawArgs[cPos + 1], {
             toolName: 'Bash',
             maxDepth,
+            maxInputChars,
+            _budget: budget,
             _depth: depth + 1,
             _via: 'nested-shell',
             _literalEnv: new Map(literalEnv)
@@ -1022,6 +1103,8 @@ export function* walkCommands(commandLine, options = {}) {
           yield* walkCommands(rawArgs.slice(cPos + 1).join(' '), {
             toolName: 'cmd',
             maxDepth,
+            maxInputChars,
+            _budget: budget,
             _depth: depth + 1,
             _via: 'nested-shell',
             _literalEnv: new Map(literalEnv)
@@ -1033,6 +1116,8 @@ export function* walkCommands(commandLine, options = {}) {
           yield* walkCommands(rawArgs.slice(cPos + 1).join(' '), {
             toolName: 'PowerShell',
             maxDepth,
+            maxInputChars,
+            _budget: budget,
             _depth: depth + 1,
             _via: 'nested-shell',
             _literalEnv: new Map(literalEnv)
@@ -1041,11 +1126,13 @@ export function* walkCommands(commandLine, options = {}) {
       }
     }
 
-    if (block.heredocs.length > 0 && blockConsumerIsShell) {
+    if (block.heredocs.length > 0 && blockConsumerIsShell && !budget.capped) {
       for (const hd of block.heredocs) {
         yield* walkCommands(hd.body, {
           toolName: isPowerShell ? 'PowerShell' : 'Bash',
           maxDepth,
+          maxInputChars,
+          _budget: budget,
           _depth: depth + 1,
           _via: 'heredoc',
           _literalEnv: new Map(literalEnv)

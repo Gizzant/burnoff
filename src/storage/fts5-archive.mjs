@@ -749,11 +749,6 @@ export async function searchToolLogsFts5(
   }
 }
 
-export async function searchFts5Logs(options = {}) {
-  const { turnId = '', keyword = '', limit = 10, dbPath = null, homeDir = null, DatabaseSync = null } = options;
-  return searchToolLogsFts5(dbPath, { turnId, keyword, limit, homeDir, DatabaseSync });
-}
-
 export function getFts5CompressionStats(dbPath = null, { DatabaseSync = null, homeDir = null } = {}) {
   const resolvedDbPath = dbPath || getDefaultToolLogsDbPath(homeDir);
   const hasSqlite = Boolean(DatabaseSync || getDatabaseSyncClass());
@@ -828,6 +823,5 @@ export default {
   compressToolOutputWithFts5,
   pruneExpiredFts5LogsSync,
   searchToolLogsFts5,
-  searchFts5Logs,
   getFts5CompressionStats
 };

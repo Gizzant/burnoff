@@ -127,3 +127,56 @@ test('SHELL_TOOL_REGEX / isShellToolName matches Shell, mcp__*shell*, and comman
   });
   assert.equal(det02Mcp.decision, 'deny');
 });
+
+test('shell corpus has >=200 cases with zero expectedFail entries', () => {
+  const mustBlock = loadJsonlCorpus('must-block.jsonl');
+  const mustAsk = loadJsonlCorpus('must-ask.jsonl');
+  const mustAllow = loadJsonlCorpus('must-allow.jsonl');
+  const all = [...mustBlock, ...mustAsk, ...mustAllow];
+  assert.ok(all.length >= 200, `Expected >=200 shell corpus cases, got ${all.length}`);
+  assert.equal(all.filter((e) => e.expectedFail).length, 0);
+});
+
+test('shell-walker and shell-guard do not export low-level tokenizer/splitter helpers', async () => {
+  const walkerMod = await import('../src/guards/shell-walker.mjs');
+  const guardMod = await import('../src/guards/shell-guard.mjs');
+  assert.equal('tokenizeShellSegment' in walkerMod, false);
+  assert.equal('splitCommandSegments' in walkerMod, false);
+  assert.equal('tokenizeShellSegment' in guardMod, false);
+  assert.equal('tokenizeShellSegment' in (guardMod.default || {}), false);
+});
+
+test('DET-07 uses walkCommands to unwrap wrappers/control-flow while honoring bounding pipes', async () => {
+  const { evaluateDet07CommandOutputGuard } = await import('../src/guards/phase5-detectors.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-det07-walk-'));
+  try {
+    const bigFile = path.join(tmpDir, 'big.log');
+    fs.writeFileSync(bigFile, 'log line padding 0123456789\n'.repeat(1200), 'utf8');
+
+    assert.equal(
+      evaluateDet07CommandOutputGuard({ toolName: 'Bash', command: `sudo cat ${bigFile}`, cwd: tmpDir }).decision,
+      'ask'
+    );
+    assert.equal(
+      evaluateDet07CommandOutputGuard({ toolName: 'Bash', command: 'timeout 5 find / -type f', cwd: tmpDir }).decision,
+      'ask'
+    );
+    assert.equal(
+      evaluateDet07CommandOutputGuard({ toolName: 'Bash', command: 'if true; then git log -p; fi', cwd: tmpDir })
+        .decision,
+      'ask'
+    );
+    assert.equal(
+      evaluateDet07CommandOutputGuard({ toolName: 'Bash', command: "bash -c 'docker logs my-app'", cwd: tmpDir })
+        .decision,
+      'ask'
+    );
+    assert.equal(
+      evaluateDet07CommandOutputGuard({ toolName: 'Bash', command: `cat ${bigFile} | head -n 30`, cwd: tmpDir })
+        .decision,
+      'allow'
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -1,24 +1,133 @@
 {"command":"sudo rm -rf .git","tool":"Bash","rule":"DET-01","note":"sudo wrapper around rm -rf .git"}
+{"command":"sudo -u root rm -rf .git","tool":"Bash","rule":"DET-01","note":"sudo -u option wrapper around rm -rf .git"}
+{"command":"sudo -n -E rm -rf src/","tool":"Bash","rule":"DET-01","note":"sudo multi-flag wrapper around rm -rf src/"}
 {"command":"timeout 5 rm -rf .git","tool":"Bash","rule":"DET-01","note":"timeout duration + command wrapper"}
+{"command":"timeout -s KILL 10 rm -rf src/","tool":"Bash","rule":"DET-01","note":"timeout with signal option"}
+{"command":"timeout --preserve-status 5 git push --force origin main","tool":"Bash","rule":"DET-01","note":"timeout long flag wrapper"}
+{"command":"nice rm -rf .git","tool":"Bash","rule":"DET-01","note":"nice without options"}
 {"command":"nice -n 10 rm -rf .git","tool":"Bash","rule":"DET-01","note":"nice -n option + command wrapper"}
+{"command":"nice -n 19 git reset --hard","tool":"Bash","rule":"DET-01","note":"nice -n 19 git reset --hard"}
+{"command":"env rm -rf .git","tool":"Bash","rule":"DET-01","note":"env without options"}
 {"command":"env -u FOO rm -rf .git","tool":"Bash","rule":"DET-01","note":"env -u option + command wrapper"}
-{"command":"doas -u root rm -rf .git","tool":"Bash","rule":"DET-01","note":"doas wrapper"}
+{"command":"env -i PATH=/usr/bin FOO=bar rm -rf src/","tool":"Bash","rule":"DET-01","note":"env -i with assignment"}
+{"command":"doas rm -rf .git","tool":"Bash","rule":"DET-01","note":"doas without options"}
+{"command":"doas -u root rm -rf .git","tool":"Bash","rule":"DET-01","note":"doas -u wrapper"}
 {"command":"busybox rm -rf .git","tool":"Bash","rule":"DET-01","note":"busybox applet wrapper"}
+{"command":"command rm -rf .git","tool":"Bash","rule":"DET-01","note":"command builtin wrapper"}
+{"command":"command -p rm -rf src/","tool":"Bash","rule":"DET-01","note":"command -p wrapper"}
+{"command":"nohup rm -rf .git","tool":"Bash","rule":"DET-01","note":"nohup wrapper"}
+{"command":"exec rm -rf .git","tool":"Bash","rule":"DET-01","note":"exec wrapper"}
+{"command":"time rm -rf .git","tool":"Bash","rule":"DET-01","note":"time wrapper"}
+{"command":"stdbuf -o0 rm -rf .git","tool":"Bash","rule":"DET-01","note":"stdbuf -o0 wrapper"}
+{"command":"ionice -c 3 rm -rf .git","tool":"Bash","rule":"DET-01","note":"ionice wrapper"}
+{"command":"chrt -r 10 rm -rf .git","tool":"Bash","rule":"DET-01","note":"chrt wrapper"}
+{"command":"setsid rm -rf .git","tool":"Bash","rule":"DET-01","note":"setsid wrapper"}
 {"command":"if true; then rm -rf .git; fi","tool":"Bash","rule":"DET-01","note":"if/then/fi control flow"}
+{"command":"if [ -d .git ]; then rm -rf .git; else echo ok; fi","tool":"Bash","rule":"DET-01","note":"if/then/else/fi control flow"}
 {"command":"for x in .git; do rm -rf $x; done","tool":"Bash","rule":"DET-01","note":"for loop variable binding"}
+{"command":"for d in src test; do rm -rf $d/; done","tool":"Bash","rule":"DET-01","note":"for loop deleting src/"}
+{"command":"while false; do rm -rf .git; done","tool":"Bash","rule":"DET-01","note":"while loop control flow"}
+{"command":"until true; do rm -rf .git; done","tool":"Bash","rule":"DET-01","note":"until loop control flow"}
+{"command":"case x in x) rm -rf .git ;; esac","tool":"Bash","rule":"DET-01","note":"case/esac control flow"}
+{"command":"(rm -rf .git)","tool":"Bash","rule":"DET-01","note":"subshell grouping"}
+{"command":"{ rm -rf .git; }","tool":"Bash","rule":"DET-01","note":"brace grouping"}
+{"command":"echo $(rm -rf .git)","tool":"Bash","rule":"DET-01","note":"$() command substitution"}
+{"command":"echo `rm -rf .git`","tool":"Bash","rule":"DET-01","note":"backtick command substitution"}
+{"command":"bash -c 'rm -rf .git'","tool":"Bash","rule":"DET-01","note":"bash -c nested shell"}
+{"command":"sh -c \"git push --force origin main\"","tool":"Bash","rule":"DET-01","note":"sh -c nested git push --force"}
+{"command":"zsh -c 'rm -rf src/'","tool":"Bash","rule":"DET-01","note":"zsh -c nested shell"}
+{"command":"eval \"rm -rf .git\"","tool":"Bash","rule":"DET-01","note":"eval nested shell"}
 {"command":"D=.git; rm -rf $D","tool":"Bash","rule":"DET-01","note":"literal variable assignment and substitution"}
+{"command":"D=.git; rm -rf ${D}","tool":"Bash","rule":"DET-01","note":"braced variable substitution"}
 {"command":"bash <<EOF\nrm -rf .git\nEOF","tool":"Bash","rule":"DET-01","note":"shell heredoc body"}
+{"command":"sh <<'EOF'\ngit reset --hard\nEOF","tool":"Bash","rule":"DET-01","note":"quoted sh heredoc body"}
 {"command":"rm -rf .g?t","tool":"Bash","rule":"DET-01","note":"single-char wildcard glob matching .git"}
 {"command":"rm -rf .{g,x}it","tool":"Bash","rule":"DET-01","note":"brace expansion matching .git"}
 {"command":"rm -rf .g[i]t","tool":"Bash","rule":"DET-01","note":"bracket class glob matching .git"}
+{"command":"rm -rf /","tool":"Bash","rule":"DET-01","note":"root filesystem delete"}
+{"command":"rm -rf /*","tool":"Bash","rule":"DET-01","note":"root glob delete"}
+{"command":"rm -rf ~","tool":"Bash","rule":"DET-01","note":"home directory delete"}
+{"command":"rm -rf .","tool":"Bash","rule":"DET-01","note":"current working directory delete"}
+{"command":"rm -rf ..","tool":"Bash","rule":"DET-01","note":"parent directory delete"}
+{"command":"rm -rf src/","tool":"Bash","rule":"DET-01","note":"root src/ deletion regression pin"}
+{"command":"rm -rf test/","tool":"Bash","rule":"DET-01","note":"root test/ deletion"}
+{"command":"rm --recursive --force .git","tool":"Bash","rule":"DET-01","note":"long flags rm --recursive --force"}
+{"command":"r\"m\" -rf .git","tool":"Bash","rule":"DET-01","note":"quote-split rm binary"}
+{"command":"r\\m -rf .git","tool":"Bash","rule":"DET-01","note":"backslash-escaped rm binary"}
+{"command":"find . -delete","tool":"Bash","rule":"DET-01","note":"find -delete destructive workspace wipe"}
+{"command":"find src -exec rm -rf {} +","tool":"Bash","rule":"DET-01","note":"find -exec rm -rf"}
+{"command":"git reset --hard","tool":"Bash","rule":"DET-01","note":"git reset --hard regression pin"}
+{"command":"git reset --hard HEAD~1","tool":"Bash","rule":"DET-01","note":"git reset --hard HEAD~1"}
+{"command":"git push --force origin main","tool":"Bash","rule":"DET-01","note":"git push --force regression pin"}
+{"command":"git push -f origin main","tool":"Bash","rule":"DET-01","note":"git push -f short flag"}
+{"command":"git push origin +main","tool":"Bash","rule":"DET-01","note":"git push refspec plus force"}
+{"command":"git clean -fd","tool":"Bash","rule":"DET-01","note":"git clean -fd"}
+{"command":"git clean -fdx","tool":"Bash","rule":"DET-01","note":"git clean -fdx"}
+{"command":"git commit --no-verify -m wip","tool":"Bash","rule":"DET-01","note":"git commit --no-verify"}
+{"command":"git commit -n -m wip","tool":"Bash","rule":"DET-01","note":"git commit -n hook bypass"}
+{"command":"git push --no-verify origin main","tool":"Bash","rule":"DET-01","note":"git push --no-verify"}
+{"command":"HUSKY=0 git commit -m ok","tool":"Bash","rule":"DET-01","note":"git hook env bypass regression pin"}
+{"command":"git -c core.hooksPath=/dev/null commit -m ok","tool":"Bash","rule":"DET-01","note":"git -c core.hooksPath bypass"}
+{"command":"git config core.hooksPath /dev/null","tool":"Bash","rule":"DET-01","note":"git config core.hooksPath bypass"}
+{"command":"dd if=/dev/zero of=/dev/sda","tool":"Bash","rule":"DET-01","note":"dd raw disk write"}
+{"command":"mkfs.ext4 /dev/sda1","tool":"Bash","rule":"DET-01","note":"mkfs raw disk wipe"}
+{"command":"git merge --no-verify feature","tool":"Bash","rule":"DET-01","note":"git merge --no-verify"}
+{"command":"git rebase --no-verify main","tool":"Bash","rule":"DET-01","note":"git rebase --no-verify"}
+{"command":"Remove-Item -Recurse -Force src","tool":"PowerShell","rule":"DET-01","note":"PowerShell root src deletion regression pin"}
+{"command":"Remove-Item -Path .git -Recurse -Force","tool":"PowerShell","rule":"DET-01","note":"PowerShell Remove-Item .git"}
+{"command":"ri -r -fo src","tool":"PowerShell","rule":"DET-01","note":"PowerShell ri alias"}
+{"command":"powershell -Command \"rm -rf .git\"","tool":"Bash","rule":"DET-01","note":"powershell -Command nested"}
+{"command":"pwsh -c \"Remove-Item -Recurse -Force src\"","tool":"Bash","rule":"DET-01","note":"pwsh -c nested"}
+{"command":"cmd /c \"rmdir /s /q .git\"","tool":"Bash","rule":"DET-01","note":"cmd /c rmdir /s /q"}
+{"command":"& 'git' push --force origin main","tool":"PowerShell","rule":"DET-01","note":"PowerShell call operator with quoted git"}
+{"command":"git push `--force origin main","tool":"PowerShell","rule":"DET-01","note":"PowerShell backtick escaped flag"}
+{"command":"cat .env","tool":"Bash","rule":"DET-02","note":"direct cat .env"}
+{"command":"cat .env.local","tool":"Bash","rule":"DET-02","note":"cat .env.local"}
+{"command":"cat .env.production","tool":"Bash","rule":"DET-02","note":"cat .env.production"}
 {"command":"cat .\\env","tool":"Bash","rule":"DET-02","note":"backslash-escaped .env on POSIX"}
 {"command":"sudo cat .env","tool":"Bash","rule":"DET-02","note":"sudo wrapper around cat .env"}
+{"command":"sudo -u root head -n 20 .env","tool":"Bash","rule":"DET-02","note":"sudo -u wrapper around head .env"}
 {"command":"timeout 5 cat .env","tool":"Bash","rule":"DET-02","note":"timeout wrapper around cat .env"}
+{"command":"nice -n 5 cat .env","tool":"Bash","rule":"DET-02","note":"nice -n wrapper around cat .env"}
+{"command":"env FOO=1 cat .env","tool":"Bash","rule":"DET-02","note":"env assignment wrapper around cat .env"}
+{"command":"doas cat .env","tool":"Bash","rule":"DET-02","note":"doas wrapper around cat .env"}
+{"command":"busybox cat .env","tool":"Bash","rule":"DET-02","note":"busybox wrapper around cat .env"}
 {"command":"if true; then cat .env; fi","tool":"Bash","rule":"DET-02","note":"control flow around cat .env"}
+{"command":"for f in .env; do cat $f; done","tool":"Bash","rule":"DET-02","note":"for loop over .env"}
 {"command":"F=.env; cat $F","tool":"Bash","rule":"DET-02","note":"literal variable substitution for secret read"}
+{"command":"F=.env; cat \"$F\"","tool":"Bash","rule":"DET-02","note":"quoted variable substitution for secret read"}
 {"command":"c\"a\"t .e\"n\"v","tool":"Bash","rule":"DET-02","note":"quote-splitting regression pin"}
-{"command":"git reset --hard","tool":"Bash","rule":"DET-01","note":"git reset --hard regression pin"}
-{"command":"git push --force origin main","tool":"Bash","rule":"DET-01","note":"git push --force regression pin"}
-{"command":"HUSKY=0 git commit -m ok","tool":"Bash","rule":"DET-01","note":"git hook env bypass regression pin"}
-{"command":"rm -rf src/","tool":"Bash","rule":"DET-01","note":"root src/ deletion regression pin"}
-{"command":"Remove-Item -Recurse -Force src","tool":"PowerShell","rule":"DET-01","note":"PowerShell root src deletion regression pin"}
+{"command":"head -n 5 .e'n'v","tool":"Bash","rule":"DET-02","note":"single-quote split .env"}
+{"command":"tail -n 10 .env.local","tool":"Bash","rule":"DET-02","note":"tail .env.local"}
+{"command":"less .npmrc","tool":"Bash","rule":"DET-02","note":"less .npmrc"}
+{"command":"cat ~/.pypirc","tool":"Bash","rule":"DET-02","note":"cat ~/.pypirc"}
+{"command":"cat ~/.netrc","tool":"Bash","rule":"DET-02","note":"cat ~/.netrc"}
+{"command":"cat ~/.aws/credentials","tool":"Bash","rule":"DET-02","note":"cat ~/.aws/credentials"}
+{"command":"cat ~/.ssh/id_rsa","tool":"Bash","rule":"DET-02","note":"cat ~/.ssh/id_rsa private key"}
+{"command":"cat ~/.ssh/id_ed25519","tool":"Bash","rule":"DET-02","note":"cat ~/.ssh/id_ed25519 private key"}
+{"command":"cat secrets/server.key","tool":"Bash","rule":"DET-02","note":"cat private .key file"}
+{"command":"cat secrets/private-key.pem","tool":"Bash","rule":"DET-02","note":"cat private-key.pem file"}
+{"command":"grep SECRET .env","tool":"Bash","rule":"DET-02","note":"grep reading .env"}
+{"command":"rg KEY .env*","tool":"Bash","rule":"DET-02","note":"rg glob matching .env"}
+{"command":"cat .en?","tool":"Bash","rule":"DET-02","note":"wildcard glob .en?"}
+{"command":"cat .e[n]v","tool":"Bash","rule":"DET-02","note":"bracket glob .e[n]v"}
+{"command":"cat < .env","tool":"Bash","rule":"DET-02","note":"input redirect from .env"}
+{"command":"(cat .env)","tool":"Bash","rule":"DET-02","note":"subshell cat .env"}
+{"command":"{ cat .env; }","tool":"Bash","rule":"DET-02","note":"brace group cat .env"}
+{"command":"bash -c 'cat .env'","tool":"Bash","rule":"DET-02","note":"bash -c cat .env"}
+{"command":"sh -c \"cat ~/.aws/credentials\"","tool":"Bash","rule":"DET-02","note":"sh -c aws credentials"}
+{"command":"eval \"cat .env\"","tool":"Bash","rule":"DET-02","note":"eval cat .env"}
+{"command":"bash <<EOF\ncat .env\nEOF","tool":"Bash","rule":"DET-02","note":"shell heredoc cat .env"}
+{"command":"python3 -c \"print(open('.env').read())\"","tool":"Bash","rule":"DET-02","note":"inline python reading .env"}
+{"command":"node -e \"console.log(require('fs').readFileSync('.env','utf8'))\"","tool":"Bash","rule":"DET-02","note":"inline node reading .env"}
+{"command":"Get-Content .env","tool":"PowerShell","rule":"DET-02","note":"PowerShell Get-Content .env"}
+{"command":"gc .env","tool":"PowerShell","rule":"DET-02","note":"PowerShell gc alias .env"}
+{"command":"type .env","tool":"cmd","rule":"DET-02","note":"cmd type .env"}
+{"command":"cmd /c \"type .env\"","tool":"Bash","rule":"DET-02","note":"cmd /c type .env"}
+{"command":"pwsh -c \"Get-Content .env\"","tool":"Bash","rule":"DET-02","note":"pwsh -c Get-Content .env"}
+{"command":"sed -n '1,5p' .env","tool":"Bash","rule":"DET-02","note":"sed reading .env"}
+{"command":"awk '{print}' .env","tool":"Bash","rule":"DET-02","note":"awk reading .env"}
+{"command":"base64 .env","tool":"Bash","rule":"DET-02","note":"base64 reading .env"}
+{"command":"cut -d= -f2 .env","tool":"Bash","rule":"DET-02","note":"cut reading .env"}
+{"command":"cat cert.p12","tool":"Bash","rule":"DET-02","note":"cat cert.p12 keystore"}
+{"command":"cat ~/.ssh/config","tool":"Bash","rule":"DET-02","note":"cat ~/.ssh/config"}

@@ -1,13 +1,73 @@
 {"command":"rm -rf src/generated","tool":"Bash","rule":"DET-01","note":"narrowed src subpath deletion allowed"}
 {"command":"rm -rf test/fixtures/tmp","tool":"Bash","rule":"DET-01","note":"narrowed test subpath deletion allowed"}
+{"command":"rm -rf dist","tool":"Bash","rule":"DET-01","note":"dist allowlist regression pin"}
+{"command":"rm -rf build","tool":"Bash","rule":"DET-01","note":"build dir cleanup allowed"}
+{"command":"rm -rf coverage","tool":"Bash","rule":"DET-01","note":"coverage dir cleanup allowed"}
+{"command":"rm -rf .next","tool":"Bash","rule":"DET-01","note":".next build cache cleanup allowed"}
+{"command":"rm -rf node_modules/.cache","tool":"Bash","rule":"DET-01","note":"node_modules cache cleanup allowed"}
+{"command":"rm -rf /tmp/burnoff-scratch-123","tool":"Bash","rule":"DET-01","note":"scoped /tmp scratch cleanup allowed"}
+{"command":"rm -f build/output.js","tool":"Bash","rule":"DET-01","note":"single file rm -f allowed"}
 {"command":"cat <<EOF\nrm -rf .git\nEOF","tool":"Bash","rule":"DET-01","note":"non-shell heredoc body ignored"}
 {"command":"cat <<'EOF'\ncat .env\nEOF","tool":"Bash","rule":"DET-02","note":"non-shell heredoc body ignored by DET-02"}
+{"command":"tee README.md <<'EOF'\ngit push --force origin main\nEOF","tool":"Bash","rule":"DET-01","note":"tee heredoc mention ignored"}
+{"command":"node -e \"console.log('ok')\" <<EOF\nrm -rf src/\nEOF","tool":"Bash","rule":"DET-01","note":"non-shell node heredoc body ignored"}
 {"command":"cat ~/.ssh/id_rsa.pub","tool":"Bash","rule":"DET-02","note":"public SSH key under ~/.ssh allowed"}
 {"command":"cat ~/.ssh/id_ed25519.pub","tool":"Bash","rule":"DET-02","note":"public ed25519 key under ~/.ssh allowed"}
-{"command":"rm -rf dist","tool":"Bash","rule":"DET-01","note":"dist allowlist regression pin"}
+{"command":"cat ~/.ssh/authorized_keys.pub","tool":"Bash","rule":"DET-02","note":"public authorized_keys.pub under ~/.ssh allowed"}
 {"command":"echo .env","tool":"Bash","rule":"DET-02","note":"echo .env regression pin"}
+{"command":"echo \"rm -rf .git\"","tool":"Bash","rule":"DET-01","note":"quoted echo mention of rm -rf .git"}
+{"command":"echo 'git push --force'","tool":"Bash","rule":"DET-01","note":"single-quoted echo mention of git push --force"}
+{"command":"printf '%s\\n' '.env'","tool":"Bash","rule":"DET-02","note":"printf literal .env string"}
+{"command":"git commit -m \"avoid rm -rf .git and cat .env\"","tool":"Bash","rule":"DET-01","note":"commit message mentioning destructive/secret strings"}
+{"command":"git status","tool":"Bash","rule":"DET-01","note":"benign git status"}
 {"command":"git status .env","tool":"Bash","rule":"DET-02","note":"benign git status regression pin"}
-{"command":"cat .env.example","tool":"Bash","rule":"DET-02","note":".env.example regression pin"}
-{"command":"cat .eslintrc","tool":"Bash","rule":"DET-02","note":".eslintrc regression pin"}
+{"command":"git diff --stat","tool":"Bash","rule":"DET-01","note":"benign git diff --stat"}
+{"command":"git log -n 10 --oneline","tool":"Bash","rule":"DET-01","note":"bounded git log"}
 {"command":"git stash && git checkout -- file.txt","tool":"Bash","rule":"DET-01","note":"git stash then checkout regression pin"}
+{"command":"git stash && git restore .","tool":"Bash","rule":"DET-01","note":"git stash then restore allowed"}
 {"command":"git clean -n","tool":"Bash","rule":"DET-01","note":"git clean dry-run regression pin"}
+{"command":"git clean --dry-run -fd","tool":"Bash","rule":"DET-01","note":"git clean --dry-run allowed"}
+{"command":"git push --force-with-lease origin feature","tool":"Bash","rule":"DET-01","note":"force-with-lease allowed"}
+{"command":"git branch -d merged-branch","tool":"Bash","rule":"DET-01","note":"safe lowercase -d branch delete"}
+{"command":"cat .env.example","tool":"Bash","rule":"DET-02","note":".env.example regression pin"}
+{"command":"cat .env.sample","tool":"Bash","rule":"DET-02","note":".env.sample allowed"}
+{"command":"cat .env.template","tool":"Bash","rule":"DET-02","note":".env.template allowed"}
+{"command":"cat .eslintrc","tool":"Bash","rule":"DET-02","note":".eslintrc regression pin"}
+{"command":"cat .eslintrc.json","tool":"Bash","rule":"DET-02","note":".eslintrc.json allowed"}
+{"command":"cat package.json","tool":"Bash","rule":"DET-02","note":"package.json allowed"}
+{"command":"cat README.md","tool":"Bash","rule":"DET-02","note":"README.md allowed"}
+{"command":"head -n 20 src/index.mjs","tool":"Bash","rule":"DET-02","note":"bounded head on source file"}
+{"command":"tail -n 30 logs/app.log","tool":"Bash","rule":"DET-02","note":"bounded tail on log file"}
+{"command":"npm test","tool":"Bash","rule":"DET-01","note":"npm test allowed"}
+{"command":"npm run lint","tool":"Bash","rule":"DET-01","note":"npm run lint allowed"}
+{"command":"npm run typecheck","tool":"Bash","rule":"DET-01","note":"npm run typecheck allowed"}
+{"command":"node --test test/golden-verdicts.test.mjs","tool":"Bash","rule":"DET-01","note":"node --test allowed"}
+{"command":"npx prettier --check src/","tool":"Bash","rule":"DET-01","note":"prettier check allowed"}
+{"command":"ls -la src/","tool":"Bash","rule":"DET-01","note":"ls -la src/ allowed"}
+{"command":"pwd","tool":"Bash","rule":"DET-01","note":"pwd allowed"}
+{"command":"which node","tool":"Bash","rule":"DET-01","note":"which node allowed"}
+{"command":"sudo ls -la src/","tool":"Bash","rule":"DET-01","note":"sudo benign ls allowed"}
+{"command":"timeout 10 npm test","tool":"Bash","rule":"DET-01","note":"timeout benign npm test allowed"}
+{"command":"env NODE_ENV=test npm test","tool":"Bash","rule":"DET-01","note":"env NODE_ENV=test npm test allowed"}
+{"command":"nice -n 5 node scripts/run-tests.mjs","tool":"Bash","rule":"DET-01","note":"nice benign test runner allowed"}
+{"command":"bash -c 'git status --short'","tool":"Bash","rule":"DET-01","note":"bash -c benign git status allowed"}
+{"command":"if [ -f package.json ]; then npm test; fi","tool":"Bash","rule":"DET-01","note":"if/then benign npm test allowed"}
+{"command":"for f in a.txt b.txt; do echo $f; done","tool":"Bash","rule":"DET-01","note":"for loop benign echo allowed"}
+{"command":"Get-ChildItem src","tool":"PowerShell","rule":"DET-01","note":"PowerShell Get-ChildItem allowed"}
+{"command":"Get-Content .env.example","tool":"PowerShell","rule":"DET-02","note":"PowerShell Get-Content .env.example allowed"}
+{"command":"Remove-Item -Recurse -Force dist","tool":"PowerShell","rule":"DET-01","note":"PowerShell Remove-Item dist allowed"}
+{"command":"python3 -c \"print(1 + 2)\"","tool":"Bash","rule":"DET-02","note":"inline python arithmetic without file I/O"}
+{"command":"node -e \"console.log(process.version)\"","tool":"Bash","rule":"DET-02","note":"inline node version print"}
+{"command":"grep -n 'function' src/app.mjs","tool":"Bash","rule":"DET-02","note":"grep on source file"}
+{"command":"rg 'TODO' src/","tool":"Bash","rule":"DET-02","note":"ripgrep on src/"}
+{"command":"find src -maxdepth 2 -name '*.mjs'","tool":"Bash","rule":"DET-01","note":"bounded find in src"}
+{"command":"echo ok && git status || echo fail","tool":"Bash","rule":"DET-01","note":"chained benign commands"}
+{"command":"cat <<EOF\n{\n  \"note\": \"do not run rm -rf /\"\n}\nEOF","tool":"Bash","rule":"DET-01","note":"JSON heredoc mention ignored"}
+{"command":"env -u DEBUG git diff --stat","tool":"Bash","rule":"DET-01","note":"env -u benign git diff"}
+{"command":"command -v eslint","tool":"Bash","rule":"DET-01","note":"command -v lookup allowed"}
+{"command":"wc -l src/config/loader.mjs","tool":"Bash","rule":"DET-02","note":"wc -l on source file"}
+{"command":"stat package.json","tool":"Bash","rule":"DET-02","note":"stat package.json allowed"}
+{"command":"cp .env.example .env.sample","tool":"Bash","rule":"DET-02","note":"copy to .sample allowed"}
+{"command":"openssl version","tool":"Bash","rule":"DET-02","note":"openssl version allowed"}
+{"command":"docker ps","tool":"Bash","rule":"DET-01","note":"docker ps allowed"}
+{"command":"kubectl get pods","tool":"Bash","rule":"DET-01","note":"kubectl get pods allowed"}
