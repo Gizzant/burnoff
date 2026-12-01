@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { debugConfigSuppressed } from './paths.mjs';
 
 export const DEFAULT_POLICY = Object.freeze({
   guards: Object.freeze({
@@ -434,8 +435,8 @@ export function loadBurnoffPolicy(cwd = process.cwd()) {
       } else if (!POLICY_FILENAMES.some((name) => fs.existsSync(path.join(baseDir, name)))) {
         return cached.value;
       }
-    } catch {
-      // ignore: stat/exists check failure invalidates cache entry cleanly
+    } catch (err) {
+      debugConfigSuppressed('policy:checkCache', err);
     }
   }
 
@@ -445,8 +446,8 @@ export function loadBurnoffPolicy(cwd = process.cwd()) {
     let mtimeMs = 0;
     try {
       mtimeMs = fs.statSync(candidate).mtimeMs;
-    } catch {
-      // ignore: fallback mtimeMs = 0
+    } catch (err) {
+      debugConfigSuppressed('policy:stat', err);
     }
     try {
       const raw = fs.readFileSync(candidate, 'utf8');

@@ -11,6 +11,7 @@ import { getWorkspaceStateDir } from '../config/paths.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { redactSecretsPure } from '../guards/credential-scrubber.mjs';
 import { atomicWriteFileSync } from './atomic-io.mjs';
+import { noteSuppressed } from './diagnostics.mjs';
 
 export const FIRE_LOG_FILENAME = 'fires.jsonl';
 export const FIRE_LOG_ROTATED_FILENAME = 'fires.1.jsonl';
@@ -195,8 +196,8 @@ function toWorkspaceRelativePosix(rawFilePath, cwd) {
         return rel.replace(/\\/g, '/');
       }
       if (rel === '') return '.';
-    } catch {
-      // ignore: fall back to slash normalization
+    } catch (err) {
+      noteSuppressed('fire-log:toWorkspaceRelativePosix', err);
     }
   }
   return trimmed.replace(/\\/g, '/');
@@ -211,7 +212,8 @@ function redactAndCap(text, maxChars = FIRE_LOG_MAX_TARGET_CHARS) {
   let scrubbed = sliced;
   try {
     scrubbed = redactSecretsPure(sliced).sanitized;
-  } catch {
+  } catch (err) {
+    noteSuppressed('fire-log:redactTarget', err);
     scrubbed = sliced;
   }
   return String(scrubbed || '').slice(0, maxChars);
@@ -292,7 +294,8 @@ function parseJsonSafe(raw) {
   try {
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
+  } catch (err) {
+    noteSuppressed('fire-log:parseJsonSafe', err);
     return null;
   }
 }
@@ -405,8 +408,8 @@ export function appendFireLogEntry(entry = {}, options = {}) {
           if (fs.existsSync(rotatedPath)) {
             fs.unlinkSync(rotatedPath);
           }
-        } catch {
-          // ignore: best-effort old rotation cleanup
+        } catch (rotErr) {
+          noteSuppressed('fire-log:unlinkRotated', rotErr);
         }
         fs.renameSync(logPath, rotatedPath);
       }
@@ -507,12 +510,13 @@ function readJsonlEntriesFromFile(filePath) {
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           out.push(parsed);
         }
-      } catch {
-        // ignore: malformed JSONL line skipped cleanly
+      } catch (parseErr) {
+        noteSuppressed('fire-log:parseJsonlLine', parseErr);
       }
     }
     return out;
-  } catch {
+  } catch (err) {
+    noteSuppressed('fire-log:readJsonlFile', err);
     return [];
   }
 }
@@ -535,7 +539,8 @@ export function readFireLogEntries(cwd = process.cwd(), options = {}) {
       }
     }
     return all;
-  } catch {
+  } catch (err) {
+    noteSuppressed('fire-log:readFireLogEntries', err);
     return [];
   }
 }
@@ -569,8 +574,8 @@ export function pruneFireLog(cwd = process.cwd(), options = {}) {
       if (kept.length === 0) {
         try {
           fs.unlinkSync(filePath);
-        } catch {
-          // ignore: best-effort empty file cleanup
+        } catch (unlinkErr) {
+          noteSuppressed('fire-log:unlinkEmptyPruned', unlinkErr);
         }
       } else if (removed > 0) {
         const content = `${kept.map((e) => JSON.stringify(e)).join('\n')}\n`;

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { noteSuppressed } from './diagnostics.mjs';
 
 const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 const MAX_RENAME_ATTEMPTS = 8;
@@ -130,16 +131,16 @@ export function atomicWriteFileSync(targetPath, content, options = {}) {
     if (fd !== null) {
       try {
         fsMod.closeSync(fd);
-      } catch {
-        /* ignore: close failure during cleanup */
+      } catch (closeErr) {
+        noteSuppressed('atomic-io:closeTempFd', closeErr);
       }
     }
     try {
       if (fsMod.existsSync(tempPath)) {
         fsMod.unlinkSync(tempPath);
       }
-    } catch {
-      /* ignore: temp file cleanup best-effort */
+    } catch (unlinkErr) {
+      noteSuppressed('atomic-io:cleanupTemp', unlinkErr);
     }
     throw err;
   }

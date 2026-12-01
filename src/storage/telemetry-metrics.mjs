@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getHomeDir } from '../config/paths.mjs';
 import { getDatabaseSyncClass } from './sqlite-client.mjs';
+import { noteSuppressed } from './diagnostics.mjs';
 
 function readVarintBigInt(buf, startOffset, endOffset) {
   let result = 0n;
@@ -211,8 +212,9 @@ export function discoverAntigravityConversationDbs({
     let entries = [];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue; // ignore: unreadable Antigravity conversations directory
+    } catch (err) {
+      noteSuppressed('telemetry-metrics:readdirConv', err);
+      continue;
     }
     for (const ent of entries) {
       if (!ent.isFile() || !/\.db$/i.test(ent.name)) continue;
@@ -223,8 +225,8 @@ export function discoverAntigravityConversationDbs({
         const st = fs.statSync(fullPath);
         if (!st.isFile() || st.size === 0) continue;
         found.push({ dbPath: fullPath, mtimeMs: st.mtimeMs });
-      } catch {
-        // ignore: unreadable DB stat entry
+      } catch (err) {
+        noteSuppressed('telemetry-metrics:statConvDb', err);
       }
     }
   }
@@ -264,8 +266,8 @@ export function readAntigravityConversationDbMetrics(dbPath, options = {}) {
     db = new DbCtor(resolved, { readOnly: true });
     try {
       db.exec?.('PRAGMA busy_timeout = 3000;');
-    } catch {
-      // ignore: mock or immutable DB without PRAGMA support
+    } catch (err) {
+      noteSuppressed('telemetry-metrics:pragmaBusyTimeout', err);
     }
     let sessionId = path.basename(resolved, '.db');
     let trajectoryType = null;
@@ -280,8 +282,8 @@ export function readAntigravityConversationDbMetrics(dbPath, options = {}) {
           if (Number.isFinite(tt)) trajectoryType = tt;
         }
       }
-    } catch {
-      // ignore: trajectory_meta table optional in minimal Antigravity test DBs
+    } catch (err) {
+      noteSuppressed('telemetry-metrics:readTrajectoryMeta', err);
     }
 
     const genMap = new Map();
@@ -290,8 +292,8 @@ export function readAntigravityConversationDbMetrics(dbPath, options = {}) {
       for (const row of genRows) {
         genMap.set(Number(row.idx), decodeAntigravityGenMetadata(row.data));
       }
-    } catch {
-      // ignore: gen_metadata table optional in partial or minimal Antigravity DBs
+    } catch (err) {
+      noteSuppressed('telemetry-metrics:readGenMetadata', err);
     }
 
     const colNames = new Set();
@@ -300,8 +302,8 @@ export function readAntigravityConversationDbMetrics(dbPath, options = {}) {
       for (const col of cols) {
         if (col?.name) colNames.add(String(col.name));
       }
-    } catch {
-      // ignore: fallback to minimal steps schema
+    } catch (err) {
+      noteSuppressed('telemetry-metrics:pragmaTableInfo', err);
     }
     const hasIdx = colNames.has('idx');
     const hasMetadata = colNames.has('metadata');
@@ -432,8 +434,8 @@ export function readAntigravityConversationDbMetrics(dbPath, options = {}) {
     if (db && typeof db.close === 'function') {
       try {
         db.close();
-      } catch {
-        // ignore: read-only SQLite handle cleanup
+      } catch (closeErr) {
+        noteSuppressed('telemetry-metrics:closeDb', closeErr);
       }
     }
   }
@@ -699,8 +701,8 @@ function normalizeOtelGenAiSpan(rawSpan) {
       if (endNs > startNs) {
         durationMs = Number((Number(endNs - startNs) / 1_000_000).toFixed(2));
       }
-    } catch {
-      // ignore: invalid nanosecond BigInt falls back to duration attributes
+    } catch (err) {
+      noteSuppressed('telemetry-metrics:parseNanoBigInt', err);
     }
   }
   if (durationMs === null) {
@@ -764,8 +766,8 @@ export function parseOtelGenAiSpans(filePathOrContent = '') {
         const obj = JSON.parse(trimmed);
         rawSpans.push(...collectRawOtelSpans(obj));
         parsedWhole = true;
-      } catch {
-        // ignore: fallback to JSONL line-by-line parsing
+      } catch (err) {
+        noteSuppressed('telemetry-metrics:parseWholeOtelJson', err);
       }
     }
     if (!parsedWhole) {
@@ -774,8 +776,8 @@ export function parseOtelGenAiSpans(filePathOrContent = '') {
         if (!clean) continue;
         try {
           rawSpans.push(...collectRawOtelSpans(JSON.parse(clean)));
-        } catch {
-          // ignore: skip malformed JSONL OTel line
+        } catch (err) {
+          noteSuppressed('telemetry-metrics:parseOtelJsonlLine', err);
         }
       }
     }
@@ -834,8 +836,9 @@ export function discoverLocalOtelFiles({ homeDir = getHomeDir(), otelPath = null
         .sort((a, b) => b.mtimeMs - a.mtimeMs)
         .slice(0, cap)
         .map((x) => x.fp);
-    } catch {
-      return []; // ignore: unreadable --otel path
+    } catch (err) {
+      noteSuppressed('telemetry-metrics:discoverOtelExplicitPath', err);
+      return [];
     }
   }
 
@@ -849,8 +852,8 @@ export function discoverLocalOtelFiles({ homeDir = getHomeDir(), otelPath = null
         const fp = path.join(dir, e.name);
         entries.push({ fp, mtimeMs: fs.statSync(fp).mtimeMs });
       }
-    } catch {
-      // ignore: unreadable local OTel directory
+    } catch (err) {
+      noteSuppressed('telemetry-metrics:discoverOtelDir', err);
     }
   }
   entries.sort((a, b) => b.mtimeMs - a.mtimeMs);

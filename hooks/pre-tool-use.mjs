@@ -19,6 +19,7 @@ import {
 } from './hook-io.mjs';
 import { tryFastDaemonRpc, maybeSpawnAutoDaemon } from '../src/ipc/fast-client.mjs';
 import { getClientAdapter, normalizeHookEvent } from '../src/clients/detect.mjs';
+import { noteSuppressed } from '../src/storage/diagnostics.mjs';
 
 let _engineMod = null;
 let _promptMod = null;
@@ -92,8 +93,8 @@ async function emitPreToolResult(res, payload, traceBase, pathLabel, ioOverride,
     try {
       const { recordHookFire } = await import('../src/storage/fire-log.mjs');
       recordHookFire('PreToolUse', res, payload, hookOptions);
-    } catch {
-      // ignore: fire-log write failure must never affect hook outcome
+    } catch (err) {
+      noteSuppressed('pre-tool-use:recordHookFire', err);
     }
   }
   if (res.exitCode === 2) {
@@ -160,8 +161,8 @@ export async function executePreToolUseCli(cliOptions = {}) {
       if (canonical.cwd) {
         try {
           maybeSpawnAutoDaemon({ cwd: canonical.cwd, ipcPath: cliOptions.ipcPath });
-        } catch {
-          // ignore: best-effort background daemon warmup on cold miss
+        } catch (err) {
+          noteSuppressed('pre-tool-use:spawnAutoDaemon', err);
         }
       }
 

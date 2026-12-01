@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { recordLockTimeout, sleepSync } from './atomic-io.mjs';
+import { noteSuppressed } from './diagnostics.mjs';
 
 /**
  * Global Lock Acquisition Order (Deadlock Prevention):
@@ -75,8 +76,8 @@ function tryReapStaleLock(lockPath, fsMod, expectedNonce = null) {
     try {
       const current = JSON.parse(fsMod.readFileSync(lockPath, 'utf8'));
       if (current?.nonce !== expectedNonce) return false; // lock changed hands since inspection
-    } catch {
-      // ignore: unreadable lock falls through to the rename-based reap
+    } catch (err) {
+      noteSuppressed('file-lock:verifyReapNonce', err);
     }
   }
   const reapPath = `${lockPath}.reap.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
@@ -84,12 +85,12 @@ function tryReapStaleLock(lockPath, fsMod, expectedNonce = null) {
     fsMod.renameSync(lockPath, reapPath);
     try {
       fsMod.unlinkSync(reapPath);
-    } catch {
-      // ignore: reap temp cleanup best-effort
+    } catch (unlinkErr) {
+      noteSuppressed('file-lock:unlinkReapTemp', unlinkErr);
     }
     return true;
-  } catch {
-    // ignore: lost reap race to another worker
+  } catch (err) {
+    noteSuppressed('file-lock:renameReapLock', err);
     return false;
   }
 }
@@ -122,8 +123,8 @@ export function withFileLockSync(targetPath, fn, options = {}) {
   const parentDir = path.dirname(lockPath);
   try {
     fsMod.mkdirSync(parentDir, { recursive: true });
-  } catch {
-    // ignore: mkdir race or read-only handled on openSync
+  } catch (err) {
+    noteSuppressed('file-lock:mkdirParent', err);
   }
 
   const nonce = crypto.randomBytes(8).toString('hex');
@@ -145,8 +146,8 @@ export function withFileLockSync(targetPath, fn, options = {}) {
       if (fd !== null) {
         try {
           fsMod.closeSync(fd);
-        } catch {
-          /* ignore: close failure on aborted lock open */
+        } catch (closeErr) {
+          noteSuppressed('file-lock:closeAbortedFd', closeErr);
         }
       }
       const isContentionErr =
@@ -204,7 +205,8 @@ export function withFileLockSync(targetPath, fn, options = {}) {
       fsMod.renameSync(tmpRefresh, lockPath);
       lastRefreshMs = now;
       return true;
-    } catch {
+    } catch (err) {
+      noteSuppressed('file-lock:refreshLock', err);
       return false;
     }
   };
@@ -236,8 +238,8 @@ export function withFileLockSync(targetPath, fn, options = {}) {
             released = true;
             try {
               fsMod.unlinkSync(relPath);
-            } catch {
-              // ignore: renamed release tombstone cleanup best-effort
+            } catch (unlinkErr) {
+              noteSuppressed('file-lock:unlinkReleaseTombstone', unlinkErr);
             }
             break;
           } catch (relErr) {
@@ -270,8 +272,8 @@ export function withFileLockSync(targetPath, fn, options = {}) {
           }
         }
       }
-    } catch {
-      // ignore: lock already released or vanished
+    } catch (err) {
+      noteSuppressed('file-lock:releaseCleanup', err);
     }
   }
 }

@@ -55,6 +55,18 @@ export function hasNativeNodeSqlite(
 }
 
 /**
+ * Emits a suppressed config-layer diagnostic to stderr only when `BURNOFF_DEBUG=1`.
+ * Keeps `src/config/` free of upward imports into `src/storage/`.
+ * @param {string} site
+ * @param {unknown} err
+ */
+export function debugConfigSuppressed(site, err) {
+  if (globalThis.process?.env?.BURNOFF_DEBUG !== '1') return;
+  const msg = err && typeof err === 'object' && 'message' in err ? err.message : String(err ?? 'unknown');
+  globalThis.process?.stderr?.write?.(`[burnoff:config] ${site}: ${msg}\n`);
+}
+
+/**
  * Normalizes Windows & POSIX paths and file:// URIs into a canonical forward-slash path.
  */
 export function canonicalizePath(input) {
@@ -62,8 +74,8 @@ export function canonicalizePath(input) {
   let str = input.trim();
   try {
     str = decodeURIComponent(str);
-  } catch {
-    // ignore: leave malformed URI sequences unmodified
+  } catch (err) {
+    debugConfigSuppressed('paths:canonicalizePath', err);
   }
 
   str = str.replace(/^file:\/\/\/?/i, '');
@@ -289,8 +301,8 @@ export function resolveGitDir(cwd = process.cwd()) {
         return path.isAbsolute(target) ? target : path.resolve(repoDir, target);
       }
     }
-  } catch {
-    // ignore: unreadable .git metadata skips gitDir lookup cleanly
+  } catch (err) {
+    debugConfigSuppressed('paths:resolveGitDir', err);
   }
   return null;
 }

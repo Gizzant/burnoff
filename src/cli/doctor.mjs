@@ -28,6 +28,7 @@ import {
   pruneExpiredFts5LogsSync
 } from '../storage/fts5-archive.mjs';
 import { getSavedQuotaReceiptSummary, rotateMonthlyLedger } from '../storage/ledger.mjs';
+import { getSuppressedDiagnosticsSnapshot, readPersistedDiagnosticsSummary } from '../storage/diagnostics.mjs';
 import { detectLegacyFallbackDb, isSqliteUnavailable, openBurnoffDb } from '../storage/sqlite-client.mjs';
 import { sendDaemonRpc, resolveFastIpcPipePath } from '../ipc/fast-client.mjs';
 import { resolvePostOutputMode } from '../guards/post-tool-engine.mjs';
@@ -847,8 +848,30 @@ export async function runDoctor(options = {}) {
       entryCount: ledgerSummary.entryCount
     },
     atomicIo,
+    diagnostics: {
+      inMemory: getSuppressedDiagnosticsSnapshot(),
+      persisted: readPersistedDiagnosticsSummary({ homeDir: explicitHomeDir })
+    },
     gc: gcResult
   };
+}
+
+function formatDiagnosticsLine(diagnostics = {}) {
+  const merged = new Map();
+  for (const [site, info] of Object.entries(diagnostics?.inMemory?.bySite || {})) {
+    merged.set(site, (merged.get(site) || 0) + Number(info?.count || 0));
+  }
+  for (const [site, count] of Object.entries(diagnostics?.persisted?.bySite || {})) {
+    merged.set(site, (merged.get(site) || 0) + Number(count || 0));
+  }
+  const entries = [...merged.entries()].filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+  const total = entries.reduce((sum, [, n]) => sum + n, 0);
+  if (total === 0) return '  Diagnostics   : 0 suppressed errors';
+  const top = entries
+    .slice(0, 5)
+    .map(([site, n]) => `${site}=${n}`)
+    .join(', ');
+  return `  Diagnostics   : ${total} suppressed error(s) (${top})`;
 }
 
 /**
@@ -882,7 +905,8 @@ export function formatDoctorReport(report = {}) {
     `  Warm Daemon   : ${report.daemon?.running ? `running (pid=${report.daemon.pid})` : 'stopped (cold fallback active)'}`,
     `  FTS5 Archive  : ${report.fts5?.logCount ?? 0} logs (~${report.fts5?.formattedSavedK || '0.0k'} tok compressed)`,
     `  Ledger        : $${Number(report.ledger?.avoidedWriteUSD || 0).toFixed(4)} avoided | $${Number(report.ledger?.platformCacheUSD || 0).toFixed(4)} cache discount (${report.ledger?.entryCount ?? 0} receipts)`,
-    `  Atomic I/O    : ${report.atomicIo?.renameRetries ?? 0} rename retries, ${report.atomicIo?.renameExhausted ?? 0} exhausted, ${report.atomicIo?.lockTimeoutSkips ?? 0} writes skipped on lock timeout`
+    `  Atomic I/O    : ${report.atomicIo?.renameRetries ?? 0} rename retries, ${report.atomicIo?.renameExhausted ?? 0} exhausted, ${report.atomicIo?.lockTimeoutSkips ?? 0} writes skipped on lock timeout`,
+    formatDiagnosticsLine(report.diagnostics)
   ];
   if (report.fts5?.legacyFallbackPath) {
     lines.push(

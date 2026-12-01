@@ -11,6 +11,7 @@ import path from 'node:path';
 import { getHomeDir, getBurnoffCacheDir } from '../config/paths.mjs';
 import { detectLegacyFallbackDb, getDatabaseSyncClass, isSqliteUnavailable, openBurnoffDb } from './sqlite-client.mjs';
 import { recordInterventionSavings } from './ledger.mjs';
+import { noteSuppressed } from './diagnostics.mjs';
 import { redactSecretsPure } from '../guards/credential-scrubber.mjs';
 
 export const FTS5_COMPRESSOR_CONSTANTS = Object.freeze({
@@ -505,7 +506,7 @@ export function compressCliOutputFts5Sync({
     try {
       pruneExpiredFts5LogsSync(db, Date.now(), Number(retentionDays ?? 30), { allowVacuum: false });
     } catch (pruneErr) {
-      void pruneErr; // ignore: non-fatal background retention prune
+      noteSuppressed('fts5:pruneExpired', pruneErr);
     }
     const reductionPct = rawTokens > 0 ? Number(((tokensSaved / rawTokens) * 100).toFixed(1)) : 0;
 
@@ -523,7 +524,7 @@ export function compressCliOutputFts5Sync({
           { homeDir, ledgerPath }
         );
       } catch (err) {
-        void err; // ignore: best-effort ledger telemetry must never break fail-open compression
+        noteSuppressed('fts5:recordSavings', err);
       }
     }
 
@@ -560,7 +561,7 @@ export function compressCliOutputFts5Sync({
     try {
       if (db) db.close();
     } catch (closeErr) {
-      void closeErr; // ignore: db close guard
+      noteSuppressed('fts5:closeCompressDb', closeErr);
     }
   }
 }
@@ -744,7 +745,7 @@ export async function searchToolLogsFts5(
     try {
       if (db) db.close();
     } catch (closeErr) {
-      void closeErr; // ignore: db close guard
+      noteSuppressed('fts5:closeCompressDb', closeErr);
     }
   }
 }
@@ -800,13 +801,13 @@ export function getFts5CompressionStats(dbPath = null, { DatabaseSync = null, ho
 
     return { active: true, logCount: count, savedTokens, formattedSavedK };
   } catch (err) {
-    void err; // ignore: unreadable FTS5 store reports empty stats
+    noteSuppressed('fts5:getStats', err);
     return { active: true, logCount: 0, savedTokens: 0, formattedSavedK: '0.0k' };
   } finally {
     try {
       if (db) db.close();
     } catch (closeErr) {
-      void closeErr; // ignore: db close guard
+      noteSuppressed('fts5:closeCompressDb', closeErr);
     }
   }
 }

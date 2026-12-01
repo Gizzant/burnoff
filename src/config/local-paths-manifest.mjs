@@ -125,6 +125,13 @@ export const BURNOFF_LOCAL_PATHS_MANIFEST = Object.freeze([
       'Local rule-fire log (`0600`); 512 KB rotation to `fires.1.jsonl`, 30-day TTL prune via opportunistic GC (`guards.fireLog: "off"` to disable)'
   },
   {
+    path: '~/.burnoff/diagnostics.jsonl',
+    scope: 'user-home',
+    access: 'read-write',
+    retention:
+      'Suppressed non-benign fail-open diagnostics (`0600`, 256 KB rotation to `diagnostics.1.jsonl`; includes `ENOENT`/`EEXIST` when `BURNOFF_DEBUG=1`)'
+  },
+  {
     path: '~/.burnoff/bin/hook-shim.mjs',
     scope: 'user-home / workspace',
     access: 'read-write (when package path has spaces)',

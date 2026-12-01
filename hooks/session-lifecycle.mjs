@@ -14,6 +14,7 @@ import {
 } from './hook-io.mjs';
 import { runSessionLifecycleHook } from '../src/guards/session-hook.mjs';
 import { maybeSpawnAutoDaemon } from '../src/ipc/fast-client.mjs';
+import { noteSuppressed } from '../src/storage/diagnostics.mjs';
 
 export async function executeSessionLifecycleCli(cliOptions = {}) {
   const readPayload = cliOptions.readPayload || readStdinJsonAsync;
@@ -31,8 +32,8 @@ export async function executeSessionLifecycleCli(cliOptions = {}) {
         if (ws) {
           maybeSpawnAutoDaemon({ cwd: ws, ipcPath: cliOptions.ipcPath });
         }
-      } catch {
-        // ignore: best-effort background daemon warmup
+      } catch (err) {
+        noteSuppressed('session-lifecycle:spawnAutoDaemon', err);
       }
     }
     const res = runSessionLifecycleHook(payload, cliOptions.hookOptions || {});

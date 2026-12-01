@@ -14,6 +14,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { atomicWriteFileSync, atomicWriteJsonSync } from './atomic-io.mjs';
 import { withFileLockSync } from './file-lock.mjs';
+import { noteSuppressed } from './diagnostics.mjs';
 import { getBurnoffLedgerDir, getHomeDir, ensureDirSync } from '../config/paths.mjs';
 import { calculateTurnCostUSD } from '../config/loader.mjs';
 
@@ -83,7 +84,7 @@ function safeReadText(filePath) {
     if (!fs.existsSync(filePath)) return null;
     return fs.readFileSync(filePath, 'utf8');
   } catch (err) {
-    void err; // ignore: missing or unreadable ledger file returns null
+    noteSuppressed('ledger:safeReadText', err);
     return null;
   }
 }
@@ -93,7 +94,7 @@ function safeReadJson(filePath, fallback = null) {
     if (!fs.existsSync(filePath)) return fallback;
     return JSON.parse(fs.readFileSync(filePath, 'utf8'));
   } catch (err) {
-    void err; // ignore: corrupt JSON falls back cleanly
+    noteSuppressed('ledger:safeReadJson', err);
     return fallback;
   }
 }
@@ -103,7 +104,7 @@ function safeReaddir(dirPath) {
     if (!fs.existsSync(dirPath)) return [];
     return fs.readdirSync(dirPath);
   } catch (err) {
-    void err; // ignore: unreadable directory returns empty list
+    noteSuppressed('ledger:safeReaddir', err);
     return [];
   }
 }
@@ -122,7 +123,7 @@ function safeAppendJsonl(filePath, entry, options = {}) {
     );
     return locked === true;
   } catch (err) {
-    void err; // ignore: best-effort append failure returns false
+    noteSuppressed('ledger:safeAppendJsonl', err);
     return false;
   }
 }
@@ -247,7 +248,7 @@ function parseLedgerJsonlText(raw) {
         entries.push(parsed);
       }
     } catch (err) {
-      void err; // ignore: malformed JSONL line skipped cleanly
+      noteSuppressed('ledger:parseLine', err);
     }
   }
   return entries;
@@ -405,7 +406,7 @@ export function readLedgerEntries(options = {}) {
     if (!combinedRaw) return [];
     return parseLedgerJsonlText(combinedRaw);
   } catch (err) {
-    void err; // ignore: unreadable ledger defaults to empty entries
+    noteSuppressed('ledger:readEntries', err);
     return [];
   }
 }

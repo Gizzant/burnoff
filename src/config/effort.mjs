@@ -9,6 +9,7 @@
  */
 
 import fs from 'node:fs';
+import { debugConfigSuppressed } from './paths.mjs';
 
 const BAD_EFFORT_LITERAL = '[object object]';
 const TRANSCRIPT_TAIL_BYTES = 65_536;
@@ -60,14 +61,14 @@ export function readLastEffortFromTranscript(transcriptPath = '') {
     }
     return last;
   } catch (err) {
-    void err; // ignore: unreadable transcript falls through to no effort
+    debugConfigSuppressed('effort:readLastEffortFromTranscript', err);
     return '';
   } finally {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
       } catch (closeErr) {
-        void closeErr; // ignore: best-effort fd close
+        debugConfigSuppressed('effort:closeTranscriptFd', closeErr);
       }
     }
   }

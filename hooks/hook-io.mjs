@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { getWorkspaceStateDir } from '../src/config/paths.mjs';
 import { withFileLockSync } from '../src/storage/file-lock.mjs';
 import { atomicWriteJsonSync } from '../src/storage/atomic-io.mjs';
+import { noteSuppressed } from '../src/storage/diagnostics.mjs';
 
 const BOUNDED_READ_TOOL_RE = /^(?:Read|read_file|view_file)$/i;
 const SENSITIVE_SEGMENT_RE =
@@ -49,7 +50,8 @@ export function isCliEntrypoint(importMetaUrl, argv1 = globalThis.process?.argv?
       }
     }
     return false;
-  } catch {
+  } catch (err) {
+    noteSuppressed('hook-io:isCliEntrypoint', err);
     return false;
   }
 }
@@ -104,7 +106,7 @@ export function readStdinJsonAsync(timeoutMs = 2000, stdinStream = globalThis.pr
         if (typeof stdinStream.pause === 'function') stdinStream.pause();
         if (typeof stdinStream.unref === 'function') stdinStream.unref();
       } catch (err) {
-        void err; // ignore: best-effort stdin stream cleanup
+        noteSuppressed('hook-io:cleanupStdinStream', err);
       }
     };
 
@@ -201,7 +203,7 @@ export function readStdinFastWithMeta({ maxTimeoutMs = 2000, chunkDeadlineMs = 2
       try {
         process.stdin.pause();
       } catch (err) {
-        void err; // ignore: stdin pause failure on settle
+        noteSuppressed('hook-io:pauseFastStdin', err);
       }
       resolve(meta);
     };
@@ -219,7 +221,7 @@ export function readStdinFastWithMeta({ maxTimeoutMs = 2000, chunkDeadlineMs = 2
             `[Burnoff hook] Malformed stdin JSON; failing open (${err?.message || 'parse error'}).\n`
           );
         } catch (writeErr) {
-          void writeErr; // ignore: best-effort stderr diagnostic
+          noteSuppressed('hook-io:writeMalformedDiagnostic', writeErr);
         }
         return { data: {}, empty: false, timedOut, malformed: true };
       }
@@ -240,8 +242,8 @@ export function readStdinFastWithMeta({ maxTimeoutMs = 2000, chunkDeadlineMs = 2
         settleTimer = setTimeout(() => {
           try {
             finish({ data: JSON.parse(raw), empty: false, timedOut: false, malformed: false });
-          } catch {
-            // wait for remaining chunks
+          } catch (chunkErr) {
+            noteSuppressed('hook-io:partialStdinChunk', chunkErr, { persist: false });
           }
         }, settleMs);
       }
@@ -305,7 +307,7 @@ export function writeHookStdoutJsonAndExit(payload = {}) {
   try {
     fs.writeSync(1, Buffer.from(line, 'utf8'));
   } catch (err) {
-    void err; // ignore: EPIPE/EBADF when caller closed stdout
+    noteSuppressed('hook-io:writeStdoutFd', err);
   }
   process.exit(0);
 }
@@ -321,7 +323,7 @@ export function installCliHookProcessGuards(getFallbackPayload = () => ({})) {
       // ignore: closed stdout EPIPE
     });
   } catch (err) {
-    void err; // ignore: non-fatal stdout guard setup
+    noteSuppressed('hook-io:stdoutErrorListener', err);
   }
 
   const formatArg = (a) => {
@@ -337,7 +339,7 @@ export function installCliHookProcessGuards(getFallbackPayload = () => ({})) {
     try {
       process.stderr.write(`${args.map(formatArg).join(' ')}\n`);
     } catch (err) {
-      void err; // ignore: stderr write guard
+      noteSuppressed('hook-io:redirectStderr', err);
     }
   };
   console.log = redirectToStderr;
@@ -352,7 +354,7 @@ export function installCliHookProcessGuards(getFallbackPayload = () => ({})) {
       const msg = String(err?.stack || err?.message || err || 'unknown error').slice(0, 400);
       process.stderr.write(`[Burnoff hook] ${kind}; failing open: ${msg}\n`);
     } catch (writeErr) {
-      void writeErr; // ignore: stderr write guard
+      noteSuppressed('hook-io:failOpenStderr', writeErr);
     }
     let fallback = {};
     try {
@@ -390,10 +392,10 @@ export function recordHookTrace(eventName, payload = {}, details = {}) {
         fs.mkdirSync(path.dirname(tracePath), { recursive: true });
         fs.appendFileSync(tracePath, line, 'utf8');
       } catch (retryErr) {
-        void retryErr; // ignore: optional hook trace write must never break hook execution
+        noteSuppressed('hook-io:recordHookTraceRetry', retryErr);
       }
     } else {
-      void err; // ignore: optional hook trace write must never break hook execution
+      noteSuppressed('hook-io:recordHookTrace', err);
     }
   }
 }
@@ -487,7 +489,8 @@ export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null
     if (SENSITIVE_SEGMENT_RE.test(realTarget) || BINARY_OR_MULTIMODAL_EXT_RE.test(realTarget)) {
       return false;
     }
-  } catch {
+  } catch (err) {
+    noteSuppressed('hook-io:fastReadStatTarget', err);
     return false;
   }
 
@@ -503,7 +506,8 @@ export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null
       ) {
         return false;
       }
-    } catch {
+    } catch (err) {
+      noteSuppressed('hook-io:fastReadPolicy', err);
       return false;
     }
   }
@@ -539,7 +543,8 @@ export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null
       ) {
         return false;
       }
-    } catch {
+    } catch (err) {
+      noteSuppressed('hook-io:fastReadBreakerState', err);
       return false;
     }
   }
@@ -564,7 +569,8 @@ export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null
           return false;
         }
       }
-    } catch {
+    } catch (err) {
+      noteSuppressed('hook-io:fastReadSnapshot', err);
       return false;
     }
   }
@@ -650,8 +656,9 @@ export function recordFastBoundedReadSnapshot(payload = {}, { cwd = '', homeDir 
       atomicWriteJsonSync(snapPath, store, { skipFsync: true });
     });
     return true;
-  } catch {
-    return false; // ignore: snapshot recording is best-effort and must never block a fast allow
+  } catch (err) {
+    noteSuppressed('hook-io:recordFastSnapshot', err);
+    return false;
   }
 }
 
@@ -711,8 +718,8 @@ export function shouldInspectReadOnlyTools(event = {}, options = {}) {
         return true;
       }
       return false;
-    } catch {
-      // ignore: unreadable policy config falls back to default fast-allow
+    } catch (err) {
+      noteSuppressed('hook-io:shouldInspectReadOnlyPolicy', err);
     }
   }
   return false;
@@ -794,8 +801,8 @@ export function tryTier1PreToolFastPath(event = {}, options = {}) {
           fs.mkdirSync(path.dirname(breakerPath), { recursive: true });
           atomicWriteJsonSync(breakerPath, nextSnap, { skipFsync: true });
         });
-      } catch {
-        // ignore: fast-path discovery counter failure must fail open
+      } catch (err) {
+        noteSuppressed('hook-io:tier1DiscoveryIncrement', err);
       }
       if (fallThroughToEngine) return null;
     }

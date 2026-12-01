@@ -31,6 +31,7 @@ Burnoff only reads or writes local workspace and user-home files inside explicit
 | Incremental transcript parse index | `~/.burnoff/cache/*.idx.json` | Read-write (`0600`); TTL-pruned & LRU-capped (100 max) by `burnoff doctor --gc` |
 | Antigravity workspace state | `~/.burnoff/state/<hash>/` | Read-write (`0600`): `burnoff_breaker_state_*`, `read_snapshots_*`, `active_scopes.json`, `burnoff_snoozes.json` |
 | Local rule-fire log | `~/.burnoff/state/<hash>/fires.jsonl` | Read-write (`0600`); 512 KB rotation to `fires.1.jsonl`, 30-day prune (`guards.fireLog: "off"` to disable); target commands scrubbed & capped at 120 chars |
+| Suppressed diagnostics log | `~/.burnoff/diagnostics.jsonl` | Read-write (`0600`); 256 KB rotation to `diagnostics.1.jsonl`; records non-benign fail-open errors (plus `ENOENT`/`EEXIST` when `BURNOFF_DEBUG=1`) |
 | Warm IPC daemon socket | `~/.burnoff/run/*.sock` | Enabled by default (`BURNOFF_AUTO_DAEMON=0` opt-out); `/tmp/bo-*.sock` (`0600`) or `\\.\pipe\burnoff-*`, 15m idle reap |
 | Warm daemon PID & spawn lock | `~/.burnoff/run/daemon-*.pid` | Read-write (`0600`, plus `daemon-spawn-*.lock`); cleaned up on daemon exit |
 | Space-free Antigravity hook shim | `~/.burnoff/bin/hook-shim.mjs` | Read-write when package path contains spaces (or `.burnoff/hook-shim.mjs`); removed on `uninstall` |

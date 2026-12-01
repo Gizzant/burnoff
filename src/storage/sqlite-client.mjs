@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { suppressSqliteExperimentalWarning } from '../config/paths.mjs';
+import { noteSuppressed } from './diagnostics.mjs';
 
 const BURNOFF_OWNED_DB_DIR_RE = /(?:^|[\\/])(?:\.burnoff|\.claude)(?:[\\/]|$)/i;
 
@@ -31,8 +32,8 @@ export function probeSqliteBuiltin({ forceFallback = false, getBuiltinModuleOver
       if (!getBuiltinModuleOverride) probedModule = rawMod;
       return rawMod;
     }
-  } catch {
-    // ignore: fail-open when node:sqlite unavailable
+  } catch (err) {
+    noteSuppressed('sqlite-client:probeBuiltin', err);
   }
 
   if (!getBuiltinModuleOverride) probedModule = null;
@@ -86,8 +87,8 @@ export function enforceOwnerOnlyDbPermissions(filePath = '') {
         fs.chmodSync(candidate, 0o600);
       }
     }
-  } catch {
-    // ignore: chmod may fail on virtual filesystems
+  } catch (err) {
+    noteSuppressed('sqlite-client:enforcePermissions', err);
   }
 }
 
@@ -124,8 +125,8 @@ export function openBurnoffDb(
       if (typeof db.exec === 'function') {
         db.exec(`PRAGMA busy_timeout = ${timeoutVal};`);
       }
-    } catch {
-      // ignore: read-only handles on immutable files may reject pragma writes
+    } catch (err) {
+      noteSuppressed('sqlite-client:readOnlyPragma', err);
     }
     return db;
   }
@@ -149,8 +150,8 @@ export function openBurnoffDb(
   } catch (err) {
     try {
       if (typeof db.close === 'function') db.close();
-    } catch {
-      // ignore: close cleanup failure
+    } catch (closeErr) {
+      noteSuppressed('sqlite-client:closeOnInitError', closeErr);
     }
     throw err;
   }

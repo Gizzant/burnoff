@@ -16,6 +16,7 @@ import {
 } from './hook-io.mjs';
 import { tryFastDaemonRpc } from '../src/ipc/fast-client.mjs';
 import { getClientAdapter, normalizeHookEvent } from '../src/clients/detect.mjs';
+import { noteSuppressed } from '../src/storage/diagnostics.mjs';
 
 let _engineMod = null;
 if (!isCliEntrypoint(import.meta.url)) {
@@ -47,8 +48,8 @@ async function emitPostToolResult(res, payload, traceBase, pathLabel, ioOverride
     try {
       const { recordHookFire } = await import('../src/storage/fire-log.mjs');
       recordHookFire('PostToolUse', res, payload, hookOptions);
-    } catch {
-      // ignore: fire-log write failure must never affect hook outcome
+    } catch (err) {
+      noteSuppressed('post-tool-use:recordHookFire', err);
     }
   }
   if (res.stdout) {

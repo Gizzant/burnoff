@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getHomeDir, resolveAntigravityConfigPaths } from '../config/paths.mjs';
 import { readBoundedTailUtf8 } from './jsonl-parser.mjs';
+import { noteSuppressed } from './diagnostics.mjs';
 
 function unwrapQuotedArgString(val) {
   if (typeof val !== 'string') return val;
@@ -16,8 +17,8 @@ function unwrapQuotedArgString(val) {
     try {
       const unquoted = JSON.parse(trimmed);
       if (typeof unquoted === 'string') return unquoted;
-    } catch {
-      // ignore: keep original string if not valid JSON-escaped string
+    } catch (err) {
+      noteSuppressed('antigravity-parser:unwrapQuotedArg', err);
     }
   }
   return val;
@@ -66,8 +67,9 @@ export function isAntigravityTranscriptContent(jsonlLinesOrContent = '') {
       if (!trimmed) continue;
       try {
         obj = JSON.parse(trimmed);
-      } catch {
-        continue; // ignore: skip malformed line when probing transcript format
+      } catch (err) {
+        noteSuppressed('antigravity-parser:probeFormatLine', err);
+        continue;
       }
     }
     if (!obj || typeof obj !== 'object') continue;
@@ -98,14 +100,15 @@ export function isAntigravityTranscriptFile(filePath) {
     fd = fs.openSync(filePath, 'r');
     const bytesRead = fs.readSync(fd, buf, 0, probeLen, 0);
     return isAntigravityTranscriptContent(buf.subarray(0, bytesRead).toString('utf8'));
-  } catch {
-    return false; // ignore: unreadable file falls back to false
+  } catch (err) {
+    noteSuppressed('antigravity-parser:isTranscriptFile', err);
+    return false;
   } finally {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {
-        /* ignore: fd close guard */
+      } catch (closeErr) {
+        noteSuppressed('antigravity-parser:closeProbeFd', closeErr);
       }
     }
   }
@@ -152,8 +155,9 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
     let entry = null;
     try {
       entry = JSON.parse(lines[i]);
-    } catch {
-      continue; // ignore: skip malformed JSONL line
+    } catch (err) {
+      noteSuppressed('antigravity-parser:parseTranscriptLine', err);
+      continue;
     }
     if (!entry || typeof entry !== 'object') continue;
 
@@ -292,7 +296,8 @@ function transcriptMatchesWorkspace(filePath, targetCwd) {
     } finally {
       fs.closeSync(fd);
     }
-  } catch {
+  } catch (err) {
+    noteSuppressed('antigravity-parser:readHeadWorkspace', err);
     return true;
   }
 
@@ -324,8 +329,8 @@ function transcriptMatchesWorkspace(filePath, targetCwd) {
           }
         }
       }
-    } catch {
-      // ignore truncated tail line in 32 KB head slice
+    } catch (err) {
+      noteSuppressed('antigravity-parser:parseHeadLine', err);
     }
   }
 
@@ -360,8 +365,9 @@ export function discoverAntigravityTranscripts(homeDirOrOptions = getHomeDir(), 
     let convDirs = [];
     try {
       convDirs = fs.readdirSync(brainDir, { withFileTypes: true }).filter((e) => e.isDirectory());
-    } catch {
-      continue; // ignore: unreadable brain directory
+    } catch (err) {
+      noteSuppressed('antigravity-parser:readdirBrain', err);
+      continue;
     }
 
     for (const convDir of convDirs) {
@@ -385,8 +391,8 @@ export function discoverAntigravityTranscripts(homeDirOrOptions = getHomeDir(), 
             client: 'antigravity',
             mtimeMs: st.mtimeMs
           });
-        } catch {
-          // ignore: unreadable transcript metadata
+        } catch (err) {
+          noteSuppressed('antigravity-parser:statTranscript', err);
         }
       }
     }

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { getHomeDir } from './paths.mjs';
+import { debugConfigSuppressed, getHomeDir } from './paths.mjs';
 
 const CATALOG_URL = new URL('./catalog.json', import.meta.url);
 let cachedBaseCatalog = null;
@@ -161,8 +161,8 @@ export function loadCustomCeilings(options = {}) {
           break;
         }
       }
-    } catch {
-      // ignore: invalid customCeilings override falls back cleanly
+    } catch (err) {
+      debugConfigSuppressed('loader:loadCustomCeilings', err);
     }
   }
   if (customCeilingsCache.size > 64) customCeilingsCache.clear();

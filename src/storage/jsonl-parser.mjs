@@ -10,6 +10,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { atomicWriteFileSync } from './atomic-io.mjs';
+import { noteSuppressed } from './diagnostics.mjs';
 import { getHomeDir, getBurnoffCacheDir, getClaudeProjectsDir, canonicalizePath } from '../config/paths.mjs';
 
 export const SCHEMA_REV = 4;
@@ -35,7 +36,7 @@ export function stitchClaudeCodeDag(jsonlLinesOrContent = []) {
         try {
           return JSON.parse(item);
         } catch (err) {
-          void err; // ignore: malformed JSONL line skipped during DAG stitch
+          noteSuppressed('jsonl-parser:stitchDagLine', err);
           return null;
         }
       }
@@ -288,18 +289,18 @@ function peekSessionWorkspacePath(fullPath) {
         const parsed = JSON.parse(line);
         const ws = parsed?.cwd || parsed?.workspacePath || '';
         if (typeof ws === 'string' && ws.trim()) return ws.trim();
-      } catch {
-        // ignore: partial trailing line in 4 KB head peek
+      } catch (err) {
+        noteSuppressed('jsonl-parser:peekHeadLine', err);
       }
     }
-  } catch {
-    // ignore: unreadable session file head returns empty string
+  } catch (err) {
+    noteSuppressed('jsonl-parser:peekHeadRead', err);
   } finally {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {
-        // ignore: close cleanup failure
+      } catch (closeErr) {
+        noteSuppressed('jsonl-parser:peekHeadClose', closeErr);
       }
     }
   }
@@ -357,7 +358,7 @@ export function discoverClaudeCodeSessions(homeDir = getHomeDir(), options = {})
         mtimeMs: stat.mtimeMs
       });
     } catch (err) {
-      void err; // ignore: unreadable transcript entry skipped
+      noteSuppressed('jsonl-parser:statSessionFile', err);
     }
   };
 
@@ -376,12 +377,12 @@ export function discoverClaudeCodeSessions(homeDir = getHomeDir(), options = {})
             }
           }
         } catch (err) {
-          void err; // ignore: unreadable project subdir skipped
+          noteSuppressed('jsonl-parser:readdirProjectSubdir', err);
         }
       }
     }
   } catch (err) {
-    void err; // ignore: unreadable projects dir returns current list
+    noteSuppressed('jsonl-parser:readdirProjectsDir', err);
   }
 
   return sessions.sort((a, b) => b.mtimeMs - a.mtimeMs);
@@ -507,8 +508,8 @@ export function parseClaudeCodeJsonl(rawContent = '') {
           let serializedInputLen = 2;
           try {
             serializedInputLen = JSON.stringify(block.input || block.args || {}).length;
-          } catch {
-            // ignore: circular tool input
+          } catch (err) {
+            noteSuppressed('jsonl-parser:serializeToolInput', err);
           }
           visibleOutputChars += String(block.name || '').length + serializedInputLen;
           toolCalls.push({
@@ -999,7 +1000,7 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
         }
       }
     } catch (err) {
-      void err; // ignore: corrupt incremental cache file triggers full/tail parse
+      noteSuppressed('jsonl-parser:readIncrementalCache', err);
     }
   }
 
@@ -1077,7 +1078,7 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
         try {
           atomicWriteFileSync(cacheFile, JSON.stringify(updatedCachePayload), { encoding: 'utf8' });
         } catch (err) {
-          void err; // ignore: non-fatal cache write failure
+          noteSuppressed('jsonl-parser:writeAppendedCache', err);
         }
       }
       return {
@@ -1173,7 +1174,7 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
     try {
       atomicWriteFileSync(cacheFile, JSON.stringify(updatedCachePayload), { encoding: 'utf8' });
     } catch (err) {
-      void err; // ignore: non-fatal cache write failure
+      noteSuppressed('jsonl-parser:writeFullCache', err);
     }
   }
 
