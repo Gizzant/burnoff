@@ -13,7 +13,7 @@ import {
   evaluateShieldReadGuard,
   isProseDocPath
 } from '../src/guards/read-clamp.mjs';
-import { evaluateDet07CommandOutputGuard } from '../src/guards/phase5-detectors.mjs';
+import { evaluateDet07CommandOutputGuard } from '../src/guards/rules/det-07-stdout-flood.mjs';
 import { runPreToolUseHook } from '../src/guards/pre-tool-engine.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));

@@ -52,6 +52,7 @@
     "test:bench": "node --test test/ipc-daemon-bench.test.mjs",
     "lint": "eslint src bin hooks scripts test packages/burnoff-proxy",
     "lint:ratchet": "node scripts/lint-ratchet.mjs",
+    "lint:filenames": "node scripts/check-filenames.mjs",
     "format": "prettier --write src bin hooks scripts test packages/burnoff-proxy eslint.config.mjs",
     "format:check": "prettier --check src bin hooks scripts test packages/burnoff-proxy eslint.config.mjs",
     "typecheck": "tsc -p tsconfig.json",

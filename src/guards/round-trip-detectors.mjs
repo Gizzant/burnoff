@@ -8,7 +8,7 @@
  * Zero external dependencies.
  */
 
-import { isVerificationShellCommand } from './phase5-detectors.mjs';
+import { isVerificationShellCommand } from './rules/edit-guard-utils.mjs';
 import { detectPowerShellSyntax, normalizeShellCommandInput } from './shell-walker.mjs';
 
 export const DEFAULT_CMD_REFILTER_THRESHOLD = 3;

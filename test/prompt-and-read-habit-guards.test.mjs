@@ -13,11 +13,9 @@ import { attributeUncachedTokens } from '../src/config/uncached-attribution.mjs'
 import { formatAuditReport } from '../src/cli/audit.mjs';
 import { evaluatePrefixIntegrity } from '../src/guards/prefix-guard.mjs';
 import { evaluateShieldReadGuard, trimRequestedRangeAgainstIntervals } from '../src/guards/read-clamp.mjs';
-import {
-  evaluateDet07CommandOutputGuard,
-  evaluateDet08EditIntegrityGuard,
-  evaluateDet10FullFileRewriteGuard
-} from '../src/guards/phase5-detectors.mjs';
+import { evaluateDet07CommandOutputGuard } from '../src/guards/rules/det-07-stdout-flood.mjs';
+import { evaluateDet08EditIntegrityGuard } from '../src/guards/rules/det-08-test-integrity.mjs';
+import { evaluateDet10FullFileRewriteGuard } from '../src/guards/rules/det-10-full-rewrite.mjs';
 
 function makeTmpDir(prefix = 'burnoff-p6-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

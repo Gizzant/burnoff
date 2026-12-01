@@ -14,7 +14,7 @@ import {
 } from '../src/guards/compaction-baton.mjs';
 import { runSessionLifecycleHook } from '../src/guards/session-hook.mjs';
 import { runPreToolUseHook } from '../src/guards/pre-tool-engine.mjs';
-import { evaluateDet08EditIntegrityGuard, countTestAssertions } from '../src/guards/phase5-detectors.mjs';
+import { evaluateDet08EditIntegrityGuard, countTestAssertions } from '../src/guards/rules/det-08-test-integrity.mjs';
 import {
   buildClaudeHooksConfig,
   buildClaudePluginHooksManifest,

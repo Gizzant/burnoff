@@ -10,7 +10,7 @@ import { withFileLockSync } from '../storage/file-lock.mjs';
 import { atomicWriteJsonSync, sleepSync } from '../storage/atomic-io.mjs';
 import { getBurnoffRuntimeDir, getHomeDir, getWorkspaceStateDir } from '../config/paths.mjs';
 import { compileGlobRegExp } from '../config/glob.mjs';
-import { isVerificationShellCommand, normalizeEditThrashPath } from './phase5-detectors.mjs';
+import { isVerificationShellCommand, normalizeEditThrashPath } from './rules/edit-guard-utils.mjs';
 import { isOpenAiModel } from './prefix-guard.mjs';
 import { redactSecretsPure } from './credential-scrubber.mjs';
 import { resolveModelRateCard, resolveSubscriptionQuotaWeight } from '../config/pricing.mjs';

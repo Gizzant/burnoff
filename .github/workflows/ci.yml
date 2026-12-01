@@ -28,6 +28,9 @@ jobs:
       - name: Run ESLint ratchet
         run: npm run lint:ratchet
 
+      - name: Check filename hygiene
+        run: npm run lint:filenames
+
       - name: Check Prettier formatting
         run: npm run format:check
 

@@ -147,7 +147,7 @@ test('shell-walker and shell-guard do not export low-level tokenizer/splitter he
 });
 
 test('DET-07 uses walkCommands to unwrap wrappers/control-flow while honoring bounding pipes', async () => {
-  const { evaluateDet07CommandOutputGuard } = await import('../src/guards/phase5-detectors.mjs');
+  const { evaluateDet07CommandOutputGuard } = await import('../src/guards/rules/det-07-stdout-flood.mjs');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-det07-walk-'));
   try {
     const bigFile = path.join(tmpDir, 'big.log');

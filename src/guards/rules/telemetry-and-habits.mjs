@@ -11,7 +11,7 @@ import { effortChangePreservesCache } from '../../config/effort.mjs';
 import { getHomeDir } from '../../config/paths.mjs';
 import { noteSuppressed } from '../../storage/diagnostics.mjs';
 import { extractModuleDir } from '../loop-breaker.mjs';
-import { isVerificationShellCommand } from '../phase5-detectors.mjs';
+import { isVerificationShellCommand } from './edit-guard-utils.mjs';
 import { evaluatePrefixIntegrity } from '../prefix-guard.mjs';
 import {
   evaluateMaskedExitGuard,

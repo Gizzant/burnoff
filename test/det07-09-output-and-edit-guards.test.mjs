@@ -6,11 +6,10 @@ import path from 'node:path';
 import { loadBurnoffPolicy, parseSimpleYaml } from '../src/config/policy.mjs';
 import {
   evaluateDet07CommandOutputGuard,
-  evaluateDet08EditIntegrityGuard,
-  evaluateDet09EditThrash,
-  isVerificationShellCommand,
-  normalizeEditThrashPath
-} from '../src/guards/phase5-detectors.mjs';
+  isVerificationShellCommand
+} from '../src/guards/rules/det-07-stdout-flood.mjs';
+import { evaluateDet08EditIntegrityGuard } from '../src/guards/rules/det-08-test-integrity.mjs';
+import { evaluateDet09EditThrash, normalizeEditThrashPath } from '../src/guards/rules/det-09-edit-thrash.mjs';
 import { grantAskSnoozeAtomicSync, normalizeSnoozeDetectorId } from '../src/guards/snooze.mjs';
 import { readActiveScopeLocks } from '../src/guards/loop-breaker.mjs';
 import { runPreToolUseHook } from '../src/guards/pre-tool-engine.mjs';
