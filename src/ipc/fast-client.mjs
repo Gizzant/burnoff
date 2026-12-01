@@ -11,6 +11,7 @@ import net from 'node:net';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 
 const __ipcClientDir = path.dirname(fileURLToPath(import.meta.url));
 const AUTO_DAEMON_COOLDOWN_MS = 30_000;
@@ -54,7 +55,7 @@ export function isRealHostHomeEnv(env = process.env) {
   try {
     realHome = normalizeHomePath(os.userInfo()?.homedir || '');
   } catch (err) {
-    void err; // ignore: fallback allows connection when userInfo is restricted
+    noteSuppressed('ipc:fast_client_userinfo', err);
     return true;
   }
   if (!realHome) return true;
@@ -170,7 +171,7 @@ function sendRawDaemonRpc(method, params = {}, options = {}) {
         try {
           fs.unlinkSync(markerPath);
         } catch (unlinkErr) {
-          void unlinkErr; // ignore: best-effort stale daemon marker cleanup
+          noteSuppressed('ipc:fast_client_unlink_stale_marker', unlinkErr);
         }
         return Promise.resolve(null);
       }
@@ -206,7 +207,7 @@ function sendRawDaemonRpc(method, params = {}, options = {}) {
           socket.removeAllListeners();
           socket.destroy();
         } catch (cleanupErr) {
-          void cleanupErr; // ignore: socket cleanup on settle
+          noteSuppressed('ipc:fast_client_socket_cleanup', cleanupErr);
         }
       }
       resolve(val);
@@ -324,8 +325,9 @@ function readAutoDaemonPolicyFlag(cwd) {
       if (/^\s*autoStart\s*:\s*false\b/m.test(text)) return false;
       if (/^\s*autoStart\s*:\s*true\b/m.test(text)) return true;
       return null;
-    } catch {
-      return null; // ignore: unreadable policy falls back to default auto-daemon behavior
+    } catch (err) {
+      noteSuppressed('ipc:fast_client_read_autostart_policy', err);
+      return null;
     }
   }
   return null;
@@ -376,8 +378,8 @@ export function maybeSpawnAutoDaemon(options = {}) {
             if (isPidAliveFast(parsed?.pid)) {
               return { spawned: false, reason: 'already_running' };
             }
-          } catch {
-            // ignore: stale marker falls through to spawn
+          } catch (err) {
+            noteSuppressed('ipc:fast_client_read_spawn_marker', err);
           }
         }
       }

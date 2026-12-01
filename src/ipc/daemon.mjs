@@ -19,6 +19,7 @@ import {
 import { runPreToolUseHook } from '../guards/pre-tool-engine.mjs';
 import { runPostToolUseHook } from '../guards/post-tool-engine.mjs';
 import { runUserPromptSubmitHook } from '../guards/prompt-guard.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { resolveFastDaemonMarkerPath } from './fast-client.mjs';
 
 const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
@@ -69,7 +70,7 @@ export class BurnoffDaemon {
           fs.unlinkSync(this.markerPath);
         }
       } catch (err) {
-        void err; // ignore: best-effort Windows daemon marker unlink on shutdown
+        noteSuppressed('ipc:daemon_unlink_marker', err);
       }
       this.markerPath = null;
     }
@@ -79,7 +80,7 @@ export class BurnoffDaemon {
           fs.unlinkSync(this.ipcPath);
         }
       } catch (err) {
-        void err; // ignore: best-effort socket unlink on shutdown
+        noteSuppressed('ipc:daemon_unlink_socket', err);
       }
     }
   }
@@ -259,8 +260,8 @@ export class BurnoffDaemon {
         done = true;
         try {
           sock.destroy();
-        } catch {
-          /* ignore: probe timeout cleanup */
+        } catch (err) {
+          noteSuppressed('ipc:daemon_probe_timeout_destroy', err);
         }
         probeResolve(false);
       }, 50);
@@ -270,8 +271,8 @@ export class BurnoffDaemon {
         clearTimeout(timer);
         try {
           sock.end();
-        } catch {
-          /* ignore: probe close */
+        } catch (err) {
+          noteSuppressed('ipc:daemon_probe_connect_end', err);
         }
         probeResolve(true);
       });
@@ -291,7 +292,7 @@ export class BurnoffDaemon {
     try {
       fs.unlinkSync(this.ipcPath);
     } catch (err) {
-      void err; // ignore: stale socket unlinked by competing process
+      noteSuppressed('ipc:daemon_unlink_stale_socket', err);
     }
   }
 
@@ -361,8 +362,8 @@ export class BurnoffDaemon {
           this.activeSockets.delete(socket);
           try {
             socket.destroy();
-          } catch {
-            /* ignore: socket destroy on error */
+          } catch (err) {
+            noteSuppressed('ipc:daemon_socket_error_destroy', err);
           }
         });
         socket.on('close', () => {
@@ -400,14 +401,14 @@ export class BurnoffDaemon {
             );
             this.markerPath = markerPath;
           } catch (err) {
-            void err; // ignore: non-fatal daemon marker write
+            noteSuppressed('ipc:daemon_write_marker', err);
           }
         }
         if (process.platform !== 'win32') {
           try {
             fs.chmodSync(this.ipcPath, 0o600);
           } catch (err) {
-            void err; // ignore: non-fatal chmod on Unix socket
+            noteSuppressed('ipc:daemon_chmod_socket', err);
           }
         }
         this._attachProcessCleanupHandlers();
@@ -426,7 +427,7 @@ export class BurnoffDaemon {
       try {
         socket.destroy();
       } catch (err) {
-        void err; // ignore: socket destroy on close
+        noteSuppressed('ipc:daemon_close_socket_destroy', err);
       }
     }
     this.activeSockets.clear();

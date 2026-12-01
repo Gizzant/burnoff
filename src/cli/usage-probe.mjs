@@ -6,6 +6,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 
 function readFiniteFraction(val) {
   if (val === undefined || val === null || val === '') return null;
@@ -18,16 +19,16 @@ function tryParseJsonPayload(text = '') {
   if (!trimmed) return null;
   try {
     return JSON.parse(trimmed);
-  } catch {
-    // Fallback: extract embedded JSON object from noisy stdout lines
+  } catch (err) {
+    noteSuppressed('cli:usage_probe_json_direct', err, { persist: false });
   }
   const firstBrace = trimmed.indexOf('{');
   const lastBrace = trimmed.lastIndexOf('}');
   if (firstBrace !== -1 && lastBrace > firstBrace) {
     try {
       return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
-    } catch {
-      // Try line-by-line JSON objects if outer span contained trailing braces
+    } catch (err) {
+      noteSuppressed('cli:usage_probe_json_span', err, { persist: false });
     }
   }
   for (const line of trimmed.split(/\r?\n/)) {
@@ -35,8 +36,8 @@ function tryParseJsonPayload(text = '') {
     if (!clean.startsWith('{')) continue;
     try {
       return JSON.parse(clean);
-    } catch {
-      // continue scanning lines
+    } catch (err) {
+      noteSuppressed('cli:usage_probe_json_line', err, { persist: false });
     }
   }
   return null;

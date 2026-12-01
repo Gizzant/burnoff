@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { getHomeDir } from '../config/paths.mjs';
 import { auditClaudeSessions } from './audit.mjs';
 import { runStartupAudit } from './startup-audit.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PACKAGE_ROOT = path.resolve(__dirname, '..', '..');
@@ -19,7 +20,7 @@ function readPackageVersionSafe() {
     const pkg = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8'));
     if (pkg?.version) return String(pkg.version);
   } catch (err) {
-    void err; // ignore: version lookup fallback
+    noteSuppressed('cli:preview_read_package_version', err);
   }
   return '2.3.0';
 }
@@ -29,7 +30,7 @@ function readJsonSafeReadOnly(filePath) {
     if (!fs.existsSync(filePath)) return null;
     return JSON.parse(fs.readFileSync(filePath, 'utf8'));
   } catch (err) {
-    void err; // ignore: unreadable or invalid JSON reported cleanly
+    noteSuppressed('cli:preview_read_json', err);
     return null;
   }
 }

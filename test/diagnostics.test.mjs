@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   getDiagnosticsLogPath,
   getSuppressedDiagnosticsSnapshot,
@@ -89,4 +90,41 @@ test('burnoff doctor surfaces suppressed error counts by site', async () => {
     resetSuppressedDiagnostics();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('codebase has zero silent empty/comment/void/bare-default catch blocks', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const walkMjs = (dir) => {
+    if (!fs.existsSync(dir)) return [];
+    return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) return walkMjs(full);
+      return entry.name.endsWith('.mjs') ? [full] : [];
+    });
+  };
+
+  const silentCatchRe = /catch\s*(?:\([^)]*\))?\s*\{([\s\S]*?)\}/g;
+  const bareDefaultBodyRe = /^(?:return(?:\s+(?:null|false|true|0|''|""|\[\]|\{\}|undefined))?;?|continue;?)$/;
+  const files = ['src', 'hooks', 'bin', 'scripts'].flatMap((d) => walkMjs(path.join(repoRoot, d)));
+  const violations = [];
+
+  for (const file of files) {
+    const rel = path.relative(repoRoot, file).replace(/\\/g, '/');
+    if (rel === 'src/storage/diagnostics.mjs') continue;
+    const text = fs.readFileSync(file, 'utf8');
+    let match;
+    while ((match = silentCatchRe.exec(text)) !== null) {
+      const body = match[1]
+        .replace(/\/\/[^\n]*/g, '')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/void\s+[a-zA-Z0-9_$]+;?/g, '')
+        .trim();
+      if (!body || bareDefaultBodyRe.test(body)) {
+        const lineNo = text.slice(0, match.index).split(/\r?\n/).length;
+        violations.push(`${rel}:${lineNo}`);
+      }
+    }
+  }
+
+  assert.deepEqual(violations, []);
 });

@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { compileGlobRegExp } from '../config/glob.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { detectPowerShellSyntax, normalizeShellCommandInput, walkCommands } from './shell-walker.mjs';
 
 export const SHELL_TOOL_REGEX = /^(Bash|PowerShell|pwsh|cmd|sh|Shell|run_command|execute_bash|mcp__.*shell.*)$/i;
@@ -285,8 +286,8 @@ function isSingleProtectedDeleteTarget(rawArg = '') {
       if (!re.test('dist') && PROTECTED_DELETE_GLOB_SAMPLES.some((sample) => re.test(sample))) {
         return true;
       }
-    } catch {
-      // ignore malformed glob
+    } catch (err) {
+      noteSuppressed('guards:shell_guard_delete_glob_compile', err);
     }
   }
   return false;
@@ -825,7 +826,8 @@ function isSecretGlobPattern(normTarget = '', secretAllow = []) {
   let re;
   try {
     re = compileGlobRegExp(hasSlash ? norm : basePat, { allowBracketClass: true, flags: 'i' });
-  } catch {
+  } catch (err) {
+    noteSuppressed('guards:shell_guard_secret_glob_compile', err);
     return false;
   }
   if (BENIGN_GLOB_SAMPLES.some((b) => re.test(b))) return false;
@@ -948,8 +950,8 @@ function resolveRealPathVariants(rawField, cwd) {
       const real = fs.realpathSync(abs).replace(/\\/g, '/');
       if (real && real !== norm) candidates.push(real);
     }
-  } catch {
-    // ignore broken symlinks / permission errors
+  } catch (err) {
+    noteSuppressed('guards:shell_guard_realpath_resolve', err);
   }
   return candidates;
 }

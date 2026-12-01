@@ -14,6 +14,7 @@ import { resolveModelRateCard } from '../src/config/pricing.mjs';
 import { isOpenAiModel } from '../src/guards/prefix-guard.mjs';
 import { getWorkspacePauseStatus } from '../src/guards/snooze.mjs';
 import { isCliEntrypoint } from '../hooks/hook-io.mjs';
+import { noteSuppressed } from '../src/storage/diagnostics.mjs';
 
 function formatCompactTokens(tokens = 0) {
   const n = Math.max(0, Number(tokens || 0));
@@ -199,8 +200,8 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
     if (pause?.active && pause.remainingMs > 0) {
       parts.push(`PAUSED ${Math.max(1, Math.ceil(pause.remainingMs / 60000))}m`);
     }
-  } catch {
-    // ignore: unreadable pause state omits PAUSED badge
+  } catch (err) {
+    noteSuppressed('scripts:statusline_pause_status', err);
   }
 
   return parts.join(' | ');
@@ -211,8 +212,9 @@ function readStdinSyncSafe() {
     const raw = fs.readFileSync(0, 'utf8').trim();
     if (!raw) return {};
     return JSON.parse(raw);
-  } catch {
-    return {}; // ignore: malformed or empty stdin falls back cleanly
+  } catch (err) {
+    noteSuppressed('scripts:statusline_read_stdin', err);
+    return {};
   }
 }
 

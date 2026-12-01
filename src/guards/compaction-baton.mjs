@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getWorkspaceStateDir } from '../config/paths.mjs';
 import { atomicWriteFileSync } from '../storage/atomic-io.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { withFileLockSync } from '../storage/file-lock.mjs';
 import { sanitizeBreakerSessionId } from './loop-breaker.mjs';
 import { redactSecretsPure } from './credential-scrubber.mjs';
@@ -250,7 +251,7 @@ export function consumeCompactionBatonSync(cwd, sessionId = 'default', options =
     );
     return consumedResult;
   } catch (err) {
-    void err; // ignore: fail-open compaction baton consumption
+    noteSuppressed('guards:compaction_baton_consume', err);
     return null;
   }
 }

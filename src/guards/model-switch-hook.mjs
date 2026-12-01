@@ -13,6 +13,7 @@
 
 import path from 'node:path';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { readBreakerStateSnapshot, updateBreakerStateAtomicSync } from './loop-breaker.mjs';
 import { evaluateModelSwitch } from './prefix-guard.mjs';
 
@@ -46,7 +47,7 @@ export function runModelSwitchHook(event = {}, options = {}) {
     try {
       prior = readBreakerStateSnapshot(sessionId, cwdOptions);
     } catch (err) {
-      void err; // ignore: unreadable breaker snapshot falls back to a stateless evaluation
+      noteSuppressed('guards:model_switch_read_breaker', err);
     }
   }
 
@@ -77,7 +78,7 @@ export function runModelSwitchHook(event = {}, options = {}) {
         cwdOptions
       );
     } catch (err) {
-      void err; // ignore: non-fatal post-switch state persistence
+      noteSuppressed('guards:model_switch_write_breaker', err);
     }
   }
 

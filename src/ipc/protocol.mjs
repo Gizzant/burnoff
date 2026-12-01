@@ -11,6 +11,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { getBurnoffRunDir, getHomeDir } from '../config/paths.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 
 export const JSON_RPC_ERRORS = Object.freeze({
   PARSE_ERROR: -32700,
@@ -50,7 +51,7 @@ export function resolveIpcPath(options = {}) {
       try {
         rawUser = typeof os.userInfo === 'function' ? os.userInfo()?.username : null;
       } catch (err) {
-        void err; // ignore: fallback to default user label
+        noteSuppressed('ipc:protocol_userinfo', err);
       }
     }
     const cleanUser = String(rawUser || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');

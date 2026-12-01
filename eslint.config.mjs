@@ -60,7 +60,7 @@ export default [
     },
     rules: {
       ...js.configs.recommended.rules,
-      'no-empty': ['warn', { allowEmptyCatch: false }],
+      'no-empty': ['error', { allowEmptyCatch: false }],
       'no-unused-vars': ['warn', { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }],
       'max-lines-per-function': ['warn', { max: 100, skipBlankLines: true, skipComments: true }],
       'max-lines': ['warn', { max: 800, skipBlankLines: true, skipComments: true }],

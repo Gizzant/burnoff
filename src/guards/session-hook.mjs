@@ -17,6 +17,7 @@ import { getReadSnapFilePath } from './read-clamp.mjs';
 import { writeCompactionBatonAtomicSync, consumeCompactionBatonSync } from './compaction-baton.mjs';
 import { isModelSwitchEvent, runModelSwitchHook } from './model-switch-hook.mjs';
 import { resolveObservedTtlTier } from './prefix-guard.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 
 function normalizeCwdKey(cwdPath = '') {
   const raw = String(cwdPath || '').trim();
@@ -195,8 +196,8 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
         ...(targetScope ? { scope: targetScope } : {})
       });
       released = Boolean(releaseRes?.released);
-    } catch {
-      // ignore: best-effort scope lock cleanup on termination/permission denial
+    } catch (err) {
+      noteSuppressed('guards:session_release_scope_lock', err);
     }
     if (/^PermissionDenied$/i.test(hookEventName)) {
       try {
@@ -228,8 +229,8 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
           },
           { ...options, cwd }
         );
-      } catch {
-        // ignore: fail-open permission denial fire log
+      } catch (err) {
+        noteSuppressed('guards:session_permission_denied_fire_log', err);
       }
     }
     return {
@@ -259,7 +260,7 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
     try {
       snap = readBreakerStateSnapshot(sessionId, { ...options, cwd });
     } catch (err) {
-      void err; // ignore: unreadable breaker snapshot falls back cleanly
+      noteSuppressed('guards:session_compact_read_breaker', err);
     }
 
     const observedTtlTier = resolveObservedTtlTier(event, {
@@ -364,7 +365,7 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
         );
       }
     } catch (err) {
-      void err; // ignore: non-fatal fast-mode header reset
+      noteSuppressed('guards:session_reset_fast_mode', err);
     }
   }
   if (source === 'resume' && shouldPersistResumeState) {
@@ -382,7 +383,7 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
         { ...options, cwd }
       );
     } catch (err) {
-      void err; // ignore: non-fatal SessionStart resume flag write
+      noteSuppressed('guards:session_write_resume_flag', err);
     }
   } else if ((source === 'startup' || source === 'clear') && shouldPersistResumeState) {
     try {
@@ -401,7 +402,7 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
         );
       }
     } catch (err) {
-      void err; // ignore: non-fatal SessionStart resume flag clear
+      noteSuppressed('guards:session_clear_resume_flag', err);
     }
   }
 
@@ -426,7 +427,7 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
         }
       }
     } catch (auditErr) {
-      void auditErr; // ignore: best-effort rules audit on SessionStart
+      noteSuppressed('guards:session_rules_audit', auditErr);
     }
   }
 

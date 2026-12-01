@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { compareSemver } from '../../config/semver.mjs';
 import { getHomeDir } from '../../config/paths.mjs';
+import { noteSuppressed } from '../../storage/diagnostics.mjs';
 import { CHARS_PER_TOKEN, parseJsoncReadOnly } from './jsonc.mjs';
 
 export const LIST_CHANGED_PREFIX_THRESHOLD = 20000;
@@ -199,8 +200,9 @@ export function isLocalhostBaseUrl(rawUrl) {
       host === 'host.docker.internal' ||
       host.endsWith('.localhost')
     );
-  } catch {
-    return false; // ignore: malformed ANTHROPIC_BASE_URL is not treated as localhost proxy
+  } catch (err) {
+    noteSuppressed('cli:mcp_audit_parse_base_url', err);
+    return false;
   }
 }
 
@@ -394,8 +396,9 @@ export function scanMcpToolNameLengthViolations({
       let files = [];
       try {
         files = fs.readdirSync(srvDir, { withFileTypes: true });
-      } catch {
-        continue; // ignore: unreadable MCP server manifest directory
+      } catch (err) {
+        noteSuppressed('cli:mcp_audit_readdir_tool_names', err);
+        continue;
       }
       for (const f of files) {
         if (!f.isFile() || !/\.json$/i.test(f.name)) continue;
@@ -604,8 +607,9 @@ export function scanMcpListChangedCapabilities({
       let files = [];
       try {
         files = fs.readdirSync(srvDir, { withFileTypes: true });
-      } catch {
-        continue; // ignore: unreadable MCP server manifest directory
+      } catch (err) {
+        noteSuppressed('cli:mcp_audit_readdir_list_changed', err);
+        continue;
       }
       for (const f of files) {
         if (!f.isFile() || !/\.json$/i.test(f.name)) continue;

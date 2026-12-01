@@ -21,6 +21,7 @@ import {
   valuateCall
 } from '../config/pricing.mjs';
 import { attributeUncachedTokens } from '../config/uncached-attribution.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { readLedgerEntries } from '../storage/ledger.mjs';
 import { discoverClaudeCodeSessions, parseTranscriptIncremental } from '../storage/jsonl-parser.mjs';
 import { discoverAntigravityTranscripts, parseAntigravityTranscript } from '../storage/antigravity-parser.mjs';
@@ -232,8 +233,8 @@ export function parseSinceOption(rawSince, nowMs = Date.now(), { cwd } = {}) {
         stdio: ['ignore', 'pipe', 'ignore']
       });
       return { kind: 'rev', rev: raw };
-    } catch {
-      // ignore: not a resolvable git revision, reported as invalid below
+    } catch (err) {
+      noteSuppressed('ci:pr_cost_verify_since_rev', err);
     }
   }
   return {
@@ -267,8 +268,8 @@ function resolveGitMergeBaseInfo(cwd, base = 'main', head = 'HEAD') {
         mergeBaseMs = parsed;
       }
     }
-  } catch {
-    // ignore: non-git workspace or missing base ref falls back to 30m window
+  } catch (err) {
+    noteSuppressed('ci:pr_cost_git_merge_base', err);
   }
   try {
     const branch = String(
@@ -281,8 +282,8 @@ function resolveGitMergeBaseInfo(cwd, base = 'main', head = 'HEAD') {
     if (branch && branch !== 'HEAD') {
       headBranch = branch;
     }
-  } catch {
-    // ignore: detached HEAD or non-git workspace
+  } catch (err) {
+    noteSuppressed('ci:pr_cost_git_head_branch', err);
   }
   return { mergeBaseMs, headBranch };
 }

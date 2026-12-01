@@ -33,6 +33,7 @@ import { redactSecretsPure } from './credential-scrubber.mjs';
 import { compareSemver } from '../config/semver.mjs';
 import { applyDeterministicCliFilter, DEFAULT_INLINE_FILTER_MAX_TOKENS } from './cli-output-filters.mjs';
 import { normalizeBaseShellCommand } from './round-trip-detectors.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 
 export const OFFLOAD_TOKEN_THRESHOLD = 4000;
 export const DEFAULT_WEBFETCH_MAX_TOKENS = 4000;
@@ -189,7 +190,7 @@ function readJsonFileSafe(filePath) {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
   } catch (err) {
-    void err; // ignore: unreadable/malformed Claude settings fall through to next source
+    noteSuppressed('guards:post_tool_read_settings_json', err);
     return null;
   }
 }
@@ -218,7 +219,7 @@ export function resolveHostShellOutputCap({ cwd, homeDir, env, settings } = {}) 
       try {
         home = getHomeDir();
       } catch (err) {
-        void err; // ignore: missing home dir skips user-level settings
+        noteSuppressed('guards:post_tool_get_home_dir', err);
       }
     }
     if (baseDir) {
@@ -349,7 +350,7 @@ export function enforceArtifactDirCap(
       files.push({ full, abs: path.resolve(full), mtimeMs: st.mtimeMs || 0, size: st.size || 0 });
       totalBytes += st.size || 0;
     } catch (err) {
-      void err; // ignore: vanished artifact entry skipped
+      noteSuppressed('guards:post_tool_stat_artifact', err);
     }
   }
 
@@ -373,7 +374,7 @@ export function enforceArtifactDirCap(
       removedFiles += 1;
       reclaimedBytes += f.size;
     } catch (err) {
-      void err; // ignore: locked or already removed artifact
+      noteSuppressed('guards:post_tool_unlink_artifact', err);
     }
   }
 
@@ -388,7 +389,7 @@ function reapStaleFilesInDir(dirPath, cutoffMs, skipNames = new Set()) {
   try {
     entries = fs.readdirSync(dirPath, { withFileTypes: true });
   } catch (err) {
-    void err; // ignore: unreadable cache directory
+    noteSuppressed('guards:post_tool_readdir_cache', err);
     return { removedFiles: 0, reclaimedBytes: 0 };
   }
   let removedFiles = 0;
@@ -411,7 +412,7 @@ function reapStaleFilesInDir(dirPath, cutoffMs, skipNames = new Set()) {
         reclaimedBytes += st.size;
       }
     } catch (err) {
-      void err; // ignore: locked or concurrently unlinked cache file
+      noteSuppressed('guards:post_tool_reap_cache_file', err);
     }
   }
   return { removedFiles, reclaimedBytes };
@@ -441,7 +442,7 @@ export function runOpportunisticPostToolGc({
         return { skipped: true, reason: 'throttled_24h', lastGcMs };
       }
     } catch (err) {
-      void err; // ignore: corrupt stamp file falls through to run GC
+      noteSuppressed('guards:post_tool_read_gc_stamp', err);
     }
   }
 
@@ -453,7 +454,7 @@ export function runOpportunisticPostToolGc({
       dirMode: 0o700
     });
   } catch (err) {
-    void err; // ignore: stamp write error does not fail hook
+    noteSuppressed('guards:post_tool_write_gc_stamp', err);
   }
 
   const cutoffMs = nowMs - Math.max(1, Number(maxCacheAgeDays || 14)) * 24 * 60 * 60 * 1000;
@@ -473,8 +474,8 @@ export function runOpportunisticPostToolGc({
   if (baseCwd) {
     try {
       fireLogPruned = pruneFireLog(baseCwd, { homeDir, nowMs, maxAgeDays: 30 });
-    } catch {
-      // ignore: fire log prune failure does not fail GC
+    } catch (err) {
+      noteSuppressed('guards:post_tool_prune_fire_log', err);
     }
   }
 
@@ -558,7 +559,7 @@ function buildWebFetchBudgetDigest(cleanText, maxTokens, baseCwd) {
       });
       artifactPath = candidatePath;
     } catch (err) {
-      void err; // ignore: fail-open still caps in-memory digest to token budget
+      noteSuppressed('guards:post_tool_write_webfetch_artifact', err);
     }
   }
 
@@ -838,7 +839,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
           nowMs: options.nowMs ?? Date.now()
         });
       } catch (err) {
-        void err; // ignore: best-effort scope lock release
+        noteSuppressed('guards:post_tool_release_scope_lock', err);
       }
     }
 
@@ -855,7 +856,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
           )
         });
       } catch (gcErr) {
-        void gcErr; // ignore: non-fatal opportunistic post-tool gc
+        noteSuppressed('guards:post_tool_opportunistic_gc', gcErr);
       }
     }
   }
@@ -931,7 +932,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
           cwdOptions
         );
       } catch (err) {
-        void err; // ignore: best-effort subagent timer cleanup
+        noteSuppressed('guards:post_tool_clear_subagent_timer', err);
       }
     }
 
@@ -1067,7 +1068,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
         }
       };
     } catch (fmtErr) {
-      void fmtErr; // ignore: non-fatal post-edit formatting inspection
+      noteSuppressed('guards:post_tool_format_edit', fmtErr);
       return null;
     }
   }
@@ -1239,7 +1240,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
               );
             }
           } catch (archErr) {
-            void archErr; // ignore: non-fatal archived command index update
+            noteSuppressed('guards:post_tool_record_archived_command', archErr);
           }
         }
         const guaranteedOutput = redactSecretsPure(appendMissingCriticalLines(ftsComp.output, criticalLines)).sanitized;
@@ -1265,7 +1266,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
         }
       }
     } catch (ftsErr) {
-      void ftsErr; // ignore: FTS5 failure fails open cleanly to sanitizer fallback
+      noteSuppressed('guards:post_tool_fts5_compress', ftsErr);
     }
   }
 

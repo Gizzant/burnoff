@@ -28,7 +28,11 @@ import {
   pruneExpiredFts5LogsSync
 } from '../storage/fts5-archive.mjs';
 import { getSavedQuotaReceiptSummary, rotateMonthlyLedger } from '../storage/ledger.mjs';
-import { getSuppressedDiagnosticsSnapshot, readPersistedDiagnosticsSummary } from '../storage/diagnostics.mjs';
+import {
+  getSuppressedDiagnosticsSnapshot,
+  noteSuppressed,
+  readPersistedDiagnosticsSummary
+} from '../storage/diagnostics.mjs';
 import { detectLegacyFallbackDb, isSqliteUnavailable, openBurnoffDb } from '../storage/sqlite-client.mjs';
 import { sendDaemonRpc, resolveFastIpcPipePath } from '../ipc/fast-client.mjs';
 import { resolvePostOutputMode } from '../guards/post-tool-engine.mjs';
@@ -293,8 +297,9 @@ function claudeSettingsWireBurnoff(settingsPath) {
     const hooks = JSON.parse(fs.readFileSync(settingsPath, 'utf8'))?.hooks || {};
     const text = JSON.stringify(hooks);
     return text.includes('pre-tool-use.mjs') || text.includes('burnoff-hook-shim.mjs');
-  } catch {
-    return false; // ignore: malformed settings are reported as unwired
+  } catch (err) {
+    noteSuppressed('cli:doctor_check_claude_settings', err);
+    return false;
   }
 }
 
@@ -348,8 +353,8 @@ function resolveShimCandidates(shimPath, arg, cwd) {
       const req = createRequire(path.join(baseDir, 'package.json'));
       const pkgPath = req.resolve('burnoff/package.json');
       candidates.push(path.join(path.dirname(pkgPath), ...targetParts));
-    } catch {
-      // ignore: missing local dependency resolution falls through
+    } catch (err) {
+      noteSuppressed('cli:doctor_resolve_pkg_shim_target', err);
     }
   }
 
@@ -371,8 +376,8 @@ function resolveShimCandidates(shimPath, arg, cwd) {
         }
       }
     }
-  } catch {
-    // ignore: unreadable shim source stops at default probes
+  } catch (err) {
+    noteSuppressed('cli:doctor_read_shim_source', err);
   }
 
   const globalDirs = [];
@@ -419,8 +424,9 @@ function verifyClaudeHookTargets(commands, cwd) {
       const found = candidates.some((c) => {
         try {
           return fs.existsSync(c);
-        } catch {
-          return false; // ignore: unreadable candidate counts as missing
+        } catch (err) {
+          noteSuppressed('cli:doctor_probe_shim_candidate', err);
+          return false;
         }
       });
       if (!found) {
@@ -477,7 +483,7 @@ function inspectHookWiring(cwd, homeDir = getHomeDir(), options = {}) {
       preSkillShellHook = containsHook(hooks.PreSkillShellCommand, 'pre-tool-use.mjs', ' pre');
       targetHealth = verifyClaudeHookTargets(collectBurnoffHookCommands(hooks), cwd);
     } catch (err) {
-      void err; // ignore: malformed settings.local.json reported as unwired
+      noteSuppressed('cli:doctor_parse_claude_settings', err);
     }
   }
 
@@ -506,7 +512,7 @@ function inspectHookWiring(cwd, homeDir = getHomeDir(), options = {}) {
         gitExcludeProtected = text.includes('.claude/settings.local.json') || text.includes('.agents/hooks.json');
       }
     } catch (err) {
-      void err; // ignore: unreadable git metadata leaves exclude status false
+      noteSuppressed('cli:doctor_read_git_exclude', err);
     }
   }
 
@@ -560,7 +566,7 @@ function reapStaleCacheFiles(dirPath, cutoffMs, skipNames = new Set()) {
         reclaimedBytes += st.size;
       }
     } catch (err) {
-      void err; // ignore: file locked or concurrently removed
+      noteSuppressed('cli:doctor_reap_stale_cache', err);
     }
   }
   return { removedFiles, reclaimedBytes };
@@ -600,8 +606,8 @@ function reapStaleRunFiles(runDir, nowMs, staleLockAgeMs = 5 * 60 * 1000) {
           removedFiles += 1;
           reclaimedBytes += st.size;
         }
-      } catch {
-        // ignore: concurrent removal
+      } catch (err) {
+        noteSuppressed('cli:doctor_reap_spawn_lock', err);
       }
       continue;
     }
@@ -620,8 +626,8 @@ function reapStaleRunFiles(runDir, nowMs, staleLockAgeMs = 5 * 60 * 1000) {
           removedFiles += 1;
           reclaimedBytes += st.size;
         }
-      } catch {
-        // ignore: concurrent removal
+      } catch (err) {
+        noteSuppressed('cli:doctor_reap_daemon_pid', err);
       }
     }
   }
@@ -649,12 +655,12 @@ function enforceIdxCacheCap(cacheDir, maxIdxFiles = 100) {
         fs.unlinkSync(stale.full);
         removedFiles += 1;
         reclaimedBytes += stale.size;
-      } catch {
-        // ignore: concurrent removal
+      } catch (err) {
+        noteSuppressed('cli:doctor_unlink_stale_idx', err);
       }
     }
-  } catch {
-    // ignore: unreadable cache dir
+  } catch (err) {
+    noteSuppressed('cli:doctor_enforce_idx_cap', err);
   }
   return { removedFiles, reclaimedBytes };
 }
@@ -719,7 +725,7 @@ export async function runDoctor(options = {}) {
           try {
             db.close();
           } catch (err) {
-            void err; /* ignore: db close guard */
+            noteSuppressed('cli:doctor_close_fts5_db', err);
           }
         }
       }
@@ -743,7 +749,7 @@ export async function runDoctor(options = {}) {
           }
         }
       } catch (err) {
-        void err; // ignore: unreadable state root during gc
+        noteSuppressed('cli:doctor_reap_state_root', err);
       }
     }
     const ledgerRotation = rotateMonthlyLedger({ homeDir: explicitHomeDir, nowMs });

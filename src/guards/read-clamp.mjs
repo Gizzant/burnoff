@@ -12,6 +12,7 @@ import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { getWorkspaceStateDir } from '../config/paths.mjs';
 import { withFileLockSync } from '../storage/file-lock.mjs';
 import { atomicWriteFileSync } from '../storage/atomic-io.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { recordInterventionSavings } from '../storage/ledger.mjs';
 import { chooseStructuralClampEndLine } from './structural-boundaries.mjs';
 
@@ -948,7 +949,7 @@ function writeReadSnapStoreUnlocked(snapFilePath, store, { clearIntervalKeys = [
       const parsed = JSON.parse(fs.readFileSync(snapFilePath, 'utf8'));
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) diskStore = parsed;
     } catch (err) {
-      void err; // ignore: corrupt snapshot overwritten cleanly
+      noteSuppressed('guards:read_clamp_parse_snapshot', err);
     }
   }
   const mergedStore = { ...diskStore, ...store };
@@ -1001,7 +1002,7 @@ export function saveReadSnapStore(snapFilePath, store, options = {}) {
   try {
     withFileLockSync(snapFilePath, () => writeReadSnapStoreUnlocked(snapFilePath, store, options));
   } catch (writeErr) {
-    void writeErr; // ignore: non-fatal read snapshot persistence
+    noteSuppressed('guards:read_clamp_save_snapshot', writeErr);
   }
 }
 

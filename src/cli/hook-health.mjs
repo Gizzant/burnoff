@@ -9,6 +9,7 @@ import path from 'node:path';
 import { getHomeDir, hasNativeNodeSqlite } from '../config/paths.mjs';
 import { getDatabaseSyncClass } from '../storage/sqlite-client.mjs';
 import { readBoundedTailUtf8 } from '../storage/jsonl-parser.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 
 const HOOK_HEALTH_MAX_TRANSCRIPT_BYTES = 4 * 1024 * 1024;
 
@@ -94,8 +95,9 @@ export function scanClaudeTranscriptHooks(lines = []) {
     let obj;
     try {
       obj = JSON.parse(line);
-    } catch {
-      continue; // ignore: skip malformed transcript JSONL line
+    } catch (err) {
+      noteSuppressed('cli:hook_health_parse_transcript_line', err);
+      continue;
     }
     const att = obj?.attachment;
     if (obj?.type !== 'attachment' || !att || !String(att.type || '').startsWith('hook_')) {
@@ -135,8 +137,9 @@ export function scanBurnoffHookTrace(lines = []) {
     let rec;
     try {
       rec = JSON.parse(trimmed);
-    } catch {
-      continue; // ignore: skip malformed hook trace JSONL line
+    } catch (err) {
+      noteSuppressed('cli:hook_health_parse_trace_line', err);
+      continue;
     }
     if (!rec || typeof rec !== 'object' || typeof rec.event !== 'string' || !rec.event.trim()) {
       continue;
@@ -214,8 +217,9 @@ function listRecentFiles(dirs, ext, sinceMs, limit) {
     let ents;
     try {
       ents = fs.readdirSync(d, { withFileTypes: true });
-    } catch {
-      return; // ignore: unreadable directory skipped
+    } catch (err) {
+      noteSuppressed('cli:hook_health_readdir', err);
+      return;
     }
     for (const e of ents) {
       const full = path.resolve(d, e.name);
@@ -226,8 +230,8 @@ function listRecentFiles(dirs, ext, sinceMs, limit) {
         try {
           const m = fs.statSync(full).mtimeMs;
           if (m >= sinceMs) found.push({ file: full, mtimeMs: m });
-        } catch {
-          // ignore: unreadable file stat skipped
+        } catch (err) {
+          noteSuppressed('cli:hook_health_stat_file', err);
         }
       }
     }
@@ -258,8 +262,8 @@ export function scanAntigravityHookFailures({
       db = new DatabaseSyncClass(file, { readOnly: true });
       try {
         db.exec?.('PRAGMA busy_timeout = 3000;');
-      } catch {
-        // ignore: mock or immutable DB without PRAGMA support
+      } catch (err) {
+        noteSuppressed('cli:hook_health_sqlite_pragma', err);
       }
       out.databases += 1;
       const rows = db.prepare('SELECT error_details FROM steps WHERE status = 7 AND error_details IS NOT NULL').all();
@@ -278,13 +282,13 @@ export function scanAntigravityHookFailures({
           out.errorSamples.push(msg.replace(/\s+/g, ' ').slice(0, 160));
         }
       }
-    } catch {
-      // ignore: locked, encrypted, or incompatible DB fails open
+    } catch (err) {
+      noteSuppressed('cli:hook_health_scan_sqlite_db', err);
     } finally {
       try {
         db?.close();
-      } catch {
-        // ignore: db close guard
+      } catch (err) {
+        noteSuppressed('cli:hook_health_close_sqlite_db', err);
       }
     }
   }
@@ -323,8 +327,9 @@ export function checkHookHealth({
     let lines;
     try {
       lines = readBoundedTailUtf8(file, HOOK_HEALTH_MAX_TRANSCRIPT_BYTES).split(/\r?\n/);
-    } catch {
-      continue; // ignore: unreadable transcript skipped
+    } catch (err) {
+      noteSuppressed('cli:hook_health_read_transcript_tail', err);
+      continue;
     }
     const stats = scanClaudeTranscriptHooks(lines);
     if (stats.runs > 0) cc.sessionsWithBurnoff += 1;

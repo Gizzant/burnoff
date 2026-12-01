@@ -14,6 +14,7 @@ import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { readBreakerStateSnapshot, updateBreakerStateAtomicSync } from './loop-breaker.mjs';
 import { evaluatePrefixIntegrity, resolveObservedTtlTier } from './prefix-guard.mjs';
 import { resolveEffortLevel } from '../config/effort.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { consumeCompactionBatonSync } from './compaction-baton.mjs';
 
 const DEFAULT_CACHE_TTL_5M_MS = 5 * 60 * 1000;
@@ -269,7 +270,7 @@ export function evaluateUserPromptSubmit(event = {}, options = {}) {
         cwdOptions
       );
     } catch (err) {
-      void err; // ignore: non-fatal prompt guard state write
+      noteSuppressed('guards:prompt_guard_write_breaker', err);
     }
   }
 

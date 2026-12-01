@@ -9,6 +9,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { compareSemver } from '../../config/semver.mjs';
 import { getHomeDir, canonicalizePath } from '../../config/paths.mjs';
 import { discoverAntigravityTranscripts } from '../../storage/antigravity-parser.mjs';
+import { noteSuppressed } from '../../storage/diagnostics.mjs';
 import { parseJsoncReadOnly } from './jsonc.mjs';
 import { parseSkillFrontmatter, listMarkdownFilesInDir } from './rules-hygiene.mjs';
 
@@ -22,8 +23,9 @@ function collectJsonlFiles(rootDir, cutoffMs) {
     let entries = [];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return; // ignore: unreadable projects subdirectory
+    } catch (err) {
+      noteSuppressed('cli:telemetry_readdir_jsonl', err);
+      return;
     }
     for (const ent of entries) {
       const full = path.join(dir, ent.name);
@@ -35,8 +37,8 @@ function collectJsonlFiles(rootDir, cutoffMs) {
           if (!cutoffMs || st.mtimeMs >= cutoffMs) {
             out.push({ path: full, mtimeMs: st.mtimeMs });
           }
-        } catch {
-          // ignore: unreadable JSONL stat
+        } catch (err) {
+          noteSuppressed('cli:telemetry_stat_jsonl', err);
         }
       }
     }
@@ -83,14 +85,14 @@ function scanJsonlFileChunked(filePath, { maxBytesRemaining = Infinity, onLine }
       const tail = carry + decoder.end();
       if (tail.trim()) onLine(tail);
     }
-  } catch {
-    // ignore: unreadable JSONL transcript
+  } catch (err) {
+    noteSuppressed('cli:telemetry_read_jsonl_chunks', err);
   } finally {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {
-        // ignore: fd close cleanup
+      } catch (closeErr) {
+        noteSuppressed('cli:telemetry_close_jsonl_fd', closeErr);
       }
     }
   }
@@ -143,8 +145,9 @@ function scanClaudeTelemetrySummary({
         let row;
         try {
           row = JSON.parse(line);
-        } catch {
-          return; // ignore: partial trailing JSONL line
+        } catch (err) {
+          noteSuppressed('cli:telemetry_parse_jsonl_line', err);
+          return;
         }
         if (row.version && fileInfo.mtimeMs >= latestVersionMtime) {
           latestVersion = String(row.version).trim();
@@ -299,8 +302,9 @@ export function scanClaudeCustomAgentSpecs({ homeDir = getHomeDir(), cwd = proce
     let entries = [];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue; // ignore: unreadable Claude agents directory
+    } catch (err) {
+      noteSuppressed('cli:telemetry_readdir_claude_agents', err);
+      continue;
     }
     for (const ent of entries) {
       if (!ent.isFile() || !/\.md$/i.test(ent.name)) continue;
@@ -308,8 +312,8 @@ export function scanClaudeCustomAgentSpecs({ homeDir = getHomeDir(), cwd = proce
       let key = canonicalizePath(fullPath);
       try {
         key = canonicalizePath(fs.realpathSync(fullPath));
-      } catch {
-        // ignore: fallback to canonicalized path when realpath fails
+      } catch (err) {
+        noteSuppressed('cli:telemetry_realpath_claude_agent', err);
       }
       if (seen.has(key)) continue;
       seen.add(key);
@@ -333,8 +337,8 @@ export function scanClaudeCustomAgentSpecs({ homeDir = getHomeDir(), cwd = proce
             omitClaudeMd = true;
           }
         }
-      } catch {
-        // ignore: unreadable custom agent markdown file
+      } catch (err) {
+        noteSuppressed('cli:telemetry_read_claude_agent', err);
       }
       const roleText = `${agentName} ${description}`;
       const isBuiltIn = /^(?:explore|plan)$/i.test(agentName.trim());
@@ -386,8 +390,9 @@ export function scanAntigravityCustomAgentSpecs({
     let entries = [];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue; // ignore: unreadable Antigravity agents directory
+    } catch (err) {
+      noteSuppressed('cli:telemetry_readdir_ag_agents', err);
+      continue;
     }
     for (const ent of entries) {
       if (!ent.isFile() || !/\.md$/i.test(ent.name)) continue;
@@ -395,8 +400,8 @@ export function scanAntigravityCustomAgentSpecs({
       let key = canonicalizePath(fullPath);
       try {
         key = canonicalizePath(fs.realpathSync(fullPath));
-      } catch {
-        // ignore: fallback to canonicalized path when realpath fails
+      } catch (err) {
+        noteSuppressed('cli:telemetry_realpath_ag_agent', err);
       }
       if (seen.has(key)) continue;
       seen.add(key);
@@ -427,8 +432,8 @@ export function scanAntigravityCustomAgentSpecs({
             excludeDefaultComponents = true;
           }
         }
-      } catch {
-        // ignore: unreadable custom Antigravity agent markdown file
+      } catch (err) {
+        noteSuppressed('cli:telemetry_read_ag_agent', err);
       }
 
       const roleText = `${agentName} ${description}`;
@@ -483,8 +488,8 @@ function detectAnthropicSdkMarkers(cwd) {
     try {
       const head = fs.readFileSync(fp, 'utf8').slice(0, 16384);
       if (/@anthropic-ai\/sdk|cache_control|prompt caching/i.test(head)) return true;
-    } catch {
-      // ignore: unreadable README.md
+    } catch (err) {
+      noteSuppressed('cli:telemetry_read_readme', err);
     }
   }
   return false;
@@ -744,8 +749,8 @@ function auditRetiredModelsAndDeprecatedFlags({
           const text = fs.readFileSync(fp, 'utf8');
           const pin = extractFrontmatterModelPin(text);
           if (pin) addModelFinding(pin, fp.replace(/\\/g, '/'), targetHarness);
-        } catch {
-          // ignore: unreadable agent markdown file
+        } catch (err) {
+          noteSuppressed('cli:telemetry_read_agent_model_pin', err);
         }
       }
     }
@@ -921,8 +926,8 @@ function auditRetiredModelsAndDeprecatedFlags({
       try {
         const pin = extractFrontmatterModelPin(fs.readFileSync(rf, 'utf8'));
         if (pin) addModelFinding(pin, String(rf).replace(/\\/g, '/'), 'antigravity');
-      } catch {
-        // ignore: unreadable Antigravity rule markdown
+      } catch (err) {
+        noteSuppressed('cli:telemetry_read_ag_rule_pin', err);
       }
     }
 
@@ -1191,14 +1196,15 @@ export function scanAntigravityTelemetrySummary({
       bytesScanned += bytesRead;
       sessionsScanned += 1;
       headText = bytesRead > 0 ? buf.subarray(0, bytesRead).toString('utf8') : '';
-    } catch {
-      continue; // ignore: unreadable Antigravity transcript during telemetry scan
+    } catch (err) {
+      noteSuppressed('cli:telemetry_read_ag_transcript_head', err);
+      continue;
     } finally {
       if (fd !== null) {
         try {
           fs.closeSync(fd);
-        } catch {
-          // ignore: fd close guard
+        } catch (closeErr) {
+          noteSuppressed('cli:telemetry_close_ag_transcript_fd', closeErr);
         }
       }
     }
@@ -1216,8 +1222,9 @@ export function scanAntigravityTelemetrySummary({
       let row;
       try {
         row = JSON.parse(trimmed);
-      } catch {
-        continue; // ignore: partial tail line in bounded head slice
+      } catch (err) {
+        noteSuppressed('cli:telemetry_parse_ag_transcript_line', err);
+        continue;
       }
       if (!row || typeof row !== 'object') continue;
       if (firstEntryType === null) {

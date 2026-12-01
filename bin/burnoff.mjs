@@ -12,6 +12,7 @@ import { parseArgs } from 'node:util';
 import { suppressSqliteExperimentalWarning, ensureSupportedNodeVersion } from '../src/config/paths.mjs';
 import { isCliEntrypoint } from '../hooks/hook-io.mjs';
 import { atomicWriteFileSync } from '../src/storage/atomic-io.mjs';
+import { noteSuppressed } from '../src/storage/diagnostics.mjs';
 
 suppressSqliteExperimentalWarning();
 
@@ -23,7 +24,7 @@ function getPackageVersion() {
     const pkg = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8'));
     if (pkg?.version) return String(pkg.version);
   } catch (err) {
-    void err; // ignore: package.json read fallback
+    noteSuppressed('cli:bin_read_package_version', err);
   }
   return '2.3.0';
 }
@@ -435,8 +436,8 @@ async function handleTeamDigest(flags, io) {
     if (prReport?.ok) {
       prReports.push(prReport);
     }
-  } catch {
-    // ignore: non-git workspace or unavailable git history falls back to session telemetry
+  } catch (err) {
+    noteSuppressed('cli:bin_team_digest_pr_report', err);
   }
   const digest = buildTeamDigest({
     cwd,

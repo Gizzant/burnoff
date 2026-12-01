@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { resolveGitDir } from '../../config/paths.mjs';
 import { resolveModelRateCard, SUBSCRIPTION_QUOTA_CONSTANTS } from '../../config/pricing.mjs';
+import { noteSuppressed } from '../../storage/diagnostics.mjs';
 
 export const CHARS_PER_TOKEN = 4;
 
@@ -370,8 +371,9 @@ function hasSettingsLocalIgnoreEntry(ignoreFilePath) {
   let raw = '';
   try {
     raw = fs.readFileSync(ignoreFilePath, 'utf8');
-  } catch {
-    return false; // ignore: unreadable ignore file
+  } catch (err) {
+    noteSuppressed('cli:jsonc_read_ignore_file', err);
+    return false;
   }
   for (const rawLine of raw.split(/\r?\n/)) {
     const line = rawLine.trim();

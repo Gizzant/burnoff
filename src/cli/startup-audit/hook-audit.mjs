@@ -7,6 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { noteSuppressed } from '../../storage/diagnostics.mjs';
 
 const BURNOFF_HOOK_CMD_RE =
   /\bburnoff\b|pre-tool-guard\.mjs|post-tool-sanitizer\.mjs|prompt-guard|session-hook|model-switch-hook|hook-shim\.mjs|fast-client\.mjs/i;
@@ -51,7 +52,7 @@ function readLocalHookScriptText(command = '', { cwd = '', homeDir = '', repoOnl
       if (!st.isFile() || st.size === 0 || st.size > MAX_HOOK_SCRIPT_BYTES) continue;
       chunks.push(fs.readFileSync(resolved, 'utf8'));
     } catch (err) {
-      void err; // ignore: unreadable third-party hook script
+      noteSuppressed('cli:hook_audit_read_local_script', err);
     }
   }
   return chunks.join('\n');
@@ -503,7 +504,7 @@ function readJsonFileReadOnly(filePath) {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
     return parsed && typeof parsed === 'object' ? parsed : null;
   } catch (err) {
-    void err; // ignore: unreadable/malformed plugin metadata json
+    noteSuppressed('cli:hook_audit_read_plugin_json', err);
     return null;
   }
 }
@@ -515,7 +516,7 @@ function isExecutableFileAtPath(candidatePath, platform = process.platform) {
     if (platform === 'win32') return true;
     return (st.mode & 0o111) !== 0;
   } catch (err) {
-    void err; // ignore: candidate binary path not accessible
+    noteSuppressed('cli:hook_audit_stat_binary', err);
     return false;
   }
 }

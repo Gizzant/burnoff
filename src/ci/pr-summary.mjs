@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { redactSecretsPure } from '../guards/credential-scrubber.mjs';
 import { atomicWriteFileSync } from '../storage/atomic-io.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 
 export const PR_SUMMARY_FORMAT_V1 = 'burnoff-pr-summary/v1';
 export const PR_SUMMARY_FORMAT = 'burnoff-pr-summary/v2';
@@ -161,8 +162,9 @@ export function resolveGitHeadSha(cwd, head = 'HEAD') {
     });
     const trimmed = String(out || '').trim();
     return trimmed || null;
-  } catch {
-    return null; // ignore: non-git workspace or unresolvable revision yields null headSha
+  } catch (err) {
+    noteSuppressed('ci:pr_summary_git_head_sha', err);
+    return null;
   }
 }
 
@@ -177,8 +179,9 @@ function resolveExpectedHeadShaFromGithubEvent() {
     const parsed = JSON.parse(fs.readFileSync(eventPath, 'utf8'));
     const sha = parsed?.pull_request?.head?.sha;
     return typeof sha === 'string' && sha.trim() ? sha.trim() : null;
-  } catch {
-    return null; // ignore: unreadable GitHub event payload falls back to git HEAD resolution
+  } catch (err) {
+    noteSuppressed('ci:pr_summary_github_event_read', err);
+    return null;
   }
 }
 
@@ -214,8 +217,9 @@ function isSingleSummaryOnlyCommit(cwd, docHeadSha, expectedHeadSha, absSummaryP
       .map((line) => line.trim().replace(/\\/g, '/').replace(/^\.\//, ''))
       .filter(Boolean);
     return changedFiles.length > 0 && changedFiles.every((f) => f === relSummary);
-  } catch {
-    return false; // ignore: missing git history falls back to standard staleness notice
+  } catch (err) {
+    noteSuppressed('ci:pr_summary_single_commit_check', err);
+    return false;
   }
 }
 

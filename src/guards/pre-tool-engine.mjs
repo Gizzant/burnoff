@@ -12,6 +12,7 @@ import { tryTier1PreToolFastPath, normalizePlatformPathKey } from '../../hooks/h
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { getHomeDir } from '../config/paths.mjs';
 import { computeTotalPromptTokens } from '../config/loader.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { recordInterventionSavings, recordSavingsReceipt } from '../storage/ledger.mjs';
 import {
   SHELL_TOOL_REGEX,
@@ -86,8 +87,8 @@ function countConfiguredMcpServers(baseCwd, homeDirOption) {
           if (k) names.add(k);
         }
       }
-    } catch {
-      // ignore: unreadable optional mcp configuration
+    } catch (err) {
+      noteSuppressed('guards:pre_tool_read_mcp_map', err);
     }
   };
   readMcpMap(path.join(baseCwd, '.mcp.json'));
@@ -168,7 +169,7 @@ function buildPreToolContext(event, options, client, adapter, canonical, finaliz
           cwdOptions
         );
       } catch (warnErr) {
-        void warnErr; // ignore: best-effort parseError warning state persistence
+        noteSuppressed('guards:pre_tool_policy_parse_warn', warnErr);
       }
     }
   }
@@ -1037,7 +1038,7 @@ function evaluateRuntimeTelemetryAndHabitGuards(ctx) {
         statFound = true;
       }
     } catch (imgErr) {
-      void imgErr; // ignore: unreadable media size stat
+      noteSuppressed('guards:pre_tool_stat_media_bytes', imgErr);
     }
     if (!statFound) {
       mediaBytes = Math.max(0, Number(event.mediaBytes ?? tIn.mediaBytes ?? 0) || 0);
@@ -1400,7 +1401,7 @@ function evaluateRuntimeTelemetryAndHabitGuards(ctx) {
         cwdOptions
       );
     } catch (telErr) {
-      void telErr; // ignore: non-fatal session telemetry persistence
+      noteSuppressed('guards:pre_tool_session_telemetry', telErr);
     }
   }
 
@@ -1547,7 +1548,7 @@ function evaluateBoundedReadAndIntervalCache(ctx) {
           }
         }
       } catch (intErr) {
-        void intErr; // ignore: non-fatal read-interval lookup falls through to Read guard
+        noteSuppressed('guards:pre_tool_read_interval_lookup', intErr);
       }
     }
 
@@ -1649,7 +1650,7 @@ function evaluateBoundedReadAndIntervalCache(ctx) {
             );
           }
         } catch (clampIntErr) {
-          void clampIntErr; // ignore: non-fatal read interval update after clamp
+          noteSuppressed('guards:pre_tool_clamp_interval_write', clampIntErr);
         }
       }
 
@@ -1826,7 +1827,7 @@ function evaluateBoundedReadAndIntervalCache(ctx) {
           }
         }
       } catch (recErr) {
-        void recErr; // ignore: non-fatal read snapshot record
+        noteSuppressed('guards:pre_tool_record_read_interval', recErr);
       }
     }
   }

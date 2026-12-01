@@ -15,6 +15,7 @@ import { ensureDirSync, getBurnoffHomeDir, getHomeDir, getWorkspaceStateDir, res
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { compareSemver } from '../config/semver.mjs';
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../storage/atomic-io.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { parseJsoncString } from './startup-audit/jsonc.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -97,7 +98,7 @@ export function isGitTrackedFile(cwd, relativePath, options = {}) {
     });
     return true;
   } catch (err) {
-    void err; // ignore: exit code 1 means file is untracked or git unavailable
+    noteSuppressed('cli:init_git_ls_files', err);
     return false;
   }
 }
@@ -273,8 +274,9 @@ export function detectInstalledClaudeCodeVersion(options = {}) {
       stdio: ['ignore', 'pipe', 'ignore']
     });
     return String(raw || '').match(/(\d+\.\d+\.\d+)/)?.[1] || null;
-  } catch {
-    return null; // ignore: absent or unresponsive claude CLI falls back to safe omission
+  } catch (err) {
+    noteSuppressed('cli:init_detect_claude_version', err);
+    return null;
   }
 }
 
@@ -311,8 +313,10 @@ for (const baseDir of [cwd, parentDir, path.join(shimDir, '..')]) {
     const req = createRequire(path.join(baseDir, 'package.json'));
     const pkgPath = req.resolve('burnoff/package.json');
     candidates.push(path.join(path.dirname(pkgPath), ...targetParts));
-  } catch {
-    // ignore: local/global resolution miss falls back to bundled path
+  } catch (err) {
+    if (process.env.BURNOFF_DEBUG === '1') {
+      process.stderr.write('[burnoff] hook shim require probe failed: ' + (err?.message || String(err)) + '\\n');
+    }
   }
 }
 
@@ -348,7 +352,10 @@ for (const gm of globalNodeModules) {
 const resolved = candidates.find((p) => {
   try {
     return fs.existsSync(p);
-  } catch {
+  } catch (err) {
+    if (process.env.BURNOFF_DEBUG === '1') {
+      process.stderr.write('[burnoff] hook shim path probe failed: ' + (err?.message || String(err)) + '\\n');
+    }
     return false;
   }
 });
@@ -604,8 +611,9 @@ function isAncestorWritable(targetPath) {
       try {
         fs.accessSync(cur, fs.constants.W_OK);
         return true;
-      } catch {
-        return false; // ignore: non-writable fallback directory is skipped
+      } catch (err) {
+        noteSuppressed('cli:init_check_ancestor_writable', err);
+        return false;
       }
     }
     const parent = path.dirname(cur);
@@ -643,8 +651,8 @@ export function resolveSpaceFreeNodeBinary(execPath = process.execPath) {
       if (shortRaw && isSpaceFreeCommandPath(shortRaw) && fs.existsSync(shortRaw)) {
         return normalizeCommandPath(shortRaw);
       }
-    } catch {
-      // ignore: fall back to bare `node` when 8.3 short paths are disabled
+    } catch (err) {
+      noteSuppressed('cli:init_win32_short_node_path', err);
     }
   }
   return 'node';
@@ -1124,7 +1132,7 @@ export function uninstallBurnoff(options = {}) {
         try {
           fs.unlinkSync(shimPath);
         } catch (err) {
-          void err; // ignore: shim unlink best-effort
+          noteSuppressed('cli:init_unlink_claude_shim', err);
         }
       }
 
@@ -1168,7 +1176,7 @@ export function uninstallBurnoff(options = {}) {
                 fs.rmdirSync(claudeDir);
               }
             } catch (err) {
-              void err; // ignore: non-empty or locked .claude directory left intact
+              noteSuppressed('cli:init_rmdir_empty_claude', err);
             }
           }
         } else {
@@ -1219,7 +1227,7 @@ export function uninstallBurnoff(options = {}) {
           try {
             fs.unlinkSync(agShimPath);
           } catch (err) {
-            void err; // ignore: Antigravity shim unlink best-effort
+            noteSuppressed('cli:init_unlink_ag_shim', err);
           }
         }
       }
@@ -1242,7 +1250,7 @@ export function uninstallBurnoff(options = {}) {
                   fs.rmdirSync(agDir);
                 }
               } catch (err) {
-                void err; // ignore: non-empty or locked .agents directory left intact
+                noteSuppressed('cli:init_rmdir_empty_agents', err);
               }
             }
           } else {

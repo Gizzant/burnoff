@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { canonicalizePath } from '../../config/paths.mjs';
+import { noteSuppressed } from '../../storage/diagnostics.mjs';
 import { CHARS_PER_TOKEN } from './jsonc.mjs';
 
 export const RULES_THRESHOLDS = Object.freeze({
@@ -258,6 +259,18 @@ export function detectRuleContradictions(text = '', filePath = '') {
   return contradictions;
 }
 
+/**
+ * Resolves a realpath-based canonical dedupe key, falling back to lexical canonicalization.
+ */
+function resolveCanonicalDedupeKey(filePath, diagSite) {
+  try {
+    return canonicalizePath(fs.realpathSync(filePath));
+  } catch (err) {
+    noteSuppressed(diagSite, err);
+    return canonicalizePath(filePath);
+  }
+}
+
 export function auditRulesFiles(filePaths = []) {
   const seen = new Set();
   const files = [];
@@ -267,12 +280,7 @@ export function auditRulesFiles(filePaths = []) {
 
   for (const fp of filePaths) {
     if (!fp || !fs.existsSync(fp)) continue;
-    let dedupeKey = canonicalizePath(fp);
-    try {
-      dedupeKey = canonicalizePath(fs.realpathSync(fp));
-    } catch {
-      // ignore: fallback to canonicalized path when realpath fails
-    }
+    const dedupeKey = resolveCanonicalDedupeKey(fp, 'cli:rules_hygiene_realpath_rules');
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
 
@@ -294,8 +302,8 @@ export function auditRulesFiles(filePaths = []) {
       });
       totalTokensEst += tokensEst;
       totalRuleCount += ruleCount;
-    } catch {
-      // ignore: unreadable rules markdown file
+    } catch (err) {
+      noteSuppressed('cli:rules_hygiene_read_rule_file', err);
     }
   }
 
@@ -400,12 +408,7 @@ export function auditVolatilePromptPrefix({ ruleFilePaths = [], settingsLayers =
 
   for (const fp of ruleFilePaths) {
     if (!fp || !fs.existsSync(fp)) continue;
-    let dedupeKey = canonicalizePath(fp);
-    try {
-      dedupeKey = canonicalizePath(fs.realpathSync(fp));
-    } catch {
-      // ignore: fallback to canonicalized path when realpath fails
-    }
+    const dedupeKey = resolveCanonicalDedupeKey(fp, 'cli:rules_hygiene_realpath_volatile');
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
 
@@ -433,8 +436,8 @@ export function auditVolatilePromptPrefix({ ruleFilePaths = [], settingsLayers =
           remediation
         });
       }
-    } catch {
-      // ignore: unreadable rules markdown file
+    } catch (err) {
+      noteSuppressed('cli:rules_hygiene_scan_volatile', err);
     }
   }
 
@@ -586,8 +589,8 @@ function collectSkillMarkdownFiles(rootDir) {
       const nested = path.join(rootDir, entry.name, 'SKILL.md');
       if (fs.existsSync(nested)) out.push(nested);
     }
-  } catch {
-    // ignore: skip unreadable skill directory
+  } catch (err) {
+    noteSuppressed('cli:rules_hygiene_readdir_skills', err);
   }
   return out.sort();
 }
@@ -766,8 +769,9 @@ function collectCommandMarkdownFiles(rootDir, maxDepth = 3) {
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return; // ignore: unreadable command directory
+    } catch (err) {
+      noteSuppressed('cli:rules_hygiene_readdir_commands', err);
+      return;
     }
     for (const entry of entries) {
       if (entry.name.startsWith('.')) continue;
@@ -873,20 +877,16 @@ export function auditModelSwitchConfigRisks({
   const seen = new Set();
   const mismatchedFiles = [];
   for (const item of candidateFiles) {
-    let dedupeKey = canonicalizePath(item.path);
-    try {
-      dedupeKey = canonicalizePath(fs.realpathSync(item.path));
-    } catch {
-      // ignore: fallback to canonicalized path when realpath fails
-    }
+    const dedupeKey = resolveCanonicalDedupeKey(item.path, 'cli:rules_hygiene_realpath_skill');
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
 
     let text = '';
     try {
       text = fs.readFileSync(item.path, 'utf8');
-    } catch {
-      continue; // ignore: unreadable skill or command markdown file
+    } catch (err) {
+      noteSuppressed('cli:rules_hygiene_read_skill', err);
+      continue;
     }
     const fm = parseSkillFrontmatter(text);
     if (!fm.hasFrontmatter || !fm.model) continue;
@@ -940,8 +940,9 @@ function listMarkdownFilesInDir(dirPath) {
       .readdirSync(dirPath, { withFileTypes: true })
       .filter((e) => e.isFile() && /\.md$/i.test(e.name))
       .map((e) => path.join(dirPath, e.name));
-  } catch {
-    return []; // ignore: unreadable rules directory
+  } catch (err) {
+    noteSuppressed('cli:rules_hygiene_list_markdown', err);
+    return [];
   }
 }
 
@@ -962,12 +963,7 @@ function auditAntigravityRulesFiles(filePaths = []) {
 
   for (const fp of filePaths) {
     if (!fp || !fs.existsSync(fp)) continue;
-    let dedupeKey = canonicalizePath(fp);
-    try {
-      dedupeKey = canonicalizePath(fs.realpathSync(fp));
-    } catch {
-      // ignore: fallback to canonicalized path when realpath fails
-    }
+    const dedupeKey = resolveCanonicalDedupeKey(fp, 'cli:rules_hygiene_realpath_ag_rule');
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
 
@@ -992,8 +988,8 @@ function auditAntigravityRulesFiles(filePaths = []) {
       } else {
         onDemandCount += 1;
       }
-    } catch {
-      // ignore: unreadable Antigravity rule markdown
+    } catch (err) {
+      noteSuppressed('cli:rules_hygiene_read_ag_rule', err);
     }
   }
 

@@ -100,6 +100,7 @@ export function noteSuppressed(site, err, options = {}) {
     appendDiagnosticsRecord(logPath, { ts: nowMs, site: key, code, message }, maxBytes);
   } catch {
     // intentional fail-safe boundary: diagnostics sink must never throw into callers
+    return;
   }
 }
 

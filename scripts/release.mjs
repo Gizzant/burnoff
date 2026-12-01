@@ -22,6 +22,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildClaudePluginHooksManifest } from '../src/cli/init.mjs';
+import { noteSuppressed } from '../src/storage/diagnostics.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, '..');
@@ -470,7 +471,7 @@ async function runCli() {
     try {
       fs.unlinkSync(tmpNotes);
     } catch (err) {
-      void err; // ignore: temp release notes cleanup best-effort
+      noteSuppressed('scripts:release_unlink_tmp_notes', err);
     }
   }
 

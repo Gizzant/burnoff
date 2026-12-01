@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "total": 359,
+  "total": 358,
   "rules": {
     "complexity": 162,
     "max-lines": 22,
@@ -10,7 +10,7 @@
     "no-extra-boolean-cast": 1,
     "no-regex-spaces": 1,
     "no-unused-vars": 16,
-    "no-useless-assignment": 41,
+    "no-useless-assignment": 40,
     "no-useless-escape": 2
   }
 }

@@ -9,6 +9,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { getBurnoffRuntimeDir, getHomeDir, getWorkspaceStateDir } from '../config/paths.mjs';
 import { atomicWriteJsonSync } from '../storage/atomic-io.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { withFileLockSync } from '../storage/file-lock.mjs';
 import { getBreakerStateFilePath, sanitizeBreakerSessionId } from './loop-breaker.mjs';
 
@@ -78,8 +79,9 @@ function jsonFileMentionsBurnoff(filePath, { key = null } = {}) {
     if (key) return Boolean(parsed && typeof parsed === 'object' && parsed[key]);
     const text = JSON.stringify(parsed?.hooks || {});
     return text.includes('pre-tool-use.mjs') || text.includes('burnoff-hook-shim.mjs');
-  } catch {
-    return false; // ignore: unreadable or malformed hook config means that client is not wired
+  } catch (err) {
+    noteSuppressed('guards:snooze_probe_hook_config', err);
+    return false;
   }
 }
 

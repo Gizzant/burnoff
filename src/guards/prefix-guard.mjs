@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { resolveModelRateCard } from '../config/pricing.mjs';
 import { effortChangePreservesCache, resolveEffortLevel } from '../config/effort.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 
 export function isOpenAiModel(modelId = '') {
   return /^(?:openai\/)?(?:gpt-|o[134](?:-|$)|codex)/i.test(String(modelId || '').trim());
@@ -44,7 +45,7 @@ function readMcpSection(filePath, cwd) {
       keys: [...keys].sort()
     };
   } catch (err) {
-    void err; // ignore: unreadable or malformed optional MCP config
+    noteSuppressed('guards:prefix_read_mcp_section', err);
     return null;
   }
 }
@@ -200,7 +201,7 @@ export function readLatestTranscriptTailMeta(transcriptPath = '') {
     st = fs.statSync(tPath);
     if (!st.isFile() || st.size === 0) return null;
   } catch (err) {
-    void err; // ignore: missing or unreadable transcript file
+    noteSuppressed('guards:prefix_stat_transcript', err);
     return null;
   }
 
@@ -219,14 +220,14 @@ export function readLatestTranscriptTailMeta(transcriptPath = '') {
     const n = fs.readSync(fd, buf, 0, bytesToRead, startOffset);
     tailText = n > 0 ? buf.subarray(0, n).toString('utf8') : '';
   } catch (err) {
-    void err; // ignore: unreadable transcript tail
+    noteSuppressed('guards:prefix_read_transcript_tail', err);
     return null;
   } finally {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
       } catch (closeErr) {
-        void closeErr; // ignore: fd close cleanup
+        noteSuppressed('guards:prefix_close_transcript_fd', closeErr);
       }
     }
   }
@@ -241,8 +242,9 @@ export function readLatestTranscriptTailMeta(transcriptPath = '') {
       let row;
       try {
         row = JSON.parse(line);
-      } catch {
-        continue; // ignore: partial or malformed transcript JSONL line
+      } catch (err) {
+        noteSuppressed('guards:prefix_parse_transcript_line', err);
+        continue;
       }
       if (!row || typeof row !== 'object') continue;
       if (row.type === 'PLANNER_RESPONSE') {
@@ -364,7 +366,7 @@ function readSettingsJsonSafe(filePath) {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
   } catch (err) {
-    void err; // ignore: unreadable or malformed settings file
+    noteSuppressed('guards:prefix_read_settings_json', err);
     return null;
   }
 }

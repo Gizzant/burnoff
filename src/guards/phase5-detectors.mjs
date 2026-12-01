@@ -23,6 +23,7 @@ import {
 import { SHELL_TOOL_REGEX } from './shell-guard.mjs';
 import { walkCommands } from './shell-walker.mjs';
 import { normalizePlatformPathKey } from '../../hooks/hook-io.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 
 export const PHASE5_DEFAULTS = Object.freeze({
   det07Enabled: true,
@@ -216,8 +217,9 @@ function inspectReadBypassSegment(segment, { cwd, maxBytes, maxLines, neverClamp
     try {
       if (!fs.existsSync(absPath)) continue;
       stat = fs.statSync(absPath);
-    } catch {
-      continue; // ignore: unreadable or transient path skipped by DET-07
+    } catch (err) {
+      noteSuppressed('guards:phase5_read_bypass_stat', err);
+      continue;
     }
     if (!stat.isFile()) continue;
 
@@ -251,8 +253,9 @@ function inspectReadBypassSegment(segment, { cwd, maxBytes, maxLines, neverClamp
           if (buf[i] === 10) nl += 1;
         }
         lineCount = buf.length === 0 ? 0 : nl + 1;
-      } catch {
-        continue; // ignore: unreadable file content skipped by DET-07
+      } catch (err) {
+        noteSuppressed('guards:phase5_read_bypass_readfile', err);
+        continue;
       }
     }
 
@@ -319,8 +322,8 @@ function inspectUnboundedGitSegment(segment, cwd) {
       if (cwd) {
         try {
           if (fs.existsSync(path.resolve(baseDir, tok))) return true;
-        } catch {
-          // ignore: fall back to heuristic path shape check
+        } catch (err) {
+          noteSuppressed('guards:phase5_git_diff_path_probe', err);
         }
       }
       if (/^(?:origin|upstream|refs)\//i.test(tok)) return false;
