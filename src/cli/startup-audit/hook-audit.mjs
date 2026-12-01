@@ -295,13 +295,66 @@ export function auditPromptCachingEnvAndTtl({
       isTruthyFlag(getEnvVal('CLAUDE_CODE_USE_FOUNDRY'))
   );
 
+  // Documented precedence per bucket (Claude Code v2.1.242+): FORCE_PROMPT_CACHING_5M, then the bucket's
+  // env var, then the bucket's setting, then ENABLE_PROMPT_CACHING_1H (both buckets), then the default.
+  // Each control takes exactly `5m` or `1h`; any other value is ignored.
+  const isValidTtl = (v) => v === '5m' || v === '1h';
+  const controls = [
+    { name: 'CLAUDE_CODE_PROMPT_CACHE_TTL', value: getEnvVal('CLAUDE_CODE_PROMPT_CACHE_TTL'), file: effectiveEnv.get('CLAUDE_CODE_PROMPT_CACHE_TTL')?.source },
+    { name: 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', value: getEnvVal('CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL'), file: effectiveEnv.get('CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL')?.source },
+    { name: 'promptCacheTtl', value: String(promptCacheTtl || ''), file: ttlSource },
+    { name: 'subagentPromptCacheTtl', value: String(subagentPromptCacheTtl || ''), file: ttlSource }
+  ];
+  for (const c of controls) {
+    if (c.value && !isValidTtl(c.value)) {
+      lints.push({
+        ruleId: 'BO-CFG-23',
+        severity: 'warn',
+        harness: 'claude-code',
+        file: c.file || ttlSource,
+        message:
+          `Invalid Prompt-Cache TTL Value (BO-CFG-23): ${c.name}=${JSON.stringify(c.value)} is ignored by Claude Code; ` +
+          'each TTL control takes exactly "5m" or "1h".',
+        remediation: `Set ${c.name} to "5m" or "1h".`
+      });
+    }
+  }
+
+  const mainEnvTtl = isValidTtl(controls[0].value) ? controls[0].value : '';
+  const subEnvTtl = isValidTtl(controls[1].value) ? controls[1].value : '';
+  const mainSettingTtl = isValidTtl(controls[2].value) ? controls[2].value : '';
+  const subSettingTtl = isValidTtl(controls[3].value) ? controls[3].value : '';
+  const enable1hEnv = isTruthyFlag(getEnvVal('ENABLE_PROMPT_CACHING_1H'));
+  const resolveBucket = (envTtl, settingTtl) =>
+    force5m ? '5m' : envTtl || settingTtl || (enable1hEnv ? '1h' : '');
+  const effectiveMainTtl = resolveBucket(mainEnvTtl, mainSettingTtl);
+  const effectiveSubagentTtl = resolveBucket(subEnvTtl, subSettingTtl);
+
+  if (!force5m) {
+    for (const [envCtl, envTtl, settingCtl, settingTtl] of [
+      [controls[0], mainEnvTtl, controls[2], mainSettingTtl],
+      [controls[1], subEnvTtl, controls[3], subSettingTtl]
+    ]) {
+      if (envTtl === '5m' && settingTtl === '1h') {
+        lints.push({
+          ruleId: 'BO-CFG-23',
+          severity: 'warn',
+          harness: 'claude-code',
+          file: envCtl.file || ttlSource,
+          message:
+            `Prompt-Cache TTL Env Override (BO-CFG-23): ${envCtl.name}=5m overrides ${settingCtl.name}="1h" ` +
+            '(bucket env vars outrank settings), so this bucket stays on 5m.',
+          remediation: `Unset ${envCtl.name} or set it to 1h if you want the 1h setting to apply.`
+        });
+      }
+    }
+  }
+
   if (!repoOnly && !force5m && disableVars.length === 0) {
-    const enable1hEnv = isTruthyFlag(getEnvVal('ENABLE_PROMPT_CACHING_1H'));
-    const has1hMain = String(promptCacheTtl || '').toLowerCase() === '1h' || enable1hEnv;
     const idleGapsOver5m = Number(telemetry?.idleGapsOver5m7d || 0);
     const maxPrefix = Number(telemetry?.maxCachedPrefixTokens || 0);
 
-    if (isApiOrCloudAuth && !has1hMain && (idleGapsOver5m > 0 || maxPrefix >= 20_000)) {
+    if (isApiOrCloudAuth && effectiveMainTtl !== '1h' && !mainEnvTtl && (idleGapsOver5m > 0 || maxPrefix >= 20_000)) {
       lints.push({
         ruleId: 'BO-CFG-23',
         severity: 'info',
@@ -316,9 +369,8 @@ export function auditPromptCachingEnvAndTtl({
       });
     }
 
-    const has1hSubagent =
-      String(subagentPromptCacheTtl || '').toLowerCase() === '1h' || has1hMain;
-    if (Number(telemetry?.subagentSpawns7d || 0) >= 3 && !has1hSubagent) {
+    // Subagents sit in the "everything else" bucket: main-conversation controls do not reach them.
+    if (Number(telemetry?.subagentSpawns7d || 0) >= 3 && effectiveSubagentTtl !== '1h' && !subEnvTtl) {
       lints.push({
         ruleId: 'BO-CFG-23',
         severity: 'info',

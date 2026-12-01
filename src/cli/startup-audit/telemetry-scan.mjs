@@ -613,9 +613,13 @@ function auditRetiredModelsAndDeprecatedFlags({
   const findings = [];
   const lints = [];
   const seenKeys = new Set();
+  const opus48Sources = [];
 
   const addModelFinding = (rawModel, source, targetHarness = harness) => {
     const normalized = normalizeRetiredModelCandidate(rawModel);
+    if (targetHarness === 'claude-code' && normalized === 'claude-opus-4-8') {
+      if (!opus48Sources.includes(source)) opus48Sources.push(source);
+    }
     const spec = RETIRED_MODELS_SPEC[normalized];
     if (!spec) return;
     const dedupeKey = `model:${targetHarness}:${normalized}:${source}`;
@@ -800,7 +804,7 @@ function auditRetiredModelsAndDeprecatedFlags({
 
     const pkg = parseJsoncReadOnly(path.join(cwd, 'package.json'));
     if (pkg.parseOk && pkg.parsed && typeof pkg.parsed === 'object' && pkg.parsed.scripts && typeof pkg.parsed.scripts === 'object') {
-      const retiredPattern = /\b(gemini-3[.-]8-flash|gemini-4-argon|claude-opus-4[.-]6|claude-sonnet-4[.-]6|gpt-oss-120b)(?:-[a-z0-9-]+)?\b/gi;
+      const retiredPattern = /\b(gemini-3[.-]8-flash|gemini-4-argon|claude-opus-4[.-]5|claude-opus-4[.-]6|claude-sonnet-4[.-]5|claude-sonnet-4[.-]6|gpt-oss-120b)(?:-[a-z0-9-]+)?\b/gi;
       for (const [scriptName, scriptCmd] of Object.entries(pkg.parsed.scripts)) {
         if (typeof scriptCmd !== 'string') continue;
         if (/\bclaude\b/.test(scriptCmd) && !/\b(?:antigravity|gemini)\b/i.test(scriptCmd)) {
@@ -830,6 +834,43 @@ function auditRetiredModelsAndDeprecatedFlags({
           }
         }
       }
+    }
+    // Fast mode for Claude Opus 4.8 was removed on 2026-11-30: requests to claude-opus-4-8 with
+    // speed "fast" now return an error (Opus 4.8 itself stays available).
+    let fastModeSource = '';
+    for (const layerEntry of settingsLayers) {
+      const doc = layerEntry?.doc?.parsed;
+      if (doc && typeof doc === 'object' && typeof doc.fastMode === 'boolean') {
+        fastModeSource = doc.fastMode ? String(layerEntry?.label || layerEntry?.doc?.path || 'settings.json') : '';
+      }
+    }
+    if (fastModeSource && opus48Sources.length > 0) {
+      const pinSource = opus48Sources[0];
+      findings.push({
+        kind: 'fast_mode_removed',
+        harness: 'claude-code',
+        modelId: 'claude-opus-4-8',
+        replacement: 'claude-opus-5-5',
+        sourceUrl: 'https://platform.claude.com/docs/en/release-notes/overview',
+        checkedOn: '2026-12-01',
+        severity: 'warn',
+        source: fastModeSource,
+        modelSource: pinSource
+      });
+      lints.push({
+        ruleId: 'BO-CFG-09',
+        severity: 'warn',
+        harness: 'claude-code',
+        file: fastModeSource,
+        sourceUrl: 'https://platform.claude.com/docs/en/release-notes/overview',
+        checkedOn: '2026-12-01',
+        message:
+          `Deprecated / Retired Model or Flag: fastMode is on in ${fastModeSource} while claude-opus-4-8 is pinned in ${pinSource}; ` +
+          'fast mode for Claude Opus 4.8 was removed on 2026-11-30, so Claude API requests with speed "fast" now return an error.',
+        remediation:
+          'Set "fastMode": false (standard Opus 4.8 stays available), or migrate to claude-opus-5-5 and keep fast mode ' +
+          '(https://platform.claude.com/docs/en/release-notes/overview).'
+      });
     }
   } else if (harness === 'antigravity') {
     for (const ek of ['GEMINI_MODEL', 'ANTIGRAVITY_MODEL']) {

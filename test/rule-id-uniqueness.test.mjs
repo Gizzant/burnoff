@@ -36,8 +36,10 @@ const LEGACY_MULTI_SUBTITLE_ALLOWLIST = Object.freeze({
   ]),
   'BO-CFG-23': Object.freeze([
     '1h Prompt-Cache TTL Opportunity',
+    'Invalid Prompt-Cache TTL Value',
     'Prompt Cache Pinned to 5m TTL',
     'Prompt Caching Disabled via Env',
+    'Prompt-Cache TTL Env Override',
     'Subagent 1h Cache TTL Opportunity'
   ]),
   'BO-MCP-10': Object.freeze(['CACHE-BACKFIRE TRAP', 'Eager MCP Coarse Meta-Tool Coaching'])
