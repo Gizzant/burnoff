@@ -27,7 +27,11 @@ if (!isCliEntrypoint(import.meta.url)) {
 }
 
 function isUserPromptSubmitEvent(event = {}) {
-  return String(event?.hook_event_name || event?.hookEventName || '').trim().toLowerCase() === 'userpromptsubmit';
+  return (
+    String(event?.hook_event_name || event?.hookEventName || '')
+      .trim()
+      .toLowerCase() === 'userpromptsubmit'
+  );
 }
 
 export async function runPreToolUseHookAsync(event = {}, options = {}) {
@@ -59,13 +63,10 @@ export function runPreToolUseHook(event = {}, options = {}) {
 
 function exitOnInternalFault(err, ioOverride = {}, client = 'claude-code') {
   const msg = err?.message || String(err);
-  const strict =
-    String(globalThis.process?.env?.BURNOFF_PRETOOL_FAIL_MODE || '').toLowerCase() === 'closed';
+  const strict = String(globalThis.process?.env?.BURNOFF_PRETOOL_FAIL_MODE || '').toLowerCase() === 'closed';
   if (client === 'antigravity') {
     const writeStderr =
-      ioOverride.stderrWrite ||
-      ioOverride.writeStderr ||
-      ((s) => globalThis.process?.stderr?.write?.(s));
+      ioOverride.stderrWrite || ioOverride.writeStderr || ((s) => globalThis.process?.stderr?.write?.(s));
     if (strict) {
       const reason = `[Burnoff Fail-Closed] Internal pre-tool hook error: ${msg}`;
       writeStderr(`${reason}\n`);
@@ -166,7 +167,10 @@ export async function executePreToolUseCli(cliOptions = {}) {
 
       if (canFastAllowBoundedRead(payload, { cwd: canonical.cwd })) {
         recordFastBoundedReadSnapshot(payload, { cwd: canonical.cwd, client });
-        const fastRes = client === 'antigravity' ? adapter.renderPre({ exitCode: 0, stdout: '', stderr: '', verdict: { decision: 'allow' } }) : { exitCode: 0, stdout: '', stderr: '' };
+        const fastRes =
+          client === 'antigravity'
+            ? adapter.renderPre({ exitCode: 0, stdout: '', stderr: '', verdict: { decision: 'allow' } })
+            : { exitCode: 0, stdout: '', stderr: '' };
         await emitPreToolResult(fastRes, payload, traceBase, 'bounded_read_fast', ioOverride);
         return;
       }

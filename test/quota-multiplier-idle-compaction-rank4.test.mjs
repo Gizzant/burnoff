@@ -44,7 +44,12 @@ test('burnoff Rank 4: decouples quota burn weights (Argon/Carbon 3.0x, sdk-cli ~
   assert.equal(inferEffortTier({ label: 'Gemini 4 Carbon (High)' }), 'high');
 
   const ts = Date.parse('2026-11-27T12:00:00Z');
-  const cVal = valuateCall({ model: 'gemini-4-carbon', timestampMs: ts, uncachedTokens: 500_000, outputTokens: 50_000 });
+  const cVal = valuateCall({
+    model: 'gemini-4-carbon',
+    timestampMs: ts,
+    uncachedTokens: 500_000,
+    outputTokens: 50_000
+  });
   const hVal = valuateCall({ model: 'gemini-4-hydrogen', timestampMs: ts, uncachedTokens: 1_000_000, outputTokens: 0 });
   assert.ok(Math.abs(cVal.totalEstimatedUsd - hVal.totalEstimatedUsd) < 1e-9);
   assert.ok(Math.abs(cVal.normalizedQuotaBurnUnits - 3 * hVal.normalizedQuotaBurnUnits) < 1e-9);
@@ -53,7 +58,11 @@ test('burnoff Rank 4: decouples quota burn weights (Argon/Carbon 3.0x, sdk-cli ~
   assert.equal(sdkW.isHeuristic, true);
   assert.equal(sdkW.combinedQuotaMultiplier, 1.8);
 
-  const acpW = resolveSubscriptionQuotaWeight({ model: 'gemini-4-hydrogen', acpCustomAgent: true, clientVersion: '1.5.17' });
+  const acpW = resolveSubscriptionQuotaWeight({
+    model: 'gemini-4-hydrogen',
+    acpCustomAgent: true,
+    clientVersion: '1.5.17'
+  });
   assert.equal(acpW.combinedQuotaMultiplier, 4.0);
 
   const sessions = [
@@ -136,7 +145,9 @@ test('burnoff Rank 4: audit.mjs surfaces sdk-cli ~1.8x Q-units alongside Estimat
 test('burnoff Rank 4: idleCompaction ROI coaching gates strictly below 2.1.290, catches autoCompactEnabled: false, and prints sdk-cli heuristic', () => {
   for (const oldVer of [null, '2.1.150', '2.1.289']) {
     const clean = auditIdleCompactionConfig({
-      settingsLayers: [{ doc: { parsed: { model: 'claude-opus-5-5', autoCompactEnabled: true } }, label: '~/.claude/settings.json' }],
+      settingsLayers: [
+        { doc: { parsed: { model: 'claude-opus-5-5', autoCompactEnabled: true } }, label: '~/.claude/settings.json' }
+      ],
       claudeCodeVersion: oldVer,
       maxObservedPrefixTokens: 300_000
     });
@@ -145,7 +156,9 @@ test('burnoff Rank 4: idleCompaction ROI coaching gates strictly below 2.1.290, 
   }
 
   const flagged = auditIdleCompactionConfig({
-    settingsLayers: [{ doc: { parsed: { model: 'claude-sonnet-5-5', autoCompactEnabled: true } }, label: '~/.claude/settings.json' }],
+    settingsLayers: [
+      { doc: { parsed: { model: 'claude-sonnet-5-5', autoCompactEnabled: true } }, label: '~/.claude/settings.json' }
+    ],
     claudeCodeVersion: IDLE_COMPACTION_MIN_VERSION
   });
   assert.equal(flagged.status, 'warn');
@@ -172,7 +185,10 @@ test('burnoff Rank 4: idleCompaction ROI coaching gates strictly below 2.1.290, 
     );
 
     const report = runClaudeStartupAudit({ homeDir: tmpHome, cwd: tmpCwd });
-    assert.equal(report.claudeCode.checks.idleCompactionRoi.coachingMode, 'restore_auto_compact_use_surgical_idle_disable');
+    assert.equal(
+      report.claudeCode.checks.idleCompactionRoi.coachingMode,
+      'restore_auto_compact_use_surgical_idle_disable'
+    );
     assert.equal(report.claudeCode.checks.sdkCliQuotaHeuristic.detected, true);
     assert.equal(report.claudeCode.checks.sdkCliQuotaHeuristic.multiplier, SDK_CLI_QUOTA_MULTIPLIER_HEURISTIC);
     assert.ok(report.lints.some((l) => l.ruleId === 'BO-CFG-10'));

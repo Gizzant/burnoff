@@ -112,7 +112,11 @@ test('appendFireLogEntry rotates fires.jsonl at 512 KB to fires.1.jsonl and repl
   fs.mkdirSync(path.dirname(logPath), { recursive: true });
 
   // Seed stale fires.1.jsonl and an active fires.jsonl right at 512 KB.
-  fs.writeFileSync(rotatedPath, `${JSON.stringify({ ts: 1, sessionId: 'old-rot', ruleId: 'DET-01', action: 'block' })}\n`, 'utf8');
+  fs.writeFileSync(
+    rotatedPath,
+    `${JSON.stringify({ ts: 1, sessionId: 'old-rot', ruleId: 'DET-01', action: 'block' })}\n`,
+    'utf8'
+  );
   const fillerEntry = JSON.stringify({
     ts: 100,
     sessionId: 's-prev',
@@ -144,9 +148,21 @@ test('appendFireLogEntry rotates fires.jsonl at 512 KB to fires.1.jsonl and repl
   assert.ok(fs.statSync(logPath).size < FIRE_LOG_MAX_BYTES, 'fresh fires.jsonl should be small after rotation');
 
   const allEntries = readFireLogEntries(wsDir, { homeDir });
-  assert.equal(allEntries.some((e) => e.sessionId === 'old-rot'), false, 'older fires.1.jsonl must be replaced');
-  assert.equal(allEntries.some((e) => e.sessionId === 's-prev'), true, 'previous fires.jsonl entries kept in fires.1.jsonl');
-  assert.equal(allEntries.some((e) => e.sessionId === 's-new'), true, 'new entry written to fresh fires.jsonl');
+  assert.equal(
+    allEntries.some((e) => e.sessionId === 'old-rot'),
+    false,
+    'older fires.1.jsonl must be replaced'
+  );
+  assert.equal(
+    allEntries.some((e) => e.sessionId === 's-prev'),
+    true,
+    'previous fires.jsonl entries kept in fires.1.jsonl'
+  );
+  assert.equal(
+    allEntries.some((e) => e.sessionId === 's-new'),
+    true,
+    'new entry written to fresh fires.jsonl'
+  );
 });
 
 test('pruneFireLog and runOpportunisticPostToolGc drop entries older than 30 days', (t) => {
@@ -160,11 +176,27 @@ test('pruneFireLog and runOpportunisticPostToolGc drop entries older than 30 day
   const fiveDaysAgo = nowMs - 5 * 86_400_000;
 
   appendFireLogEntry(
-    { ts: thirtyOneDaysAgo, sessionId: 'old', ruleId: 'DET-01', action: 'block', tool: 'Bash', target: 'rm -rf a', opClass: 'delete' },
+    {
+      ts: thirtyOneDaysAgo,
+      sessionId: 'old',
+      ruleId: 'DET-01',
+      action: 'block',
+      tool: 'Bash',
+      target: 'rm -rf a',
+      opClass: 'delete'
+    },
     { cwd: wsDir, homeDir }
   );
   appendFireLogEntry(
-    { ts: fiveDaysAgo, sessionId: 'recent', ruleId: 'DET-03', action: 'ask', tool: 'Edit', target: 'package.json', opClass: 'protected-edit' },
+    {
+      ts: fiveDaysAgo,
+      sessionId: 'recent',
+      ruleId: 'DET-03',
+      action: 'ask',
+      tool: 'Edit',
+      target: 'package.json',
+      opClass: 'protected-edit'
+    },
     { cwd: wsDir, homeDir }
   );
 
@@ -179,7 +211,15 @@ test('pruneFireLog and runOpportunisticPostToolGc drop entries older than 30 day
 
   // Verify runOpportunisticPostToolGc also prunes expired fire entries.
   appendFireLogEntry(
-    { ts: thirtyOneDaysAgo, sessionId: 'old-gc', ruleId: 'DET-01', action: 'block', tool: 'Bash', target: 'rm -rf b', opClass: 'delete' },
+    {
+      ts: thirtyOneDaysAgo,
+      sessionId: 'old-gc',
+      ruleId: 'DET-01',
+      action: 'block',
+      tool: 'Bash',
+      target: 'rm -rf b',
+      opClass: 'delete'
+    },
     { cwd: wsDir, homeDir }
   );
   const gcRes = runOpportunisticPostToolGc({ baseCwd: wsDir, homeDir, nowMs, force: true });
@@ -199,7 +239,15 @@ test('fireLog fails open on unwritable paths and respects fireLog: "off"', async
   fs.writeFileSync(blockerFile, 'occupied', 'utf8');
   const badPath = path.join(blockerFile, 'sub', 'fires.jsonl');
   const failRes = appendFireLogEntry(
-    { ts: Date.now(), sessionId: 's-bad', ruleId: 'DET-01', action: 'block', tool: 'Bash', target: 'rm -rf dist', opClass: 'delete' },
+    {
+      ts: Date.now(),
+      sessionId: 's-bad',
+      ruleId: 'DET-01',
+      action: 'block',
+      tool: 'Bash',
+      target: 'rm -rf dist',
+      opClass: 'delete'
+    },
     { cwd: wsDir, fireLogPath: badPath }
   );
   assert.equal(failRes.recorded, false);
@@ -223,7 +271,15 @@ test('fireLog fails open on unwritable paths and respects fireLog: "off"', async
   fs.writeFileSync(path.join(wsDir, '.burnoff.yaml'), 'guards:\n  fireLog: "off"\n', 'utf8');
   clearBurnoffPolicyCache();
   const offRes = appendFireLogEntry(
-    { ts: Date.now(), sessionId: 's-off', ruleId: 'DET-01', action: 'block', tool: 'Bash', target: 'rm -rf dist', opClass: 'delete' },
+    {
+      ts: Date.now(),
+      sessionId: 's-off',
+      ruleId: 'DET-01',
+      action: 'block',
+      tool: 'Bash',
+      target: 'rm -rf dist',
+      opClass: 'delete'
+    },
     { cwd: wsDir, homeDir }
   );
   assert.equal(offRes.recorded, false);
@@ -452,11 +508,27 @@ test('auditClaudeSessions and formatAuditReport render Guardrail Pressure and om
   // Add fires -> Guardrail Pressure populated & formatted.
   const t1 = Date.parse('2026-12-01T10:00:01.000Z');
   appendFireLogEntry(
-    { ts: t1, sessionId: 'sess-gp-1', ruleId: 'DET-01', action: 'block', tool: 'Bash', target: 'rm -rf dist', opClass: 'delete' },
+    {
+      ts: t1,
+      sessionId: 'sess-gp-1',
+      ruleId: 'DET-01',
+      action: 'block',
+      tool: 'Bash',
+      target: 'rm -rf dist',
+      opClass: 'delete'
+    },
     { cwd: wsDir, homeDir }
   );
   appendFireLogEntry(
-    { ts: t1 + 1000, sessionId: 'sess-gp-1', ruleId: 'DET-03', action: 'ask', tool: 'Edit', target: 'package.json', opClass: 'protected-edit' },
+    {
+      ts: t1 + 1000,
+      sessionId: 'sess-gp-1',
+      ruleId: 'DET-03',
+      action: 'ask',
+      tool: 'Edit',
+      target: 'package.json',
+      opClass: 'protected-edit'
+    },
     { cwd: wsDir, homeDir }
   );
 

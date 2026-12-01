@@ -26,16 +26,16 @@ export function detectPowerShellSyntax(toolName = 'Bash', command = '') {
     return true;
   }
   const str = String(command || '');
-  return /(?:^|[;|&\r\n]\s*)&\s*['"A-Za-z0-9_.\\/]|(?:\$env:[A-Za-z_])|(?:`--|`-[A-Za-z])/i.test(
-    str
-  );
+  return /(?:^|[;|&\r\n]\s*)&\s*['"A-Za-z0-9_.\\/]|(?:\$env:[A-Za-z_])|(?:`--|`-[A-Za-z])/i.test(str);
 }
 
 /**
  * Returns true when a shell token represents a Windows backslash path (`C:\...`, `\\server\...`, `.\...`, `..\...`).
  */
 export function isWindowsPathToken(token = '') {
-  const s = String(token || '').trim().replace(/^['"]|['"]$/g, '');
+  const s = String(token || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '');
   return /^(?:[A-Za-z]:\\|\\\\|\.\.?\\)/.test(s);
 }
 
@@ -531,16 +531,45 @@ const CONTROL_FLOW_KEYWORDS = new Set([
 ]);
 
 const WRAPPER_OPT_SPECS = new Map([
-  ['sudo', { flagsWithArg: new Set(['-u', '-g', '-C', '-p', '-r', '-t', '-h', '-U', '--user', '--group', '--prompt', '--role', '--type', '--host', '--other-user', '--close-from']), takesEnvAssignments: true }],
+  [
+    'sudo',
+    {
+      flagsWithArg: new Set([
+        '-u',
+        '-g',
+        '-C',
+        '-p',
+        '-r',
+        '-t',
+        '-h',
+        '-U',
+        '--user',
+        '--group',
+        '--prompt',
+        '--role',
+        '--type',
+        '--host',
+        '--other-user',
+        '--close-from'
+      ]),
+      takesEnvAssignments: true
+    }
+  ],
   ['doas', { flagsWithArg: new Set(['-u', '-C']) }],
   ['command', { flagsWithArg: new Set(['-p']) }],
   ['builtin', { flagsWithArg: new Set() }],
   ['exec', { flagsWithArg: new Set(['-a']) }],
   ['nohup', { flagsWithArg: new Set() }],
   ['setsid', { flagsWithArg: new Set() }],
-  ['env', { flagsWithArg: new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string']), takesEnvAssignments: true }],
+  [
+    'env',
+    { flagsWithArg: new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string']), takesEnvAssignments: true }
+  ],
   ['nice', { flagsWithArg: new Set(['-n', '--adjustment']) }],
-  ['ionice', { flagsWithArg: new Set(['-c', '--class', '-n', '--classdata', '-p', '--pid', '-P', '--pgid', '-u', '--uid']) }],
+  [
+    'ionice',
+    { flagsWithArg: new Set(['-c', '--class', '-n', '--classdata', '-p', '--pid', '-P', '--pgid', '-u', '--uid']) }
+  ],
   ['time', { flagsWithArg: new Set(['-f', '--format', '-o', '--output']) }],
   ['timeout', { flagsWithArg: new Set(['-k', '--kill-after', '-s', '--signal']), positionalPrefixCount: 1 }],
   ['stdbuf', { flagsWithArg: new Set(['-i', '--input', '-o', '--output', '-e', '--error']) }],
@@ -565,18 +594,7 @@ const XARGS_OPTS_WITH_ARG = new Set([
   '--arg-file'
 ]);
 
-const SHELL_CONSUMER_BINS = new Set([
-  'sh',
-  'bash',
-  'zsh',
-  'dash',
-  'ash',
-  'ksh',
-  'pwsh',
-  'powershell',
-  'cmd',
-  'eval'
-]);
+const SHELL_CONSUMER_BINS = new Set(['sh', 'bash', 'zsh', 'dash', 'ash', 'ksh', 'pwsh', 'powershell', 'cmd', 'eval']);
 
 const SPECIAL_ENV_VARS = new Set(['HOME', 'USERPROFILE', 'TMPDIR', 'TEMP', 'TMP']);
 const UNRESOLVED_SENTINEL = Symbol('unresolved');
@@ -802,7 +820,10 @@ function unwrapWrappersAndPrefixes(tokens, literalEnv, envAssignments) {
   // Unwrap chained wrappers (`sudo`, `timeout`, `nice`, `env`, `doas`, `busybox`, ...)
   while (idx < tokens.length) {
     const rawBin = tokens[idx];
-    const bin = rawBin.replace(/^.*[\\/]/, '').toLowerCase().replace(/\.exe$/i, '');
+    const bin = rawBin
+      .replace(/^.*[\\/]/, '')
+      .toLowerCase()
+      .replace(/\.exe$/i, '');
     const spec = WRAPPER_OPT_SPECS.get(bin);
     if (!spec) {
       if (bin === 'xargs') {
@@ -826,7 +847,10 @@ function unwrapWrappersAndPrefixes(tokens, literalEnv, envAssignments) {
         unresolved = true;
         if (k < tokens.length) {
           const tRaw = tokens[k];
-          const tBin = tRaw.replace(/^.*[\\/]/, '').toLowerCase().replace(/\.exe$/i, '');
+          const tBin = tRaw
+            .replace(/^.*[\\/]/, '')
+            .toLowerCase()
+            .replace(/\.exe$/i, '');
           return { binIdx: k, bin: tBin, rawBin: tRaw, isXargs: true, unresolved, unresolvedArgs };
         }
         return { binIdx: tokens.length, bin: 'echo', rawBin: 'echo', isXargs: true, unresolved, unresolvedArgs };
@@ -907,9 +931,12 @@ export function* walkCommands(commandLine, options = {}) {
 
   const isPowerShell = detectPowerShellSyntax(toolName, rawStr);
   const { cleanedCommand, heredocsByLine } = extractHeredocs(rawStr);
-  const preserveWinSetting = isPowerShell || /^(?:cmd(?:\.exe)?|run_command)$/i.test(toolName)
-    ? true
-    : (isWindowsCommandContext(toolName, cleanedCommand) ? 'auto' : false);
+  const preserveWinSetting =
+    isPowerShell || /^(?:cmd(?:\.exe)?|run_command)$/i.test(toolName)
+      ? true
+      : isWindowsCommandContext(toolName, cleanedCommand)
+        ? 'auto'
+        : false;
 
   for (const subCmd of extractCommandSubstitutions(cleanedCommand, { isPowerShell })) {
     yield* walkCommands(subCmd, {
@@ -921,9 +948,10 @@ export function* walkCommands(commandLine, options = {}) {
     });
   }
 
-  const lineBlocks = heredocsByLine.size > 0
-    ? cleanedCommand.split(/\r?\n/).map((line, lineIdx) => ({ line, heredocs: heredocsByLine.get(lineIdx) || [] }))
-    : [{ line: cleanedCommand, heredocs: [] }];
+  const lineBlocks =
+    heredocsByLine.size > 0
+      ? cleanedCommand.split(/\r?\n/).map((line, lineIdx) => ({ line, heredocs: heredocsByLine.get(lineIdx) || [] }))
+      : [{ line: cleanedCommand, heredocs: [] }];
 
   for (const block of lineBlocks) {
     const segments = expandGroupedSegments(block.line, { isPowerShell });

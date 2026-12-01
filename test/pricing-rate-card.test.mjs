@@ -11,11 +11,7 @@ import {
   valuateCall,
   valuateBatch
 } from '../src/config/pricing.mjs';
-import {
-  resolveEffectiveRates,
-  calculateTurnCostUSD,
-  isKnownCatalogModel
-} from '../src/config/loader.mjs';
+import { resolveEffectiveRates, calculateTurnCostUSD, isKnownCatalogModel } from '../src/config/loader.mjs';
 import { auditClaudeSessions } from '../src/cli/audit.mjs';
 import { parseClaudeCodeJsonl } from '../src/storage/jsonl-parser.mjs';
 import { buildPrCostAttribution } from '../src/ci/pr-cost.mjs';
@@ -52,7 +48,7 @@ test('burnoff pricing engine enforces 0.05x weights, Dec 1 / Jan 1 step-ups, and
     outputTokens: 10_000
   });
   // uncached: 0.40, cached: 0.20, write5m full (100k * 5 / 1M = 0.50), output: 0.20 => 1.30
-  assert.ok(Math.abs(opusCall.totalEstimatedUsd - 1.30) < 1e-9);
+  assert.ok(Math.abs(opusCall.totalEstimatedUsd - 1.3) < 1e-9);
 
   const unmapped = valuateCall({
     model: 'Orchestrator',
@@ -65,7 +61,15 @@ test('burnoff pricing engine enforces 0.05x weights, Dec 1 / Jan 1 step-ups, and
   assert.equal(unmapped.uncachedEquivalentInputUnits, 100_000);
 
   const batch = valuateBatch(
-    [{ model: 'gemini-4-argon', timestampMs: '2026-11-27T12:00:00Z', uncached: 1_000_000, cached: 10_000_000, output: 100_000 }],
+    [
+      {
+        model: 'gemini-4-argon',
+        timestampMs: '2026-11-27T12:00:00Z',
+        uncached: 1_000_000,
+        cached: 10_000_000,
+        output: 100_000
+      }
+    ],
     { nowMs: Date.parse('2026-11-27T12:00:00Z'), days: 7 }
   );
   assert.equal(batch.rateCardVersion, RATE_CARD_VERSION);
@@ -109,7 +113,13 @@ test('pr-cost uses 0.05x cached fallback when unmodeled and exact pricing when m
       readLedger: false,
       commits: commitBase,
       steps: [
-        { model: 'claude-opus-5-5', timestampMs: Date.parse('2026-11-27T11:55:00Z'), inputTokens: 1_000_000, cacheReadTokens: 1_000_000, outputTokens: 0 }
+        {
+          model: 'claude-opus-5-5',
+          timestampMs: Date.parse('2026-11-27T11:55:00Z'),
+          inputTokens: 1_000_000,
+          cacheReadTokens: 1_000_000,
+          outputTokens: 0
+        }
       ]
     });
     // 1M * $4.00 + 1M * $0.20 = $4.20

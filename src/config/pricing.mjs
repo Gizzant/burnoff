@@ -9,8 +9,7 @@ import { loadModelCatalog, resolveEffectiveRates, loadCustomCeilings } from './l
 export const RATE_CARD_VERSION = '2026-11-27';
 export const DEFAULT_UNMAPPED_CACHED_WEIGHT = 0.05;
 const UPCOMING_NOTICE_WINDOW_MS = 14 * 86_400_000;
-const ANTHROPIC_MIN_CACHEABLE_SOURCE_URL =
-  'https://platform.claude.com/docs/en/build-with-claude/prompt-caching';
+const ANTHROPIC_MIN_CACHEABLE_SOURCE_URL = 'https://platform.claude.com/docs/en/build-with-claude/prompt-caching';
 const ANTHROPIC_MIN_CACHEABLE_CHECKED_ON = '2026-11-28';
 
 const BASE_CATALOG = loadModelCatalog({ customCeilings: null });
@@ -97,9 +96,7 @@ function buildRateCardModelsFromCatalog(catalogModels = {}) {
                 ? toFrozenRateBucket(spec.priorityRatesPer1M, std)
                 : std;
             const fromUtc =
-              !sched.effectiveFrom || sched.effectiveFrom === '1970-01-01T00:00:00Z'
-                ? null
-                : sched.effectiveFrom;
+              !sched.effectiveFrom || sched.effectiveFrom === '1970-01-01T00:00:00Z' ? null : sched.effectiveFrom;
             return freezeSchedule(
               sched.id || `${catKey}-${sched.window || `sched-${idx}`}`,
               fromUtc,
@@ -185,7 +182,10 @@ function cleanModelString(raw = '') {
     .trim()
     .toLowerCase()
     .replace(/\[[12]m\]/gi, '')
-    .replace(/\s*\((?:low|medium|med|high|xhigh|extra[\s-]*high|max|minimal|auto|fast|thinking|standard|extended[\s-]*thinking)(?:\s*[,/|]\s*(?:low|medium|med|high|xhigh|extra[\s-]*high|max|minimal|auto|fast|thinking|standard|extended[\s-]*thinking))*\)\s*$/i, '')
+    .replace(
+      /\s*\((?:low|medium|med|high|xhigh|extra[\s-]*high|max|minimal|auto|fast|thinking|standard|extended[\s-]*thinking)(?:\s*[,/|]\s*(?:low|medium|med|high|xhigh|extra[\s-]*high|max|minimal|auto|fast|thinking|standard|extended[\s-]*thinking))*\)\s*$/i,
+      ''
+    )
     .replace(/^(?:google|anthropic|openai|models)\//i, '')
     .replace(/[()]+/g, ' ')
     .replace(/\s+/g, '-')
@@ -332,10 +332,7 @@ function detectFamilyFromText(cleanedText) {
   if (cleanedText.includes('2-5-pro') || cleanedText.includes('2.5-pro')) return 'gemini-2.5-pro';
   if (cleanedText.includes('3-5-flash-lite') || cleanedText.includes('3.5-flash-lite')) return 'gemini-3.5-flash-lite';
   if (cleanedText.includes('2-5-flash-lite') || cleanedText.includes('2.5-flash-lite')) return 'gemini-2.5-flash-lite';
-  if (
-    (cleanedText.includes('2-5-flash') || cleanedText.includes('2.5-flash')) &&
-    !cleanedText.includes('flash-lite')
-  ) {
+  if ((cleanedText.includes('2-5-flash') || cleanedText.includes('2.5-flash')) && !cleanedText.includes('flash-lite')) {
     return 'gemini-2.5-flash';
   }
   if (cleanedText.includes('opus-5-5') || cleanedText.includes('opus-5.5')) return 'claude-opus-5-5';
@@ -377,7 +374,10 @@ function resolveCanonicalModelId(model, label) {
     if (DIRECT_ALIASES[candidate]) return DIRECT_ALIASES[candidate];
     const hyphenVersion = candidate.replace(/\./g, '-');
     if (RATE_CARD_MODELS[hyphenVersion]) return hyphenVersion;
-    const dotVersion = candidate.replace(/^([a-z-]+-\d+)-(\d+)(-.+)?$/, (_, p, minor, rest) => `${p}.${minor}${rest || ''}`);
+    const dotVersion = candidate.replace(
+      /^([a-z-]+-\d+)-(\d+)(-.+)?$/,
+      (_, p, minor, rest) => `${p}.${minor}${rest || ''}`
+    );
     if (RATE_CARD_MODELS[dotVersion]) return dotVersion;
     const altClaude = candidate.replace(/^claude-(\d+-\d+)-(opus|sonnet|haiku|fable|mythos)$/, 'claude-$2-$1');
     if (RATE_CARD_MODELS[altClaude]) return altClaude;
@@ -398,9 +398,12 @@ function lookupCatalogEntry(model = '', label = '') {
     const altOrder = cleaned.match(/^claude-([4-9]\d*-\d+)-(opus|sonnet|haiku|fable|mythos)$/);
     if (altOrder) cleaned = `claude-${altOrder[2]}-${altOrder[1]}`;
     const withPrefix = /^(?:opus|sonnet|haiku|fable|mythos)-/.test(cleaned) ? `claude-${cleaned}` : cleaned;
-    const expanded = withPrefix === 'claude-opus-4'
-      ? 'claude-opus-4-0'
-      : (withPrefix === 'claude-sonnet-4' ? 'claude-sonnet-4-0' : withPrefix);
+    const expanded =
+      withPrefix === 'claude-opus-4'
+        ? 'claude-opus-4-0'
+        : withPrefix === 'claude-sonnet-4'
+          ? 'claude-sonnet-4-0'
+          : withPrefix;
     const aliased = DIRECT_ALIASES[expanded] || expanded;
     if (aliased === 'mythos-preview' || aliased === 'claude-mythos-preview') {
       return {
@@ -439,20 +442,21 @@ export function resolveModelRateCard({
     : lookupCatalogEntry(canonicalId || model, label) || lookupCatalogEntry(model, label);
   const prompt = Math.max(0, Number(promptTokens || 0));
 
-  const customCeilings = (cwd || homeDir) ? loadCustomCeilings({ cwd, homeDir }) : loadCustomCeilings({});
-  const ceilingSourceMap = customCeilings && typeof customCeilings === 'object'
-    ? (customCeilings.models && typeof customCeilings.models === 'object'
+  const customCeilings = cwd || homeDir ? loadCustomCeilings({ cwd, homeDir }) : loadCustomCeilings({});
+  const ceilingSourceMap =
+    customCeilings && typeof customCeilings === 'object'
+      ? customCeilings.models && typeof customCeilings.models === 'object'
         ? customCeilings.models
         : customCeilings.ceilings && typeof customCeilings.ceilings === 'object'
           ? customCeilings.ceilings
-          : customCeilings)
-    : null;
+          : customCeilings
+      : null;
   const hasCustomOverride = Boolean(
     ceilingSourceMap &&
-      Object.keys(ceilingSourceMap).some((k) => {
-        const lk = k.toLowerCase();
-        return lk === '*' || lk === rawModel.toLowerCase() || (canonicalId && lk === canonicalId.toLowerCase());
-      })
+    Object.keys(ceilingSourceMap).some((k) => {
+      const lk = k.toLowerCase();
+      return lk === '*' || lk === rawModel.toLowerCase() || (canonicalId && lk === canonicalId.toLowerCase());
+    })
   );
 
   if (!entry || hasCustomOverride) {
@@ -531,23 +535,30 @@ export function resolveModelRateCard({
     };
   }
 
-  const tierKey = String(serviceTier || 'standard').toLowerCase().trim() === 'priority' ? 'priority' : 'standard';
-  const sched = entry.schedules.find((s) => isWithinSchedule(evalTsMs, s)) || entry.schedules[entry.schedules.length - 1];
+  const tierKey =
+    String(serviceTier || 'standard')
+      .toLowerCase()
+      .trim() === 'priority'
+      ? 'priority'
+      : 'standard';
+  const sched =
+    entry.schedules.find((s) => isWithinSchedule(evalTsMs, s)) || entry.schedules[entry.schedules.length - 1];
   const baseRates = sched[tierKey] || sched.standard;
   const cliffActive = Boolean(entry.cliffThresholdTokens && prompt > entry.cliffThresholdTokens && sched.cliff);
   const activeRates = cliffActive ? sched.cliff : baseRates;
   const nextSchedIdx = entry.schedules.indexOf(sched) + 1;
   const nextSched = nextSchedIdx > 0 && nextSchedIdx < entry.schedules.length ? entry.schedules[nextSchedIdx] : null;
-  const nextBase = nextSched ? (nextSched[tierKey] || nextSched.standard) : null;
+  const nextBase = nextSched ? nextSched[tierKey] || nextSched.standard : null;
 
-  const upcomingChange = nextSched && nextSched.effectiveFromUtc && nextBase
-    ? {
-        effectiveFromUtc: nextSched.effectiveFromUtc,
-        effectiveFromMs: Date.parse(nextSched.effectiveFromUtc),
-        multiplier: baseRates.inputPer1M > 0 ? Number((nextBase.inputPer1M / baseRates.inputPer1M).toFixed(4)) : null,
-        nextRates: nextBase
-      }
-    : null;
+  const upcomingChange =
+    nextSched && nextSched.effectiveFromUtc && nextBase
+      ? {
+          effectiveFromUtc: nextSched.effectiveFromUtc,
+          effectiveFromMs: Date.parse(nextSched.effectiveFromUtc),
+          multiplier: baseRates.inputPer1M > 0 ? Number((nextBase.inputPer1M / baseRates.inputPer1M).toFixed(4)) : null,
+          nextRates: nextBase
+        }
+      : null;
 
   return {
     modelId: entry.modelId,
@@ -597,7 +608,9 @@ function readNum(obj, keys, fallback = 0) {
  * Infers effort tier (`low`, `medium`, `high`, `xhigh`) from explicit effort fields, label, or model slug.
  */
 export function inferEffortTier({ effort = '', thinkingEffort = '', label = '', model = '' } = {}) {
-  const explicit = String(effort || thinkingEffort || '').trim().toLowerCase();
+  const explicit = String(effort || thinkingEffort || '')
+    .trim()
+    .toLowerCase();
   const haystack = explicit || `${String(label || '')} ${String(model || '')}`.toLowerCase();
   if (/(?:^|[^a-z])(xhigh|extra)(?:$|[^a-z])/.test(haystack)) return 'xhigh';
   if (/(?:^|[^a-z])high(?:$|[^a-z])/.test(haystack)) return 'high';
@@ -624,9 +637,7 @@ export function resolveSubscriptionQuotaWeight({
   const requestedCanonicalId = resolveCanonicalModelId(model, label);
   const reroute = resolveScheduledReroute(requestedCanonicalId, evalTsMs);
   const canonicalId =
-    (reroute ? reroute.toModelId : requestedCanonicalId) ||
-    String(model || label || 'unknown').trim() ||
-    'unknown';
+    (reroute ? reroute.toModelId : requestedCanonicalId) || String(model || label || 'unknown').trim() || 'unknown';
   const effortTier = inferEffortTier({ effort, thinkingEffort, label, model });
   const subscriptionQuotaWeightPerUsd =
     canonicalId === 'gemini-4-carbon' || canonicalId === 'gemini-4-argon'
@@ -634,9 +645,7 @@ export function resolveSubscriptionQuotaWeight({
       : SUBSCRIPTION_QUOTA_CONSTANTS.HYDROGEN_BASELINE_PER_USD_WEIGHT;
 
   const catalogRow = CATALOG_QUOTA_MULTIPLIERS[canonicalId];
-  const catalogEffortMultiplier = catalogRow
-    ? Number(catalogRow[effortTier] ?? catalogRow.medium ?? 1.0)
-    : 1.0;
+  const catalogEffortMultiplier = catalogRow ? Number(catalogRow[effortTier] ?? catalogRow.medium ?? 1.0) : 1.0;
 
   let invocationMultiplier = 1.0;
   const invocationTags = [];
@@ -646,14 +655,17 @@ export function resolveSubscriptionQuotaWeight({
   const affectedVersions = SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_AFFECTED_VERSIONS || [
     SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_AFFECTED_VERSION
   ];
-  const acpVersionAffected =
-    !trimmedVer || affectedVersions.some((v) => trimmedVer === v || trimmedVer.startsWith(v));
+  const acpVersionAffected = !trimmedVer || affectedVersions.some((v) => trimmedVer === v || trimmedVer.startsWith(v));
   if (acpCustomAgent === true && acpVersionAffected) {
     invocationMultiplier *= SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_MULTIPLIER;
     invocationTags.push('acp_custom_agent_4x');
   }
 
-  if (String(entrypoint || '').trim().toLowerCase() === 'sdk-cli') {
+  if (
+    String(entrypoint || '')
+      .trim()
+      .toLowerCase() === 'sdk-cli'
+  ) {
     invocationMultiplier *= SUBSCRIPTION_QUOTA_CONSTANTS.SDK_CLI_HEADLESS_MULTIPLIER;
     invocationTags.push('sdk_cli_1.8x_heuristic');
     isHeuristic = true;
@@ -676,11 +688,28 @@ export function resolveSubscriptionQuotaWeight({
  * Computes uncached-equivalent input units, estimated USD, and normalized quota burn for a single model call.
  */
 export function valuateCall(call = {}) {
-  const uncachedTokens = readNum(call, ['uncachedTokens', 'uncached', 'uncachedInputTokens', 'freshInputTokens', 'inputTokens', 'input_tokens']);
-  const cachedTokens = readNum(call, ['cachedTokens', 'cacheRead', 'cacheReadTokens', 'cacheReadInputTokens', 'cache_read_input_tokens']);
+  const uncachedTokens = readNum(call, [
+    'uncachedTokens',
+    'uncached',
+    'uncachedInputTokens',
+    'freshInputTokens',
+    'inputTokens',
+    'input_tokens'
+  ]);
+  const cachedTokens = readNum(call, [
+    'cachedTokens',
+    'cacheRead',
+    'cacheReadTokens',
+    'cacheReadInputTokens',
+    'cache_read_input_tokens'
+  ]);
   const write5mTokens = readNum(call, ['cacheWrite5mTokens', 'write5mTokens', 'cache_write_5m_tokens']);
   const write1hTokens = readNum(call, ['cacheWrite1hTokens', 'write1hTokens', 'cache_write_1h_tokens']);
-  const genericWrite = readNum(call, ['cacheCreationTokens', 'cacheCreationInputTokens', 'cache_creation_input_tokens']);
+  const genericWrite = readNum(call, [
+    'cacheCreationTokens',
+    'cacheCreationInputTokens',
+    'cache_creation_input_tokens'
+  ]);
   const remainingWrite = Math.max(0, genericWrite - (write5mTokens + write1hTokens));
   const effWrite5m = write5mTokens + (call.cacheTtlTier === '1h' ? 0 : remainingWrite);
   const effWrite1h = write1hTokens + (call.cacheTtlTier === '1h' ? remainingWrite : 0);
@@ -724,13 +753,17 @@ export function valuateCall(call = {}) {
   const cachedEquivalentUnits = cachedTokens * card.cachedReadWeight;
   // Cache writes are billed at a multiple of the base input rate (1.25x / 2x on Anthropic), so they
   // contribute their FULL base-input-equivalent weight, not just the premium above the input rate.
-  const writeEquivalentUnits = card.unmappedModel || !card.inputPer1M
-    ? effWrite5m * 1.25 + effWrite1h * 2.0
-    : effWrite5m * (card.write5mPer1M / card.inputPer1M) +
-      effWrite1h * (card.write1hPer1M / card.inputPer1M);
+  const writeEquivalentUnits =
+    card.unmappedModel || !card.inputPer1M
+      ? effWrite5m * 1.25 + effWrite1h * 2.0
+      : effWrite5m * (card.write5mPer1M / card.inputPer1M) + effWrite1h * (card.write1hPer1M / card.inputPer1M);
   const uncachedEquivalentInputUnits = baseUncachedUnits + cachedEquivalentUnits + writeEquivalentUnits;
   const catalogWeightedUnits = Number(
-    ((uncachedEquivalentInputUnits / 1_000_000) * quotaWeight.catalogEffortMultiplier * quotaWeight.invocationMultiplier).toFixed(6)
+    (
+      (uncachedEquivalentInputUnits / 1_000_000) *
+      quotaWeight.catalogEffortMultiplier *
+      quotaWeight.invocationMultiplier
+    ).toFixed(6)
   );
 
   if (card.unmappedModel || card.inputPer1M === null) {
@@ -764,8 +797,7 @@ export function valuateCall(call = {}) {
   const inputCachedReadUsd = (cachedTokens / 1_000_000) * card.cachedReadPer1M;
   // Full cost of cache writes vs. the premium paid above the base input rate.
   const cacheWriteTotalUsd =
-    (effWrite5m / 1_000_000) * card.write5mPer1M +
-    (effWrite1h / 1_000_000) * card.write1hPer1M;
+    (effWrite5m / 1_000_000) * card.write5mPer1M + (effWrite1h / 1_000_000) * card.write1hPer1M;
   const cacheWriteSurchargeUsd =
     (effWrite5m / 1_000_000) * Math.max(0, card.write5mPer1M - card.inputPer1M) +
     (effWrite1h / 1_000_000) * Math.max(0, card.write1hPer1M - card.inputPer1M);
@@ -813,7 +845,18 @@ export function valuateCall(call = {}) {
 /**
  * Aggregates valuation, model breakdown, quota-weighted burn, unmapped counts, and upcoming 14-day rate step-up alerts across a batch of calls.
  */
-export function valuateBatch(calls = [], { nowMs = Date.now(), days = 7, entrypoint = null, acpCustomAgent = false, clientVersion = null, cwd = null, homeDir = null } = {}) {
+export function valuateBatch(
+  calls = [],
+  {
+    nowMs = Date.now(),
+    days = 7,
+    entrypoint = null,
+    acpCustomAgent = false,
+    clientVersion = null,
+    cwd = null,
+    homeDir = null
+  } = {}
+) {
   const byModelMap = new Map();
   const unmappedModels = new Set();
   const futureDeltaMap = new Map();
@@ -833,16 +876,19 @@ export function valuateBatch(calls = [], { nowMs = Date.now(), days = 7, entrypo
   let acpCustomAgentCalls = 0;
 
   for (const rawCall of calls) {
-    const hydratedCall = rawCall && typeof rawCall === 'object'
-      ? {
-          ...rawCall,
-          ...(rawCall.entrypoint === undefined && entrypoint !== null ? { entrypoint } : {}),
-          ...(rawCall.acpCustomAgent === undefined && rawCall.acpAgent === undefined && acpCustomAgent ? { acpCustomAgent: true } : {}),
-          ...(rawCall.clientVersion === undefined && clientVersion !== null ? { clientVersion } : {}),
-          ...(rawCall.cwd === undefined && cwd !== null ? { cwd } : {}),
-          ...(rawCall.homeDir === undefined && homeDir !== null ? { homeDir } : {})
-        }
-      : {};
+    const hydratedCall =
+      rawCall && typeof rawCall === 'object'
+        ? {
+            ...rawCall,
+            ...(rawCall.entrypoint === undefined && entrypoint !== null ? { entrypoint } : {}),
+            ...(rawCall.acpCustomAgent === undefined && rawCall.acpAgent === undefined && acpCustomAgent
+              ? { acpCustomAgent: true }
+              : {}),
+            ...(rawCall.clientVersion === undefined && clientVersion !== null ? { clientVersion } : {}),
+            ...(rawCall.cwd === undefined && cwd !== null ? { cwd } : {}),
+            ...(rawCall.homeDir === undefined && homeDir !== null ? { homeDir } : {})
+          }
+        : {};
     const val = valuateCall(hydratedCall);
     const { card, quotaWeight } = val;
     uncachedEquivalentInputUnits += val.uncachedEquivalentInputUnits;
@@ -921,19 +967,20 @@ export function valuateBatch(calls = [], { nowMs = Date.now(), days = 7, entrypo
   }
 
   const totalEstimatedUsd = Number((inputUncachedUsd + inputCachedReadUsd + cacheWriteTotalUsd + outputUsd).toFixed(2));
-  const cachedShareOfInputSpendPct = uncachedEquivalentInputUnits > 0
-    ? Number(((cachedEquivalentInputUnits / uncachedEquivalentInputUnits) * 100).toFixed(1))
-    : 0;
-  const uncachedShareOfInputSpendPct = uncachedEquivalentInputUnits > 0
-    ? Number((100 - cachedShareOfInputSpendPct).toFixed(1))
-    : 0;
+  const cachedShareOfInputSpendPct =
+    uncachedEquivalentInputUnits > 0
+      ? Number(((cachedEquivalentInputUnits / uncachedEquivalentInputUnits) * 100).toFixed(1))
+      : 0;
+  const uncachedShareOfInputSpendPct =
+    uncachedEquivalentInputUnits > 0 ? Number((100 - cachedShareOfInputSpendPct).toFixed(1)) : 0;
 
   const byModel = [...byModelMap.values()]
     .map((m) => ({
       ...m,
       rawModels: [...m.rawModels].sort(),
       estimatedUsd: m.estimatedUsd === null ? null : Number(m.estimatedUsd.toFixed(2)),
-      normalizedQuotaBurnUnits: m.normalizedQuotaBurnUnits === null ? null : Number(m.normalizedQuotaBurnUnits.toFixed(2))
+      normalizedQuotaBurnUnits:
+        m.normalizedQuotaBurnUnits === null ? null : Number(m.normalizedQuotaBurnUnits.toFixed(2))
     }))
     .sort((a, b) => (b.estimatedUsd ?? -1) - (a.estimatedUsd ?? -1) || b.calls - a.calls);
 
@@ -948,15 +995,14 @@ export function valuateBatch(calls = [], { nowMs = Date.now(), days = 7, entrypo
     .sort((a, b) => b.projectedWeeklyDeltaUsd - a.projectedWeeklyDeltaUsd);
 
   const totalNormalizedQuotaBurnUnits = Number(totalNormalizedQuotaBurnUnitsRaw.toFixed(2));
-  const effectiveQuotaMultiplier = totalEstimatedUsd > 0
-    ? Number((totalNormalizedQuotaBurnUnitsRaw / totalEstimatedUsd).toFixed(2))
-    : 1;
-  const elevatedModels = byModel
-    .filter((m) => (m.subscriptionQuotaWeightPerUsd || 1) > 1)
-    .map((m) => m.modelId);
+  const effectiveQuotaMultiplier =
+    totalEstimatedUsd > 0 ? Number((totalNormalizedQuotaBurnUnitsRaw / totalEstimatedUsd).toFixed(2)) : 1;
+  const elevatedModels = byModel.filter((m) => (m.subscriptionQuotaWeightPerUsd || 1) > 1).map((m) => m.modelId);
   const noteParts = [];
   if (elevatedModels.length > 0) {
-    noteParts.push(`${elevatedModels.join(', ')} draw 3.0x shared 5h/weekly quota per API dollar vs Hydrogen 1.0x (#196351)`);
+    noteParts.push(
+      `${elevatedModels.join(', ')} draw 3.0x shared 5h/weekly quota per API dollar vs Hydrogen 1.0x (#196351)`
+    );
   }
   if (sdkCliCalls > 0) {
     noteParts.push(`headless sdk-cli (${sdkCliCalls} calls) applies ~1.8x 5h quota burn heuristic (#97074)`);

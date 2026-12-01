@@ -51,7 +51,9 @@ function writeBaseline(summary) {
     rules: summary.rules
   };
   fs.writeFileSync(BASELINE_PATH, JSON.stringify(payload, null, 2) + '\n', 'utf8');
-  console.log(`Updated lint-baseline.json: ${summary.total} findings across ${Object.keys(summary.rules).length} rules.`);
+  console.log(
+    `Updated lint-baseline.json: ${summary.total} findings across ${Object.keys(summary.rules).length} rules.`
+  );
 }
 
 function compareWithBaseline(summary) {

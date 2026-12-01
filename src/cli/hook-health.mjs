@@ -29,7 +29,7 @@ function readVarintNumber(buf, startOffset, endOffset) {
   while (offset < endOffset) {
     const byte = buf[offset++];
     if (shift < 49) {
-      result += (byte & 0x7f) * (2 ** shift);
+      result += (byte & 0x7f) * 2 ** shift;
     }
     if ((byte & 0x80) === 0) {
       return { value: result, nextOffset: offset, ok: true };
@@ -110,9 +110,7 @@ export function scanClaudeTranscriptHooks(lines = []) {
     if (Number.isFinite(Number(att.durationMs))) {
       out.durationsMs.push(Number(att.durationMs));
     }
-    const failed =
-      att.type !== 'hook_success' ||
-      (att.exitCode !== undefined && Number(att.exitCode) !== 0);
+    const failed = att.type !== 'hook_success' || (att.exitCode !== undefined && Number(att.exitCode) !== 0);
     if (failed) {
       out.errors += 1;
       if (out.errorSamples.length < 3) {
@@ -148,8 +146,7 @@ export function scanBurnoffHookTrace(lines = []) {
     out.byEvent[ev] = (out.byEvent[ev] || 0) + 1;
     const outcome = String(rec.outcome || 'pass_through');
     const code = rec.exitCode !== undefined ? Number(rec.exitCode) : 0;
-    const hasUnexpectedExitCode =
-      rec.exitCode !== undefined && Number.isFinite(code) && code !== 0 && code !== 2;
+    const hasUnexpectedExitCode = rec.exitCode !== undefined && Number.isFinite(code) && code !== 0 && code !== 2;
 
     if (outcome === 'pass_through' && !hasUnexpectedExitCode) {
       out.passThroughs += 1;
@@ -348,9 +345,7 @@ export function checkHookHealth({
   cc.postToolFailureWarning = cc.runs > 0 && !cc.postToolFailureSeen;
 
   const DbCtor =
-    DatabaseSyncClass === undefined
-      ? (hasNativeNodeSqlite() ? getDatabaseSyncClass() : null)
-      : DatabaseSyncClass;
+    DatabaseSyncClass === undefined ? (hasNativeNodeSqlite() ? getDatabaseSyncClass() : null) : DatabaseSyncClass;
 
   const agDirs = conversationsDir
     ? [conversationsDir]
@@ -405,9 +400,7 @@ export function formatHookHealthLines(health) {
   lines.push(`  Hook Audit CC : [${badge(cc.status)}] ${ccDetail}`);
 
   if (cc.postToolFailureWarning) {
-    lines.push(
-      '    - [WARN] PostToolUseFailure not seen in recent hook runs (verify PostToolUseFailure wiring)'
-    );
+    lines.push('    - [WARN] PostToolUseFailure not seen in recent hook runs (verify PostToolUseFailure wiring)');
   }
   for (const sample of cc.errorSamples || []) {
     lines.push(`    - ${sample}`);

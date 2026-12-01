@@ -87,7 +87,9 @@ function isOrchestratorOrWorkerModel(model = '', label = '') {
 
 function parseVersionTuple(ver) {
   if (!ver) return null;
-  const m = String(ver).trim().match(/(\d+)\.(\d+)\.(\d+)/);
+  const m = String(ver)
+    .trim()
+    .match(/(\d+)\.(\d+)\.(\d+)/);
   if (!m) return null;
   return [Number(m[1]), Number(m[2]), Number(m[3])];
 }
@@ -112,17 +114,13 @@ export function normalizeCacheTokenAccounting(raw = {}, canonicalModelId = '') {
   const modelText = String(canonicalModelId || raw.model || raw.modelId || raw.rawModel || '').toLowerCase();
   // OpenAI usage payloads are inclusive: prompt_tokens (chat) / input_tokens (responses) already contain
   // the cached portion reported under *_tokens_details.cached_tokens.
-  const openAiCached = Number(
-    raw.prompt_tokens_details?.cached_tokens ?? raw.input_tokens_details?.cached_tokens
-  );
+  const openAiCached = Number(raw.prompt_tokens_details?.cached_tokens ?? raw.input_tokens_details?.cached_tokens);
   const isOpenAiInclusive =
     raw.prompt_tokens !== undefined ||
     raw.prompt_tokens_details?.cached_tokens !== undefined ||
     raw.input_tokens_details?.cached_tokens !== undefined;
-  const isGeminiInclusive =
-    raw.promptTokenCount !== undefined || raw.prompt_token_count !== undefined;
-  const isInclusive =
-    raw.promptTokenAccounting === 'inclusive' || isGeminiInclusive || isOpenAiInclusive;
+  const isGeminiInclusive = raw.promptTokenCount !== undefined || raw.prompt_token_count !== undefined;
+  const isInclusive = raw.promptTokenAccounting === 'inclusive' || isGeminiInclusive || isOpenAiInclusive;
 
   if (isInclusive) {
     const cacheRead = Math.max(
@@ -165,11 +163,7 @@ export function normalizeCacheTokenAccounting(raw = {}, canonicalModelId = '') {
     'cache_write_1h_tokens',
     'cacheCreationEphemeral1hInputTokens'
   ]);
-  const genericWrite = readNum(raw, [
-    'cacheCreationTokens',
-    'cacheCreationInputTokens',
-    'cache_creation_input_tokens'
-  ]);
+  const genericWrite = readNum(raw, ['cacheCreationTokens', 'cacheCreationInputTokens', 'cache_creation_input_tokens']);
   const cacheCreation = write5m + write1h + Math.max(0, genericWrite - (write5m + write1h));
   const freshInputTokens = readNum(raw, [
     'uncachedTokens',
@@ -247,8 +241,7 @@ function toSec(raw) {
   return null;
 }
 
-const isInclusiveAccounting = (accounting) =>
-  accounting === 'gemini_inclusive' || accounting === 'openai_inclusive';
+const isInclusiveAccounting = (accounting) => accounting === 'gemini_inclusive' || accounting === 'openai_inclusive';
 
 function normalizeCallRecord(raw = {}, orderIdx = 0) {
   const preAcct = normalizeCacheTokenAccounting(raw);
@@ -259,49 +252,58 @@ function normalizeCallRecord(raw = {}, orderIdx = 0) {
   const acct = normalizeCacheTokenAccounting(raw, val.card.modelId);
   const uncached = isInclusiveAccounting(preAcct.accounting)
     ? preAcct.uncached
-    : (val.uncachedTokens + val.write5mTokens + val.write1hTokens);
-  const cacheRead = isInclusiveAccounting(preAcct.accounting)
-    ? preAcct.cacheRead
-    : val.cachedTokens;
+    : val.uncachedTokens + val.write5mTokens + val.write1hTokens;
+  const cacheRead = isInclusiveAccounting(preAcct.accounting) ? preAcct.cacheRead : val.cachedTokens;
   const prompt = uncached + cacheRead;
   const startSec = toSec(raw);
-  const endSec = (typeof raw.end === 'number' && Number.isFinite(raw.end)) ? raw.end : startSec;
-  const uncachedUsd = (val.card.unmappedModel || val.inputUncachedUsd === null)
-    ? null
-    : (val.inputUncachedUsd + (val.cacheWriteTotalUsd || 0));
+  const endSec = typeof raw.end === 'number' && Number.isFinite(raw.end) ? raw.end : startSec;
+  const uncachedUsd =
+    val.card.unmappedModel || val.inputUncachedUsd === null
+      ? null
+      : val.inputUncachedUsd + (val.cacheWriteTotalUsd || 0);
   const model = raw.model || raw.modelId || val.card.rawModel || 'unknown';
   const label = raw.label || null;
-  const effort = String(
-    raw.effort ?? raw.reasoning_effort ?? raw.reasoningEffort ?? raw.thinking_level ?? ''
-  )
+  const effort = String(raw.effort ?? raw.reasoning_effort ?? raw.reasoningEffort ?? raw.thinking_level ?? '')
     .trim()
     .toLowerCase();
-  const speed = String(raw.speed ?? raw.usage?.speed ?? '').trim().toLowerCase();
+  const speed = String(raw.speed ?? raw.usage?.speed ?? '')
+    .trim()
+    .toLowerCase();
   const baseStreamKey = `${raw.model || raw.modelId || ''}|${raw.label || ''}|${effort}`;
-  const gemini4Family = detectGemini4Family(val.card.modelId) || detectGemini4Family(label) || detectGemini4Family(model);
+  const gemini4Family =
+    detectGemini4Family(val.card.modelId) || detectGemini4Family(label) || detectGemini4Family(model);
   const cacheCreationTokens = val.write5mTokens + val.write1hTokens;
-  const stopReason = String(raw.stopReason ?? raw.stop_reason ?? '').trim().toLowerCase() || null;
+  const stopReason =
+    String(raw.stopReason ?? raw.stop_reason ?? '')
+      .trim()
+      .toLowerCase() || null;
   const outputTokens = Math.max(0, Number(raw.outputTokens ?? raw.output_tokens ?? 0) || 0);
   const requestedModel = String(raw.requestedModel ?? raw.requested_model ?? '').trim() || null;
   const fallbackCredit =
     typeof raw.fallbackCredit === 'boolean'
       ? raw.fallbackCredit
-      : (typeof raw.fallback_credit === 'boolean' ? raw.fallback_credit : null);
+      : typeof raw.fallback_credit === 'boolean'
+        ? raw.fallback_credit
+        : null;
   const requestedNorm = (requestedModel || '').toLowerCase();
-  const actualNorm = String(model || '').trim().toLowerCase();
+  const actualNorm = String(model || '')
+    .trim()
+    .toLowerCase();
   const modelMismatchFallback = Boolean(
     requestedNorm &&
-      actualNorm &&
-      requestedNorm !== actualNorm &&
-      !actualNorm.startsWith(requestedNorm) &&
-      !requestedNorm.startsWith(actualNorm)
+    actualNorm &&
+    requestedNorm !== actualNorm &&
+    !actualNorm.startsWith(requestedNorm) &&
+    !requestedNorm.startsWith(actualNorm)
   );
   const isAutoFallback = Boolean(
     raw.isAutoFallback ||
-      raw.autoFallback ||
-      String(raw.switchSource || raw.source || '').trim().toLowerCase() === 'auto' ||
-      fallbackCredit === true ||
-      modelMismatchFallback
+    raw.autoFallback ||
+    String(raw.switchSource || raw.source || '')
+      .trim()
+      .toLowerCase() === 'auto' ||
+    fallbackCredit === true ||
+    modelMismatchFallback
   );
 
   return {
@@ -422,9 +424,15 @@ function prorateUsd(rawUsd, partTokens, totalTokens) {
 export function attributeUncachedTokens(calls = [], options = {}) {
   const idleMissSeconds = Number.isFinite(Number(options.idleMissSeconds)) ? Number(options.idleMissSeconds) : 300;
   const idle1hTtlSeconds = Number.isFinite(Number(options.idle1hTtlSeconds)) ? Number(options.idle1hTtlSeconds) : 3600;
-  const hitMinCachedShare = Number.isFinite(Number(options.hitMinCachedShare)) ? Number(options.hitMinCachedShare) : 0.50;
-  const compactionShrinkRatio = Number.isFinite(Number(options.compactionShrinkRatio)) ? Number(options.compactionShrinkRatio) : 0.80;
-  const unexplainedMinShare = Number.isFinite(Number(options.unexplainedMinShare)) ? Number(options.unexplainedMinShare) : 0.35;
+  const hitMinCachedShare = Number.isFinite(Number(options.hitMinCachedShare))
+    ? Number(options.hitMinCachedShare)
+    : 0.5;
+  const compactionShrinkRatio = Number.isFinite(Number(options.compactionShrinkRatio))
+    ? Number(options.compactionShrinkRatio)
+    : 0.8;
+  const unexplainedMinShare = Number.isFinite(Number(options.unexplainedMinShare))
+    ? Number(options.unexplainedMinShare)
+    : 0.35;
   const maxExamples = Math.max(0, Number(options.maxExamples ?? 5));
   const gemini4AppendFloorTokens = Number.isFinite(Number(options.gemini4AppendFloorTokens))
     ? Math.max(0, Number(options.gemini4AppendFloorTokens))
@@ -518,10 +526,7 @@ export function attributeUncachedTokens(calls = [], options = {}) {
       if (currentTruncationRun.length >= 2) {
         truncationLoopState.loops += 1;
         truncationLoopState.calls += currentTruncationRun.length;
-        truncationLoopState.maxConsecutive = Math.max(
-          truncationLoopState.maxConsecutive,
-          currentTruncationRun.length
-        );
+        truncationLoopState.maxConsecutive = Math.max(truncationLoopState.maxConsecutive, currentTruncationRun.length);
         let runUncached = 0;
         let runOutput = 0;
         let runUsd = 0;
@@ -590,9 +595,7 @@ export function attributeUncachedTokens(calls = [], options = {}) {
         const prevSamePrompt = prevSame ? prevSame.prompt : 0;
         const prevAnyPrompt = prevAny.prompt;
         const sameHit = Boolean(
-          prevSame &&
-          prevSamePrompt >= c.minCacheableTokens &&
-          (c.cacheRead / prevSamePrompt) >= hitMinCachedShare
+          prevSame && prevSamePrompt >= c.minCacheableTokens && c.cacheRead / prevSamePrompt >= hitMinCachedShare
         );
 
         if (sameHit) {
@@ -600,9 +603,8 @@ export function attributeUncachedTokens(calls = [], options = {}) {
           prevRefForFloor = prevSame;
         } else if (c.streamKey !== prevAny.streamKey) {
           if (prevSame) {
-            const sameIdleSec = (c.startSec !== null && prevSame.endSec !== null)
-              ? Math.max(0, c.startSec - prevSame.endSec)
-              : null;
+            const sameIdleSec =
+              c.startSec !== null && prevSame.endSec !== null ? Math.max(0, c.startSec - prevSame.endSec) : null;
             const sameIdleThreshold = prevSame.had1hTtl ? idle1hTtlSeconds : idleMissSeconds;
             if (prevSamePrompt < c.minCacheableTokens) {
               bucket = 'cold_start';
@@ -617,7 +619,7 @@ export function attributeUncachedTokens(calls = [], options = {}) {
             if (prevAnyPrompt < c.minCacheableTokens) {
               bucket = 'cold_start';
             } else {
-              const anyHit = prevAnyPrompt > 0 && (c.cacheRead / prevAnyPrompt) >= hitMinCachedShare;
+              const anyHit = prevAnyPrompt > 0 && c.cacheRead / prevAnyPrompt >= hitMinCachedShare;
               if (!anyHit && c.prompt < compactionShrinkRatio * prevAnyPrompt) {
                 bucket = 'compaction_rebuild';
               } else if (!anyHit) {
@@ -631,15 +633,14 @@ export function attributeUncachedTokens(calls = [], options = {}) {
           if (prevAnyPrompt < c.minCacheableTokens) {
             bucket = 'cold_start';
           } else {
-            const hit = prevAnyPrompt > 0 && (c.cacheRead / prevAnyPrompt) >= hitMinCachedShare;
+            const hit = prevAnyPrompt > 0 && c.cacheRead / prevAnyPrompt >= hitMinCachedShare;
             if (!hit && c.prompt < compactionShrinkRatio * prevAnyPrompt) {
               bucket = 'compaction_rebuild';
             } else if (!hit && c.shapeHash && prevAny.shapeHash && c.shapeHash !== prevAny.shapeHash) {
               bucket = 'model_or_effort_switch';
             } else {
-              const idleSec = (c.startSec !== null && prevAny.endSec !== null)
-                ? Math.max(0, c.startSec - prevAny.endSec)
-                : null;
+              const idleSec =
+                c.startSec !== null && prevAny.endSec !== null ? Math.max(0, c.startSec - prevAny.endSec) : null;
               const idleThreshold = prevAny.had1hTtl ? idle1hTtlSeconds : idleMissSeconds;
               if (!hit && idleSec !== null && idleSec >= idleThreshold) {
                 bucket = 'idle_ttl_miss';
@@ -651,23 +652,21 @@ export function attributeUncachedTokens(calls = [], options = {}) {
                 bucket = 'unexplained_prefix_reset';
                 const eviction = classifyUpstreamProviderEviction(c, prevAny, idleSec, idleThreshold);
                 const matchedPrefixTokens = c.cacheRead;
-                const matchedPrefixRatio = prevAnyPrompt > 0
-                  ? Number((c.cacheRead / prevAnyPrompt).toFixed(4))
-                  : 0;
+                const matchedPrefixRatio = prevAnyPrompt > 0 ? Number((c.cacheRead / prevAnyPrompt).toFixed(4)) : 0;
                 const hasToolsetMutation = Boolean(
                   c.hadToolsetChange ||
-                    c.hadMcpReload ||
-                    c.hadHookEdit ||
-                    (c.toolsetHash && prevAny.toolsetHash && c.toolsetHash !== prevAny.toolsetHash)
+                  c.hadMcpReload ||
+                  c.hadHookEdit ||
+                  (c.toolsetHash && prevAny.toolsetHash && c.toolsetHash !== prevAny.toolsetHash)
                 );
                 const isAnthropicModel = /claude|anthropic/i.test(String(c.canonicalModelId || c.model || ''));
                 const is20BlockLookback = Boolean(
                   isAnthropicModel &&
-                    !hasToolsetMutation &&
-                    !(c.hadCompactionBefore || c.isCompactionBoundary || c.isCompactSummary) &&
-                    (c.contentBlocksSinceBreakpoint >= 20 ||
-                      c.toolCallsInTurn >= 20 ||
-                      (prevAny && (prevAny.contentBlocksSinceBreakpoint >= 20 || prevAny.toolCallsInTurn >= 20)))
+                  !hasToolsetMutation &&
+                  !(c.hadCompactionBefore || c.isCompactionBoundary || c.isCompactSummary) &&
+                  (c.contentBlocksSinceBreakpoint >= 20 ||
+                    c.toolCallsInTurn >= 20 ||
+                    (prevAny && (prevAny.contentBlocksSinceBreakpoint >= 20 || prevAny.toolCallsInTurn >= 20)))
                 );
                 const effectiveEviction =
                   eviction ||
@@ -676,41 +675,43 @@ export function attributeUncachedTokens(calls = [], options = {}) {
                     : null);
                 const isLikelyLookbackMiss = Boolean(
                   !effectiveEviction &&
-                    isAnthropicModel &&
-                    !hasToolsetMutation &&
-                    !(c.hadCompactionBefore || c.isCompactionBoundary || c.isCompactSummary) &&
-                    c.appendedPositionsSincePrevCall >= 20
+                  isAnthropicModel &&
+                  !hasToolsetMutation &&
+                  !(c.hadCompactionBefore || c.isCompactionBoundary || c.isCompactSummary) &&
+                  c.appendedPositionsSincePrevCall >= 20
                 );
                 const isResumeRebuild = Boolean(
                   c.hadResumeBefore &&
-                    !hasToolsetMutation &&
-                    !(c.hadCompactionBefore || c.isCompactionBoundary || c.isCompactSummary) &&
-                    !effectiveEviction
+                  !hasToolsetMutation &&
+                  !(c.hadCompactionBefore || c.isCompactionBoundary || c.isCompactSummary) &&
+                  !effectiveEviction
                 );
-                const truncationKind = (c.hadCompactionBefore || c.isCompactionBoundary || c.isCompactSummary)
-                  ? 'compaction_reset'
-                  : hasToolsetMutation
-                    ? 'toolset_or_mcp_mutation'
-                    : (is20BlockLookback || isLikelyLookbackMiss)
-                      ? 'anthropic_20_block_lookback'
-                      : isResumeRebuild
-                        ? 'resume_rebuild'
-                        : c.cacheRead === 0
-                          ? 'front_slice'
-                          : 'mid_history_mutation';
-                const diagnosis = truncationKind === 'compaction_reset'
-                  ? `compaction rebuild (${matchedPrefixTokens.toLocaleString('en-US')} matched prefix tok of prior ${prevAnyPrompt.toLocaleString('en-US')})`
-                  : truncationKind === 'toolset_or_mcp_mutation'
-                    ? `MCP/toolset or hook mutation invalidated prefix (${matchedPrefixTokens.toLocaleString('en-US')} matched of prior ${prevAnyPrompt.toLocaleString('en-US')})`
-                    : truncationKind === 'anthropic_20_block_lookback'
-                      ? (isLikelyLookbackMiss
-                        ? `likely 20-block lookback miss (${c.appendedPositionsSincePrevCall} appended positions since prev call; ${matchedPrefixTokens.toLocaleString('en-US')} matched of prior ${prevAnyPrompt.toLocaleString('en-US')})`
-                        : `Anthropic 20-block lookback window exceeded (>=20 blocks/tool uses between cache breakpoints; ${matchedPrefixTokens.toLocaleString('en-US')} matched of prior ${prevAnyPrompt.toLocaleString('en-US')})`)
-                      : truncationKind === 'resume_rebuild'
-                        ? `session resumed inside TTL rebuilt cold prefix (${matchedPrefixTokens.toLocaleString('en-US')} matched of prior ${prevAnyPrompt.toLocaleString('en-US')}; #42338)`
-                        : truncationKind === 'front_slice'
-                          ? `history sliced at the front (0 matched prefix tokens of prior ${prevAnyPrompt.toLocaleString('en-US')})`
-                          : `history truncated/mutated after ~${matchedPrefixTokens.toLocaleString('en-US')} matched prefix tokens (${(matchedPrefixRatio * 100).toFixed(1)}% of prior ${prevAnyPrompt.toLocaleString('en-US')})`;
+                const truncationKind =
+                  c.hadCompactionBefore || c.isCompactionBoundary || c.isCompactSummary
+                    ? 'compaction_reset'
+                    : hasToolsetMutation
+                      ? 'toolset_or_mcp_mutation'
+                      : is20BlockLookback || isLikelyLookbackMiss
+                        ? 'anthropic_20_block_lookback'
+                        : isResumeRebuild
+                          ? 'resume_rebuild'
+                          : c.cacheRead === 0
+                            ? 'front_slice'
+                            : 'mid_history_mutation';
+                const diagnosis =
+                  truncationKind === 'compaction_reset'
+                    ? `compaction rebuild (${matchedPrefixTokens.toLocaleString('en-US')} matched prefix tok of prior ${prevAnyPrompt.toLocaleString('en-US')})`
+                    : truncationKind === 'toolset_or_mcp_mutation'
+                      ? `MCP/toolset or hook mutation invalidated prefix (${matchedPrefixTokens.toLocaleString('en-US')} matched of prior ${prevAnyPrompt.toLocaleString('en-US')})`
+                      : truncationKind === 'anthropic_20_block_lookback'
+                        ? isLikelyLookbackMiss
+                          ? `likely 20-block lookback miss (${c.appendedPositionsSincePrevCall} appended positions since prev call; ${matchedPrefixTokens.toLocaleString('en-US')} matched of prior ${prevAnyPrompt.toLocaleString('en-US')})`
+                          : `Anthropic 20-block lookback window exceeded (>=20 blocks/tool uses between cache breakpoints; ${matchedPrefixTokens.toLocaleString('en-US')} matched of prior ${prevAnyPrompt.toLocaleString('en-US')})`
+                        : truncationKind === 'resume_rebuild'
+                          ? `session resumed inside TTL rebuilt cold prefix (${matchedPrefixTokens.toLocaleString('en-US')} matched of prior ${prevAnyPrompt.toLocaleString('en-US')}; #42338)`
+                          : truncationKind === 'front_slice'
+                            ? `history sliced at the front (0 matched prefix tokens of prior ${prevAnyPrompt.toLocaleString('en-US')})`
+                            : `history truncated/mutated after ~${matchedPrefixTokens.toLocaleString('en-US')} matched prefix tokens (${(matchedPrefixRatio * 100).toFixed(1)}% of prior ${prevAnyPrompt.toLocaleString('en-US')})`;
                 truncationSummary[truncationKind].calls += 1;
                 truncationSummary[truncationKind].tokens += c.uncached;
                 resetContext = {
@@ -748,7 +749,9 @@ export function attributeUncachedTokens(calls = [], options = {}) {
                   evictionPattern: effectiveEviction ? effectiveEviction.pattern : null,
                   issueRef: effectiveEviction
                     ? effectiveEviction.issueRef
-                    : (isResumeRebuild && !isLikelyLookbackMiss ? '#42338' : null)
+                    : isResumeRebuild && !isLikelyLookbackMiss
+                      ? '#42338'
+                      : null
                 };
               } else {
                 bucket = 'incremental_tail';
@@ -769,7 +772,7 @@ export function attributeUncachedTokens(calls = [], options = {}) {
             appendFloorTokens = c.uncached;
           } else if (
             prevRefForFloor.prompt > c.cacheRead &&
-            (prevRefForFloor.prompt - c.cacheRead) <= gemini4AppendFloorTokens
+            prevRefForFloor.prompt - c.cacheRead <= gemini4AppendFloorTokens
           ) {
             appendFloorTokens = Math.min(c.uncached, prevRefForFloor.prompt - c.cacheRead);
           }
@@ -818,14 +821,16 @@ export function attributeUncachedTokens(calls = [], options = {}) {
         );
         if (!c.disableExperimentalBetas && !optionBetasDisabled) {
           const effVersion = c.claudeCodeVersion || options.claudeCodeVersion || null;
-          const versionAffected = isVersionAtLeast(effVersion, PROVIDER_QUIRK_CONSTANTS.CLAUDE_55_COMPACT_MISS_MIN_VERSION);
-          const warmCache = !prevAny ||
+          const versionAffected = isVersionAtLeast(
+            effVersion,
+            PROVIDER_QUIRK_CONSTANTS.CLAUDE_55_COMPACT_MISS_MIN_VERSION
+          );
+          const warmCache =
+            !prevAny ||
             c.startSec === null ||
             prevAny.endSec === null ||
             Math.max(0, c.startSec - prevAny.endSec) < (prevAny.had1hTtl ? idle1hTtlSeconds : idleMissSeconds);
-          const cacheMiss = prevAny
-            ? c.cacheRead < hitMinCachedShare * prevAny.prompt
-            : c.cacheRead === 0;
+          const cacheMiss = prevAny ? c.cacheRead < hitMinCachedShare * prevAny.prompt : c.cacheRead === 0;
           if (versionAffected && warmCache && cacheMiss && c.cacheCreationTokens >= c.minCacheableTokens) {
             claude55MissState.calls += 1;
             claude55MissState.tokens += c.uncached;
@@ -847,10 +852,10 @@ export function attributeUncachedTokens(calls = [], options = {}) {
           if (c.uncachedUsd !== null) autoModelFallbackState.rawUsd += c.uncachedUsd;
           if (c.fallbackCredit === true) autoModelFallbackState.fallbackCreditCalls += 1;
         } else {
-          const idleSec = (c.startSec !== null && prevAny.endSec !== null)
-            ? Math.max(0, c.startSec - prevAny.endSec)
-            : null;
-          const isOrch = isOrchestratorOrWorkerModel(c.model, c.label) || isOrchestratorOrWorkerModel(prevAny.model, prevAny.label);
+          const idleSec =
+            c.startSec !== null && prevAny.endSec !== null ? Math.max(0, c.startSec - prevAny.endSec) : null;
+          const isOrch =
+            isOrchestratorOrWorkerModel(c.model, c.label) || isOrchestratorOrWorkerModel(prevAny.model, prevAny.label);
           const isRapidPingPong = Boolean(
             prevPrevAny &&
             prevPrevAny.streamKey === c.streamKey &&
@@ -964,7 +969,8 @@ export function attributeUncachedTokens(calls = [], options = {}) {
         calls: routerPingPongState.calls,
         tokens: routerPingPongState.tokens,
         estimatedUsd: Number(routerPingPongState.rawUsd.toFixed(2)),
-        guidance: 'Use a subagent for side questions instead of switching models/effort mid-thread (avoids prefix invalidation).'
+        guidance:
+          'Use a subagent for side questions instead of switching models/effort mid-thread (avoids prefix invalidation).'
       };
     }
     if (name === 'model_or_effort_switch' && fastModeSwitchState.calls > 0) {
@@ -1027,9 +1033,7 @@ export function attributeUncachedTokens(calls = [], options = {}) {
         outBucket.resumeRebuild = outBucket.subBuckets.resume_rebuild;
       }
       outBucket.truncationSummary = truncationSummary;
-      outBucket.examples = unexplainedExamples
-        .sort((a, b) => b.uncached - a.uncached)
-        .slice(0, maxExamples);
+      outBucket.examples = unexplainedExamples.sort((a, b) => b.uncached - a.uncached).slice(0, maxExamples);
     }
     buckets[name] = outBucket;
   }
@@ -1073,9 +1077,7 @@ export function attributeUncachedTokens(calls = [], options = {}) {
   const excludedUpstreamSharePct =
     totalUncachedTokens > 0 ? Number(((excludedUpstreamTokens / totalUncachedTokens) * 100).toFixed(1)) : 0;
   const highUpstreamExclusionShare =
-    excludeUpstreamBugHeuristics &&
-    totalUncachedTokens >= 4096 &&
-    excludedUpstreamTokens / totalUncachedTokens > 0.50;
+    excludeUpstreamBugHeuristics && totalUncachedTokens >= 4096 && excludedUpstreamTokens / totalUncachedTokens > 0.5;
   const notices = [];
   if (highUpstreamExclusionShare) {
     notices.push({

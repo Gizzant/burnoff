@@ -17,20 +17,17 @@ export const DEFAULT_SLEEP_POLL_THRESHOLD = 3;
 const TRAILING_FILTER_STAGE_RE =
   /^\s*(?:grep|egrep|fgrep|rg|ag|head|tail|awk|sed|cut|sort|uniq|wc|jq|less|more|Select-String|Select-Object|Measure-Object|Out-String|Format-Table|Format-List|findstr)\b/i;
 
-const STATIC_FILE_READ_CMD_RE =
-  /^(?:cat|type|Get-Content|gc|head|tail|less|more|bat|nl)\b/i;
+const STATIC_FILE_READ_CMD_RE = /^(?:cat|type|Get-Content|gc|head|tail|less|more|bat|nl)\b/i;
 
 const EXTRA_HEAVY_CMD_RE =
   /\b(?:docker\s+logs|kubectl\s+logs|make\b|cmake\b|bazel\b|ninja\b|ms?build\b|nx\s+(?:test|build|lint)|turbo\s+(?:test|build|lint)|xcodebuild\b|flutter\s+test\b|bundle\s+exec\s+(?:rspec|rake)\b)\b/i;
 
-const LEADING_CD_PREFIX_RE =
-  /^(?:cd|pushd|Set-Location)\s+(?:"[^"]+"|'[^']+'|\S+)\s*(?:&&|;)\s*/i;
+const LEADING_CD_PREFIX_RE = /^(?:cd|pushd|Set-Location)\s+(?:"[^"]+"|'[^']+'|\S+)\s*(?:&&|;)\s*/i;
 
 const LEADING_ENV_ASSIGN_RE =
   /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|'(?:[^']*)'|\S*)\s+|\$env:[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:"[^"]*"|'[^']*'|\S+)\s*;\s*)/i;
 
-const STDERR_REDIR_RE =
-  /(?:^|\s)(?:2>&1|1>&2|2>\s*\/dev\/null|2>\s*\$null|2>\s*nul)\b/gi;
+const STDERR_REDIR_RE = /(?:^|\s)(?:2>&1|1>&2|2>\s*\/dev\/null|2>\s*\$null|2>\s*nul)\b/gi;
 
 const TEMP_OR_LOG_REDIR_TARGET_RE =
   /^(?:\/dev\/null|nul|\$null|&[12]|(?:\/tmp\/.*|\$TMPDIR\/.*|\$TEMP\/.*|\$env:TEMP.*|%TEMP%.*|.*?\.(?:log|out|tmp)))$/i;
@@ -95,12 +92,7 @@ export function splitPipelineStagesQuoteAware(command = '') {
       continue;
     }
 
-    if (
-      stack.length === 1 &&
-      !top.inDouble &&
-      !top.inBacktick &&
-      ch === '|'
-    ) {
+    if (stack.length === 1 && !top.inDouble && !top.inBacktick && ch === '|') {
       if (next === '|') {
         current += '||';
         i += 1;
@@ -166,9 +158,7 @@ export function normalizeBaseShellCommand(command = '') {
 
   base = base.replace(/\s+/g, ' ').trim();
   const isStaticFileRead = STATIC_FILE_READ_CMD_RE.test(base);
-  const isHeavyVerification =
-    !isStaticFileRead &&
-    (isVerificationShellCommand(base) || EXTRA_HEAVY_CMD_RE.test(base));
+  const isHeavyVerification = !isStaticFileRead && (isVerificationShellCommand(base) || EXTRA_HEAVY_CMD_RE.test(base));
 
   return {
     baseCommand: base,
@@ -225,9 +215,7 @@ export function evaluateRepeatedCommandFilter({
   const minRepeats = Math.max(2, Number(threshold || DEFAULT_CMD_REFILTER_THRESHOLD));
   const { baseCommand, isHeavyVerification, isStaticFileRead } = normalizeBaseShellCommand(command);
   const priorTracker =
-    priorState?.cmdRerunTracker && typeof priorState.cmdRerunTracker === 'object'
-      ? priorState.cmdRerunTracker
-      : null;
+    priorState?.cmdRerunTracker && typeof priorState.cmdRerunTracker === 'object' ? priorState.cmdRerunTracker : null;
 
   const archivedMap =
     priorState?.archivedCommandKeys && typeof priorState.archivedCommandKeys === 'object'
@@ -306,9 +294,7 @@ export function parseSleepPollCommand(command = '') {
     /\bStart-Sleep\b(?:\s+-(?:Seconds|s)\s+(\d+(?:\.\d+)?)|\s+-(?:Milliseconds|ms|m)\s+(\d+(?:\.\d+)?)|\s+(\d+(?:\.\d+)?))?/gi;
   while ((m = psSleepRe.exec(str)) !== null) {
     hasSleep = true;
-    const secs = m[1]
-      ? Number(m[1])
-      : (m[2] ? Number(m[2]) / 1000 : (m[3] ? Number(m[3]) : 0));
+    const secs = m[1] ? Number(m[1]) : m[2] ? Number(m[2]) / 1000 : m[3] ? Number(m[3]) : 0;
     if (Number.isFinite(secs) && secs > 0) {
       maxSleepSeconds = Math.max(maxSleepSeconds, secs);
     }
@@ -340,8 +326,7 @@ export function parseSleepPollCommand(command = '') {
     }
   }
 
-  const isLoopInCommand =
-    hasSleep && /\b(?:while|until)\b[\s\S]*?\b(?:sleep|Start-Sleep|timeout|ping)\b/i.test(str);
+  const isLoopInCommand = hasSleep && /\b(?:while|until)\b[\s\S]*?\b(?:sleep|Start-Sleep|timeout|ping)\b/i.test(str);
 
   return {
     hasSleep,
@@ -416,8 +401,7 @@ export function evaluateSleepAndPoll({
   };
 }
 
-const LEADING_SHELL_WRAPPER_RE =
-  /^(?:env|command|builtin|nohup|time|sudo(?:\s+-\S+(?:\s+\S+)?)*)\s+/i;
+const LEADING_SHELL_WRAPPER_RE = /^(?:env|command|builtin|nohup|time|sudo(?:\s+-\S+(?:\s+\S+)?)*)\s+/i;
 
 const GIT_INSPECTION_ONLY_RE = /^git\s+(?:stash|commit|status|diff)\b/i;
 
@@ -617,7 +601,7 @@ function buildMaskedExitReason(maskKind, isPowerShell) {
       ? 'piping a test/build/lint command without `pipefail` hides its non-zero exit code behind the downstream filter'
       : maskKind === 'forced-success'
         ? 'a forced-success suffix (`|| true`, `|| :`, `exit 0`) hides a non-zero test/build/lint exit code'
-        : 'a trailing command after `;` or newline overwrites the test/build/lint exit code with the last command\'s status';
+        : "a trailing command after `;` or newline overwrites the test/build/lint exit code with the last command's status";
 
   const suggestion = isPowerShell
     ? 'Preserve `$LASTEXITCODE` instead: `npm test > build.log 2>&1; $rc = $LASTEXITCODE; Get-Content build.log -Tail 40; exit $rc` or `npm test; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`.'
@@ -685,10 +669,7 @@ export function evaluateMaskedExitGuard({ toolName = 'Bash', command = '' } = {}
       const nextIdx = cursor + 1;
 
       if (op === '||') {
-        if (
-          isForcedSuccessNoop(segments[nextIdx].text) &&
-          !hasExitCaptureAfter(segments, nextIdx + 1, captureRe)
-        ) {
+        if (isForcedSuccessNoop(segments[nextIdx].text) && !hasExitCaptureAfter(segments, nextIdx + 1, captureRe)) {
           return {
             detectorId: 'BO-EXIT-01',
             triggered: true,

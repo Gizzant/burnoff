@@ -140,10 +140,7 @@ test('P1 Q1: Claude 5.5 #99624 excluded from actionable waste in pr-cost and exe
     assert.equal(prReport.summary.actionableWasteTokens, 0);
     assert.equal(prReport.summary.grossWasteTokens, 0);
     assert.equal(prReport.summary.excludedUpstreamTokens, 0);
-    assert.equal(
-      prReport.uncachedAttribution.providerQuirks.claude55_compact_cache_miss.calls,
-      1
-    );
+    assert.equal(prReport.uncachedAttribution.providerQuirks.claude55_compact_cache_miss.calls, 1);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -244,10 +241,7 @@ test('P1 Q1: Gemini 4 >50% upstream exclusion emits HIGH_UPSTREAM_EXCLUSION_SHAR
     assert.equal(prActionable.summary.excludedUpstreamTokens, 103_500);
     assert.equal(prActionable.summary.actionableWasteTokens, 61_000);
     assert.equal(prActionable.summary.grossWasteTokens, 164_500);
-    assert.equal(
-      prActionable.uncachedAttribution.wasteSummary.attributionStatus,
-      'attributed_to_upstream'
-    );
+    assert.equal(prActionable.uncachedAttribution.wasteSummary.attributionStatus, 'attributed_to_upstream');
     assert.equal(
       prActionable.notices.some((n) => n.code === 'HIGH_UPSTREAM_EXCLUSION_SHARE'),
       true
@@ -305,7 +299,13 @@ test('P1 Q1: Gemini 4 >50% upstream exclusion emits HIGH_UPSTREAM_EXCLUSION_SHAR
       'utf8'
     );
     clearBurnoffPolicyCache();
-    const gateGross = evaluateCiBudgetGate({ cwd: tmpDir, readSessions: false, readLedger: false, commits: [makeCommit('2026-11-27T12:15:00Z')], steps });
+    const gateGross = evaluateCiBudgetGate({
+      cwd: tmpDir,
+      readSessions: false,
+      readLedger: false,
+      commits: [makeCommit('2026-11-27T12:15:00Z')],
+      steps
+    });
     assert.equal(gateGross.verdict, 'FAIL');
     assert.equal(gateGross.metrics.wasteRatioBasis, 'gross');
     assert.equal(gateGross.metrics.wasteRatioPct, 73);

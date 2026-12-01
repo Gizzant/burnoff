@@ -169,7 +169,10 @@ test('Parsers: extract Gemini thoughtsTokenCount and thoughts_token_count into t
 // 4. Track B.3: BO-RULE-01 invariant vs playbook remediation wording
 test('BO-RULE-01: advises keeping hard safety invariants in CLAUDE.md/hooks and moving playbooks to SKILL.md', (t) => {
   const dir = makeTmpDir(t);
-  const rulesLines = Array.from({ length: 210 }, (_, i) => `- Domain guideline rule #${i + 1}: follow procedure ${i + 1}.`);
+  const rulesLines = Array.from(
+    { length: 210 },
+    (_, i) => `- Domain guideline rule #${i + 1}: follow procedure ${i + 1}.`
+  );
   fs.writeFileSync(path.join(dir, 'CLAUDE.md'), `# Project Rules\n${rulesLines.join('\n')}\n`);
 
   const res = runClaudeStartupAudit({
@@ -278,13 +281,22 @@ test('BO-CFG-17: emits info upgrade note below v2.1.331 and folds into BO-CFG-13
   const bo17 = oldNoWt.lints.find((l) => l.ruleId === 'BO-CFG-17');
   assert.ok(bo17);
   assert.equal(bo17.severity, 'info');
-  assert.equal(oldNoWt.lints.some((l) => l.ruleId === 'BO-CFG-13'), false);
+  assert.equal(
+    oldNoWt.lints.some((l) => l.ruleId === 'BO-CFG-13'),
+    false
+  );
   assert.equal(oldNoWt.summary.issueCount, 0);
 
   // On 2.1.331 -> neither BO-CFG-17 nor BO-CFG-13
   const v331 = runClaudeStartupAudit({ cwd: dir, homeDir, repoOnly: false, claudeCodeVersion: '2.1.331' });
-  assert.equal(v331.lints.some((l) => l.ruleId === 'BO-CFG-17'), false);
-  assert.equal(v331.lints.some((l) => l.ruleId === 'BO-CFG-13'), false);
+  assert.equal(
+    v331.lints.some((l) => l.ruleId === 'BO-CFG-17'),
+    false
+  );
+  assert.equal(
+    v331.lints.some((l) => l.ruleId === 'BO-CFG-13'),
+    false
+  );
 
   // With .claude/worktrees on 2.1.330 -> BO-CFG-13 warn folds 2.1.331 context and suppresses duplicate BO-CFG-17
   fs.mkdirSync(path.join(dir, '.claude', 'worktrees', 'wt1'), { recursive: true });
@@ -293,5 +305,8 @@ test('BO-CFG-17: emits info upgrade note below v2.1.331 and folds into BO-CFG-13
   assert.ok(bo13);
   assert.equal(bo13.severity, 'warn');
   assert.match(bo13.remediation, /2\.1\.331/);
-  assert.equal(oldWithWt.lints.some((l) => l.ruleId === 'BO-CFG-17'), false);
+  assert.equal(
+    oldWithWt.lints.some((l) => l.ruleId === 'BO-CFG-17'),
+    false
+  );
 });

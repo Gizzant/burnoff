@@ -81,7 +81,8 @@ export const BURNOFF_LOCAL_PATHS_MANIFEST = Object.freeze([
     path: '<repo>/.claude/locks/active_scopes.json',
     scope: 'workspace',
     access: 'read-write',
-    retention: 'Concurrent subagent scope locks (`DET-20`, 120s TTL, released on PostToolUse / PostToolUseFailure / SubagentStop / PermissionDenied / Stop)'
+    retention:
+      'Concurrent subagent scope locks (`DET-20`, 120s TTL, released on PostToolUse / PostToolUseFailure / SubagentStop / PermissionDenied / Stop)'
   },
   {
     path: '~/.burnoff/run/*.sock',
@@ -99,25 +100,29 @@ export const BURNOFF_LOCAL_PATHS_MANIFEST = Object.freeze([
     path: '<repo>/.claude/cache/burnoff_snoozes.json',
     scope: 'workspace',
     access: 'read-write',
-    retention: 'Workspace snooze & `softPause` state (`0600`, git-excluded; Antigravity in `~/.burnoff/state/<hash>/burnoff_snoozes.json`)'
+    retention:
+      'Workspace snooze & `softPause` state (`0600`, git-excluded; Antigravity in `~/.burnoff/state/<hash>/burnoff_snoozes.json`)'
   },
   {
     path: '~/.burnoff/cache/*.idx.json',
     scope: 'user-home',
     access: 'read-write',
-    retention: 'Incremental transcript parse caches (`0600`); TTL-pruned & LRU-capped (100 max) by `burnoff doctor --gc`'
+    retention:
+      'Incremental transcript parse caches (`0600`); TTL-pruned & LRU-capped (100 max) by `burnoff doctor --gc`'
   },
   {
     path: '~/.burnoff/state/<hash>/',
     scope: 'user-home',
     access: 'read-write',
-    retention: 'Antigravity workspace state (`burnoff_breaker_state_*`, `read_snapshots_*`, `active_scopes.json`, `burnoff_snoozes.json`)'
+    retention:
+      'Antigravity workspace state (`burnoff_breaker_state_*`, `read_snapshots_*`, `active_scopes.json`, `burnoff_snoozes.json`)'
   },
   {
     path: '~/.burnoff/state/<hash>/fires.jsonl',
     scope: 'user-home',
     access: 'read-write',
-    retention: 'Local rule-fire log (`0600`); 512 KB rotation to `fires.1.jsonl`, 30-day TTL prune via opportunistic GC (`guards.fireLog: "off"` to disable)'
+    retention:
+      'Local rule-fire log (`0600`); 512 KB rotation to `fires.1.jsonl`, 30-day TTL prune via opportunistic GC (`guards.fireLog: "off"` to disable)'
   },
   {
     path: '~/.burnoff/bin/hook-shim.mjs',

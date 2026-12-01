@@ -4,7 +4,9 @@
  */
 
 function parseSemver(v) {
-  const m = String(v || '').trim().match(/^v?(\d+)\.(\d+)\.(\d+)/);
+  const m = String(v || '')
+    .trim()
+    .match(/^v?(\d+)\.(\d+)\.(\d+)/);
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
 }
 

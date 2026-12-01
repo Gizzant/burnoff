@@ -85,11 +85,7 @@ export function readStdinJson(options = {}) {
   }
 }
 
-export function readStdinJsonAsync(
-  timeoutMs = 2000,
-  stdinStream = globalThis.process?.stdin,
-  options = {}
-) {
+export function readStdinJsonAsync(timeoutMs = 2000, stdinStream = globalThis.process?.stdin, options = {}) {
   return new Promise((resolve, reject) => {
     if (!stdinStream || stdinStream.isTTY) {
       resolve({});
@@ -148,9 +144,7 @@ export function readStdinJsonAsync(
           finishResolve({});
           return;
         }
-        finishReject(
-          new SyntaxError(`Malformed stdin JSON payload: ${err?.message || String(err)}`)
-        );
+        finishReject(new SyntaxError(`Malformed stdin JSON payload: ${err?.message || String(err)}`));
       }
     };
 
@@ -160,9 +154,12 @@ export function readStdinJsonAsync(
     const onEnd = () => settleFromRaw();
     const onError = () => finishResolve({});
 
-    const timer = setTimeout(() => {
-      settleFromRaw();
-    }, Math.max(10, Number(timeoutMs) || 2000));
+    const timer = setTimeout(
+      () => {
+        settleFromRaw();
+      },
+      Math.max(10, Number(timeoutMs) || 2000)
+    );
 
     if (typeof timer.unref === 'function') {
       timer.unref();
@@ -264,9 +261,7 @@ export function exitPassThrough(exitFn = globalThis.process?.exit) {
 
 export function exitDiagnosticZero(reason, hookEventName = 'Hook', ioOverride = {}) {
   const writeStderr =
-    ioOverride.stderrWrite ||
-    ioOverride.writeStderr ||
-    ((s) => globalThis.process?.stderr?.write?.(s));
+    ioOverride.stderrWrite || ioOverride.writeStderr || ((s) => globalThis.process?.stderr?.write?.(s));
   const exitFn = ioOverride.exitFn || globalThis.process?.exit;
   const msg = String(reason || 'Unexpected hook diagnostic').trim();
   writeStderr(`[Burnoff ${hookEventName} Diagnostic] ${msg}\n`);
@@ -275,9 +270,7 @@ export function exitDiagnosticZero(reason, hookEventName = 'Hook', ioOverride = 
 
 export function exitHardBlockStderr(reason, hookEventName = 'PreToolUse', ioOverride = {}) {
   const writeStderr =
-    ioOverride.stderrWrite ||
-    ioOverride.writeStderr ||
-    ((s) => globalThis.process?.stderr?.write?.(s));
+    ioOverride.stderrWrite || ioOverride.writeStderr || ((s) => globalThis.process?.stderr?.write?.(s));
   const exitFn = ioOverride.exitFn || globalThis.process?.exit;
 
   if (hookEventName === 'WorktreeCreate' || hookEventName === 'PermissionRequest') {
@@ -291,9 +284,7 @@ export function exitHardBlockStderr(reason, hookEventName = 'PreToolUse', ioOver
 
 export function exitWithStdoutJson(payload, ioOverride = {}) {
   const writeStdout =
-    ioOverride.stdoutWrite ||
-    ioOverride.writeStdout ||
-    ((s) => globalThis.process?.stdout?.write?.(s));
+    ioOverride.stdoutWrite || ioOverride.writeStdout || ((s) => globalThis.process?.stdout?.write?.(s));
   const exitFn = ioOverride.exitFn || globalThis.process?.exit;
   const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload);
   writeStdout(`${serialized}\n`);
@@ -409,8 +400,7 @@ export function recordHookTrace(eventName, payload = {}, details = {}) {
 
 /** Resolves the inclusive 1-based line range requested by a bounded Read/view_file call. */
 function resolveBoundedReadRange(tIn = {}) {
-  const hasSliceOffset =
-    tIn.offset !== undefined || tIn.StartLine !== undefined || tIn.start_line !== undefined;
+  const hasSliceOffset = tIn.offset !== undefined || tIn.StartLine !== undefined || tIn.start_line !== undefined;
   const hasSliceEnd = tIn.EndLine !== undefined || tIn.end_line !== undefined;
   const hasSliceLimit = tIn.limit !== undefined && tIn.limit !== null;
   const reqStart = Math.max(1, Math.floor(Number(tIn.offset ?? tIn.StartLine ?? tIn.start_line ?? 1)));
@@ -440,7 +430,8 @@ export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null
   const toolName = String(payload.tool_name || payload.toolName || payload.toolCall?.name || '');
   if (!BOUNDED_READ_TOOL_RE.test(toolName)) return false;
 
-  const tIn = payload.tool_input || payload.toolInput || payload.args || payload.toolArgs || payload.toolCall?.args || {};
+  const tIn =
+    payload.tool_input || payload.toolInput || payload.args || payload.toolArgs || payload.toolCall?.args || {};
   if (!tIn || typeof tIn !== 'object') return false;
 
   const hasUpperLimit =
@@ -453,15 +444,15 @@ export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null
   const startNum = Number(tIn.StartLine ?? tIn.start_line);
   const endNum = Number(tIn.EndLine ?? tIn.end_line);
   if (
-    (tIn.limit !== undefined && tIn.limit !== null && (!Number.isFinite(limitNum) || limitNum <= 0 || limitNum > 150)) ||
+    (tIn.limit !== undefined &&
+      tIn.limit !== null &&
+      (!Number.isFinite(limitNum) || limitNum <= 0 || limitNum > 150)) ||
     (Number.isFinite(startNum) && Number.isFinite(endNum) && (endNum < startNum || endNum - startNum + 1 > 150))
   ) {
     return false;
   }
 
-  const rawPath = String(
-    tIn.file_path || tIn.Path || tIn.AbsolutePath || tIn.path || tIn.TargetFile || ''
-  ).trim();
+  const rawPath = String(tIn.file_path || tIn.Path || tIn.AbsolutePath || tIn.path || tIn.TargetFile || '').trim();
   if (!rawPath || rawPath.includes('\0') || TRAVERSAL_SEGMENT_RE.test(rawPath)) {
     return false;
   }
@@ -600,15 +591,11 @@ function mergeFastIntervals(intervals = []) {
  * `read-clamp.mjs#recordReadIntervalEntry`) so repeated reads hit DET-06 overlap dedup and later
  * edits satisfy the DET-07/DET-08 read-before-edit checks. Best-effort: never throws.
  */
-export function recordFastBoundedReadSnapshot(
-  payload = {},
-  { cwd = '', homeDir = null, client = 'claude-code' } = {}
-) {
+export function recordFastBoundedReadSnapshot(payload = {}, { cwd = '', homeDir = null, client = 'claude-code' } = {}) {
   try {
-    const tIn = payload.tool_input || payload.toolInput || payload.args || payload.toolArgs || payload.toolCall?.args || {};
-    const rawPath = String(
-      tIn.file_path || tIn.Path || tIn.AbsolutePath || tIn.path || tIn.TargetFile || ''
-    ).trim();
+    const tIn =
+      payload.tool_input || payload.toolInput || payload.args || payload.toolArgs || payload.toolCall?.args || {};
+    const rawPath = String(tIn.file_path || tIn.Path || tIn.AbsolutePath || tIn.path || tIn.TargetFile || '').trim();
     if (!rawPath) return false;
     const rawCwd =
       cwd ||
@@ -641,8 +628,7 @@ export function recordFastBoundedReadSnapshot(
       }
       if (!store.__readIntervals || typeof store.__readIntervals !== 'object') store.__readIntervals = {};
       const prev = store.__readIntervals[normKey];
-      const sameStat =
-        prev && Number(prev.mtimeMs) === Number(st.mtimeMs) && Number(prev.size) === Number(st.size);
+      const sameStat = prev && Number(prev.mtimeMs) === Number(st.mtimeMs) && Number(prev.size) === Number(st.size);
       const existing = sameStat && Array.isArray(prev.intervals) ? prev.intervals : [];
       store.__readIntervals[normKey] = {
         mtimeMs: Number(st.mtimeMs),
@@ -653,7 +639,10 @@ export function recordFastBoundedReadSnapshot(
       const keys = Object.keys(store.__readIntervals);
       if (keys.length > 200) {
         keys
-          .sort((a, b) => Number(store.__readIntervals[a]?.recordedAt || 0) - Number(store.__readIntervals[b]?.recordedAt || 0))
+          .sort(
+            (a, b) =>
+              Number(store.__readIntervals[a]?.recordedAt || 0) - Number(store.__readIntervals[b]?.recordedAt || 0)
+          )
           .slice(0, keys.length - 200)
           .forEach((k) => delete store.__readIntervals[k]);
       }
@@ -709,9 +698,7 @@ export function shouldInspectReadOnlyTools(event = {}, options = {}) {
   if (globalThis.process?.env?.BURNOFF_INSPECT_READONLY_TOOLS === '1') return true;
 
   const firstWs =
-    Array.isArray(event?.workspacePaths) && event.workspacePaths[0]
-      ? String(event.workspacePaths[0])
-      : '';
+    Array.isArray(event?.workspacePaths) && event.workspacePaths[0] ? String(event.workspacePaths[0]) : '';
   const rawCwd = String(event?.cwd || options?.cwd || event?.toolCall?.args?.Cwd || firstWs || '').trim();
   if (!rawCwd) return false;
 
@@ -761,12 +748,8 @@ export function tryTier1PreToolFastPath(event = {}, options = {}) {
   if (/^(?:Grep|Glob)$/i.test(toolName) && options?.persistState !== false) {
     const rawSid = String(event?.session_id || event?.sessionId || event?.conversationId || '').trim();
     const firstWs =
-      Array.isArray(event?.workspacePaths) && event.workspacePaths[0]
-        ? String(event.workspacePaths[0])
-        : '';
-    const rawCwd = String(
-      event?.cwd || options?.cwd || event?.toolCall?.args?.Cwd || firstWs || ''
-    ).trim();
+      Array.isArray(event?.workspacePaths) && event.workspacePaths[0] ? String(event.workspacePaths[0]) : '';
+    const rawCwd = String(event?.cwd || options?.cwd || event?.toolCall?.args?.Cwd || firstWs || '').trim();
     if (rawSid && rawCwd) {
       const budgetThreshold = Math.max(
         1,
@@ -776,17 +759,14 @@ export function tryTier1PreToolFastPath(event = {}, options = {}) {
       const baseCwd = path.resolve(rawCwd);
       const isAgClient = Boolean(
         event?.conversationId ||
-          Array.isArray(event?.workspacePaths) ||
-          options?.client === 'antigravity' ||
-          globalThis.process?.env?.BURNOFF_CLIENT === 'antigravity'
+        Array.isArray(event?.workspacePaths) ||
+        options?.client === 'antigravity' ||
+        globalThis.process?.env?.BURNOFF_CLIENT === 'antigravity'
       );
       const breakerPath = options?.breakerStatePath
         ? path.resolve(String(options.breakerStatePath))
         : isAgClient
-          ? path.join(
-              getWorkspaceStateDir(baseCwd, options?.homeDir),
-              `burnoff_breaker_state_${safeSid}.json`
-            )
+          ? path.join(getWorkspaceStateDir(baseCwd, options?.homeDir), `burnoff_breaker_state_${safeSid}.json`)
           : path.join(baseCwd, '.claude', 'cache', `burnoff_breaker_state_${safeSid}.json`);
       let fallThroughToEngine = false;
       try {
@@ -822,9 +802,7 @@ export function tryTier1PreToolFastPath(event = {}, options = {}) {
   }
 
   const tier1Active = Boolean(
-    options?.tier1Active ||
-      event?.tier1Active ||
-      globalThis.process?.env?.BURNOFF_TIER1_ACTIVE === '1'
+    options?.tier1Active || event?.tier1Active || globalThis.process?.env?.BURNOFF_TIER1_ACTIVE === '1'
   );
   return {
     exitCode: 0,
@@ -845,8 +823,9 @@ function extractFastPostToolText(event = {}) {
   const resp = event.tool_response ?? event.tool_output ?? event.toolOutput ?? event.output;
   if (typeof resp === 'string') return resp;
   if (resp && typeof resp === 'object') {
-    const parts = [resp.stdout, resp.stderr, resp.output, resp.content, resp.error]
-      .filter((x) => typeof x === 'string' && x.length > 0);
+    const parts = [resp.stdout, resp.stderr, resp.output, resp.content, resp.error].filter(
+      (x) => typeof x === 'string' && x.length > 0
+    );
     if (parts.length > 0) return parts.join('\n');
     return '';
   }
@@ -886,12 +865,9 @@ function didFastToolExecutionFail(event = {}) {
 export function tryTier1PostToolFastPath(event = {}, options = {}) {
   const toolName = String(event?.tool_name || event?.toolName || 'Bash');
   const tier1Active = Boolean(
-    options?.tier1Active ||
-      event?.tier1Active ||
-      globalThis.process?.env?.BURNOFF_TIER1_ACTIVE === '1'
+    options?.tier1Active || event?.tier1Active || globalThis.process?.env?.BURNOFF_TIER1_ACTIVE === '1'
   );
-  const fastText =
-    tier1Active && /^(?:Grep|Glob)$/i.test(toolName) ? extractFastPostToolText(event) : '';
+  const fastText = tier1Active && /^(?:Grep|Glob)$/i.test(toolName) ? extractFastPostToolText(event) : '';
   if (
     tier1Active &&
     /^(?:Grep|Glob)$/i.test(toolName) &&

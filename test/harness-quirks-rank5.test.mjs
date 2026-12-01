@@ -31,7 +31,13 @@ test('P1 Rank 5: detectHarnessQuirks detects BO-HAB-01..06 accurately without fa
         sessionId: 'sess-orch',
         modelId: 'orchestrator-carbon',
         steps: [
-          { stepIndex: 1, model: 'gemini-pro-orchestrator-carbon', label: 'Orchestrator (Carbon)', freshInputTokens: 20_000, cacheReadTokens: 0 },
+          {
+            stepIndex: 1,
+            model: 'gemini-pro-orchestrator-carbon',
+            label: 'Orchestrator (Carbon)',
+            freshInputTokens: 20_000,
+            cacheReadTokens: 0
+          },
           { stepIndex: 2, model: 'gemini-3.8-flash', freshInputTokens: 255_000, cacheReadTokens: 0 },
           {
             stepIndex: 3,
@@ -56,7 +62,15 @@ test('P1 Rank 5: detectHarnessQuirks detects BO-HAB-01..06 accurately without fa
   assert.equal(res.byRuleId['BO-HAB-06'], 1);
 
   const formatted = formatAuditReport({
-    totals: { sessions: 2, turns: 6, totalTokens: 340_000, cacheHitPct: 0, estimatedCostUsd: 1.2, cliffTurns: 0, rewindBranches: 0 },
+    totals: {
+      sessions: 2,
+      turns: 6,
+      totalTokens: 340_000,
+      cacheHitPct: 0,
+      estimatedCostUsd: 1.2,
+      cliffTurns: 0,
+      rewindBranches: 0
+    },
     ledger: { avoidedWriteUSD: 0, avoidedWriteTokens: 0 },
     harnessQuirks: res,
     sessions: []
@@ -74,7 +88,13 @@ test('P1 Rank 5: detectHarnessQuirks detects BO-HAB-01..06 accurately without fa
         modelId: 'gemini-4-hydrogen',
         trajectoryType: 4,
         steps: [
-          { stepIndex: 1, model: 'gemini-4-hydrogen', thinkingLevel: 'high', freshInputTokens: 10_000, cacheReadTokens: 50_000 },
+          {
+            stepIndex: 1,
+            model: 'gemini-4-hydrogen',
+            thinkingLevel: 'high',
+            freshInputTokens: 10_000,
+            cacheReadTokens: 50_000
+          },
           { stepIndex: 2, model: 'gemini-4-hydrogen', status: 429, errorText: '429 transient' },
           { stepIndex: 3, model: 'gemini-4-hydrogen', status: 200 }
         ]

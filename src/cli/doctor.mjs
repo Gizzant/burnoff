@@ -307,7 +307,9 @@ const CLAUDE_SHIM_ARG_MAP = {
 
 function parseNodeHookCommand(command = '') {
   const trimmed = String(command || '').trim();
-  const m = trimmed.match(/^(?:node|"[^"]*node(?:\.exe)?"|\S*node(?:\.exe)?)\s+(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s+([^\s"']+))?/i);
+  const m = trimmed.match(
+    /^(?:node|"[^"]*node(?:\.exe)?"|\S*node(?:\.exe)?)\s+(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s+([^\s"']+))?/i
+  );
   if (!m) return null;
   const entry = m[1] || m[2] || m[3] || '';
   const arg = m[4] || '';
@@ -406,9 +408,7 @@ function verifyClaudeHookTargets(commands, cwd) {
   for (const command of commands) {
     const parsed = parseNodeHookCommand(command);
     if (!parsed || !parsed.entry) continue;
-    const absEntry = path.isAbsolute(parsed.entry)
-      ? parsed.entry
-      : path.resolve(cwd, parsed.entry);
+    const absEntry = path.isAbsolute(parsed.entry) ? parsed.entry : path.resolve(cwd, parsed.entry);
     if (!fs.existsSync(absEntry)) {
       missingTargets.push({ command, target: absEntry, reason: `Missing hook entrypoint: ${absEntry}` });
       continue;
@@ -426,7 +426,8 @@ function verifyClaudeHookTargets(commands, cwd) {
         missingTargets.push({
           command,
           target: absEntry,
-          reason: 'Shim target missing (ephemeral npx cache cleared). Install with "npm i -g burnoff" and re-run "burnoff init".'
+          reason:
+            'Shim target missing (ephemeral npx cache cleared). Install with "npm i -g burnoff" and re-run "burnoff init".'
         });
       }
     }
@@ -443,8 +444,7 @@ function inspectHookWiring(cwd, homeDir = getHomeDir(), options = {}) {
   const settingsLocalPath = path.join(cwd, '.claude', 'settings.local.json');
   const globalSettingsPath = path.join(homeDir, '.claude', 'settings.json');
   // Project settings win; fall back to a global Claude install (~/.claude/settings.json).
-  const useGlobal =
-    !claudeSettingsWireBurnoff(settingsLocalPath) && claudeSettingsWireBurnoff(globalSettingsPath);
+  const useGlobal = !claudeSettingsWireBurnoff(settingsLocalPath) && claudeSettingsWireBurnoff(globalSettingsPath);
   const activeSettingsPath = useGlobal ? globalSettingsPath : settingsLocalPath;
   const scope = useGlobal ? 'global' : 'project';
   let preToolHook = false;
@@ -489,10 +489,7 @@ function inspectHookWiring(cwd, homeDir = getHomeDir(), options = {}) {
       detectClaudeVersion: options.detectClaudeVersion,
       execFileSyncFn: options.execFileSyncFn
     });
-    if (
-      detectedClaudeVersion &&
-      compareSemver(detectedClaudeVersion, CLAUDE_PRE_SKILL_SHELL_MIN_VERSION) === -1
-    ) {
+    if (detectedClaudeVersion && compareSemver(detectedClaudeVersion, CLAUDE_PRE_SKILL_SHELL_MIN_VERSION) === -1) {
       preSkillShellVersionWarning = `PreSkillShellCommand is wired, which opens a startup dialog on Claude Code v${detectedClaudeVersion} (< v${CLAUDE_PRE_SKILL_SHELL_MIN_VERSION}). Re-run "burnoff init" to remove it.`;
     }
   }
@@ -505,8 +502,7 @@ function inspectHookWiring(cwd, homeDir = getHomeDir(), options = {}) {
       excludePath = path.join(gitDir, 'info', 'exclude');
       if (fs.existsSync(excludePath)) {
         const text = fs.readFileSync(excludePath, 'utf8');
-        gitExcludeProtected =
-          text.includes('.claude/settings.local.json') || text.includes('.agents/hooks.json');
+        gitExcludeProtected = text.includes('.claude/settings.local.json') || text.includes('.agents/hooks.json');
       }
     } catch (err) {
       void err; // ignore: unreadable git metadata leaves exclude status false
@@ -667,9 +663,7 @@ function enforceIdxCacheCap(cacheDir, maxIdxFiles = 100) {
  */
 export async function runDoctor(options = {}) {
   const cwd = path.resolve(options.cwd || process.cwd());
-  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim()
-    ? options.homeDir.trim()
-    : null;
+  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim() ? options.homeDir.trim() : null;
   const homeDir = explicitHomeDir || getHomeDir();
   const nodeVersion = options.nodeVersion || process.versions.node;
   const nowMs = Number(options.nowMs || Date.now());
@@ -721,7 +715,11 @@ export async function runDoctor(options = {}) {
         }
       } finally {
         if (db) {
-          try { db.close(); } catch (err) { void err; /* ignore: db close guard */ }
+          try {
+            db.close();
+          } catch (err) {
+            void err; /* ignore: db close guard */
+          }
         }
       }
     }
@@ -773,17 +771,16 @@ export async function runDoctor(options = {}) {
 
   const anyHooksInstalled = hooks.installed || antigravityHooks.installed;
   const hookHealthFailed = Boolean(
-    hookHealth &&
-      ((hookHealth.claudeCode?.errors || 0) > 0 || (hookHealth.antigravity?.failures || 0) > 0)
+    hookHealth && ((hookHealth.claudeCode?.errors || 0) > 0 || (hookHealth.antigravity?.failures || 0) > 0)
   );
   const claudeTargetMissing = Boolean(hooks.installed && hooks.targetHealth?.checked && !hooks.targetHealth.ok);
   const agTargetMissing = Boolean(
     antigravityHooks.installed &&
-      antigravityHooks.healthCheck?.checked &&
-      !antigravityHooks.healthCheck.ok &&
-      /(?:Hook target missing|MODULE_NOT_FOUND|Cannot find module|ENOENT|missing hook|missing target)/i.test(
-        String(antigravityHooks.healthCheck.error || '')
-      )
+    antigravityHooks.healthCheck?.checked &&
+    !antigravityHooks.healthCheck.ok &&
+    /(?:Hook target missing|MODULE_NOT_FOUND|Cannot find module|ENOENT|missing hook|missing target)/i.test(
+      String(antigravityHooks.healthCheck.error || '')
+    )
   );
   const hasMissingTargets = claudeTargetMissing || agTargetMissing;
   const hooksDegraded =
@@ -796,7 +793,9 @@ export async function runDoctor(options = {}) {
     ? 'ERROR'
     : hasMissingTargets
       ? 'FAIL'
-      : (!nativeSqlite || policy.parseError || !anyHooksInstalled || hooksDegraded ? 'WARN' : 'OK');
+      : !nativeSqlite || policy.parseError || !anyHooksInstalled || hooksDegraded
+        ? 'WARN'
+        : 'OK';
 
   const legacyFallback = detectLegacyFallbackDb(fts5DbPath);
   return {
@@ -865,9 +864,9 @@ export function formatDoctorReport(report = {}) {
       ? 'installed (~/.gemini/config/hooks.json)'
       : 'not installed';
   const agProbe = report.antigravityHooks?.healthCheck?.checked
-    ? (report.antigravityHooks.healthCheck.ok
-        ? ' [probe=ok]'
-        : ` [probe=failed: ${report.antigravityHooks.healthCheck.error || 'error'}]`)
+    ? report.antigravityHooks.healthCheck.ok
+      ? ' [probe=ok]'
+      : ` [probe=failed: ${report.antigravityHooks.healthCheck.error || 'error'}]`
     : '';
   const agTrackedWarn = report.antigravityHooks?.project?.gitTracked
     ? ' [WARN: git-tracked — .git/info/exclude cannot hide machine-local paths]'

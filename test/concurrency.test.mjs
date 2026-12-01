@@ -6,15 +6,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withFileLockSync } from '../src/storage/file-lock.mjs';
-import {
-  atomicWriteFileSync,
-  getAtomicIoMetrics,
-  resetAtomicIoMetrics
-} from '../src/storage/atomic-io.mjs';
+import { atomicWriteFileSync, getAtomicIoMetrics, resetAtomicIoMetrics } from '../src/storage/atomic-io.mjs';
 import { readBreakerStateSnapshot } from '../src/guards/loop-breaker.mjs';
 import { resolveIpcPath } from '../src/ipc/protocol.mjs';
 import { resolveFastIpcPipePath } from '../src/ipc/fast-client.mjs';
-import { grantAskSnoozeAtomicSync, setWorkspacePauseAtomicSync, getWorkspacePauseStatus } from '../src/guards/snooze.mjs';
+import {
+  grantAskSnoozeAtomicSync,
+  setWorkspacePauseAtomicSync,
+  getWorkspacePauseStatus
+} from '../src/guards/snooze.mjs';
 import { writeCompactionBatonAtomicSync, consumeCompactionBatonSync } from '../src/guards/compaction-baton.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -73,11 +73,7 @@ test('withFileLockSync reaps stale dead-PID lockfiles cleanly', () => {
   try {
     const targetFile = path.join(tmpDir, 'state.json');
     const lockFile = `${targetFile}.lock`;
-    fs.writeFileSync(
-      lockFile,
-      JSON.stringify({ pid: 999999, nonce: 'dead', createdAt: Date.now() - 60_000 }),
-      'utf8'
-    );
+    fs.writeFileSync(lockFile, JSON.stringify({ pid: 999999, nonce: 'dead', createdAt: Date.now() - 60_000 }), 'utf8');
 
     let entered = false;
     withFileLockSync(

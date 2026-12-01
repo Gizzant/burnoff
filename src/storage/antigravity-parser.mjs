@@ -102,7 +102,11 @@ export function isAntigravityTranscriptFile(filePath) {
     return false; // ignore: unreadable file falls back to false
   } finally {
     if (fd !== null) {
-      try { fs.closeSync(fd); } catch { /* ignore: fd close guard */ }
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* ignore: fd close guard */
+      }
     }
   }
 }
@@ -128,11 +132,7 @@ export function classifyAntigravityCheckpoint(entry = {}) {
 export function parseAntigravityTranscript(filePathOrContent = '', options = {}) {
   let rawContent = '';
   let resolvedPath = null;
-  if (
-    typeof filePathOrContent === 'string' &&
-    !filePathOrContent.includes('\n') &&
-    fs.existsSync(filePathOrContent)
-  ) {
+  if (typeof filePathOrContent === 'string' && !filePathOrContent.includes('\n') && fs.existsSync(filePathOrContent)) {
     resolvedPath = path.resolve(filePathOrContent);
     rawContent = readBoundedTailUtf8(resolvedPath, options.tailBytes);
   } else {
@@ -251,7 +251,9 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
     schemaRev: 1,
     client: 'antigravity',
     filePath: resolvedPath,
-    sessionId: options.sessionId || (resolvedPath ? path.basename(path.dirname(path.dirname(path.dirname(resolvedPath)))) : 'antigravity-session'),
+    sessionId:
+      options.sessionId ||
+      (resolvedPath ? path.basename(path.dirname(path.dirname(path.dirname(resolvedPath)))) : 'antigravity-session'),
     sessionTitle,
     entrypoint: 'antigravity',
     compactionCheckpoints,
@@ -262,7 +264,10 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
 }
 
 function normalizeWorkspaceCompareKey(p = '') {
-  const resolved = path.resolve(String(p || '')).replace(/\\/g, '/').replace(/\/+$/, '');
+  const resolved = path
+    .resolve(String(p || ''))
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '');
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 

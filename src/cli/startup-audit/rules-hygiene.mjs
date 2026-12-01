@@ -15,7 +15,6 @@ export const RULES_THRESHOLDS = Object.freeze({
   tokenWarning: 8000
 });
 
-
 export const SKILL_DESCRIPTION_MAX_CHARS = 1024;
 
 /**
@@ -50,15 +49,22 @@ export function countDiscreteRules(markdown) {
   return count;
 }
 
-const RULE_CONTRADICTION_NEG_MODAL_RE =
-  /\b(?:never|do\s+not|don'?t|must\s+not)\b/i;
+const RULE_CONTRADICTION_NEG_MODAL_RE = /\b(?:never|do\s+not|don'?t|must\s+not)\b/i;
 const RULE_CONTRADICTION_POS_MODAL_RE = /\b(?:always|must)\b/i;
-const RULE_CONTRADICTION_NEG_RE =
-  /\b(?:never|do\s+not|don'?t|avoid|forbid(?:den)?|prohibit(?:ed)?|must\s+not)\b/i;
+const RULE_CONTRADICTION_NEG_RE = /\b(?:never|do\s+not|don'?t|avoid|forbid(?:den)?|prohibit(?:ed)?|must\s+not)\b/i;
 const RULE_CONTRADICTION_POS_RE = /\b(?:always|must|require[ds]?|enforce)\b/i;
 const RULE_CONTRADICTION_LEAD_ADVERBS = new Set([
-  'strictly', 'explicitly', 'silently', 'directly', 'blindly', 'automatically',
-  'manually', 'ever', 'just', 'simply', 'only'
+  'strictly',
+  'explicitly',
+  'silently',
+  'directly',
+  'blindly',
+  'automatically',
+  'manually',
+  'ever',
+  'just',
+  'simply',
+  'only'
 ]);
 const ACTION_VERB_SYNONYMS = Object.freeze({
   use: 'use',
@@ -75,14 +81,58 @@ const ACTION_VERB_SYNONYMS = Object.freeze({
   enable: 'allow'
 });
 const RULE_CONTRADICTION_STOPWORDS = new Set([
-  'the', 'and', 'for', 'with', 'you', 'your', 'that', 'this', 'from', 'into', 'when', 'before', 'after',
-  'all', 'every', 'any', 'file', 'files', 'code', 'always', 'never', 'must', 'not', 'avoid', 'only',
-  'prefer', 'should', 'would', 'could', 'are', 'was', 'were', 'can', 'will', 'please', 'sure', 'make',
-  'keep', 'ensure', 'than', 'then', 'over', 'under', 'about', 'using', 'used'
+  'the',
+  'and',
+  'for',
+  'with',
+  'you',
+  'your',
+  'that',
+  'this',
+  'from',
+  'into',
+  'when',
+  'before',
+  'after',
+  'all',
+  'every',
+  'any',
+  'file',
+  'files',
+  'code',
+  'always',
+  'never',
+  'must',
+  'not',
+  'avoid',
+  'only',
+  'prefer',
+  'should',
+  'would',
+  'could',
+  'are',
+  'was',
+  'were',
+  'can',
+  'will',
+  'please',
+  'sure',
+  'make',
+  'keep',
+  'ensure',
+  'than',
+  'then',
+  'over',
+  'under',
+  'about',
+  'using',
+  'used'
 ]);
 
 function normalizeActionVerb(rawVerb = '') {
-  let w = String(rawVerb || '').toLowerCase().replace(/[^a-z]/g, '');
+  let w = String(rawVerb || '')
+    .toLowerCase()
+    .replace(/[^a-z]/g, '');
   if (w.length < 2) return null;
   if (w === 'using') w = 'use';
   else if (w === 'running') w = 'run';
@@ -186,9 +236,8 @@ export function detectRuleContradictions(text = '', filePath = '') {
       if (intersection < 2) continue;
       const union = pos.terms.size + neg.terms.size - intersection;
       const jaccard = union > 0 ? intersection / union : 0;
-      const overlap = Math.min(pos.terms.size, neg.terms.size) > 0
-        ? intersection / Math.min(pos.terms.size, neg.terms.size)
-        : 0;
+      const overlap =
+        Math.min(pos.terms.size, neg.terms.size) > 0 ? intersection / Math.min(pos.terms.size, neg.terms.size) : 0;
       if ((intersection >= 2 && jaccard >= 0.5) || (intersection >= 3 && overlap >= 0.6)) {
         const sig = `${pos.text.toLowerCase()}::${neg.text.toLowerCase()}`;
         if (seenPairs.has(sig)) continue;
@@ -284,7 +333,6 @@ export function auditRulesFiles(filePaths = []) {
   return { files, totalTokensEst, totalRuleCount, contradictions, status, advisories };
 }
 
-
 const VOLATILE_NEGATION_RE =
   /\b(?:never|do\s+not|don't|avoid|forbid|forbidden|prohibit|anti-pattern|breaks?\s+(?:the\s+)?(?:kv\s+|prompt\s+)?cache|invalidat(?:e|es|ing)\s+(?:the\s+)?(?:kv\s+|prompt\s+)?cache)\b/i;
 const VOLATILE_TEMPLATE_RE =
@@ -343,11 +391,7 @@ export function scanVolatilePromptPatterns(markdown = '') {
  * BO-CFG-11: Audits active always-on rules files and `SessionStart` hook commands
  * for volatile timestamps, dates, or UUIDs that bust the token-0 prompt prefix.
  */
-export function auditVolatilePromptPrefix({
-  ruleFilePaths = [],
-  settingsLayers = [],
-  harness = 'claude-code'
-} = {}) {
+export function auditVolatilePromptPrefix({ ruleFilePaths = [], settingsLayers = [], harness = 'claude-code' } = {}) {
   const seen = new Set();
   const findings = [];
   const lints = [];
@@ -656,7 +700,9 @@ function skillIdentity(fp) {
   } catch {
     name = ''; // ignore: unreadable SKILL.md falls back to its directory name
   }
-  return String(name || path.basename(path.dirname(fp))).trim().toLowerCase();
+  return String(name || path.basename(path.dirname(fp)))
+    .trim()
+    .toLowerCase();
 }
 
 /**
@@ -738,7 +784,9 @@ function collectCommandMarkdownFiles(rootDir, maxDepth = 3) {
 }
 
 function normalizeModelFamily(raw = '') {
-  const s = String(raw || '').trim().toLowerCase();
+  const s = String(raw || '')
+    .trim()
+    .toLowerCase();
   if (!s || s === 'inherit' || s === 'default') return '';
   if (s === 'opusplan') return 'opusplan';
   if (s === 'opus' || s.startsWith('claude-opus')) return 'opus';
@@ -770,7 +818,12 @@ export function auditModelSwitchConfigRisks({
       configuredModel = parsed.model.trim();
       configuredModelSource = label;
     }
-    if (parsed.env && typeof parsed.env === 'object' && typeof parsed.env.ANTHROPIC_MODEL === 'string' && parsed.env.ANTHROPIC_MODEL.trim()) {
+    if (
+      parsed.env &&
+      typeof parsed.env === 'object' &&
+      typeof parsed.env.ANTHROPIC_MODEL === 'string' &&
+      parsed.env.ANTHROPIC_MODEL.trim()
+    ) {
       configuredModel = parsed.env.ANTHROPIC_MODEL.trim();
       configuredModelSource = label;
     }
@@ -837,7 +890,12 @@ export function auditModelSwitchConfigRisks({
     }
     const fm = parseSkillFrontmatter(text);
     if (!fm.hasFrontmatter || !fm.model) continue;
-    if (String(fm.context || '').trim().toLowerCase() === 'fork') continue;
+    if (
+      String(fm.context || '')
+        .trim()
+        .toLowerCase() === 'fork'
+    )
+      continue;
 
     const pinnedFamily = normalizeModelFamily(fm.model);
     if (!pinnedFamily) continue;
@@ -874,7 +932,6 @@ export function auditModelSwitchConfigRisks({
     lints
   };
 }
-
 
 function listMarkdownFilesInDir(dirPath) {
   if (!dirPath || !fs.existsSync(dirPath)) return [];
@@ -963,9 +1020,4 @@ function auditAntigravityRulesFiles(filePaths = []) {
   return { files, totalTokensEst, totalRuleCount, onDemandCount, status, advisories };
 }
 
-
-export {
-  listMarkdownFilesInDir,
-  parseRuleTriggerMode,
-  auditAntigravityRulesFiles
-};
+export { listMarkdownFilesInDir, parseRuleTriggerMode, auditAntigravityRulesFiles };

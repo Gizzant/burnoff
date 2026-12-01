@@ -48,10 +48,7 @@ export async function runSavingsBenchmarks() {
     // -----------------------------------------------------------------------
     const logLines = Array.from({ length: 800 }, (_, idx) => {
       const n = String(idx + 1).padStart(4, '0');
-      return `[2026-11-28T12:00:00Z] INFO worker-${n} processed batch request ok status=200 ms=14`.padEnd(
-        89,
-        ' '
-      );
+      return `[2026-11-28T12:00:00Z] INFO worker-${n} processed batch request ok status=200 ms=14`.padEnd(89, ' ');
     });
     const logContent = logLines.join('\n') + '\n';
     const logPath = path.join(wsDir, 'APP_SERVER.log');
@@ -221,7 +218,8 @@ export async function runSavingsBenchmarks() {
         savedTokens: w1SavedTokens,
         coldUsdSaved: usdFromTokens(w1SavedTokens, inputPer1M),
         cachedAmortizedUsdSaved: usdFromTokens(w1SavedTokens, inputPer1M * CACHE_DISCOUNT_MULTIPLIER),
-        outcome: clampedLimit > 0 && clampedLimit < 800 ? `PASS (clamped ${totalLogBytes} B -> ${clampedBytes} B)` : 'MISS'
+        outcome:
+          clampedLimit > 0 && clampedLimit < 800 ? `PASS (clamped ${totalLogBytes} B -> ${clampedBytes} B)` : 'MISS'
       },
       {
         id: 'W2_LOOP_BREAK_FTS5',
@@ -255,9 +253,7 @@ export async function runSavingsBenchmarks() {
         id: 'W4_RING0_BLOCKS',
         name: 'Ring-0 .env secret & rm -Recurse -Force blocks (DET-01/02)',
         detector: 'DET-01/DET-02',
-        blocksEnforced: blocks.filter(
-          (b) => b.exitCode === 2 || b.decision === 'deny'
-        ).length,
+        blocksEnforced: blocks.filter((b) => b.exitCode === 2 || b.decision === 'deny').length,
         totalCases: blocks.length,
         blocks,
         savedTokens: 0,
@@ -279,9 +275,7 @@ export async function runSavingsBenchmarks() {
       totals: {
         savedTokens: totalSavedTokens,
         coldUsdSaved: Number(workloads.reduce((acc, w) => acc + w.coldUsdSaved, 0).toFixed(4)),
-        cachedAmortizedUsdSaved: Number(
-          workloads.reduce((acc, w) => acc + w.cachedAmortizedUsdSaved, 0).toFixed(4)
-        )
+        cachedAmortizedUsdSaved: Number(workloads.reduce((acc, w) => acc + w.cachedAmortizedUsdSaved, 0).toFixed(4))
       }
     };
   } finally {

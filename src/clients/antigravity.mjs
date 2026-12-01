@@ -77,7 +77,9 @@ function mapToolName(rawName, args = {}) {
 }
 
 function mapToolArgs(rawName, args = {}, payload = {}) {
-  const lower = String(rawName || '').trim().toLowerCase();
+  const lower = String(rawName || '')
+    .trim()
+    .toLowerCase();
   const mapped = { ...(args && typeof args === 'object' ? args : {}) };
 
   if (lower === 'run_command') {
@@ -121,8 +123,7 @@ function mapToolArgs(rawName, args = {}, payload = {}) {
     lower === 'replace_file_content' ||
     lower === 'multi_replace_file_content'
   ) {
-    const targetPath =
-      mapped.AbsolutePath ?? mapped.Path ?? mapped.TargetFile ?? mapped.path ?? mapped.file_path ?? '';
+    const targetPath = mapped.AbsolutePath ?? mapped.Path ?? mapped.TargetFile ?? mapped.path ?? mapped.file_path ?? '';
     if (targetPath && mapped.file_path === undefined) {
       mapped.file_path = String(targetPath);
     }
@@ -178,9 +179,10 @@ export function normalize(payload = {}, options = {}) {
   const toolInput = mapToolArgs(rawToolName, rawArgs, payload);
   const canonicalToolName = mapToolName(rawToolName, rawArgs);
 
-  const firstWorkspace = Array.isArray(payload.workspacePaths) && payload.workspacePaths[0]
-    ? normalizeWorkspaceUriOrPath(payload.workspacePaths[0])
-    : '';
+  const firstWorkspace =
+    Array.isArray(payload.workspacePaths) && payload.workspacePaths[0]
+      ? normalizeWorkspaceUriOrPath(payload.workspacePaths[0])
+      : '';
   const cwd = normalizeWorkspaceUriOrPath(payload.cwd || firstWorkspace || options.cwd || '');
   const hasErrorStr = typeof payload.error === 'string' && payload.error.trim().length > 0;
 

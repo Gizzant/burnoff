@@ -56,14 +56,30 @@ export function findLiteLlmEntry(litellmData, modelId, spec = {}) {
 function applyLiteLlmRatesToBucket(ratesObj, inputPer1M, outputPer1M, readPer1M, write5mPer1M) {
   let changed = false;
   if (!ratesObj || typeof ratesObj !== 'object') return false;
-  if (ratesObj.input !== inputPer1M) { ratesObj.input = inputPer1M; changed = true; }
-  if (ratesObj.output !== outputPer1M) { ratesObj.output = outputPer1M; changed = true; }
-  if (readPer1M !== null && ratesObj.read !== readPer1M) { ratesObj.read = readPer1M; changed = true; }
-  if (write5mPer1M !== null && ratesObj.write5m !== write5mPer1M) { ratesObj.write5m = write5mPer1M; changed = true; }
+  if (ratesObj.input !== inputPer1M) {
+    ratesObj.input = inputPer1M;
+    changed = true;
+  }
+  if (ratesObj.output !== outputPer1M) {
+    ratesObj.output = outputPer1M;
+    changed = true;
+  }
+  if (readPer1M !== null && ratesObj.read !== readPer1M) {
+    ratesObj.read = readPer1M;
+    changed = true;
+  }
+  if (write5mPer1M !== null && ratesObj.write5m !== write5mPer1M) {
+    ratesObj.write5m = write5mPer1M;
+    changed = true;
+  }
   return changed;
 }
 
-export function mergeLiteLlmPricingIntoCatalog(catalog, litellmData, checkedDate = new Date().toISOString().slice(0, 10)) {
+export function mergeLiteLlmPricingIntoCatalog(
+  catalog,
+  litellmData,
+  checkedDate = new Date().toISOString().slice(0, 10)
+) {
   if (!catalog || typeof catalog !== 'object' || !catalog.models) {
     throw new Error('Invalid catalog.json structure');
   }

@@ -24,7 +24,9 @@ export function getCompactionBatonPath(cwd, sessionId = 'default', options = {})
 }
 
 export function sanitizeBatonText(raw = '') {
-  const collapsed = String(raw || '').replace(/\s+/g, ' ').trim();
+  const collapsed = String(raw || '')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!collapsed) return '';
   const scrubbed = redactSecretsPure(collapsed).sanitized;
   return scrubbed
@@ -183,7 +185,9 @@ export function writeCompactionBatonAtomicSync(cwd, sessionId = 'default', paylo
     consumed: false,
     model: String(payload.model || '').trim(),
     effort: String(payload.effort || '').trim(),
-    cacheTtlTier: String(payload.cacheTtlTier || '5m').trim().toLowerCase(),
+    cacheTtlTier: String(payload.cacheTtlTier || '5m')
+      .trim()
+      .toLowerCase(),
     promptTokens: Math.max(0, Math.round(Number(payload.promptTokens || 0) || 0)),
     recentEditedFiles: normalizeStringList(payload.recentEditedFiles, 10, 160),
     recentCommands: normalizeRecentCommands(payload.recentCommands),

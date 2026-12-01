@@ -15,9 +15,7 @@ import { loadCiBudgetPolicy } from './ci-gate.mjs';
  */
 export function buildTeamDigest(options = {}) {
   const cwd = path.resolve(options.cwd || process.cwd());
-  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim()
-    ? options.homeDir.trim()
-    : null;
+  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim() ? options.homeDir.trim() : null;
   const days = Math.max(1, Number(options.days ?? 7));
   const nowMs = Number(options.nowMs || Date.now());
   const cutoffMs = nowMs - days * 24 * 60 * 60 * 1000;
@@ -78,9 +76,7 @@ export function buildTeamDigest(options = {}) {
 
   const avoidedUsd = Number(ledgerSummary.burnoffAvoidedWriteUSD ?? ledgerSummary.avoidedWriteUSD ?? 0);
   const avoidedTokens = Number(ledgerSummary.burnoffAvoidedWriteTokens ?? ledgerSummary.avoidedWriteTokens ?? 0);
-  const interventions = Number(
-    ledgerSummary.buckets?.avoidedWrites?.count ?? ledgerSummary.entryCount ?? 0
-  );
+  const interventions = Number(ledgerSummary.buckets?.avoidedWrites?.count ?? ledgerSummary.entryCount ?? 0);
 
   return {
     ok: true,

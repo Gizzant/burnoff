@@ -3,11 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {
-  SCHEMA_REV,
-  ATTRIBUTION_SCHEMA_REV,
-  parseClaudeCodeJsonl
-} from '../src/storage/jsonl-parser.mjs';
+import { SCHEMA_REV, ATTRIBUTION_SCHEMA_REV, parseClaudeCodeJsonl } from '../src/storage/jsonl-parser.mjs';
 import { attributeUncachedTokens } from '../src/config/uncached-attribution.mjs';
 import { auditClaudeSessions } from '../src/cli/audit.mjs';
 
@@ -119,26 +115,27 @@ test('attributeUncachedTokens + auditClaudeSessions reconcile 100% across all 6 
     const projectDir = path.join(dir, '.claude', 'projects', 'demo');
     fs.mkdirSync(projectDir, { recursive: true });
     const sessionPath = path.join(projectDir, 'sess-1.jsonl');
-    const mkAssistant = (id, parentUuid, ts, model, inTok, crTok, cw5m, cw1h, extra = {}) => JSON.stringify({
-      type: 'assistant',
-      uuid: id,
-      parentUuid,
-      timestamp: new Date(ts).toISOString(),
-      ...extra,
-      message: {
-        id: `m-${id}`,
-        role: 'assistant',
-        model,
-        content: [{ type: 'text', text: id }],
-        usage: {
-          input_tokens: inTok,
-          cache_read_input_tokens: crTok,
-          cache_creation_input_tokens: cw5m + cw1h,
-          cache_creation: { ephemeral_5m_input_tokens: cw5m, ephemeral_1h_input_tokens: cw1h },
-          output_tokens: 100
+    const mkAssistant = (id, parentUuid, ts, model, inTok, crTok, cw5m, cw1h, extra = {}) =>
+      JSON.stringify({
+        type: 'assistant',
+        uuid: id,
+        parentUuid,
+        timestamp: new Date(ts).toISOString(),
+        ...extra,
+        message: {
+          id: `m-${id}`,
+          role: 'assistant',
+          model,
+          content: [{ type: 'text', text: id }],
+          usage: {
+            input_tokens: inTok,
+            cache_read_input_tokens: crTok,
+            cache_creation_input_tokens: cw5m + cw1h,
+            cache_creation: { ephemeral_5m_input_tokens: cw5m, ephemeral_1h_input_tokens: cw1h },
+            output_tokens: 100
+          }
         }
-      }
-    });
+      });
 
     const records = [
       mkAssistant('a1', null, t0, 'claude-sonnet-5-5', 10, 0, 0, 20_000, { isSidechain: true }),
@@ -146,7 +143,13 @@ test('attributeUncachedTokens + auditClaudeSessions reconcile 100% across all 6 
       mkAssistant('a3', 'a2', t0 + 4_500_000, 'claude-sonnet-5-5', 20, 0, 20_600, 0), // >1h -> idle_ttl_miss
       mkAssistant('a4', 'a3', t0 + 4_530_000, 'claude-opus-5-5', 25, 0, 21_000, 0), // model switch -> model_or_effort_switch
       mkAssistant('a5', 'a4', t0 + 4_560_000, 'claude-opus-5-5', 30, 0, 21_500, 0), // <5m same model drop -> unexplained_prefix_reset
-      JSON.stringify({ type: 'system', subtype: 'compact_boundary', uuid: 'c1', parentUuid: 'a5', timestamp: new Date(t0 + 4_570_000).toISOString() }),
+      JSON.stringify({
+        type: 'system',
+        subtype: 'compact_boundary',
+        uuid: 'c1',
+        parentUuid: 'a5',
+        timestamp: new Date(t0 + 4_570_000).toISOString()
+      }),
       mkAssistant('a6', 'c1', t0 + 4_580_000, 'claude-opus-5-5', 15, 0, 9_500, 0) // compaction_rebuild
     ];
     fs.writeFileSync(sessionPath, records.join('\n') + '\n', 'utf8');

@@ -17,7 +17,10 @@ const AUTO_DAEMON_COOLDOWN_MS = 30_000;
 const POSIX_MAX_SOCK_BYTES = 100;
 
 function normalizeHomePath(raw = '') {
-  return String(raw || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  return String(raw || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '');
 }
 
 function normalizeWorkspacePath(raw = '') {
@@ -97,11 +100,7 @@ export function resolveFastIpcPipePath(options = {}) {
   if (Buffer.byteLength(candidate, 'utf8') <= POSIX_MAX_SOCK_BYTES) {
     return candidate;
   }
-  const sockHash = crypto
-    .createHash('sha1')
-    .update(`${runDir}\0${wsHash}`)
-    .digest('hex')
-    .slice(0, 16);
+  const sockHash = crypto.createHash('sha1').update(`${runDir}\0${wsHash}`).digest('hex').slice(0, 16);
   return path.posix.join('/tmp', `bo-${sockHash}.sock`);
 }
 

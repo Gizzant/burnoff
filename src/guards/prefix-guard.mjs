@@ -85,17 +85,10 @@ export function extractUsageMetrics(event = {}) {
 
   const cacheRead = Math.max(
     0,
-    Number(
-      u.cache_read_input_tokens ??
-        u.cachedTokens ??
-        u.cacheReadTokens ??
-        u.cached_tokens ??
-        0
-    ) || 0
+    Number(u.cache_read_input_tokens ?? u.cachedTokens ?? u.cacheReadTokens ?? u.cached_tokens ?? 0) || 0
   );
 
-  const explicitCreation =
-    u.cache_creation_input_tokens ?? u.cacheCreationTokens ?? u.cache_creation_tokens;
+  const explicitCreation = u.cache_creation_input_tokens ?? u.cacheCreationTokens ?? u.cache_creation_tokens;
   const cacheWrite5mTokens = Math.max(
     0,
     Number(
@@ -119,27 +112,19 @@ export function extractUsageMetrics(event = {}) {
   const splitCreation = cacheWrite5mTokens + cacheWrite1hTokens;
   const cacheCreation = Math.max(
     0,
-    explicitCreation !== undefined && explicitCreation !== null
-      ? Number(explicitCreation) || 0
-      : splitCreation || 0
+    explicitCreation !== undefined && explicitCreation !== null ? Number(explicitCreation) || 0 : splitCreation || 0
   );
-  const observedTtlTier =
-    cacheWrite1hTokens > 0 ? '1h' : cacheWrite5mTokens > 0 ? '5m' : null;
-  const speed = String(u.speed ?? event.speed ?? '').trim().toLowerCase();
+  const observedTtlTier = cacheWrite1hTokens > 0 ? '1h' : cacheWrite5mTokens > 0 ? '5m' : null;
+  const speed = String(u.speed ?? event.speed ?? '')
+    .trim()
+    .toLowerCase();
   const stopReason = String(event.stop_reason ?? event.message?.stop_reason ?? '')
     .trim()
     .toLowerCase();
 
-  const uncached = Math.max(
-    0,
-    Number(u.input_tokens ?? u.uncachedTokens ?? u.uncached_tokens ?? 0) || 0
-  );
+  const uncached = Math.max(0, Number(u.input_tokens ?? u.uncachedTokens ?? u.uncached_tokens ?? 0) || 0);
 
-  const rawPrompt =
-    u.promptTokens ??
-    u.prompt_tokens ??
-    event.promptTokens ??
-    event.context_window?.total_input_tokens;
+  const rawPrompt = u.promptTokens ?? u.prompt_tokens ?? event.promptTokens ?? event.context_window?.total_input_tokens;
   const promptTokens =
     rawPrompt !== undefined && rawPrompt !== null && Number.isFinite(Number(rawPrompt))
       ? Math.max(0, Number(rawPrompt))
@@ -168,21 +153,16 @@ export function extractUsageMetrics(event = {}) {
         0
     ) || 0
   );
-  const thinkingTokensEstimated = Boolean(
-    u.thinkingTokensEstimated ?? event.thinkingTokensEstimated ?? false
-  );
-  const outputTokens = Math.max(
-    0,
-    Number(u.output_tokens ?? u.outputTokens ?? u.completion_tokens ?? 0) || 0
-  );
+  const thinkingTokensEstimated = Boolean(u.thinkingTokensEstimated ?? event.thinkingTokensEstimated ?? false);
+  const outputTokens = Math.max(0, Number(u.output_tokens ?? u.outputTokens ?? u.completion_tokens ?? 0) || 0);
   const hasCacheUsageFields = Boolean(
     u.cache_read_input_tokens !== undefined ||
-      u.cache_creation_input_tokens !== undefined ||
-      u.cache_creation !== undefined ||
-      u.cacheReadTokens !== undefined ||
-      u.cacheCreationTokens !== undefined ||
-      u.cachedTokens !== undefined ||
-      u.cached_tokens !== undefined
+    u.cache_creation_input_tokens !== undefined ||
+    u.cache_creation !== undefined ||
+    u.cacheReadTokens !== undefined ||
+    u.cacheCreationTokens !== undefined ||
+    u.cachedTokens !== undefined ||
+    u.cached_tokens !== undefined
   );
 
   return {
@@ -349,7 +329,9 @@ export function readLatestTranscriptTailMeta(transcriptPath = '') {
  * from explicit event fields, live usage metrics, or the transcript JSONL tail.
  */
 export function resolveObservedTtlTier(event = {}, { transcriptPath = '' } = {}) {
-  const explicitTier = String(event.cacheTtlTier ?? event.cache_ttl_tier ?? '').trim().toLowerCase();
+  const explicitTier = String(event.cacheTtlTier ?? event.cache_ttl_tier ?? '')
+    .trim()
+    .toLowerCase();
   if (explicitTier === '1h' || explicitTier === '5m') return explicitTier;
 
   const usageTier = extractUsageMetrics(event).observedTtlTier;
@@ -525,13 +507,10 @@ function classifyInstalledPluginKinds(installPath = '') {
 
   const hasMcp =
     Boolean(
-      mcpFile &&
-        (hasNonEmptySection(mcpFile.mcpServers) ||
-          Object.keys(mcpFile).some((k) => k !== 'mcpServers'))
+      mcpFile && (hasNonEmptySection(mcpFile.mcpServers) || Object.keys(mcpFile).some((k) => k !== 'mcpServers'))
     ) || Boolean(manifest && hasNonEmptySection(manifest.mcpServers));
   const hasLsp =
-    Boolean(lspFile && Object.keys(lspFile).length > 0) ||
-    Boolean(manifest && hasNonEmptySection(manifest.lspServers));
+    Boolean(lspFile && Object.keys(lspFile).length > 0) || Boolean(manifest && hasNonEmptySection(manifest.lspServers));
 
   if (hasMcp) kinds.push('mcp');
   if (hasLsp) kinds.push('lsp');
@@ -640,7 +619,11 @@ export function computeThinkingConfigFingerprint({ cwd = '', homeDir = '', env =
     if (typeof doc?.alwaysThinkingEnabled === 'boolean') {
       always = doc.alwaysThinkingEnabled ? 'true' : 'false';
     }
-    if (doc?.maxThinkingTokens !== undefined && doc.maxThinkingTokens !== null && String(doc.maxThinkingTokens).trim() !== '') {
+    if (
+      doc?.maxThinkingTokens !== undefined &&
+      doc.maxThinkingTokens !== null &&
+      String(doc.maxThinkingTokens).trim() !== ''
+    ) {
       max = String(doc.maxThinkingTokens).trim();
     }
     if (doc?.env && doc.env.MAX_THINKING_TOKENS !== undefined && String(doc.env.MAX_THINKING_TOKENS).trim() !== '') {
@@ -671,12 +654,7 @@ function resolveEffort(event = {}, explicitEffort = '', env = undefined) {
  * Evaluates whether prompt tokens are approaching or crossing the active model's
  * global long-context pricing cliff (`BO-CLF-01`, default 90% warn ratio).
  */
-export function evaluatePreCliffAlarm({
-  model = '',
-  promptTokens = 0,
-  policy = null,
-  prior = null
-} = {}) {
+export function evaluatePreCliffAlarm({ model = '', promptTokens = 0, policy = null, prior = null } = {}) {
   const prevStage = prior?.lastCliffStage || null;
   if (!model || policy?.guards?.preCliffEnabled === false || !(promptTokens > 0)) {
     return { finding: null, nextCliffStage: prevStage };
@@ -687,8 +665,8 @@ export function evaluatePreCliffAlarm({
     return { finding: null, nextCliffStage: prevStage };
   }
 
-  const rawRatio = Number(policy?.guards?.preCliffWarnRatio ?? 0.90);
-  const warnRatio = Number.isFinite(rawRatio) && rawRatio > 0 && rawRatio < 1 ? rawRatio : 0.90;
+  const rawRatio = Number(policy?.guards?.preCliffWarnRatio ?? 0.9);
+  const warnRatio = Number.isFinite(rawRatio) && rawRatio > 0 && rawRatio < 1 ? rawRatio : 0.9;
   const warnAt = Math.floor(cliff * warnRatio);
 
   if (promptTokens > cliff) {
@@ -762,21 +740,20 @@ export function evaluatePrefixIntegrity({
   const incomingEffort = isSubagent ? '' : resolveEffort(event, explicitEffort, env);
   const effectiveModel = incomingModel || String(prior?.lastModel || '');
   const effectiveEffort = incomingEffort || String(prior?.lastEffort || '');
-  const incomingStreamKey =
-    incomingModel || incomingEffort ? `${effectiveModel}|${effectiveEffort}` : '';
+  const incomingStreamKey = incomingModel || incomingEffort ? `${effectiveModel}|${effectiveEffort}` : '';
 
   const hasPriorTurn = Boolean(
     prior &&
-      (Number(prior.promptCount || 0) >= 1 ||
-        Number(prior.lastTurnAtMs || 0) > 0 ||
-        prior.lastModel ||
-        prior.lastMcpFingerprint ||
-        prior.lastDenyRulesFingerprint ||
-        prior.lastFastMode ||
-        prior.lastPluginToolsetFingerprint ||
-        prior.lastThinkingConfigFingerprint ||
-        prior.lastCwd ||
-        Number(prior.lastPromptTokens || 0) > 0)
+    (Number(prior.promptCount || 0) >= 1 ||
+      Number(prior.lastTurnAtMs || 0) > 0 ||
+      prior.lastModel ||
+      prior.lastMcpFingerprint ||
+      prior.lastDenyRulesFingerprint ||
+      prior.lastFastMode ||
+      prior.lastPluginToolsetFingerprint ||
+      prior.lastThinkingConfigFingerprint ||
+      prior.lastCwd ||
+      Number(prior.lastPromptTokens || 0) > 0)
   );
 
   const explicitIdleMs = Number(event.idle_ms ?? event.idleMs);
@@ -797,8 +774,7 @@ export function evaluatePrefixIntegrity({
   // Legacy snapshots predate `fastHeaderSent`; a prior 'fast' turn means the header was already sent.
   const fastHeaderSentBefore =
     !fastCompactionReset &&
-    (prior?.fastHeaderSent === true ||
-      (prior?.fastHeaderSent === undefined && prior?.lastFastMode === 'fast'));
+    (prior?.fastHeaderSent === true || (prior?.fastHeaderSent === undefined && prior?.lastFastMode === 'fast'));
   const nextFastHeaderSent = fastHeaderSentBefore || incomingFastMode === 'fast';
   let thinkingConfigChanged = false;
 
@@ -806,9 +782,9 @@ export function evaluatePrefixIntegrity({
   if (hasPriorTurn) {
     toolsetChanged = Boolean(
       event.hadToolsetChange === true ||
-        event.hadMcpReload === true ||
-        (toolsetHash && prior.lastToolsetHash && toolsetHash !== prior.lastToolsetHash) ||
-        (mcpFingerprint && prior.lastMcpFingerprint && mcpFingerprint !== prior.lastMcpFingerprint)
+      event.hadMcpReload === true ||
+      (toolsetHash && prior.lastToolsetHash && toolsetHash !== prior.lastToolsetHash) ||
+      (mcpFingerprint && prior.lastMcpFingerprint && mcpFingerprint !== prior.lastMcpFingerprint)
     );
     if (toolsetChanged) {
       findings.push({
@@ -822,8 +798,8 @@ export function evaluatePrefixIntegrity({
 
     const denyRulesChanged = Boolean(
       typeof prior.lastDenyRulesFingerprint === 'string' &&
-        prior.lastDenyRulesFingerprint !== '' &&
-        denyFingerprint !== prior.lastDenyRulesFingerprint
+      prior.lastDenyRulesFingerprint !== '' &&
+      denyFingerprint !== prior.lastDenyRulesFingerprint
     );
     if (denyRulesChanged && isEagerToolLoadingActive({ cwd, homeDir, env })) {
       toolsetChanged = true;
@@ -837,8 +813,8 @@ export function evaluatePrefixIntegrity({
 
     const pluginToolsetChanged = Boolean(
       typeof prior.lastPluginToolsetFingerprint === 'string' &&
-        prior.lastPluginToolsetFingerprint !== '' &&
-        pluginToolsetFingerprint !== prior.lastPluginToolsetFingerprint
+      prior.lastPluginToolsetFingerprint !== '' &&
+      pluginToolsetFingerprint !== prior.lastPluginToolsetFingerprint
     );
     if (pluginToolsetChanged) {
       toolsetChanged = true;
@@ -851,18 +827,14 @@ export function evaluatePrefixIntegrity({
     }
 
     const cwdMoved = Boolean(
-      normalizedCwd &&
-        typeof prior.lastCwd === 'string' &&
-        prior.lastCwd !== '' &&
-        normalizedCwd !== prior.lastCwd
+      normalizedCwd && typeof prior.lastCwd === 'string' && prior.lastCwd !== '' && normalizedCwd !== prior.lastCwd
     );
     if (cwdMoved) {
       toolsetChanged = true;
       findings.push({
         detectorId: 'BO-MOD-02',
         subType: 'CWD_SESSION_MOVE',
-        reason:
-          `[Burnoff BO-MOD-02 Mid-Session Working Directory Move] Session working directory changed (${prior.lastCwd} -> ${normalizedCwd}, e.g., /cd), which can load project-scoped plugins/.mcp.json and invalidate the cached prompt prefix. Start a fresh session when switching repositories.`
+        reason: `[Burnoff BO-MOD-02 Mid-Session Working Directory Move] Session working directory changed (${prior.lastCwd} -> ${normalizedCwd}, e.g., /cd), which can load project-scoped plugins/.mcp.json and invalidate the cached prompt prefix. Start a fresh session when switching repositories.`
       });
     }
   }
@@ -875,8 +847,7 @@ export function evaluatePrefixIntegrity({
     // 5.5-generation / Fable 5.1+ models on first-party API keep the cache warm across effort-only
     // changes, so those must not raise a cache-invalidation warning (state is still updated).
     const effortOnlyChange = effortChanged && !modelChanged;
-    effortSwitchPreservesCache =
-      effortOnlyChange && effortChangePreservesCache({ model: effectiveModel, env });
+    effortSwitchPreservesCache = effortOnlyChange && effortChangePreservesCache({ model: effectiveModel, env });
     if (modelChanged || (effortChanged && !effortSwitchPreservesCache)) {
       const priorNonAdjacent = prevRecentModels.length > 1 ? prevRecentModels.slice(0, -1) : [];
       const isPingPong = Boolean(
@@ -947,8 +918,7 @@ export function evaluatePrefixIntegrity({
       findings.push({
         detectorId: 'BO-MOD-02',
         subType: 'THINKING_CONFIG_SWITCH',
-        reason:
-          `[Burnoff BO-MOD-02 Thinking Config Toggle] Thinking configuration changed mid-session (${prior.lastThinkingConfigFingerprint} -> ${thinkingConfigFingerprint}; alwaysThinkingEnabled / MAX_THINKING_TOKENS), invalidating the cached prompt prefix. Change thinking settings between sessions or after /compact.`
+        reason: `[Burnoff BO-MOD-02 Thinking Config Toggle] Thinking configuration changed mid-session (${prior.lastThinkingConfigFingerprint} -> ${thinkingConfigFingerprint}; alwaysThinkingEnabled / MAX_THINKING_TOKENS), invalidating the cached prompt prefix. Change thinking settings between sessions or after /compact.`
       });
     }
   }
@@ -977,11 +947,7 @@ export function evaluatePrefixIntegrity({
       u.cacheRead < prevPrompt * 0.5 &&
       rebuildTok >= 10_000;
     const resumeColdRebuild =
-      isPendingResume &&
-      prevPrompt >= 10_000 &&
-      u.promptTokens >= 10_000 &&
-      u.cacheRead === 0 &&
-      rebuildTok >= 10_000;
+      isPendingResume && prevPrompt >= 10_000 && u.promptTokens >= 10_000 && u.cacheRead === 0 && rebuildTok >= 10_000;
     if (standardColdRebuild || resumeColdRebuild) {
       if (isPendingResume) {
         findings.push({
@@ -1028,26 +994,15 @@ export function evaluatePrefixIntegrity({
 
   // 5. OpenAI TPM velocity advisory (BO-TPM-01): OpenAI counts cached input tokens 100% toward TPM
   let nextOpenAiEvents = Array.isArray(prior?.recentOpenAiInputEvents)
-    ? prior.recentOpenAiInputEvents.filter(
-        (e) => e && Number.isFinite(Number(e.ts)) && nowMs - Number(e.ts) <= 60_000
-      )
+    ? prior.recentOpenAiInputEvents.filter((e) => e && Number.isFinite(Number(e.ts)) && nowMs - Number(e.ts) <= 60_000)
     : [];
   let lastTpmWarnAtMs = prior?.lastTpmWarnAtMs || null;
   if (isOpenAiModel(effectiveModel) && u.promptTokens > 0) {
     nextOpenAiEvents.push({ ts: nowMs, tokens: u.promptTokens });
     nextOpenAiEvents = nextOpenAiEvents.slice(-32);
-    const rollingTpm = nextOpenAiEvents.reduce(
-      (sum, entry) => sum + Math.max(0, Number(entry.tokens || 0)),
-      0
-    );
-    const tpmWarnThreshold = Math.max(
-      10_000,
-      Number(policy?.guards?.openaiTpmWarnThreshold ?? 150_000)
-    );
-    if (
-      rollingTpm >= tpmWarnThreshold &&
-      (!lastTpmWarnAtMs || nowMs - Number(lastTpmWarnAtMs) >= 60_000)
-    ) {
+    const rollingTpm = nextOpenAiEvents.reduce((sum, entry) => sum + Math.max(0, Number(entry.tokens || 0)), 0);
+    const tpmWarnThreshold = Math.max(10_000, Number(policy?.guards?.openaiTpmWarnThreshold ?? 150_000));
+    if (rollingTpm >= tpmWarnThreshold && (!lastTpmWarnAtMs || nowMs - Number(lastTpmWarnAtMs) >= 60_000)) {
       lastTpmWarnAtMs = nowMs;
       findings.push({
         detectorId: 'BO-TPM-01',
@@ -1065,12 +1020,9 @@ export function evaluatePrefixIntegrity({
   const thinkShareWarn = Number(policy?.guards?.thinkingSpendWarnShare ?? 0.45);
   let lastThinkingWarnAtMs = prior?.lastThinkingWarnAtMs || null;
   const failureEscalation =
-    Number(prior?.consecutiveFailures || 0) >= 1 &&
-    u.thinkingTokens >= Math.floor(thinkTurnWarn * 0.5);
+    Number(prior?.consecutiveFailures || 0) >= 1 && u.thinkingTokens >= Math.floor(thinkTurnWarn * 0.5);
   const thinkShare =
-    u.thinkingTokens > 0 && u.outputTokens > 0
-      ? u.thinkingTokens / Math.max(1, u.thinkingTokens + u.outputTokens)
-      : 0;
+    u.thinkingTokens > 0 && u.outputTokens > 0 ? u.thinkingTokens / Math.max(1, u.thinkingTokens + u.outputTokens) : 0;
   const shareExceeded = u.thinkingTokens >= 2000 && thinkShare >= thinkShareWarn;
   if (
     u.thinkingTokens > 0 &&
@@ -1121,9 +1073,7 @@ export function evaluatePrefixIntegrity({
       const tailSig = tailMeta
         ? `${tailMeta.model}|${tailMeta.inputTokens}|${tailMeta.cacheRead}|${tailMeta.cacheCreation}|${tailMeta.stopReason}`
         : '';
-      const tailTotal = tailMeta
-        ? tailMeta.inputTokens + tailMeta.cacheRead + tailMeta.cacheCreation
-        : 0;
+      const tailTotal = tailMeta ? tailMeta.inputTokens + tailMeta.cacheRead + tailMeta.cacheCreation : 0;
       if (tailMeta && tailTotal > 0 && tailSig !== lastGatewayTailSig) {
         hasObservedTurn = true;
         lastGatewayTailSig = tailSig;
@@ -1138,9 +1088,7 @@ export function evaluatePrefixIntegrity({
     if (hasObservedTurn && obsPromptTokens >= 4096) {
       if (obsCacheRead === 0 && obsCacheCreation === 0) {
         gatewayZeroCacheStreak += 1;
-        gatewayCacheRequestedObserved = Boolean(
-          gatewayCacheRequestedObserved || obsPromptCacheRequested === true
-        );
+        gatewayCacheRequestedObserved = Boolean(gatewayCacheRequestedObserved || obsPromptCacheRequested === true);
         const gatewayMissingUsageFields = !obsHasCacheUsageFields;
         if (gatewayZeroCacheStreak >= 3 && gatewayZeroCacheStreak - lastGatewayWarnStreak >= 3) {
           lastGatewayWarnStreak = gatewayZeroCacheStreak;
@@ -1305,23 +1253,20 @@ export function evaluateModelSwitch({
   const prevPrompt = Math.max(0, Number(prior?.lastPromptTokens || 0));
   const prevCacheRead = Math.max(0, Number(prior?.lastCacheReadTokens || 0));
   const warmTokens = Math.max(prevPrompt, prevCacheRead);
-  const warmMinTokens = Math.max(
-    1000,
-    Number(policy?.guards?.modelSwitchWarmMinTokens ?? 10_000) || 10_000
-  );
+  const warmMinTokens = Math.max(1000, Number(policy?.guards?.modelSwitchWarmMinTokens ?? 10_000) || 10_000);
   const elapsedMs = prior?.lastTurnAtMs ? Math.max(0, nowMs - Number(prior.lastTurnAtMs)) : 0;
   const isWarmPrefix = warmTokens >= warmMinTokens && elapsedMs <= effectiveTtlMs;
 
   const recent = Array.isArray(prior?.recentModels) ? prior.recentModels : [];
   const isPingPong = Boolean(
     fromModel &&
-      recent.length > 1 &&
-      recent.slice(0, -1).some((entry) => entry?.model === toModel && entry.model !== fromModel)
+    recent.length > 1 &&
+    recent.slice(0, -1).some((entry) => entry?.model === toModel && entry.model !== fromModel)
   );
 
-  const switchSource = String(
-    event.source ?? event.switch_source ?? event.switchSource ?? event.reason ?? ''
-  ).trim().toLowerCase();
+  const switchSource = String(event.source ?? event.switch_source ?? event.switchSource ?? event.reason ?? '')
+    .trim()
+    .toLowerCase();
   const isAutoFallback =
     switchSource === 'auto' ||
     switchSource === 'auto_fallback' ||
@@ -1349,7 +1294,9 @@ export function evaluateModelSwitch({
     findings.push({ detectorId: 'BO-MOD-02', subType: 'WARM_CACHE_MODEL_SWITCH', reason: message });
   }
 
-  const action = String(policy?.guards?.modelSwitchAction ?? 'allow').trim().toLowerCase();
+  const action = String(policy?.guards?.modelSwitchAction ?? 'allow')
+    .trim()
+    .toLowerCase();
   const decision = !isPost && !isAutoFallback && findings.length > 0 && action === 'deny' ? 'deny' : 'allow';
 
   const nextStatePatch = {};

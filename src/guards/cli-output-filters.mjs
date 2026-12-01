@@ -13,12 +13,22 @@ const ERROR_OR_SUMMARY_RE =
   /(?:^|\b)(?:ERR!|ERROR|FAIL(?:ED|URES?)?|Traceback|panic:|error\[E\d+\]|warning:|ERESOLVE|EEXIST|ENOENT|EPERM|Summary:|Short test summary info|\d+\s+(?:failed|passed|skipped|error))|[A-Za-z0-9_]*(?:Error|Exception)\b|^\s*File\s+".*",\s+line\s+\d+|^\s*at\s+\S+.*:\d+/i;
 
 function extractPrimaryCommand(command = '') {
-  const tokens = String(command || '').trim().split(/\s+/).filter(Boolean);
+  const tokens = String(command || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
   let idx = 0;
-  while (idx < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]) || tokens[idx] === 'env' || tokens[idx] === 'sudo')) {
+  while (
+    idx < tokens.length &&
+    (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]) || tokens[idx] === 'env' || tokens[idx] === 'sudo')
+  ) {
     idx += 1;
   }
-  const bin = (tokens[idx] || '').split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
+  const bin = (tokens[idx] || '')
+    .split(/[\\/]/)
+    .pop()
+    .toLowerCase()
+    .replace(/\.exe$/, '');
   const sub = (tokens[idx + 1] || '').toLowerCase();
   return { bin, sub, full: tokens.slice(idx).join(' ') };
 }
@@ -117,11 +127,7 @@ function filterPytestOutput(rawOutput = '') {
       out.push(line);
       continue;
     }
-    if (
-      /^collected\s+\d+\s+items/i.test(line) ||
-      ERROR_OR_SUMMARY_RE.test(line) ||
-      /^={3,}/.test(line)
-    ) {
+    if (/^collected\s+\d+\s+items/i.test(line) || ERROR_OR_SUMMARY_RE.test(line) || /^={3,}/.test(line)) {
       out.push(line);
     }
   }
@@ -243,7 +249,12 @@ export function applyDeterministicCliFilter(command = '', rawOutput = '', option
     (bin === 'node' && /--test\b/.test(full)) ||
     ((bin === 'npm' || bin === 'pnpm' || bin === 'yarn' || bin === 'npx') && /\b(?:test|jest|vitest)\b/i.test(full))
   ) {
-    if (/\b(?:jest|vitest)\b/i.test(full) || /--test\b/.test(full) || /^\s*[✔✓✖]/m.test(rawStr) || /\bTest Files\b/.test(rawStr)) {
+    if (
+      /\b(?:jest|vitest)\b/i.test(full) ||
+      /--test\b/.test(full) ||
+      /^\s*[✔✓✖]/m.test(rawStr) ||
+      /\bTest Files\b/.test(rawStr)
+    ) {
       res = filterJsTestOutput(rawStr);
     } else if (bin === 'npm' || bin === 'pnpm' || bin === 'yarn') {
       res = filterPackageManagerOutput(rawStr);

@@ -268,9 +268,7 @@ function parseArgs(argv = process.argv.slice(2)) {
   return { runs, json };
 }
 
-const isEntry =
-  process.argv[1] &&
-  path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1]);
+const isEntry = process.argv[1] && path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1]);
 
 if (isEntry) {
   const args = parseArgs();

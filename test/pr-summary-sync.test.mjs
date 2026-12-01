@@ -189,10 +189,10 @@ test('producer -> ephemeral CI runner round-trip: pr-cost --write-summary hydrat
 
     const ciOut = makeCaptureStream();
     const ciErr = makeCaptureStream();
-    const ciCode = await runCli(
-      ['pr-cost', '--cwd', repoDir, '--home', emptyHomeB, '--base', 'main', '--json'],
-      { stdout: ciOut.stream, stderr: ciErr.stream }
-    );
+    const ciCode = await runCli(['pr-cost', '--cwd', repoDir, '--home', emptyHomeB, '--base', 'main', '--json'], {
+      stdout: ciOut.stream,
+      stderr: ciErr.stream
+    });
     assert.equal(ciCode, 0, ciErr.read());
 
     const hydrated = JSON.parse(ciOut.read());
@@ -216,7 +216,10 @@ test('producer -> ephemeral CI runner round-trip: pr-cost --write-summary hydrat
     });
     assert.equal(gateRes.verdict, 'PASS');
     assert.equal(gateRes.exitCode, 0);
-    assert.equal(gateRes.notices.some((n) => n.code === 'MISSING_TRANSCRIPTS'), false);
+    assert.equal(
+      gateRes.notices.some((n) => n.code === 'MISSING_TRANSCRIPTS'),
+      false
+    );
   } finally {
     if (prevCi !== undefined) process.env.CI = prevCi;
     else delete process.env.CI;
@@ -280,10 +283,10 @@ test('ci-gate --summary and --input pr-summary.json validate integrity and honor
 
     const outSummary = makeCaptureStream();
     const errSummary = makeCaptureStream();
-    const codeActionable = await runCli(
-      ['ci-gate', '--summary', summaryPath, '--cwd', tmpDir, '--strict', '--json'],
-      { stdout: outSummary.stream, stderr: errSummary.stream }
-    );
+    const codeActionable = await runCli(['ci-gate', '--summary', summaryPath, '--cwd', tmpDir, '--strict', '--json'], {
+      stdout: outSummary.stream,
+      stderr: errSummary.stream
+    });
     assert.equal(codeActionable, 0, errSummary.read());
     const actionableGate = JSON.parse(outSummary.read());
     assert.equal(actionableGate.verdict, 'PASS');

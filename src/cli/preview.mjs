@@ -219,16 +219,14 @@ export function runQuickPreview({
       scanned: startupReport !== null,
       skippedReason: startupSkippedReason,
       issueCount: Number(startupReport?.summary?.issueCount || lints.length || 0),
-      estimatedTurn0ReclaimableTokens: Number(
-        startupReport?.summary?.estimatedTurn0ReclaimableTokens || 0
-      ),
-      estimatedWeeklySavingsUsd: Number(
-        startupReport?.summary?.estimatedWeeklySavingsUsd || 0
-      ),
+      estimatedTurn0ReclaimableTokens: Number(startupReport?.summary?.estimatedTurn0ReclaimableTokens || 0),
+      estimatedWeeklySavingsUsd: Number(startupReport?.summary?.estimatedWeeklySavingsUsd || 0),
       topLints: lints.slice(0, 3).map((l) => ({
         ruleId: l.ruleId || l.id || 'BO-CFG',
         severity: l.severity || 'warn',
-        message: String(l.message || l.summary || l.detail || '').replace(/\s+/g, ' ').trim()
+        message: String(l.message || l.summary || l.detail || '')
+          .replace(/\s+/g, ' ')
+          .trim()
       }))
     }
   };
@@ -286,9 +284,7 @@ export function formatPreviewReceipt(report = {}) {
         `  Saved     : $${Number(tr.ledgerAvoidedUsd).toFixed(2)} (${Number(tr.ledgerAvoidedTokens || 0).toLocaleString('en-US')} tok avoided)`
       );
     } else if (tr.estimatedMissedUsd >= 0.05) {
-      lines.push(
-        `  Reclaim   : ~$${Number(tr.estimatedMissedUsd).toFixed(2)} est. uncached prefill waste`
-      );
+      lines.push(`  Reclaim   : ~$${Number(tr.estimatedMissedUsd).toFixed(2)} est. uncached prefill waste`);
     }
   }
 

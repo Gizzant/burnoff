@@ -254,8 +254,7 @@ export function readAntigravityConversationDbMetrics(dbPath, options = {}) {
     return { ok: false, reason: 'missing_db', dbPath: dbPath || '', stepCount: 0, steps: [] };
   }
   const resolved = path.resolve(dbPath);
-  const DbCtor =
-    options.DatabaseSyncClass !== undefined ? options.DatabaseSyncClass : getDatabaseSyncClass();
+  const DbCtor = options.DatabaseSyncClass !== undefined ? options.DatabaseSyncClass : getDatabaseSyncClass();
   if (!DbCtor) {
     return { ok: false, reason: 'sqlite_unavailable', dbPath: resolved, stepCount: 0, steps: [] };
   }
@@ -271,7 +270,9 @@ export function readAntigravityConversationDbMetrics(dbPath, options = {}) {
     let sessionId = path.basename(resolved, '.db');
     let trajectoryType = null;
     try {
-      const metaRow = db.prepare('SELECT trajectory_id, cascade_id, trajectory_type, source FROM trajectory_meta LIMIT 1').get();
+      const metaRow = db
+        .prepare('SELECT trajectory_id, cascade_id, trajectory_type, source FROM trajectory_meta LIMIT 1')
+        .get();
       if (metaRow) {
         if (metaRow.cascade_id) sessionId = String(metaRow.cascade_id);
         if (metaRow.trajectory_type !== undefined && metaRow.trajectory_type !== null) {
@@ -336,7 +337,8 @@ export function readAntigravityConversationDbMetrics(dbPath, options = {}) {
     for (const row of stepRows) {
       const rowIdx = Number(row.idx);
       const meta = decodeAntigravityStepMetadata(row.metadata);
-      const stepType = hasStepType && row.step_type !== undefined && row.step_type !== null ? Number(row.step_type) : null;
+      const stepType =
+        hasStepType && row.step_type !== undefined && row.step_type !== null ? Number(row.step_type) : null;
       const status = hasStatus && row.status !== undefined && row.status !== null ? Number(row.status) : null;
       const errorDetailsText = hasErrorDetails ? decodeErrorDetailsText(row.error_details) : null;
 
@@ -386,7 +388,13 @@ export function readAntigravityConversationDbMetrics(dbPath, options = {}) {
       pendingCompaction = false;
     }
 
-    if (stepRows.length > 0 && steps.length === 0 && compactionStepIndices.length === 0 && errorSteps.length === 0 && hasStepType) {
+    if (
+      stepRows.length > 0 &&
+      steps.length === 0 &&
+      compactionStepIndices.length === 0 &&
+      errorSteps.length === 0 &&
+      hasStepType
+    ) {
       return {
         ok: false,
         reason: 'schema_changed_fallback',
@@ -478,7 +486,11 @@ export function validateAntigravityDbCounters(dbResult) {
  * Safely merges Antigravity `<uuid>.db` counters/timings with `transcript.jsonl` metadata
  * using field-level single-source authority (never sums `.db` and `.jsonl` counters).
  */
-export function mergeAntigravitySessionSources({ sessionId = 'antigravity-session', dbResult = null, transcriptParsed = null } = {}) {
+export function mergeAntigravitySessionSources({
+  sessionId = 'antigravity-session',
+  dbResult = null,
+  transcriptParsed = null
+} = {}) {
   const transcriptSteps = Array.isArray(transcriptParsed?.steps) ? transcriptParsed.steps : [];
 
   if (!dbResult || dbResult.reason === 'missing_db') {
@@ -524,7 +536,8 @@ export function mergeAntigravitySessionSources({ sessionId = 'antigravity-sessio
 
     const thinkingTokens = Number(tStep?.thinkingTokens || 0);
     const createdAt = dbStep.createdMs != null ? new Date(dbStep.createdMs).toISOString() : (tStep?.createdAt ?? null);
-    const finishedAt = dbStep.finishedMs != null ? new Date(dbStep.finishedMs).toISOString() : (tStep?.finishedAt ?? null);
+    const finishedAt =
+      dbStep.finishedMs != null ? new Date(dbStep.finishedMs).toISOString() : (tStep?.finishedAt ?? null);
 
     mergedSteps.push({
       ...(tStep || {}),
@@ -700,13 +713,13 @@ function normalizeOtelGenAiSpan(rawSpan) {
   }
 
   let ttftMs = null;
-  const ttftSec = parseFinitePos(attrs['gen_ai.server.time_to_first_token'] ?? attrs['gen_ai.client.time_to_first_token']);
+  const ttftSec = parseFinitePos(
+    attrs['gen_ai.server.time_to_first_token'] ?? attrs['gen_ai.client.time_to_first_token']
+  );
   if (ttftSec !== null) {
     ttftMs = Number((ttftSec * 1000).toFixed(2));
   } else {
-    ttftMs = parseFinitePos(
-      attrs['gen_ai.server.time_to_first_token_ms'] ?? rawSpan.ttftMs ?? rawSpan.ttft_ms
-    );
+    ttftMs = parseFinitePos(attrs['gen_ai.server.time_to_first_token_ms'] ?? rawSpan.ttftMs ?? rawSpan.ttft_ms);
   }
 
   const tokensPerSec =

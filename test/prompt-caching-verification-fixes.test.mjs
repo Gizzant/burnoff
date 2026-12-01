@@ -88,7 +88,10 @@ test('fast mode: legacy snapshot with lastFastMode=fast and compaction-boundary 
     };
     // Legacy state (no fastHeaderSent): fast -> standard -> fast must not fire.
     const offRes = evaluatePrefixIntegrity({
-      event: { model: 'claude-opus-5-5', usage: { cache_read_input_tokens: 59_500, input_tokens: 100, speed: 'standard' } },
+      event: {
+        model: 'claude-opus-5-5',
+        usage: { cache_read_input_tokens: 59_500, input_tokens: 100, speed: 'standard' }
+      },
       prior: legacyPrior,
       cwd: tmp,
       homeDir: path.join(tmp, 'home'),

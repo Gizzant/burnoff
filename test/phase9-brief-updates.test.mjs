@@ -15,11 +15,13 @@ import {
 import { runSessionLifecycleHook } from '../src/guards/session-hook.mjs';
 import { runPreToolUseHook } from '../src/guards/pre-tool-engine.mjs';
 import { evaluateDet08EditIntegrityGuard, countTestAssertions } from '../src/guards/phase5-detectors.mjs';
-import { buildClaudeHooksConfig, buildClaudePluginHooksManifest, initBurnoff, uninstallBurnoff } from '../src/cli/init.mjs';
 import {
-  CLAUDE_WORKTREE_DEDUP_MIN_VERSION,
-  runClaudeStartupAudit
-} from '../src/cli/startup-audit.mjs';
+  buildClaudeHooksConfig,
+  buildClaudePluginHooksManifest,
+  initBurnoff,
+  uninstallBurnoff
+} from '../src/cli/init.mjs';
+import { CLAUDE_WORKTREE_DEDUP_MIN_VERSION, runClaudeStartupAudit } from '../src/cli/startup-audit.mjs';
 import { resolveModelRateCard, valuateCall } from '../src/config/pricing.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -54,7 +56,10 @@ test('BO-CMP-01: records scrubbed recent pass/fail commands across PreCompact ->
         sid,
         {
           toolName: 'Bash',
-          command: i === 9 ? 'curl -H "Authorization: Bearer sk-live-secretvalue1234567890abcd" https://api.test' : `npm run check-${i}`,
+          command:
+            i === 9
+              ? 'curl -H "Authorization: Bearer sk-live-secretvalue1234567890abcd" https://api.test'
+              : `npm run check-${i}`,
           failed: i % 3 === 0,
           nowMs: t0 + i * 100
         },
@@ -237,7 +242,10 @@ test('BO-CFG-13 warns on Claude Code < 2.1.332 with .claude/worktrees and passes
       repoOnly: true,
       claudeCodeVersion: '2.1.332'
     });
-    assert.equal(fixedRes.lints.some((l) => l.ruleId === 'BO-CFG-13'), false);
+    assert.equal(
+      fixedRes.lints.some((l) => l.ruleId === 'BO-CFG-13'),
+      false
+    );
 
     fs.rmSync(path.join(dir, '.claude', 'worktrees'), { recursive: true, force: true });
     const noWtRes = runClaudeStartupAudit({
@@ -246,7 +254,10 @@ test('BO-CFG-13 warns on Claude Code < 2.1.332 with .claude/worktrees and passes
       repoOnly: true,
       claudeCodeVersion: '2.1.331'
     });
-    assert.equal(noWtRes.lints.some((l) => l.ruleId === 'BO-CFG-13'), false);
+    assert.equal(
+      noWtRes.lints.some((l) => l.ruleId === 'BO-CFG-13'),
+      false
+    );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -337,14 +348,15 @@ test('BO-CFG-14 and BO-CFG-15 emit info-only notes and keep summary.issueCount =
   const dir = makeTmpDir();
   try {
     fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
-    fs.writeFileSync(path.join(dir, '.claude', 'settings.json'), JSON.stringify({
-      enabledPlugins: { 'typescript-lsp@official': true },
-      hooks: {
-        PreToolUse: [
-          { matcher: 'Edit|Write', hooks: [{ type: 'command', command: 'npx tsc --noEmit' }] }
-        ]
-      }
-    }));
+    fs.writeFileSync(
+      path.join(dir, '.claude', 'settings.json'),
+      JSON.stringify({
+        enabledPlugins: { 'typescript-lsp@official': true },
+        hooks: {
+          PreToolUse: [{ matcher: 'Edit|Write', hooks: [{ type: 'command', command: 'npx tsc --noEmit' }] }]
+        }
+      })
+    );
 
     // With explicit cleanupPeriodDays missing in user settings (~/.claude/settings.json)
     const homeDir = path.join(dir, 'home');

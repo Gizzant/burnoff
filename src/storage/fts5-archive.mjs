@@ -9,12 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getHomeDir, getBurnoffCacheDir } from '../config/paths.mjs';
-import {
-  detectLegacyFallbackDb,
-  getDatabaseSyncClass,
-  isSqliteUnavailable,
-  openBurnoffDb
-} from './sqlite-client.mjs';
+import { detectLegacyFallbackDb, getDatabaseSyncClass, isSqliteUnavailable, openBurnoffDb } from './sqlite-client.mjs';
 import { recordInterventionSavings } from './ledger.mjs';
 import { redactSecretsPure } from '../guards/credential-scrubber.mjs';
 
@@ -34,10 +29,8 @@ export function isCompressibleCliCommand(command = '') {
   return FTS5_COMPRESSOR_CONSTANTS.TARGET_COMMAND_REGEX.test(String(command || ''));
 }
 
-const POWERSHELL_HEREDOC_OR_SEARCH_RE =
-  /(?:(?:^|[\s;|&])@['"]|\b(?:select-string|get-childitem|gci)\b)/i;
-const BOUNDED_PIPE_FILTER_RE =
-  /\|\s*(?:head|tail|sed|awk|cut|wc|grep|egrep|fgrep|rg|ripgrep|jq)\b/i;
+const POWERSHELL_HEREDOC_OR_SEARCH_RE = /(?:(?:^|[\s;|&])@['"]|\b(?:select-string|get-childitem|gci)\b)/i;
+const BOUNDED_PIPE_FILTER_RE = /\|\s*(?:head|tail|sed|awk|cut|wc|grep|egrep|fgrep|rg|ripgrep|jq)\b/i;
 const INLINE_SCRIPT_OR_HEREDOC_RE =
   /\b(?:node(?:\.exe)?\s+(?:-[ep]\b|--eval\b|--print\b)|python3?(?:\.exe)?\s+(?:-c\b|-\s*<<|<<))|\bcat\s*>\s*\S+[\s\S]*<</i;
 const FILE_INSPECTION_SEGMENT_RE =
@@ -100,17 +93,17 @@ export function classifyCliCommandFamily(command = '') {
 }
 
 function pushUniqueBounded(arr, item, maxLen, sliceLen = 140) {
-  const cleaned = String(item || '').trim().slice(0, sliceLen);
+  const cleaned = String(item || '')
+    .trim()
+    .slice(0, sliceLen);
   if (!cleaned || arr.includes(cleaned) || arr.length >= maxLen) return;
   arr.push(cleaned);
 }
 
-export function buildDeterministicSummary(rawOutput = '', {
-  command = 'pytest',
-  exitCode = 1,
-  turnId = 'turn-1',
-  maxLines = FTS5_COMPRESSOR_CONSTANTS.MAX_SUMMARY_LINES
-} = {}) {
+export function buildDeterministicSummary(
+  rawOutput = '',
+  { command = 'pytest', exitCode = 1, turnId = 'turn-1', maxLines = FTS5_COMPRESSOR_CONSTANTS.MAX_SUMMARY_LINES } = {}
+) {
   const lines = String(rawOutput || '').split(/\r?\n/);
   const family = classifyCliCommandFamily(command);
   const queryHandleLine = `FTS5 Query Handle: npx burnoff search ${turnId} "<keyword>" (full output archived; do not re-run)`;
@@ -155,7 +148,10 @@ export function buildDeterministicSummary(rawOutput = '', {
     for (const rawLine of lines) {
       const line = rawLine.trim();
       if (!line) continue;
-      if (/\b(ERROR|FATAL|panic:|CrashLoopBackOff|ImagePullBackOff|ErrImagePull|OOMKilled|FAILED|fail)\b/i.test(line) || /^[✗✖X]\s+/.test(line)) {
+      if (
+        /\b(ERROR|FATAL|panic:|CrashLoopBackOff|ImagePullBackOff|ErrImagePull|OOMKilled|FAILED|fail)\b/i.test(line) ||
+        /^[✗✖X]\s+/.test(line)
+      ) {
         pushUniqueBounded(errors, line, 12);
       } else if (/^(#\d+\s+(?:DONE|ERROR)|Step\s+\d+\/\d+|NAME\s+READY|Successfully\s+(?:built|tagged))/i.test(line)) {
         pushUniqueBounded(stages, line, 6);
@@ -228,7 +224,9 @@ export function buildDeterministicSummary(rawOutput = '', {
       const line = rawLine.trim();
       if (!line) continue;
       if (
-        /\b(ERROR|FATAL|WARN|WARNING|Exception|AssertionError|TypeError|ReferenceError|SyntaxError|ERR!|FAILED|fail)\b/i.test(line) ||
+        /\b(ERROR|FATAL|WARN|WARNING|Exception|AssertionError|TypeError|ReferenceError|SyntaxError|ERR!|FAILED|fail)\b/i.test(
+          line
+        ) ||
         /^(?:ℹ\s*(?:tests|suites|pass|fail)\b|#\s*(?:tests|suites|pass|fail)\b)/i.test(line)
       ) {
         pushUniqueBounded(errors, line, 10, 240);
@@ -308,7 +306,8 @@ export function buildDeterministicSummary(rawOutput = '', {
         /\bMakefile:\d+/.test(line) ||
         /^\d+:\d+\s+(?:error|warning)\s+/i.test(line) ||
         /\berror\[E\d+\]:/i.test(line) ||
-        (family === 'lint_build' && /^[A-Za-z0-9_./\\-]+\.(?:py|ts|tsx|js|mjs|cjs|rs|go|jsx|java|kt|cs|cpp|c)$/.test(line)))
+        (family === 'lint_build' &&
+          /^[A-Za-z0-9_./\\-]+\.(?:py|ts|tsx|js|mjs|cjs|rs|go|jsx|java|kt|cs|cpp|c)$/.test(line)))
     ) {
       pushUniqueBounded(fileLineTraces, line, 9, 180);
     }
@@ -350,7 +349,10 @@ export function buildDeterministicSummary(rawOutput = '', {
     }
 
     out.push(`File:Line Tracebacks & Assertions:`);
-    const combinedTraces = [...new Set([...fileLineTraces, ...assertionLines])].slice(summaryLines.length > 0 ? 0 : 0, summaryLines.length > 0 ? 8 : 10);
+    const combinedTraces = [...new Set([...fileLineTraces, ...assertionLines])].slice(
+      summaryLines.length > 0 ? 0 : 0,
+      summaryLines.length > 0 ? 8 : 10
+    );
     if (combinedTraces.length > 0) {
       for (const tr of combinedTraces) out.push(`  ${tr}`);
     } else {
@@ -493,17 +495,12 @@ export function compressCliOutputFts5Sync({
     `);
 
     const createdAt = new Date().toISOString();
-    db.prepare(`
+    db.prepare(
+      `
       INSERT INTO tool_logs (session_id, turn_id, command, exit_code, raw_output, created_at)
       VALUES (?, ?, ?, ?, ?, ?)
-    `).run(
-      String(sessionId),
-      String(turnId),
-      String(command),
-      String(exitCode),
-      rawStr,
-      createdAt
-    );
+    `
+    ).run(String(sessionId), String(turnId), String(command), String(exitCode), rawStr, createdAt);
 
     try {
       pruneExpiredFts5LogsSync(db, Date.now(), Number(retentionDays ?? 30), { allowVacuum: false });
@@ -581,12 +578,7 @@ export async function compressToolOutputWithFts5(options = {}) {
  * Defers synchronous `VACUUM` by default unless `options.allowVacuum` (or `options.force` when
  * `allowVacuum` is omitted) is true; live `PostToolUse` writes mark `vacuum_needed=1` for `doctor --gc`.
  */
-export function pruneExpiredFts5LogsSync(
-  db,
-  nowMs = Date.now(),
-  retentionDays = 30,
-  options = {}
-) {
+export function pruneExpiredFts5LogsSync(db, nowMs = Date.now(), retentionDays = 30, options = {}) {
   if (!db || typeof db.exec !== 'function' || typeof db.prepare !== 'function') {
     return { skipped: true, deletedRows: 0, vacuumed: false, vacuumPending: false };
   }
@@ -628,13 +620,10 @@ export function pruneExpiredFts5LogsSync(
   return { skipped: false, deletedRows, vacuumed, vacuumPending, cutoffIso };
 }
 
-export async function searchToolLogsFts5(dbPath, {
-  turnId = '',
-  keyword = '',
-  limit = 10,
-  homeDir = null,
-  DatabaseSync = null
-} = {}) {
+export async function searchToolLogsFts5(
+  dbPath,
+  { turnId = '', keyword = '', limit = 10, homeDir = null, DatabaseSync = null } = {}
+) {
   const resolvedDbPath = dbPath || getDefaultToolLogsDbPath(homeDir);
   const legacyFallback = detectLegacyFallbackDb(resolvedDbPath);
   const hasSqlite = Boolean(DatabaseSync || getDatabaseSyncClass());
@@ -670,41 +659,63 @@ export async function searchToolLogsFts5(dbPath, {
         ...(legacyFallback.exists ? { legacyFallbackPath: legacyFallback.path } : {})
       };
     }
-    const cleanKeyword = String(keyword || '').replace(/[^A-Za-z0-9_./:-]/g, ' ').trim();
+    const cleanKeyword = String(keyword || '')
+      .replace(/[^A-Za-z0-9_./:-]/g, ' ')
+      .trim();
     const maxLimit = Math.max(1, Number(limit) || 10);
     const cleanTurnId = turnId ? String(turnId) : '';
 
     let rows = [];
     if (cleanKeyword) {
-      const ftsToken = cleanKeyword.split(/\s+/).filter(Boolean).map((t) => `"${t}"`).join(' AND ');
+      const ftsToken = cleanKeyword
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((t) => `"${t}"`)
+        .join(' AND ');
       if (cleanTurnId) {
-        rows = db.prepare(`
+        rows = db
+          .prepare(
+            `
           SELECT session_id AS sessionId, turn_id AS turnId, command, exit_code AS exitCode, raw_output AS rawOutput, created_at AS createdAt
           FROM tool_logs
           WHERE turn_id = ? AND tool_logs MATCH ?
           LIMIT ?
-        `).all(cleanTurnId, ftsToken, maxLimit);
+        `
+          )
+          .all(cleanTurnId, ftsToken, maxLimit);
       } else {
-        rows = db.prepare(`
+        rows = db
+          .prepare(
+            `
           SELECT session_id AS sessionId, turn_id AS turnId, command, exit_code AS exitCode, raw_output AS rawOutput, created_at AS createdAt
           FROM tool_logs
           WHERE tool_logs MATCH ?
           LIMIT ?
-        `).all(ftsToken, maxLimit);
+        `
+          )
+          .all(ftsToken, maxLimit);
       }
     } else if (cleanTurnId) {
-      rows = db.prepare(`
+      rows = db
+        .prepare(
+          `
         SELECT session_id AS sessionId, turn_id AS turnId, command, exit_code AS exitCode, raw_output AS rawOutput, created_at AS createdAt
         FROM tool_logs
         WHERE turn_id = ?
         LIMIT ?
-      `).all(cleanTurnId, maxLimit);
+      `
+        )
+        .all(cleanTurnId, maxLimit);
     } else {
-      rows = db.prepare(`
+      rows = db
+        .prepare(
+          `
         SELECT session_id AS sessionId, turn_id AS turnId, command, exit_code AS exitCode, raw_output AS rawOutput, created_at AS createdAt
         FROM tool_logs
         LIMIT ?
-      `).all(maxLimit);
+      `
+        )
+        .all(maxLimit);
     }
 
     const matchedLines = [];
@@ -776,10 +787,14 @@ export function getFts5CompressionStats(dbPath = null, { DatabaseSync = null, ho
         formattedSavedK: '0.0k'
       };
     }
-    const row = db.prepare(`
+    const row = db
+      .prepare(
+        `
       SELECT count(*) as count, coalesce(sum(length(raw_output)), 0) as totalBytes
       FROM tool_logs
-    `).get();
+    `
+      )
+      .get();
 
     const count = Number(row?.count || 0);
     const totalBytes = Number(row?.totalBytes || 0);

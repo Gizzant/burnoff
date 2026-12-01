@@ -51,7 +51,7 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
   const savedUsd = Number(summary?.totalSavedUSD || 0);
   const guardCount = Number(summary?.categories?.loopAndReadGuarded?.count || 0);
   const savedSeg =
-    savedUsd >= 0.10
+    savedUsd >= 0.1
       ? `7d saved: ${formatCompactTokens(savedTokens)} tok (${formatUsd(savedUsd)})`
       : `7d saved: ${formatCompactTokens(savedTokens)} tok`;
 
@@ -63,15 +63,9 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
   }
 
   const telemetryOpt = options.telemetry || payload.telemetry || payload.metrics || {};
-  const modelId = String(
-    payload.model?.id || payload.model?.display_name || payload.model || telemetryOpt.model || ''
-  );
+  const modelId = String(payload.model?.id || payload.model?.display_name || payload.model || telemetryOpt.model || '');
   const usageObj =
-    payload.context_window?.current_usage ||
-    payload.usage ||
-    payload.token_usage ||
-    telemetryOpt.usage ||
-    null;
+    payload.context_window?.current_usage || payload.usage || payload.token_usage || telemetryOpt.usage || null;
   const acct = usageObj && typeof usageObj === 'object' ? normalizeCacheTokenAccounting(usageObj, modelId) : null;
   if (acct && acct.hitRate !== null && acct.totalPrompt > 0) {
     parts.push(`hit: ${Math.round(acct.hitRate * 100)}%`);
@@ -95,11 +89,11 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
   const contextTokens =
     Math.max(
       Number(acct?.totalPrompt || 0),
-      Number.isFinite(explicitUsagePromptTokens) && explicitUsagePromptTokens > 0
-        ? explicitUsagePromptTokens
-        : 0
+      Number.isFinite(explicitUsagePromptTokens) && explicitUsagePromptTokens > 0 ? explicitUsagePromptTokens : 0
     ) ||
-    Number(payload.context_window?.current_tokens ?? payload.context_window?.used_tokens ?? telemetryOpt.contextTokens ?? 0);
+    Number(
+      payload.context_window?.current_tokens ?? payload.context_window?.used_tokens ?? telemetryOpt.contextTokens ?? 0
+    );
   if (
     isGemini4 &&
     isAntigravity &&
@@ -110,12 +104,10 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
     parts.push(`clamp: ${Math.round(contextTokens / 1000)}k/256k`);
   }
 
-  const cliffThreshold = modelId ? Number(resolveModelRateCard({ model: modelId, promptTokens: contextTokens })?.cliffThresholdTokens || 0) : 0;
-  if (
-    cliffThreshold > 0 &&
-    Number.isFinite(contextTokens) &&
-    contextTokens >= Math.floor(cliffThreshold * 0.90)
-  ) {
+  const cliffThreshold = modelId
+    ? Number(resolveModelRateCard({ model: modelId, promptTokens: contextTokens })?.cliffThresholdTokens || 0)
+    : 0;
+  if (cliffThreshold > 0 && Number.isFinite(contextTokens) && contextTokens >= Math.floor(cliffThreshold * 0.9)) {
     const crossedTag = contextTokens > cliffThreshold ? ' 2x!' : '!';
     parts.push(`cliff: ${Math.round(contextTokens / 1000)}k/${Math.round(cliffThreshold / 1000)}k${crossedTag}`);
   }
@@ -156,9 +148,7 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
     if (snap && typeof snap === 'object') {
       const lastTurnAtMs = Number(snap.lastTurnAtMs || 0);
       if (Number.isFinite(lastTurnAtMs) && lastTurnAtMs > 0) {
-        const ttlTier = String(
-          options.cacheTtlTier || payload.cacheTtlTier || snap.cacheTtlTier || '5m'
-        ).toLowerCase();
+        const ttlTier = String(options.cacheTtlTier || payload.cacheTtlTier || snap.cacheTtlTier || '5m').toLowerCase();
         const effectiveTtlMs = ttlTier === '1h' ? 60 * 60 * 1000 : 5 * 60 * 1000;
         const remMs = effectiveTtlMs - Math.max(0, nowMs - lastTurnAtMs);
         if (remMs <= 0) {

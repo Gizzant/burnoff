@@ -14,25 +14,119 @@ import { auditClaudeSessions, formatAuditReport } from '../src/cli/audit.mjs';
 test('Rank 3: Gemini 4 2,050-token append floor and upstream eviction cliffs reconcile 100%', () => {
   const T0 = 1_795_500_000;
   const calls = [
-    { conv: 'g4-1', idx: 0, model: 'gemini-4-neon', label: 'Gemini 4 Neon (High)', uncached: 40_000, cacheRead: 0, output: 100, start: T0, end: T0 + 2 },
+    {
+      conv: 'g4-1',
+      idx: 0,
+      model: 'gemini-4-neon',
+      label: 'Gemini 4 Neon (High)',
+      uncached: 40_000,
+      cacheRead: 0,
+      output: 100,
+      start: T0,
+      end: T0 + 2
+    },
     // Append floor (1,500 <= 2,050)
-    { conv: 'g4-1', idx: 1, model: 'gemini-4-neon', label: 'Gemini 4 Neon (High)', uncached: 1_500, cacheRead: 40_000, output: 100, start: T0 + 10, end: T0 + 12 },
+    {
+      conv: 'g4-1',
+      idx: 1,
+      model: 'gemini-4-neon',
+      label: 'Gemini 4 Neon (High)',
+      uncached: 1_500,
+      cacheRead: 40_000,
+      output: 100,
+      start: T0 + 10,
+      end: T0 + 12
+    },
     // Short gap Neon cliff (28s <= 60s)
-    { conv: 'g4-1', idx: 2, model: 'gemini-4-neon', label: 'Gemini 4 Neon (High)', uncached: 42_000, cacheRead: 0, output: 100, start: T0 + 40, end: T0 + 42 },
+    {
+      conv: 'g4-1',
+      idx: 2,
+      model: 'gemini-4-neon',
+      label: 'Gemini 4 Neon (High)',
+      uncached: 42_000,
+      cacheRead: 0,
+      output: 100,
+      start: T0 + 40,
+      end: T0 + 42
+    },
     // Shard cut (18,753 cached)
-    { conv: 'g4-2', idx: 0, model: 'gemini-4-carbon', label: 'Gemini 4 Carbon (High)', uncached: 60_000, cacheRead: 0, output: 100, start: T0, end: T0 + 2 },
-    { conv: 'g4-2', idx: 1, model: 'gemini-4-carbon', label: 'Gemini 4 Carbon (High)', uncached: 42_000, cacheRead: 18_753, output: 100, start: T0 + 90, end: T0 + 92 },
+    {
+      conv: 'g4-2',
+      idx: 0,
+      model: 'gemini-4-carbon',
+      label: 'Gemini 4 Carbon (High)',
+      uncached: 60_000,
+      cacheRead: 0,
+      output: 100,
+      start: T0,
+      end: T0 + 2
+    },
+    {
+      conv: 'g4-2',
+      idx: 1,
+      model: 'gemini-4-carbon',
+      label: 'Gemini 4 Carbon (High)',
+      uncached: 42_000,
+      cacheRead: 18_753,
+      output: 100,
+      start: T0 + 90,
+      end: T0 + 92
+    },
     // +701 server injection
-    { conv: 'g4-3', idx: 0, model: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (High)', uncached: 30_000, cacheRead: 0, output: 100, start: T0, end: T0 + 2 },
-    { conv: 'g4-3', idx: 1, model: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (High)', uncached: 30_701, cacheRead: 0, output: 100, start: T0 + 90, end: T0 + 92 },
+    {
+      conv: 'g4-3',
+      idx: 0,
+      model: 'gemini-4-hydrogen',
+      label: 'Gemini 4 Hydrogen (High)',
+      uncached: 30_000,
+      cacheRead: 0,
+      output: 100,
+      start: T0,
+      end: T0 + 2
+    },
+    {
+      conv: 'g4-3',
+      idx: 1,
+      model: 'gemini-4-hydrogen',
+      label: 'Gemini 4 Hydrogen (High)',
+      uncached: 30_701,
+      cacheRead: 0,
+      output: 100,
+      start: T0 + 90,
+      end: T0 + 92
+    },
     // Local mutation guard
-    { conv: 'g4-4', idx: 0, model: 'gemini-4-neon', label: 'Gemini 4 Neon (High)', uncached: 40_000, cacheRead: 0, output: 100, start: T0, end: T0 + 2 },
-    { conv: 'g4-4', idx: 1, model: 'gemini-4-neon', label: 'Gemini 4 Neon (High)', uncached: 40_500, cacheRead: 0, output: 100, start: T0 + 25, end: T0 + 27, hadMcpReload: true }
+    {
+      conv: 'g4-4',
+      idx: 0,
+      model: 'gemini-4-neon',
+      label: 'Gemini 4 Neon (High)',
+      uncached: 40_000,
+      cacheRead: 0,
+      output: 100,
+      start: T0,
+      end: T0 + 2
+    },
+    {
+      conv: 'g4-4',
+      idx: 1,
+      model: 'gemini-4-neon',
+      label: 'Gemini 4 Neon (High)',
+      uncached: 40_500,
+      cacheRead: 0,
+      output: 100,
+      start: T0 + 25,
+      end: T0 + 27,
+      hadMcpReload: true
+    }
   ];
 
   const res = attributeUncachedTokens(calls);
   assert.equal(res.reconciliationDeltaTokens, 0);
-  assert.equal(res.providerQuirks.provider_append_floor.floorTokens, PROVIDER_QUIRK_CONSTANTS.GEMINI4_APPEND_FLOOR_TOKENS);
+  assert.equal(
+    res.providerQuirks.provider_append_floor.floorTokens,
+    PROVIDER_QUIRK_CONSTANTS.GEMINI4_APPEND_FLOOR_TOKENS
+  );
   assert.equal(res.buckets.incremental_tail.subBuckets.provider_append_floor.tokens, 1_500);
   assert.equal(res.buckets.unexplained_prefix_reset.subBuckets.upstream_provider_eviction.calls, 3);
   assert.equal(res.buckets.unexplained_prefix_reset.subBuckets.actionable_prefix_reset.calls, 1);

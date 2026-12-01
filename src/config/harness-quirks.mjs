@@ -8,7 +8,7 @@ export const HARNESS_QUIRK_CONSTANTS = Object.freeze({
   ANTIGRAVITY_BINARY_CLAMP_TOKENS: 256_000,
   ANTIGRAVITY_CLAMP_LOW_TOKENS: 245_000,
   ANTIGRAVITY_CLAMP_HIGH_TOKENS: 276_000,
-  ANTIGRAVITY_CLAMP_WARN_PCT: 0.80,
+  ANTIGRAVITY_CLAMP_WARN_PCT: 0.8,
   BTW_TRAJECTORY_TYPE: 22,
   RUNAWAY_429_CONSECUTIVE_MIN: 3,
   GEMINI_MD_BLOATED_BYTES: 32_768,
@@ -66,7 +66,10 @@ function isXhighThinkingError(text = '', step = {}) {
   if (/thinking\s+level\s+is\s+unsupported/i.test(s) && /400|INVALID_ARGUMENT/i.test(s)) return true;
   const modelText = `${step.model || ''} ${step.label || ''}`.toLowerCase();
   const level = String(step.thinkingLevel || step.effort || '').toLowerCase();
-  if ((level === 'xhigh' || level === 'extra') && (modelText.includes('hydrogen') || modelText.includes('orchestrator'))) {
+  if (
+    (level === 'xhigh' || level === 'extra') &&
+    (modelText.includes('hydrogen') || modelText.includes('orchestrator'))
+  ) {
     return /400|INVALID_ARGUMENT/i.test(s) || Boolean(step.isError || step.error);
   }
   return false;
@@ -169,8 +172,10 @@ export function detectHarnessQuirks(input = {}) {
       if (extractCompactHookPayload(hp)) {
         pushFinding('BO-HAB-05', {
           sessionId: sid,
-          message: 'Hook returned {"userMessage": "/compact"} (#1442), which sends literal text "/compact" instead of compacting history.',
-          remediation: 'Remove hook userMessage "/compact" overrides and invoke /compact manually at clean commit/phase boundaries.',
+          message:
+            'Hook returned {"userMessage": "/compact"} (#1442), which sends literal text "/compact" instead of compacting history.',
+          remediation:
+            'Remove hook userMessage "/compact" overrides and invoke /compact manually at clean commit/phase boundaries.',
           details: { issueRef: '#1442' }
         });
       }
@@ -200,8 +205,10 @@ export function detectHarnessQuirks(input = {}) {
       if (extractCompactHookPayload(st.hookOutput || st.hookPayload || st.userMessage)) {
         pushFinding('BO-HAB-05', {
           sessionId: sid,
-          message: 'Step hook returned {"userMessage": "/compact"} (#1442), sending literal "/compact" text without compacting.',
-          remediation: 'Run /compact manually before ~220k tokens at commit/phase boundaries rather than via lifecycle hook userMessage.',
+          message:
+            'Step hook returned {"userMessage": "/compact"} (#1442), sending literal "/compact" text without compacting.',
+          remediation:
+            'Run /compact manually before ~220k tokens at commit/phase boundaries rather than via lifecycle hook userMessage.',
           details: { stepIndex: st.stepIndex ?? i }
         });
       }
@@ -227,7 +234,8 @@ export function detectHarnessQuirks(input = {}) {
     if (xhighHit) {
       pushFinding('BO-HAB-01', {
         sessionId: sid,
-        message: 'THINKING_LEVEL_XHIGH / Extra thinking triggered HTTP 400 INVALID_ARGUMENT on Hydrogen or Orchestrator (#1609/#1616).',
+        message:
+          'THINKING_LEVEL_XHIGH / Extra thinking triggered HTTP 400 INVALID_ARGUMENT on Hydrogen or Orchestrator (#1609/#1616).',
         remediation: 'Switch thinking level from Extra/xhigh to High or use a non-Orchestrator model.',
         details: { model: sess.modelId || null }
       });
@@ -237,7 +245,8 @@ export function detectHarnessQuirks(input = {}) {
       pushFinding('BO-HAB-02', {
         sessionId: sid,
         message: `Orchestrator Carbon session routed turns to Neon/gemini-3.8-flash (${antigravityVersion || 'Antigravity 1.5.18'} #1917/#1548).`,
-        remediation: 'Pin a single non-Orchestrator model for deep coding phases to prevent silent misroutes and cache collapse (#1638).',
+        remediation:
+          'Pin a single non-Orchestrator model for deep coding phases to prevent silent misroutes and cache collapse (#1638).',
         details: { antigravityVersion }
       });
     }
@@ -251,7 +260,8 @@ export function detectHarnessQuirks(input = {}) {
         message: isBtw
           ? '/btw side-question (trajectory_type = 22) forked without cached prefix (100% Turn-1 miss, #198137).'
           : `Runaway consecutive HTTP 429 retry loop detected (${maxConsecutive429} consecutive retries, #1646).`,
-        remediation: 'Avoid /btw mid-session on large cached contexts and abort runaway 429 continuation loops promptly.',
+        remediation:
+          'Avoid /btw mid-session on large cached contexts and abort runaway 429 continuation loops promptly.',
         details: { trajectoryType: sess.trajectoryType ?? null, maxConsecutive429 }
       });
     }
@@ -260,7 +270,8 @@ export function detectHarnessQuirks(input = {}) {
       pushFinding('BO-HAB-04', {
         sessionId: sid,
         message: `Premature compaction near ${Math.round(maxPromptBeforeCompaction / 1000)}k tokens matches Antigravity 0x3e800 (256K) binary clamp (#1245/#878/#1432).`,
-        remediation: 'Compact proactively around ~220k tokens at clean phase/commit boundaries before hitting the 256K clamp.',
+        remediation:
+          'Compact proactively around ~220k tokens at clean phase/commit boundaries before hitting the 256K clamp.',
         details: { maxPromptBeforeCompaction, clampTokens: HARNESS_QUIRK_CONSTANTS.ANTIGRAVITY_BINARY_CLAMP_TOKENS }
       });
     }
@@ -286,7 +297,11 @@ export function detectHarnessQuirks(input = {}) {
           sessionId: null,
           message: `${k}=${n} exceeds Antigravity GetCheckpointConfig 0x3e800 (256,000) clamp and will still be clamped to 256K (#1245).`,
           remediation: 'Compact cleanly before ~220k tokens instead of relying on >256K override values.',
-          details: { envKey: k, configuredValue: n, clampTokens: HARNESS_QUIRK_CONSTANTS.ANTIGRAVITY_BINARY_CLAMP_TOKENS }
+          details: {
+            envKey: k,
+            configuredValue: n,
+            clampTokens: HARNESS_QUIRK_CONSTANTS.ANTIGRAVITY_BINARY_CLAMP_TOKENS
+          }
         });
       }
     }
@@ -297,7 +312,8 @@ export function detectHarnessQuirks(input = {}) {
     if (extractCompactHookPayload(hp)) {
       pushFinding('BO-HAB-05', {
         sessionId: null,
-        message: 'Lifecycle hook returned {"userMessage": "/compact"} (#1442), which sends literal "/compact" text without compacting.',
+        message:
+          'Lifecycle hook returned {"userMessage": "/compact"} (#1442), which sends literal "/compact" text without compacting.',
         remediation: 'Remove hook userMessage "/compact" and trigger /compact manually at phase boundaries.',
         details: { issueRef: '#1442' }
       });
@@ -314,7 +330,8 @@ export function detectHarnessQuirks(input = {}) {
     pushFinding('BO-HAB-06', {
       sessionId: null,
       message: `Bloated GEMINI.md / always-on rules (${geminiMdBytes > 0 ? `${geminiMdBytes} bytes` : `${geminiMdTokens} tok`}) paired with HTTP 429 / RESOURCE_EXHAUSTED (#1876).`,
-      remediation: 'Trim GEMINI.md and move specialized instructions to on-demand rules/skills so prompt bloat does not amplify rate-limit 429s.',
+      remediation:
+        'Trim GEMINI.md and move specialized instructions to on-demand rules/skills so prompt bloat does not amplify rate-limit 429s.',
       details: { geminiMdBytes, geminiMdTokens }
     });
   }

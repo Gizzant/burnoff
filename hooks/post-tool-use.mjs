@@ -35,7 +35,9 @@ export function runPostToolUseHook(event = {}, options = {}) {
   const fast = tryTier1PostToolFastPath(event, options);
   if (fast) return fast;
   if (!_engineMod) {
-    throw new Error('post-tool-engine.mjs is not loaded; use runPostToolUseHookAsync() when invoked as CLI entrypoint.');
+    throw new Error(
+      'post-tool-engine.mjs is not loaded; use runPostToolUseHookAsync() when invoked as CLI entrypoint.'
+    );
   }
   return _engineMod.runPostToolUseHook(event, options);
 }
@@ -109,9 +111,7 @@ export async function executePostToolUseCli(cliOptions = {}) {
     if (detectedClient === 'antigravity') {
       const failRes = getClientAdapter(detectedClient).renderFailOpen(err?.message || String(err), 'PostToolUse');
       const writeStderr =
-        ioOverride.stderrWrite ||
-        ioOverride.writeStderr ||
-        ((s) => globalThis.process?.stderr?.write?.(s));
+        ioOverride.stderrWrite || ioOverride.writeStderr || ((s) => globalThis.process?.stderr?.write?.(s));
       writeStderr(failRes.stderr);
       exitWithStdoutJson(failRes.stdout, ioOverride);
       return;

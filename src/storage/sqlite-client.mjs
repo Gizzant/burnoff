@@ -7,17 +7,15 @@ const BURNOFF_OWNED_DB_DIR_RE = /(?:^|[\\/])(?:\.burnoff|\.claude)(?:[\\/]|$)/i;
 let probedModule = undefined;
 
 export function probeSqliteBuiltin({ forceFallback = false, getBuiltinModuleOverride = null } = {}) {
-  if (
-    forceFallback ||
-    (typeof process !== 'undefined' && process.env?.BURNOFF_FORCE_NO_SQLITE === '1')
-  ) {
+  if (forceFallback || (typeof process !== 'undefined' && process.env?.BURNOFF_FORCE_NO_SQLITE === '1')) {
     return null;
   }
   if (probedModule !== undefined && !getBuiltinModuleOverride) return probedModule;
 
   suppressSqliteExperimentalWarning();
 
-  const getBuiltin = getBuiltinModuleOverride ||
+  const getBuiltin =
+    getBuiltinModuleOverride ||
     (typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function'
       ? process.getBuiltinModule.bind(process)
       : null);
@@ -103,7 +101,10 @@ export function resolveDatabaseSync(overrideCtor = null) {
  * Returns `{ unavailable: true, reason: 'sqlite_unavailable', minNodeVersion: '22.13.0' }`
  * when built-in `node:sqlite` is unavailable (e.g. Node < 22.13).
  */
-export function openBurnoffDb(dbPath, { readOnly = false, readonly = false, busyTimeoutMs = 3000, DatabaseSync = null } = {}) {
+export function openBurnoffDb(
+  dbPath,
+  { readOnly = false, readonly = false, busyTimeoutMs = 3000, DatabaseSync = null } = {}
+) {
   if (!dbPath || typeof dbPath !== 'string') {
     throw new TypeError('openBurnoffDb requires a non-empty dbPath string');
   }

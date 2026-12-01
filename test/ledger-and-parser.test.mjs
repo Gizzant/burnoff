@@ -6,15 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import {
-  readLedgerEntries,
-  rotateMonthlyLedger
-} from '../src/storage/ledger.mjs';
-import {
-  SCHEMA_REV,
-  parseTranscriptIncremental,
-  stitchClaudeCodeDag
-} from '../src/storage/jsonl-parser.mjs';
+import { readLedgerEntries, rotateMonthlyLedger } from '../src/storage/ledger.mjs';
+import { SCHEMA_REV, parseTranscriptIncremental, stitchClaudeCodeDag } from '../src/storage/jsonl-parser.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -42,8 +35,12 @@ function runLedgerWorker(ledgerPath, dedupeId, idx) {
     });
     let stdout = '';
     let stderr = '';
-    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
-    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+    child.stdout.on('data', (d) => {
+      stdout += d.toString('utf8');
+    });
+    child.stderr.on('data', (d) => {
+      stderr += d.toString('utf8');
+    });
     child.on('error', reject);
     child.on('close', (code) => {
       if (code !== 0) reject(new Error(`Worker ${idx} exited ${code}: ${stderr}`));

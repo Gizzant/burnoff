@@ -92,10 +92,7 @@ test('scanBurnoffHookTrace and mergeHookRunStats deduplicate overlapping events 
   assert.equal(trace.active, 1);
   assert.equal(trace.errors, 1);
 
-  const merged = mergeHookRunStats(
-    { runs: 1, errors: 0, byEvent: { PreToolUse: 1 }, errorSamples: [] },
-    trace
-  );
+  const merged = mergeHookRunStats({ runs: 1, errors: 0, byEvent: { PreToolUse: 1 }, errorSamples: [] }, trace);
   assert.equal(merged.runs, 3);
   assert.equal(merged.errors, 1);
   assert.equal(merged.byEvent.PreToolUse, 2);

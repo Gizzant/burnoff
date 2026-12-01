@@ -49,10 +49,20 @@ export async function executeUserPromptSubmitCli(cliOptions = {}) {
       );
       if (ipcRes && ipcRes.fullVerdict === true) {
         if (ipcRes.stdout) {
-          recordHookTrace('UserPromptSubmit', payload, { ...traceBase, outcome: 'stdout_json', path: 'daemon_ipc', exitCode: 0 });
+          recordHookTrace('UserPromptSubmit', payload, {
+            ...traceBase,
+            outcome: 'stdout_json',
+            path: 'daemon_ipc',
+            exitCode: 0
+          });
           exitWithStdoutJson(ipcRes.stdout, ioOverride);
         } else {
-          recordHookTrace('UserPromptSubmit', payload, { ...traceBase, outcome: 'pass_through', path: 'daemon_ipc', exitCode: 0 });
+          recordHookTrace('UserPromptSubmit', payload, {
+            ...traceBase,
+            outcome: 'pass_through',
+            path: 'daemon_ipc',
+            exitCode: 0
+          });
           exitPassThrough(ioOverride.exitFn);
         }
         return;
@@ -68,7 +78,12 @@ export async function executeUserPromptSubmitCli(cliOptions = {}) {
       recordHookTrace('UserPromptSubmit', payload, { ...traceBase, outcome: 'stdout_json', path: 'core', exitCode: 0 });
       exitWithStdoutJson(res.stdout, ioOverride);
     } else {
-      recordHookTrace('UserPromptSubmit', payload, { ...traceBase, outcome: 'pass_through', path: 'core', exitCode: 0 });
+      recordHookTrace('UserPromptSubmit', payload, {
+        ...traceBase,
+        outcome: 'pass_through',
+        path: 'core',
+        exitCode: 0
+      });
       exitPassThrough(ioOverride.exitFn);
     }
   } catch (err) {

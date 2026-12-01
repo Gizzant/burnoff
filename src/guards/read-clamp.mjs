@@ -75,8 +75,7 @@ export function isReadIntervalEntryFresh(
   return true;
 }
 
-const BURNOFF_CACHE_ARTIFACT_PATH_RE =
-  /(?:^|\/)(?:\.claude\/cache\/artifacts|\.burnoff\/cache)(?:\/|$)/i;
+const BURNOFF_CACHE_ARTIFACT_PATH_RE = /(?:^|\/)(?:\.claude\/cache\/artifacts|\.burnoff\/cache)(?:\/|$)/i;
 const GENERATED_OR_MINIFIED_CODE_RE =
   /(?:\.min|\.bundle|\.chunk)\.(?:m?js|cjs|css)$|(?:^|\/)(?:node_modules|dist|build|vendor|\.next|coverage)(?:\/|$)/i;
 const LOCKFILE_BASENAME_RE =
@@ -87,18 +86,24 @@ export const STRUCTURED_DATA_EXT_RE = /\.(?:json|yaml|yml|toml|xml|csv)$/i;
 export const PROSE_DOC_EXT_RE = /\.(?:md|mdx|markdown|txt)$/i;
 
 export function isBurnoffArtifactPath(filePath = '') {
-  const norm = String(filePath || '').replace(/\\/g, '/').trim();
+  const norm = String(filePath || '')
+    .replace(/\\/g, '/')
+    .trim();
   return BURNOFF_CACHE_ARTIFACT_PATH_RE.test(norm);
 }
 
 export function isLockfilePath(filePath = '') {
-  const norm = String(filePath || '').replace(/\\/g, '/').trim();
+  const norm = String(filePath || '')
+    .replace(/\\/g, '/')
+    .trim();
   if (!norm) return false;
   return LOCKFILE_BASENAME_RE.test(path.posix.basename(norm));
 }
 
 export function isGeneratedOrMinifiedCodePath(filePath = '') {
-  const norm = String(filePath || '').replace(/\\/g, '/').trim();
+  const norm = String(filePath || '')
+    .replace(/\\/g, '/')
+    .trim();
   return GENERATED_OR_MINIFIED_CODE_RE.test(norm);
 }
 
@@ -137,7 +142,9 @@ export function matchesNeverClampExt(filePath = '', neverClampExt = []) {
   const ext = path.extname(String(filePath || '').trim()).toLowerCase();
   if (!ext) return false;
   for (const item of neverClampExt) {
-    const norm = String(item || '').trim().toLowerCase();
+    const norm = String(item || '')
+      .trim()
+      .toLowerCase();
     if (!norm) continue;
     const dotted = norm.startsWith('.') ? norm : `.${norm}`;
     if (dotted === ext) return true;
@@ -168,12 +175,7 @@ export function computeByteBoundedSliceWindow(
  * Builds lightweight structural landmarks (markdown headings and top-level symbols)
  * for unread ranges without requiring an external index generator.
  */
-export function buildCompactClampLandmarks(
-  rawLines = [],
-  clampStart = 1,
-  clampEnd = 1,
-  maxChars = 900
-) {
+export function buildCompactClampLandmarks(rawLines = [], clampStart = 1, clampEnd = 1, maxChars = 900) {
   const landmarks = [];
   const headingOrSymbolRe =
     /^(?:#{1,4}\s+\S|(?:export\s+(?:async\s+)?(?:function|class|const|interface|type)|async\s+function|function\s+\w+|class\s+\w+|def\s+\w+|func\s+\w+|(?:pub\s+)?(?:fn|struct|enum|impl)\s+\w+))/;
@@ -224,9 +226,7 @@ export function evaluateClampExpectedValue({
   const effPromptTok = Math.max(ASSUMED_MIN_PROMPT_TOKENS, Number(promptTokens) || 0);
   const effectivePer1M = writeRate + ASSUMED_REMAINING_CACHE_READS * readRate;
   const avoidedValueUSD = (savedTok / 1_000_000) * effectivePer1M;
-  const inducedTurnUSD =
-    (ASSUMED_INDUCED_OUTPUT_TOKENS / 1_000_000) * outRate +
-    (effPromptTok / 1_000_000) * readRate;
+  const inducedTurnUSD = (ASSUMED_INDUCED_OUTPUT_TOKENS / 1_000_000) * outRate + (effPromptTok / 1_000_000) * readRate;
   const pReread = isCode ? MEASURED_REREAD_P_CODE : MEASURED_REREAD_P_DOC;
   const realizationFactor = Number((1 - pReread).toFixed(2));
   const expectedSavedTokens = Math.round(savedTok * realizationFactor);
@@ -290,7 +290,8 @@ export function evaluateShieldReadGuard({
 
   const policy = providedPolicy || loadBurnoffPolicy(baseCwd);
   const rc = policy.readClamp || {};
-  const enabled = forceActive || (shieldConfig?.enabled !== undefined ? Boolean(shieldConfig.enabled) : rc.enabled !== false);
+  const enabled =
+    forceActive || (shieldConfig?.enabled !== undefined ? Boolean(shieldConfig.enabled) : rc.enabled !== false);
   const headProbeMaxBytes = Math.max(
     65_536,
     Number(shieldConfig?.headProbeMaxBytes ?? rc.headProbeMaxBytes ?? OOM_HEAD_PROBE_BYTES)
@@ -301,18 +302,27 @@ export function evaluateShieldReadGuard({
       : rc.neverClampCodeOffCliff !== false;
   const neverClampExt = Array.isArray(shieldConfig?.neverClampExt)
     ? shieldConfig.neverClampExt
-    : (Array.isArray(rc.neverClampExt) ? rc.neverClampExt : []);
+    : Array.isArray(rc.neverClampExt)
+      ? rc.neverClampExt
+      : [];
   const codeCeilingBytes = Math.max(
     16_384,
     Number(shieldConfig?.codeNeverClampCeilingBytes ?? NEVER_TRIM_CODE_HARD_CEILING_BYTES)
   );
   const codeRealizationFactor = Math.min(
     1,
-    Math.max(0.05, Number(shieldConfig?.codeRealizationDiscount ?? rc.codeRealizationDiscount ?? (1 - MEASURED_REREAD_P_CODE)))
+    Math.max(
+      0.05,
+      Number(shieldConfig?.codeRealizationDiscount ?? rc.codeRealizationDiscount ?? 1 - MEASURED_REREAD_P_CODE)
+    )
   );
 
-  const cfgMaxLines = Number(shieldConfig?.maxUnslicedLines ?? shieldConfig?.maxLines ?? rc.maxLines ?? DEFAULT_MAX_UNSLICED_LINES);
-  const cfgMaxBytes = Number(shieldConfig?.maxUnslicedBytes ?? shieldConfig?.maxBytes ?? rc.maxBytes ?? DEFAULT_MAX_UNSLICED_BYTES);
+  const cfgMaxLines = Number(
+    shieldConfig?.maxUnslicedLines ?? shieldConfig?.maxLines ?? rc.maxLines ?? DEFAULT_MAX_UNSLICED_LINES
+  );
+  const cfgMaxBytes = Number(
+    shieldConfig?.maxUnslicedBytes ?? shieldConfig?.maxBytes ?? rc.maxBytes ?? DEFAULT_MAX_UNSLICED_BYTES
+  );
   const cfgSliceLines = Number(shieldConfig?.maxSliceLines ?? DEFAULT_MAX_SLICE_LINES);
   const cfgSliceBytes = Number(shieldConfig?.maxSliceBytes ?? DEFAULT_MAX_SLICE_BYTES);
   const isProseDoc = isProseDocPath(absFile);
@@ -342,9 +352,7 @@ export function evaluateShieldReadGuard({
   );
 
   const promptTok = Math.max(0, Number(currentPromptTokens) || 0);
-  const baseRates = promptTok > 0
-    ? resolveEffectiveRates(modelId, promptTok, { cwd: baseCwd, homeDir })
-    : null;
+  const baseRates = promptTok > 0 ? resolveEffectiveRates(modelId, promptTok, { cwd: baseCwd, homeDir }) : null;
   const cliffTokens = baseRates?.cliffThresholdTokens ? Number(baseRates.cliffThresholdTokens) : 0;
   const nearCliff = cliffTokens > 0 && promptTok >= Math.floor(cliffTokens * 0.9);
 
@@ -369,10 +377,7 @@ export function evaluateShieldReadGuard({
   const isSlicedCheck = Boolean(hasSliceBounds && hasExplicitDimensions);
   const reqOffset = isSlicedCheck ? Math.max(1, Math.floor(Number(sliceOffset) || 1)) : 1;
   const reqLimitNum = Number(sliceLimit);
-  const reqLimit =
-    isSlicedCheck && Number.isFinite(reqLimitNum) && reqLimitNum > 0
-      ? Math.floor(reqLimitNum)
-      : null;
+  const reqLimit = isSlicedCheck && Number.isFinite(reqLimitNum) && reqLimitNum > 0 ? Math.floor(reqLimitNum) : null;
 
   const maxLines = isSlicedCheck
     ? nearCliff
@@ -423,29 +428,29 @@ export function evaluateShieldReadGuard({
     }
 
     const targetClampBytes = nearCliff
-      ? (isSlicedCheck ? CLIFF_SHIELD_MAX_SLICE_BYTES : CLIFF_SHIELD_MAX_UNSLICED_BYTES)
+      ? isSlicedCheck
+        ? CLIFF_SHIELD_MAX_SLICE_BYTES
+        : CLIFF_SHIELD_MAX_UNSLICED_BYTES
       : Math.min(CLAMP_TARGET_BYTES, cfgMaxBytes);
     const targetClampLines = nearCliff
-      ? (isSlicedCheck ? CLIFF_SHIELD_MAX_SLICE_LINES : CLIFF_SHIELD_MAX_UNSLICED_LINES)
+      ? isSlicedCheck
+        ? CLIFF_SHIELD_MAX_SLICE_LINES
+        : CLIFF_SHIELD_MAX_UNSLICED_LINES
       : Math.min(CLAMP_TARGET_LINES, cfgMaxLines);
-    const { clampLimit, clampedBytes } = computeByteBoundedSliceWindow(
-      headLines,
-      targetClampBytes,
-      targetClampLines
-    );
+    const { clampLimit, clampedBytes } = computeByteBoundedSliceWindow(headLines, targetClampBytes, targetClampLines);
 
-    const displayFile =
-      !relFile.startsWith('..') && !path.isAbsolute(relFile) ? relFile : path.basename(absFile);
+    const displayFile = !relFile.startsWith('..') && !path.isAbsolute(relFile) ? relFile : path.basename(absFile);
     const clampSavedTokens = Math.max(0, Math.ceil((stat.size - clampedBytes) / 4));
     const isCode = isActiveSourceCodePath(absFile);
     const realizedFactor = isCode ? codeRealizationFactor : 1 - MEASURED_REREAD_P_DOC;
     const realizedClampSavedTokens = Math.max(0, Math.round(clampSavedTokens * realizedFactor));
     const rates = recordLedger
-      ? (baseRates || resolveEffectiveRates(modelId, promptTok, { cwd: baseCwd, homeDir }))
+      ? baseRates || resolveEffectiveRates(modelId, promptTok, { cwd: baseCwd, homeDir })
       : null;
-    const clampSavedUSD = rates && !rates.unknownModel && Number.isFinite(rates.inputPer1M)
-      ? Number(((realizedClampSavedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
-      : 0;
+    const clampSavedUSD =
+      rates && !rates.unknownModel && Number.isFinite(rates.inputPer1M)
+        ? Number(((realizedClampSavedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
+        : 0;
     const clampEnd = reqOffset + clampLimit - 1;
     const hugeReason =
       `[Burnoff DET-06 Read Clamp] Fast-clamped huge file ${displayFile} (${(stat.size / (1024 * 1024)).toFixed(1)} MB; ~${totalLinesEstimate.toLocaleString('en-US')} est. lines) ` +
@@ -512,9 +517,7 @@ export function evaluateShieldReadGuard({
     ? rawLines.slice(reqOffset - 1, reqLimit ? reqOffset - 1 + reqLimit : rawLines.length)
     : rawLines;
   const targetLineCount = targetSliceLines.length;
-  const targetBytes = isSlicedCheck
-    ? Buffer.byteLength(targetSliceLines.join('\n'), 'utf8')
-    : stat.size;
+  const targetBytes = isSlicedCheck ? Buffer.byteLength(targetSliceLines.join('\n'), 'utf8') : stat.size;
 
   const exceedsLineCap = targetLineCount > maxLines;
   const exceedsByteCap = targetBytes > maxBytes;
@@ -527,15 +530,15 @@ export function evaluateShieldReadGuard({
     isMinifiedBundleArtifact(absFile, targetSliceLines, targetBytes) &&
     (targetLineCount < 40 || avgBytesPerTargetLine > 1_000)
   ) {
-    const displayFile =
-      !relFile.startsWith('..') && !path.isAbsolute(relFile) ? relFile : path.basename(absFile);
+    const displayFile = !relFile.startsWith('..') && !path.isAbsolute(relFile) ? relFile : path.basename(absFile);
     const savedTokens = Math.max(0, Math.ceil(targetBytes / 4));
     const rates = recordLedger
-      ? (baseRates || resolveEffectiveRates(modelId, promptTok, { cwd: baseCwd, homeDir }))
+      ? baseRates || resolveEffectiveRates(modelId, promptTok, { cwd: baseCwd, homeDir })
       : null;
-    const savedUSD = rates && !rates.unknownModel && Number.isFinite(rates.inputPer1M)
-      ? Number(((savedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
-      : 0;
+    const savedUSD =
+      rates && !rates.unknownModel && Number.isFinite(rates.inputPer1M)
+        ? Number(((savedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
+        : 0;
     if (recordLedger) {
       const bundleHash = crypto
         .createHash('sha256')
@@ -576,17 +579,17 @@ export function evaluateShieldReadGuard({
   }
 
   if (isLockfilePath(absFile) && !isSlicedCheck && (targetBytes > 16_384 || targetLineCount > 250)) {
-    const displayFile =
-      !relFile.startsWith('..') && !path.isAbsolute(relFile) ? relFile : path.basename(absFile);
+    const displayFile = !relFile.startsWith('..') && !path.isAbsolute(relFile) ? relFile : path.basename(absFile);
     const clampLimit = Math.min(80, targetLineCount);
     const clampedBytes = Buffer.byteLength(targetSliceLines.slice(0, clampLimit).join('\n'), 'utf8');
     const savedTokens = Math.max(0, Math.ceil((targetBytes - clampedBytes) / 4));
     const rates = recordLedger
-      ? (baseRates || resolveEffectiveRates(modelId, promptTok, { cwd: baseCwd, homeDir }))
+      ? baseRates || resolveEffectiveRates(modelId, promptTok, { cwd: baseCwd, homeDir })
       : null;
-    const savedUSD = rates && !rates.unknownModel && Number.isFinite(rates.inputPer1M)
-      ? Number(((savedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
-      : 0;
+    const savedUSD =
+      rates && !rates.unknownModel && Number.isFinite(rates.inputPer1M)
+        ? Number(((savedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
+        : 0;
     if (recordLedger) {
       const lockHash = crypto
         .createHash('sha256')
@@ -657,12 +660,7 @@ export function evaluateShieldReadGuard({
     };
   }
 
-  if (
-    neverClampCodeOffCliff &&
-    !nearCliff &&
-    isActiveSourceCodePath(absFile) &&
-    targetBytes <= codeCeilingBytes
-  ) {
+  if (neverClampCodeOffCliff && !nearCliff && isActiveSourceCodePath(absFile) && targetBytes <= codeCeilingBytes) {
     return {
       action: 'allow',
       codeNeverClampBypassed: true,
@@ -678,10 +676,14 @@ export function evaluateShieldReadGuard({
   }
 
   const targetClampBytes = nearCliff
-    ? (isSlicedCheck ? CLIFF_SHIELD_MAX_SLICE_BYTES : CLIFF_SHIELD_MAX_UNSLICED_BYTES)
+    ? isSlicedCheck
+      ? CLIFF_SHIELD_MAX_SLICE_BYTES
+      : CLIFF_SHIELD_MAX_UNSLICED_BYTES
     : Math.min(CLAMP_TARGET_BYTES, cfgMaxBytes);
   const targetClampLines = nearCliff
-    ? (isSlicedCheck ? CLIFF_SHIELD_MAX_SLICE_LINES : CLIFF_SHIELD_MAX_UNSLICED_LINES)
+    ? isSlicedCheck
+      ? CLIFF_SHIELD_MAX_SLICE_LINES
+      : CLIFF_SHIELD_MAX_UNSLICED_LINES
     : Math.min(CLAMP_TARGET_LINES, cfgMaxLines);
   let { clampLimit, clampedBytes } = computeByteBoundedSliceWindow(
     targetSliceLines,
@@ -713,10 +715,7 @@ export function evaluateShieldReadGuard({
 
   const clampEnd = reqOffset + clampLimit - 1;
   const compactLandmarks = buildCompactClampLandmarks(rawLines, reqOffset, clampEnd, 900);
-  const clampSavedTokens = Math.max(
-    0,
-    Math.ceil((targetBytes - clampedBytes - compactLandmarks.length) / 4)
-  );
+  const clampSavedTokens = Math.max(0, Math.ceil((targetBytes - clampedBytes - compactLandmarks.length) / 4));
   const rates = resolveEffectiveRates(modelId, promptTok + clampSavedTokens, { cwd: baseCwd });
   const clampEv = evaluateClampExpectedValue({
     clampSavedTokens,
@@ -732,20 +731,24 @@ export function evaluateShieldReadGuard({
   const isCode = isActiveSourceCodePath(absFile);
   const realizedFactor = isCode ? codeRealizationFactor : 1 - MEASURED_REREAD_P_DOC;
   const realizedClampSavedTokens = Math.max(0, Math.round(clampSavedTokens * realizedFactor));
-  const clampSavedUSD = rates && !rates.unknownModel && Number.isFinite(rates.inputPer1M)
-    ? Number(((realizedClampSavedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
-    : 0;
+  const clampSavedUSD =
+    rates && !rates.unknownModel && Number.isFinite(rates.inputPer1M)
+      ? Number(((realizedClampSavedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
+      : 0;
 
-  const displayFile =
-    !relFile.startsWith('..') && !path.isAbsolute(relFile) ? relFile : path.basename(absFile);
+  const displayFile = !relFile.startsWith('..') && !path.isAbsolute(relFile) ? relFile : path.basename(absFile);
   const cliffTag = nearCliff
     ? ` (90% of ${(cliffTokens / 1000).toFixed(0)}k pricing cliff)`
     : sightseeingMode
       ? ' (sightseeing mode)'
       : '';
   const triggerReason = isSlicedCheck
-    ? (exceedsLineCap ? 'explicit_slice_line_cap' : 'explicit_slice_byte_cap')
-    : (exceedsLineCap ? 'line_cap' : 'byte_width_cap');
+    ? exceedsLineCap
+      ? 'explicit_slice_line_cap'
+      : 'explicit_slice_byte_cap'
+    : exceedsLineCap
+      ? 'line_cap'
+      : 'byte_width_cap';
   const capClause = exceedsLineCap
     ? `${targetLineCount} lines > ${maxLines}-line cap`
     : `${targetLineCount} lines / ${(targetBytes / 1024).toFixed(1)} KB > ${(maxBytes / 1024).toFixed(0)} KB byte-width cap`;
@@ -810,7 +813,10 @@ export function getReadSnapFilePath(baseCwd, sessionId = 'default', options = {}
   if (!baseCwd) return '';
   const safeSid =
     typeof sessionId === 'string' && sessionId.trim()
-      ? sessionId.trim().replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64) || 'default'
+      ? sessionId
+          .trim()
+          .replace(/[^a-zA-Z0-9._-]/g, '_')
+          .slice(0, 64) || 'default'
       : 'default';
   if (options?.client === 'antigravity') {
     return path.join(getWorkspaceStateDir(baseCwd, options.homeDir), `read_snapshots_${safeSid}.json`);
@@ -903,11 +909,7 @@ export function trimRequestedRangeAgainstIntervals(reqStart, reqEnd, rawInterval
       anchorLimit: Math.min(15, reqLen)
     };
   }
-  if (
-    uncovered.length === 1 &&
-    overlapLines >= Math.ceil(reqLen * 0.5) &&
-    overlapLines >= 10
-  ) {
+  if (uncovered.length === 1 && overlapLines >= Math.ceil(reqLen * 0.5) && overlapLines >= 10) {
     const [uStart, uEnd] = uncovered[0];
     return {
       status: 'trimmed',
@@ -926,9 +928,7 @@ export function recordReadIntervalEntry(store, normKey, statObj, startLine, endL
   }
   const prev = store.__readIntervals[normKey];
   const sameStat =
-    prev &&
-    Number(prev.mtimeMs) === Number(statObj.mtimeMs) &&
-    Number(prev.size) === Number(statObj.size);
+    prev && Number(prev.mtimeMs) === Number(statObj.mtimeMs) && Number(prev.size) === Number(statObj.size);
   const existing = sameStat && Array.isArray(prev.intervals) ? prev.intervals : [];
   const recordedAt = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const hasTurn = turn !== null && turn !== undefined && Number.isFinite(Number(turn));
@@ -941,11 +941,7 @@ export function recordReadIntervalEntry(store, normKey, statObj, startLine, endL
   };
 }
 
-function writeReadSnapStoreUnlocked(
-  snapFilePath,
-  store,
-  { clearIntervalKeys = [], clearAllIntervals = false } = {}
-) {
+function writeReadSnapStoreUnlocked(snapFilePath, store, { clearIntervalKeys = [], clearAllIntervals = false } = {}) {
   let diskStore = {};
   if (fs.existsSync(snapFilePath)) {
     try {
@@ -962,14 +958,8 @@ function writeReadSnapStoreUnlocked(
     const nextIntervals = { ...(diskStore.__readIntervals || {}) };
     for (const [k, v] of Object.entries(store.__readIntervals || {})) {
       const prev = nextIntervals[k];
-      if (
-        prev &&
-        v &&
-        Number(prev.mtimeMs) === Number(v.mtimeMs) &&
-        Number(prev.size) === Number(v.size)
-      ) {
-        const recordedAt =
-          Math.max(Number(prev.recordedAt || 0), Number(v.recordedAt || 0)) || Date.now();
+      if (prev && v && Number(prev.mtimeMs) === Number(v.mtimeMs) && Number(prev.size) === Number(v.size)) {
+        const recordedAt = Math.max(Number(prev.recordedAt || 0), Number(v.recordedAt || 0)) || Date.now();
         const turns = [prev.recordedTurn, v.recordedTurn]
           .filter((t) => t !== undefined && t !== null && Number.isFinite(Number(t)))
           .map(Number);
@@ -981,9 +971,7 @@ function writeReadSnapStoreUnlocked(
           intervals: mergeLineIntervals([...(prev.intervals || []), ...(v.intervals || [])])
         };
       } else {
-        nextIntervals[k] = v && typeof v === 'object' && !v.recordedAt
-          ? { ...v, recordedAt: Date.now() }
-          : v;
+        nextIntervals[k] = v && typeof v === 'object' && !v.recordedAt ? { ...v, recordedAt: Date.now() } : v;
       }
     }
     for (const delKey of clearIntervalKeys) {

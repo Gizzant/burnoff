@@ -10,14 +10,8 @@ import { hasNativeNodeSqlite } from '../src/config/paths.mjs';
 import { canFastAllowBoundedRead } from '../hooks/hook-io.mjs';
 import { runPreToolUseHook } from '../src/guards/pre-tool-engine.mjs';
 import { runPostToolUseHook } from '../src/guards/post-tool-engine.mjs';
-import {
-  evaluateDet04ConsecutiveFailures,
-  recordToolOutcomeAtomicSync
-} from '../src/guards/loop-breaker.mjs';
-import {
-  evaluateDet01GitAndShellSafety,
-  evaluateDet02SecretBoundary
-} from '../src/guards/shell-guard.mjs';
+import { evaluateDet04ConsecutiveFailures, recordToolOutcomeAtomicSync } from '../src/guards/loop-breaker.mjs';
+import { evaluateDet01GitAndShellSafety, evaluateDet02SecretBoundary } from '../src/guards/shell-guard.mjs';
 import { loadBurnoffPolicy, clearBurnoffPolicyCache } from '../src/config/policy.mjs';
 import { calculateTurnCostUSD } from '../src/config/loader.mjs';
 import { valuateCall } from '../src/config/pricing.mjs';
@@ -76,7 +70,10 @@ test('BUG-01: core Read hook executes without 1.5s lock self-deadlock (<100ms)',
 
     assert.equal(res.exitCode, 0);
     assert.ok(res.verdict?.updatedInput, 'expected bounded Read clamp');
-    assert.ok(JSON.parse(res.stdout).hookSpecificOutput?.updatedInput, 'expected stdout hookSpecificOutput.updatedInput');
+    assert.ok(
+      JSON.parse(res.stdout).hookSpecificOutput?.updatedInput,
+      'expected stdout hookSpecificOutput.updatedInput'
+    );
     const maxElapsedMs = process.env.CI || process.env.GITHUB_ACTIONS ? 500 : 150;
     assert.ok(
       elapsedMs < maxElapsedMs,
@@ -322,7 +319,10 @@ test('BUG-08, BUG-09, BUG-10, BUG-15, BUG-16: cwd filtering, policy defaults, un
     fs.writeFileSync(path.join(projB, 'sess-b.jsonl'), JSON.stringify({ cwd: repoB, type: 'user' }) + '\n', 'utf8');
 
     const discoveredA = discoverClaudeCodeSessions(homeDir, { cwd: repoA });
-    assert.deepEqual(discoveredA.map((s) => s.sessionId), ['sess-a']);
+    assert.deepEqual(
+      discoveredA.map((s) => s.sessionId),
+      ['sess-a']
+    );
 
     // BUG-09: .burnoff.yaml with only guards preserves $15 / 50% CI defaults
     fs.writeFileSync(path.join(repoA, '.burnoff.yaml'), 'guards:\n  mode: guard\n', 'utf8');
@@ -402,10 +402,31 @@ test('BUG-11, BUG-12, BUG-21: offset-only Read rejected, chained/extension secre
     fs.mkdirSync(path.join(cleanDir, 'src'), { recursive: true });
     fs.writeFileSync(path.join(cleanDir, 'src', 'app.mjs'), 'export const x = 1;\n', 'utf8');
     fs.writeFileSync(path.join(cleanDir, 'huge.md'), '# huge\n', 'utf8');
-    assert.equal(canFastAllowBoundedRead({ tool_name: 'Read', tool_input: { file_path: 'huge.md', offset: 1 } }, fastOpts), false);
-    assert.equal(canFastAllowBoundedRead({ tool_name: 'Read', tool_input: { file_path: 'huge.md', offset: 1, limit: 0 } }, fastOpts), false);
-    assert.equal(canFastAllowBoundedRead({ tool_name: 'Read', tool_input: { file_path: 'src/app.mjs', StartLine: 50, EndLine: 10 } }, fastOpts), false);
-    assert.equal(canFastAllowBoundedRead({ tool_name: 'Read', tool_input: { file_path: 'src/app.mjs', offset: 1, limit: 100 } }, fastOpts), true);
+    assert.equal(
+      canFastAllowBoundedRead({ tool_name: 'Read', tool_input: { file_path: 'huge.md', offset: 1 } }, fastOpts),
+      false
+    );
+    assert.equal(
+      canFastAllowBoundedRead(
+        { tool_name: 'Read', tool_input: { file_path: 'huge.md', offset: 1, limit: 0 } },
+        fastOpts
+      ),
+      false
+    );
+    assert.equal(
+      canFastAllowBoundedRead(
+        { tool_name: 'Read', tool_input: { file_path: 'src/app.mjs', StartLine: 50, EndLine: 10 } },
+        fastOpts
+      ),
+      false
+    );
+    assert.equal(
+      canFastAllowBoundedRead(
+        { tool_name: 'Read', tool_input: { file_path: 'src/app.mjs', offset: 1, limit: 100 } },
+        fastOpts
+      ),
+      true
+    );
   } finally {
     fs.rmSync(cleanDir, { recursive: true, force: true });
   }
@@ -446,11 +467,9 @@ test('BUG-14 & BUG-17: burnoff search --json turn-12 needle finds row past limit
       });
     }
 
-    const out = execFileSync(
-      process.execPath,
-      [BIN_PATH, 'search', '--json', '--home', homeDir, 'turn-12', 'needle'],
-      { encoding: 'utf8' }
-    );
+    const out = execFileSync(process.execPath, [BIN_PATH, 'search', '--json', '--home', homeDir, 'turn-12', 'needle'], {
+      encoding: 'utf8'
+    });
     const parsed = JSON.parse(out);
     assert.equal(parsed.hits.length, 1);
     assert.equal(parsed.hits[0].turnId, 'turn-12');

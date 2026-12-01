@@ -284,7 +284,10 @@ test('Rank 6 benchmark: reads 50 Antigravity conversation DBs cleanly and stays 
   const decodeElapsedMs = Number(process.hrtime.bigint() - decodeStartNs) / 1_000_000;
   assert.equal(aggBench.medianTtftMs, 350);
   assert.equal(aggBench.medianTokensPerSec, 100);
-  assert.ok(decodeElapsedMs < 15, `Expected 50-DB decode+aggregate overhead < 15ms, got ${decodeElapsedMs.toFixed(2)}ms`);
+  assert.ok(
+    decodeElapsedMs < 15,
+    `Expected 50-DB decode+aggregate overhead < 15ms, got ${decodeElapsedMs.toFixed(2)}ms`
+  );
 
   const DbCtor = getDatabaseSyncClass();
   if (DbCtor) {
@@ -293,7 +296,9 @@ test('Rank 6 benchmark: reads 50 Antigravity conversation DBs cleanly and stays 
     for (let i = 0; i < 50; i += 1) {
       const dbPath = path.join(convDir, `conv-${String(i).padStart(2, '0')}.db`);
       const db = new DbCtor(dbPath);
-      db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB); CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);');
+      db.exec(
+        'CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB); CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);'
+      );
       db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(1, genBlob);
       db.prepare('INSERT INTO steps (idx, metadata) VALUES (?, ?)').run(1, stepBlob);
       db.close();

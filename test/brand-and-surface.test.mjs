@@ -46,12 +46,7 @@ test('zero legacy brand strings across shipped files', () => {
   for (const sub of ['bin', 'hooks', 'src', '.github', 'test', '.claude-plugin', 'commands', 'scripts']) {
     walk(path.join(REPO_ROOT, sub));
   }
-  for (const rootFile of [
-    'package.json',
-    'README.md',
-    'docs/CLAUDE_CODE_PLUGIN.md',
-    'docs/DESIGN_PARTNER_INTAKE.md'
-  ]) {
+  for (const rootFile of ['package.json', 'README.md', 'docs/CLAUDE_CODE_PLUGIN.md', 'docs/DESIGN_PARTNER_INTAKE.md']) {
     const p = path.join(REPO_ROOT, rootFile);
     if (fs.existsSync(p) && legacyRegex.test(fs.readFileSync(p, 'utf8'))) {
       hits.push(rootFile);
@@ -95,16 +90,32 @@ test('package.json has 0 runtime dependencies and clean ESM surface', () => {
 
 test('hook wiring covers tool, session, model-switch, and prompt events', () => {
   const defaultConfig = buildClaudeHooksConfig();
-  assert.deepEqual(
-    Object.keys(defaultConfig).sort(),
-    ['PermissionDenied', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreToolUse', 'SessionStart', 'Stop', 'SubagentStop']
-  );
+  assert.deepEqual(Object.keys(defaultConfig).sort(), [
+    'PermissionDenied',
+    'PostToolUse',
+    'PostToolUseFailure',
+    'PreCompact',
+    'PreToolUse',
+    'SessionStart',
+    'Stop',
+    'SubagentStop'
+  ]);
 
   const optionalConfig = buildClaudeHooksConfig({ includeAllOptionalHooks: true });
-  assert.deepEqual(
-    Object.keys(optionalConfig).sort(),
-    ['PermissionDenied', 'PostModelSwitch', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreModelSwitch', 'PreSkillShellCommand', 'PreToolUse', 'SessionStart', 'Stop', 'SubagentStop', 'UserPromptSubmit']
-  );
+  assert.deepEqual(Object.keys(optionalConfig).sort(), [
+    'PermissionDenied',
+    'PostModelSwitch',
+    'PostToolUse',
+    'PostToolUseFailure',
+    'PreCompact',
+    'PreModelSwitch',
+    'PreSkillShellCommand',
+    'PreToolUse',
+    'SessionStart',
+    'Stop',
+    'SubagentStop',
+    'UserPromptSubmit'
+  ]);
   const postMatcher = defaultConfig.PostToolUse?.[0]?.matcher || '';
   assert.equal(/\bGrep\b|\bGlob\b/.test(postMatcher), false, 'POST_TOOL_MATCHER should exclude Grep|Glob');
 
@@ -113,10 +124,16 @@ test('hook wiring covers tool, session, model-switch, and prompt events', () => 
     const disk = JSON.parse(fs.readFileSync(hooksJsonPath, 'utf8'));
     const expectedManifest = buildClaudePluginHooksManifest();
     assert.deepEqual(disk, expectedManifest, 'hooks/hooks.json must match buildClaudePluginHooksManifest()');
-    assert.deepEqual(
-      Object.keys(disk.hooks || {}).sort(),
-      ['PermissionDenied', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreToolUse', 'SessionStart', 'Stop', 'SubagentStop']
-    );
+    assert.deepEqual(Object.keys(disk.hooks || {}).sort(), [
+      'PermissionDenied',
+      'PostToolUse',
+      'PostToolUseFailure',
+      'PreCompact',
+      'PreToolUse',
+      'SessionStart',
+      'Stop',
+      'SubagentStop'
+    ]);
     for (const eventName of Object.keys(expectedManifest.hooks)) {
       const genMatchers = (expectedManifest.hooks[eventName] || []).map((g) => g.matcher ?? null);
       const diskMatchers = (disk.hooks?.[eventName] || []).map((g) => g.matcher ?? null);
@@ -220,7 +237,7 @@ test('Phase 4: Turn-0 CI lint workflow, Claude plugin manifest, statusline, and 
         cwd: tmpDir,
         category: 'BOUNDED_READ_ENFORCED',
         savedTokens: 20000,
-        savedUSD: 0.10
+        savedUSD: 0.1
       },
       { cwd: tmpDir, homeDir: tmpDir }
     );

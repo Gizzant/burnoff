@@ -69,9 +69,7 @@ test('Rank 1 E2E: npm pack tarball ships clean manifest and works from space-con
       windowsHide: true
     });
 
-    const packedHooksJson = JSON.parse(
-      fs.readFileSync(path.join(installRoot, 'hooks', 'hooks.json'), 'utf8')
-    );
+    const packedHooksJson = JSON.parse(fs.readFileSync(path.join(installRoot, 'hooks', 'hooks.json'), 'utf8'));
     const cmds = Object.values(packedHooksJson.hooks || {})
       .flat()
       .flatMap((g) => g.hooks || [])
@@ -96,12 +94,16 @@ test('Rank 1 E2E: npm pack tarball ships clean manifest and works from space-con
     };
 
     const installedCli = path.join(installRoot, 'bin', 'burnoff.mjs');
-    const initRun = spawnSync(process.execPath, [installedCli, 'init', '--client', 'both', '--cwd', wsDir, '--home', homeDir], {
-      cwd: wsDir,
-      env: baseEnv,
-      encoding: 'utf8',
-      windowsHide: true
-    });
+    const initRun = spawnSync(
+      process.execPath,
+      [installedCli, 'init', '--client', 'both', '--cwd', wsDir, '--home', homeDir],
+      {
+        cwd: wsDir,
+        env: baseEnv,
+        encoding: 'utf8',
+        windowsHide: true
+      }
+    );
     assert.equal(initRun.status, 0, `init stderr: ${initRun.stderr}`);
 
     const claudeShim = path.join(wsDir, '.claude', 'burnoff-hook-shim.mjs');

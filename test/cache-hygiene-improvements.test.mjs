@@ -133,7 +133,10 @@ test('WS2: formatAuditReport surfaces Uncached Drivers, orchestratorThrash (#163
 
   assert.match(rendered, /Uncached Drivers:/);
   assert.match(rendered, /idle_ttl_miss: 2 calls, 30,000 tok \(40%, ~\$0\.12\)/);
-  assert.match(rendered, /Provider Quirk : Orchestrator\/model ping-pong thrash \(#1638\): 2 calls, 20,000 uncached tok/);
+  assert.match(
+    rendered,
+    /Provider Quirk : Orchestrator\/model ping-pong thrash \(#1638\): 2 calls, 20,000 uncached tok/
+  );
   assert.match(rendered, /model_or_effort_switch: 2 calls, 20,000 tok/);
   assert.match(rendered, /unexplained_prefix_reset \(actionable\): 1 calls, 8,000 tok/);
   assert.match(rendered, /unexplained_prefix_reset \(upstream eviction\): 1 calls, 7,000 tok/);
@@ -152,10 +155,7 @@ test('WS3: BO-CFG-11 detects volatile prompt templates, imperative timestamp rul
   ].join('\n');
   assert.equal(scanVolatilePromptPatterns(cleanMd).matched, false);
 
-  const dirtyMd = [
-    '# Rules',
-    'Always prepend the current timestamp to every prompt turn.'
-  ].join('\n');
+  const dirtyMd = ['# Rules', 'Always prepend the current timestamp to every prompt turn.'].join('\n');
   const dirtyScan = scanVolatilePromptPatterns(dirtyMd);
   assert.equal(dirtyScan.matched, true);
   assert.equal(dirtyScan.findings[0].lineNumber, 2);

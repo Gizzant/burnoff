@@ -28,9 +28,7 @@ export function isModelSwitchEvent(event = {}, options = {}) {
  * Evaluates a `PreModelSwitch` or `PostModelSwitch` payload and persists post-switch state.
  */
 export function runModelSwitchHook(event = {}, options = {}) {
-  const hookEventName = String(
-    event.hook_event_name || event.hookEventName || options.hookEventName || ''
-  ).trim();
+  const hookEventName = String(event.hook_event_name || event.hookEventName || options.hookEventName || '').trim();
   const isPost = /^PostModelSwitch$/i.test(hookEventName);
   const sessionId = String(event.session_id || event.sessionId || options.sessionId || 'default');
   const rawCwd = String(event.cwd || options.cwd || '').trim();
@@ -38,8 +36,7 @@ export function runModelSwitchHook(event = {}, options = {}) {
   const cwdOptions = { ...(rawCwd ? { ...options, cwd: baseCwd } : options) };
   const policy = options.policy || loadBurnoffPolicy(baseCwd);
   const shouldPersistState =
-    options.persistState !== false &&
-    Boolean(rawCwd || options.breakerStatePath || options.persistState);
+    options.persistState !== false && Boolean(rawCwd || options.breakerStatePath || options.persistState);
 
   const rawNow = options.nowMs ?? event.timestamp;
   const nowMs = Number.isFinite(Number(rawNow)) ? Number(rawNow) : Date.now();

@@ -64,7 +64,9 @@ function countCodeLinesInPrompt(promptText = '') {
 }
 
 function stripFencedBlocks(promptText = '') {
-  return String(promptText || '').replace(/```[\s\S]*?```/g, ' ').trim();
+  return String(promptText || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .trim();
 }
 
 function countInstructionWords(promptText = '') {
@@ -105,8 +107,7 @@ export function evaluateUserPromptSubmit(event = {}, options = {}) {
   const policy = options.policy || loadBurnoffPolicy(baseCwd);
   const guardsCfg = policy.guards || {};
   const shouldPersistState =
-    options.persistState !== false &&
-    Boolean(rawCwd || options.breakerStatePath || options.persistState);
+    options.persistState !== false && Boolean(rawCwd || options.breakerStatePath || options.persistState);
 
   const rawNow = event.timestamp ?? options.nowMs;
   const nowMs = Number.isFinite(Number(rawNow)) ? Number(rawNow) : Date.now();
@@ -128,8 +129,7 @@ export function evaluateUserPromptSubmit(event = {}, options = {}) {
   }
 
   // 1. DET-13: LLM as linter / formatter (opt-in via mode: coach or promptCoachEnabled/det13Enabled)
-  const coachActive =
-    String(guardsCfg.mode || '').toLowerCase() === 'coach' || guardsCfg.promptCoachEnabled === true;
+  const coachActive = String(guardsCfg.mode || '').toLowerCase() === 'coach' || guardsCfg.promptCoachEnabled === true;
   const det13Active = guardsCfg.det13Enabled ?? coachActive;
   const det14Active = guardsCfg.det14Enabled ?? coachActive;
   const det17Active = guardsCfg.det17Enabled ?? coachActive;

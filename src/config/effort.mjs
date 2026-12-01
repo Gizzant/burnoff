@@ -51,7 +51,8 @@ export function readLastEffortFromTranscript(transcriptPath = '') {
     const buf = Buffer.alloc(size - start);
     fs.readSync(fd, buf, 0, buf.length, start);
     const tail = buf.toString('utf8');
-    const re = /"(?:effort|reasoning_effort|reasoningEffort|effortLevel)"\s*:\s*(?:"([A-Za-z]+)"|\{\s*"level"\s*:\s*"([A-Za-z]+)")/g;
+    const re =
+      /"(?:effort|reasoning_effort|reasoningEffort|effortLevel)"\s*:\s*(?:"([A-Za-z]+)"|\{\s*"level"\s*:\s*"([A-Za-z]+)")/g;
     let last = '';
     for (const m of tail.matchAll(re)) {
       const level = normalizeEffortCandidate(m[1] || m[2]);
@@ -124,7 +125,9 @@ function isThirdPartyProviderActive(env, provider, rawModel) {
  */
 export function effortChangePreservesCache({ model = '', env, provider = '' } = {}) {
   const activeEnv = isPlainObject(env) ? env : globalThis.process?.env || {};
-  const rawModel = String(model || '').trim().toLowerCase();
+  const rawModel = String(model || '')
+    .trim()
+    .toLowerCase();
   if (!rawModel) return false;
   if (TRUTHY_ENV_RE.test(String(activeEnv?.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS ?? '').trim())) {
     return false;

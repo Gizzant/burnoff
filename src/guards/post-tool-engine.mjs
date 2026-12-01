@@ -31,10 +31,7 @@ import {
 import { resolveObservedTtlTier } from './prefix-guard.mjs';
 import { redactSecretsPure } from './credential-scrubber.mjs';
 import { compareSemver } from '../config/semver.mjs';
-import {
-  applyDeterministicCliFilter,
-  DEFAULT_INLINE_FILTER_MAX_TOKENS
-} from './cli-output-filters.mjs';
+import { applyDeterministicCliFilter, DEFAULT_INLINE_FILTER_MAX_TOKENS } from './cli-output-filters.mjs';
 import { normalizeBaseShellCommand } from './round-trip-detectors.mjs';
 
 export const OFFLOAD_TOKEN_THRESHOLD = 4000;
@@ -59,17 +56,14 @@ export const OPPORTUNISTIC_GC_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const CRITICAL_ERROR_REGEX =
   /(Error|Exception|FAIL|error\[E\d+\]|panic:|ERR!|ERESOLVE|AssertionError|SyntaxError)/i;
 
-const ANSI_CSI_OSC_REGEX =
-  /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const ANSI_CSI_OSC_REGEX = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 
 const DOWNLOAD_NOISE_LINE_REGEX =
   /^\s*(?:npm\s+(?:http|verb|silly|timing|notice)\b|Progress:\s+resolved\s+\d+|Downloading\s+\S+\s+\[[=#>-]+\s*\]|\d+%\s+\[[=#>-]+\s*\]|Receiving objects:\s+\d+%|Resolving deltas:\s+\d+%)/i;
 
-const PASSING_TEST_LINE_REGEX =
-  /^\s*(?:✔|✓|PASS\s+\S+|ok\s+\d+\s+-\s+)/;
+const PASSING_TEST_LINE_REGEX = /^\s*(?:✔|✓|PASS\s+\S+|ok\s+\d+\s+-\s+)/;
 
-const HTML_BOILERPLATE_BLOCK_REGEX =
-  /<(nav|footer|script|style|svg|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi;
+const HTML_BOILERPLATE_BLOCK_REGEX = /<(nav|footer|script|style|svg|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi;
 
 const SHELL_TOOL_NAME_RE = /^(?:Bash|PowerShell|pwsh|cmd|sh|run_command|execute_bash)$/i;
 const PROTECTED_WORKSPACE_TOOL_RE =
@@ -107,8 +101,9 @@ export function extractPostToolText(event = {}) {
         .join('\n');
       if (blockText.length > 0) return blockText;
     }
-    const parts = [resp.stdout, resp.stderr, resp.output, resp.content, resp.result, resp.error]
-      .filter((x) => typeof x === 'string' && x.length > 0);
+    const parts = [resp.stdout, resp.stderr, resp.output, resp.content, resp.result, resp.error].filter(
+      (x) => typeof x === 'string' && x.length > 0
+    );
     if (parts.length > 0) return parts.join('\n');
     for (const arrKey of ['filenames', 'files']) {
       if (
@@ -296,8 +291,7 @@ export function didToolExecutionFail(event = {}, toolNameHint = '') {
   const rawTool = String(
     toolNameHint || event.tool_name || event.toolName || event.toolCall?.name || event.name || ''
   ).trim();
-  const isShellLike =
-    !rawTool || SHELL_TOOL_NAME_RE.test(rawTool) || /^(?:Shell|Command)$/i.test(rawTool);
+  const isShellLike = !rawTool || SHELL_TOOL_NAME_RE.test(rawTool) || /^(?:Shell|Command)$/i.test(rawTool);
   if (isShellLike) {
     const rawText = stripAnsiAndSpinners(extractPostToolText(event));
     if (rawText) {
@@ -315,11 +309,15 @@ export function didToolExecutionFail(event = {}, toolNameHint = '') {
 }
 
 export function resolvePostOutputMode(policyPost = {}) {
-  const envRaw = String(globalThis.process?.env?.BURNOFF_POST_OUTPUT_MODE || '').trim().toLowerCase();
+  const envRaw = String(globalThis.process?.env?.BURNOFF_POST_OUTPUT_MODE || '')
+    .trim()
+    .toLowerCase();
   if (envRaw === 'context' || envRaw === 'additionalcontext') return 'context';
   if (envRaw === 'replace' || envRaw === 'updatedtooloutput') return 'replace';
   if (envRaw === 'auto') return 'auto';
-  const cfgMode = String(policyPost.outputMode || 'replace').trim().toLowerCase();
+  const cfgMode = String(policyPost.outputMode || 'replace')
+    .trim()
+    .toLowerCase();
   if (cfgMode === 'context' || cfgMode === 'additionalcontext') return 'context';
   if (cfgMode === 'auto') return 'auto';
   return 'replace';
@@ -327,11 +325,7 @@ export function resolvePostOutputMode(policyPost = {}) {
 
 export function enforceArtifactDirCap(
   artifactsDir,
-  {
-    maxFiles = DEFAULT_ARTIFACT_MAX_FILES,
-    maxTotalBytes = DEFAULT_ARTIFACT_MAX_TOTAL_BYTES,
-    keepPath = null
-  } = {}
+  { maxFiles = DEFAULT_ARTIFACT_MAX_FILES, maxTotalBytes = DEFAULT_ARTIFACT_MAX_TOTAL_BYTES, keepPath = null } = {}
 ) {
   if (!artifactsDir || !fs.existsSync(artifactsDir)) {
     return { removedFiles: 0, reclaimedBytes: 0 };
@@ -489,7 +483,10 @@ export function runOpportunisticPostToolGc({
     lastGcMs: nowMs,
     reapedFiles: homeReap.removedFiles + wsCacheReap.removedFiles + wsArtifactsReap.removedFiles,
     reclaimedBytes:
-      homeReap.reclaimedBytes + wsCacheReap.reclaimedBytes + wsArtifactsReap.reclaimedBytes + cappedArtifacts.reclaimedBytes,
+      homeReap.reclaimedBytes +
+      wsCacheReap.reclaimedBytes +
+      wsArtifactsReap.reclaimedBytes +
+      cappedArtifacts.reclaimedBytes,
     cappedArtifacts,
     ledgerRotation,
     fireLogPruned
@@ -505,13 +502,7 @@ function offloadOversizedOutput(
   { artifactMaxFiles = DEFAULT_ARTIFACT_MAX_FILES, artifactMaxBytes = DEFAULT_ARTIFACT_MAX_TOTAL_BYTES } = {}
 ) {
   const sha256 = crypto.createHash('sha256').update(cleanText, 'utf8').digest('hex');
-  const candidateArtifactPath = path.join(
-    baseCwd,
-    '.claude',
-    'cache',
-    'artifacts',
-    `burnoff_${sha256}.txt`
-  );
+  const candidateArtifactPath = path.join(baseCwd, '.claude', 'cache', 'artifacts', `burnoff_${sha256}.txt`);
 
   try {
     atomicWriteFileSync(candidateArtifactPath, cleanText, { encoding: 'utf8', mode: 0o600, dirMode: 0o700 });
@@ -550,7 +541,10 @@ function offloadOversizedOutput(
 }
 
 function buildWebFetchBudgetDigest(cleanText, maxTokens, baseCwd) {
-  const maxChars = Math.max(600, Math.floor(Number(maxTokens || DEFAULT_WEBFETCH_MAX_TOKENS) * CHARS_PER_TOKEN_ESTIMATE * 0.85));
+  const maxChars = Math.max(
+    600,
+    Math.floor(Number(maxTokens || DEFAULT_WEBFETCH_MAX_TOKENS) * CHARS_PER_TOKEN_ESTIMATE * 0.85)
+  );
   let artifactPath = null;
   if (baseCwd) {
     const sha256 = crypto.createHash('sha256').update(cleanText, 'utf8').digest('hex');
@@ -709,7 +703,11 @@ function sanitizePostOutputFallback(
     offloaded = wfDigest.offloaded;
     artifactPath = wfDigest.artifactPath;
     finalOutput = redactSecretsPure(wfDigest.output).sanitized;
-  } else if (allowOffload && baseCwd && (originalTokens > offloadThresholdTokens || postFilterTokens > offloadThresholdTokens)) {
+  } else if (
+    allowOffload &&
+    baseCwd &&
+    (originalTokens > offloadThresholdTokens || postFilterTokens > offloadThresholdTokens)
+  ) {
     const cleanScrub = redactSecretsPure(cleaned);
     cleaned = cleanScrub.sanitized;
     redactedSecrets = Math.max(redactedSecrets, cleanScrub.redactedCount);
@@ -758,7 +756,11 @@ function appendMissingCriticalLines(summaryText, criticalLines) {
 export function runPostToolUseHook(event = {}, options = {}) {
   const { client, adapter, canonical } =
     event && event.__canonical === true
-      ? { client: event.client || 'claude-code', adapter: getClientAdapter(event.client || 'claude-code'), canonical: event }
+      ? {
+          client: event.client || 'claude-code',
+          adapter: getClientAdapter(event.client || 'claude-code'),
+          canonical: event
+        }
       : normalizeHookEvent(event, options);
 
   const finalize = (res) => (client === 'antigravity' ? adapter.renderPost(res) : res);
@@ -767,9 +769,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
   const toolName = String(canonical.toolName || 'Bash');
   const rawOutput = extractPostToolText(rawEvent);
   const tier1Active = Boolean(
-    options.tier1Active ||
-      rawEvent.tier1Active ||
-      globalThis.process?.env?.BURNOFF_TIER1_ACTIVE === '1'
+    options.tier1Active || rawEvent.tier1Active || globalThis.process?.env?.BURNOFF_TIER1_ACTIVE === '1'
   );
   const failed = canonical.failed === true || didToolExecutionFail(rawEvent, toolName);
 
@@ -798,16 +798,17 @@ export function runPostToolUseHook(event = {}, options = {}) {
 
   const toolInput = canonical.toolInput || {};
   const filePath = String(
-    toolInput.file_path || toolInput.notebook_path || toolInput.filePath || toolInput.path || toolInput.Path || toolInput.TargetFile || event.filePath || ''
+    toolInput.file_path ||
+      toolInput.notebook_path ||
+      toolInput.filePath ||
+      toolInput.path ||
+      toolInput.Path ||
+      toolInput.TargetFile ||
+      event.filePath ||
+      ''
   ).trim();
-  const cmdStr = String(
-    toolInput.command || toolInput.CommandLine || toolInput.cmd || event.command || ''
-  );
-  const rawExit =
-    event.exit_code ??
-    event.exitCode ??
-    event.tool_response?.exit_code ??
-    event.tool_response?.exitCode;
+  const cmdStr = String(toolInput.command || toolInput.CommandLine || toolInput.cmd || event.command || '');
+  const rawExit = event.exit_code ?? event.exitCode ?? event.tool_response?.exit_code ?? event.tool_response?.exitCode;
 
   const shouldPersistState =
     options.persistState !== false &&
@@ -826,11 +827,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
       cwdOptions
     );
 
-    if (
-      EDIT_WRITE_SCOPE_LOCK_REGEX.test(toolName) &&
-      filePath &&
-      policy.guards?.scopeLockEnabled !== false
-    ) {
+    if (EDIT_WRITE_SCOPE_LOCK_REGEX.test(toolName) && filePath && policy.guards?.scopeLockEnabled !== false) {
       const ownerId = String(
         canonical.agentId || rawEvent.ownerId || rawEvent.agentId || rawEvent.subagentId || sessionId
       );
@@ -853,7 +850,9 @@ export function runPostToolUseHook(event = {}, options = {}) {
           maxCacheAgeDays: Number(postCfg.retentionDays ?? 30),
           nowMs: options.nowMs ?? Date.now(),
           artifactMaxFiles: Number(options.artifactMaxFiles ?? postCfg.artifactMaxFiles ?? DEFAULT_ARTIFACT_MAX_FILES),
-          artifactMaxBytes: Number(options.artifactMaxBytes ?? postCfg.artifactMaxBytes ?? DEFAULT_ARTIFACT_MAX_TOTAL_BYTES)
+          artifactMaxBytes: Number(
+            options.artifactMaxBytes ?? postCfg.artifactMaxBytes ?? DEFAULT_ARTIFACT_MAX_TOTAL_BYTES
+          )
         });
       } catch (gcErr) {
         void gcErr; // ignore: non-fatal opportunistic post-tool gc
@@ -866,13 +865,9 @@ export function runPostToolUseHook(event = {}, options = {}) {
   let subagentParentCacheCold = null;
   if (client !== 'antigravity' && SUBAGENT_TOOL_REGEX.test(toolName)) {
     const priorSnap =
-      shouldPersistState || options.breakerStatePath
-        ? readBreakerStateSnapshot(sessionId, cwdOptions)
-        : null;
+      shouldPersistState || options.breakerStatePath ? readBreakerStateSnapshot(sessionId, cwdOptions) : null;
     const nowPostMs = options.nowMs ?? Date.now();
-    const subagentToolUseId = String(
-      rawEvent.tool_use_id || rawEvent.toolUseId || canonical.toolUseId || ''
-    ).trim();
+    const subagentToolUseId = String(rawEvent.tool_use_id || rawEvent.toolUseId || canonical.toolUseId || '').trim();
     const explicitDurationCandidates = [
       options.durationMs,
       rawEvent.duration_ms,
@@ -890,9 +885,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
       }
     }
     const pendingMap =
-      priorSnap?.pendingSubagents && typeof priorSnap.pendingSubagents === 'object'
-        ? priorSnap.pendingSubagents
-        : null;
+      priorSnap?.pendingSubagents && typeof priorSnap.pendingSubagents === 'object' ? priorSnap.pendingSubagents : null;
     const matchedPendingTs =
       subagentToolUseId && pendingMap && Number.isFinite(Number(pendingMap[subagentToolUseId]))
         ? Number(pendingMap[subagentToolUseId])
@@ -930,10 +923,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
               delete updatedPending[subagentToolUseId];
               next.pendingSubagents = updatedPending;
             }
-            if (
-              Number.isFinite(usedSpawnTs) &&
-              Number(next.lastSubagentSpawnAtMs) === usedSpawnTs
-            ) {
+            if (Number.isFinite(usedSpawnTs) && Number(next.lastSubagentSpawnAtMs) === usedSpawnTs) {
               delete next.lastSubagentSpawnAtMs;
             }
             return next;
@@ -988,103 +978,102 @@ export function runPostToolUseHook(event = {}, options = {}) {
     };
   }
 
-function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
-  try {
-    if (!absFilePath || !fs.existsSync(absFilePath)) return null;
-    const st = fs.statSync(absFilePath);
-    if (!st.isFile() || st.size === 0 || st.size > 128 * 1024) return null;
-    if (!/\.(?:[cm]?[jt]sx?|py|go|rs|java|rb|css|scss|html)$/i.test(absFilePath)) return null;
+  function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
+    try {
+      if (!absFilePath || !fs.existsSync(absFilePath)) return null;
+      const st = fs.statSync(absFilePath);
+      if (!st.isFile() || st.size === 0 || st.size > 128 * 1024) return null;
+      if (!/\.(?:[cm]?[jt]sx?|py|go|rs|java|rb|css|scss|html)$/i.test(absFilePath)) return null;
 
-    let formatterModified = Boolean(opts.autoFormatted);
-    const beforeContent = fs.readFileSync(absFilePath, 'utf8');
-    const beforeHash = crypto.createHash('sha256').update(beforeContent, 'utf8').digest('hex');
+      let formatterModified = Boolean(opts.autoFormatted);
+      const beforeContent = fs.readFileSync(absFilePath, 'utf8');
+      const beforeHash = crypto.createHash('sha256').update(beforeContent, 'utf8').digest('hex');
 
-    if (opts.preEditHash && opts.preEditHash !== beforeHash) {
-      formatterModified = true;
-    }
+      if (opts.preEditHash && opts.preEditHash !== beforeHash) {
+        formatterModified = true;
+      }
 
-    if (
-      (opts.mode === 'format' || opts.mode === 'auto' || opts.mode === 'write') &&
-      typeof opts.formatterRunner === 'function'
-    ) {
-      opts.formatterRunner(absFilePath, baseCwd);
-      if (fs.existsSync(absFilePath)) {
-        const afterContent = fs.readFileSync(absFilePath, 'utf8');
-        const afterHash = crypto.createHash('sha256').update(afterContent, 'utf8').digest('hex');
-        if (afterHash !== beforeHash) {
-          formatterModified = true;
+      if (
+        (opts.mode === 'format' || opts.mode === 'auto' || opts.mode === 'write') &&
+        typeof opts.formatterRunner === 'function'
+      ) {
+        opts.formatterRunner(absFilePath, baseCwd);
+        if (fs.existsSync(absFilePath)) {
+          const afterContent = fs.readFileSync(absFilePath, 'utf8');
+          const afterHash = crypto.createHash('sha256').update(afterContent, 'utf8').digest('hex');
+          if (afterHash !== beforeHash) {
+            formatterModified = true;
+          }
         }
       }
-    }
 
-    const src = formatterModified ? fs.readFileSync(absFilePath, 'utf8') : beforeContent;
-    const mixedLine = /^(?:\t+ +| +\t+)/m.test(src);
-    const hasTabs = /^\t+\S/m.test(src);
-    const hasSpaces = /^ {2,}\S/m.test(src);
-    const hasMixedIndent = mixedLine || (hasTabs && hasSpaces);
-    if (!hasMixedIndent && !formatterModified) return null;
+      const src = formatterModified ? fs.readFileSync(absFilePath, 'utf8') : beforeContent;
+      const mixedLine = /^(?:\t+ +| +\t+)/m.test(src);
+      const hasTabs = /^\t+\S/m.test(src);
+      const hasSpaces = /^ {2,}\S/m.test(src);
+      const hasMixedIndent = mixedLine || (hasTabs && hasSpaces);
+      if (!hasMixedIndent && !formatterModified) return null;
 
-    let cmdHint = 'your local formatter';
-    if (fs.existsSync(path.join(baseCwd, 'biome.json'))) {
-      cmdHint = `npx biome check --write "${absFilePath}"`;
-    } else if (
-      /\.(?:[cm]?[jt]sx?|css|scss|html)$/i.test(absFilePath) ||
-      ['.prettierrc', '.prettierrc.json', '.prettierrc.js', '.prettierrc.mjs'].some((n) =>
-        fs.existsSync(path.join(baseCwd, n))
-      )
-    ) {
-      cmdHint = `npx prettier --write "${absFilePath}"`;
-    } else if (/\.py$/i.test(absFilePath) || fs.existsSync(path.join(baseCwd, 'ruff.toml')) || fs.existsSync(path.join(baseCwd, 'pyproject.toml'))) {
-      cmdHint = `ruff format "${absFilePath}"`;
-    } else if (/\.go$/i.test(absFilePath) || fs.existsSync(path.join(baseCwd, 'go.mod'))) {
-      cmdHint = `gofmt -w "${absFilePath}"`;
-    } else if (/\.rs$/i.test(absFilePath) || fs.existsSync(path.join(baseCwd, 'rustfmt.toml'))) {
-      cmdHint = `rustfmt "${absFilePath}"`;
-    }
+      let cmdHint = 'your local formatter';
+      if (fs.existsSync(path.join(baseCwd, 'biome.json'))) {
+        cmdHint = `npx biome check --write "${absFilePath}"`;
+      } else if (
+        /\.(?:[cm]?[jt]sx?|css|scss|html)$/i.test(absFilePath) ||
+        ['.prettierrc', '.prettierrc.json', '.prettierrc.js', '.prettierrc.mjs'].some((n) =>
+          fs.existsSync(path.join(baseCwd, n))
+        )
+      ) {
+        cmdHint = `npx prettier --write "${absFilePath}"`;
+      } else if (
+        /\.py$/i.test(absFilePath) ||
+        fs.existsSync(path.join(baseCwd, 'ruff.toml')) ||
+        fs.existsSync(path.join(baseCwd, 'pyproject.toml'))
+      ) {
+        cmdHint = `ruff format "${absFilePath}"`;
+      } else if (/\.go$/i.test(absFilePath) || fs.existsSync(path.join(baseCwd, 'go.mod'))) {
+        cmdHint = `gofmt -w "${absFilePath}"`;
+      } else if (/\.rs$/i.test(absFilePath) || fs.existsSync(path.join(baseCwd, 'rustfmt.toml'))) {
+        cmdHint = `rustfmt "${absFilePath}"`;
+      }
 
-    const msgs = [];
-    if (formatterModified) {
-      msgs.push(
-        `[Burnoff BO-FMT-02 Auto-Format Notice] Formatter modified ${path.basename(absFilePath)} on disk; ` +
-          `re-read edited lines before subsequent exact-match Edit calls to avoid stale-context failures.`
-      );
-    }
-    if (hasMixedIndent) {
-      msgs.push(
-        `[Burnoff BO-FMT-01 Post-Edit Formatter Coach] Mixed tab/space indentation detected in ${path.basename(absFilePath)}. ` +
-          `Run \`${cmdHint}\` instead of spending LLM tokens fixing whitespace.`
-      );
-    }
-    const msg = msgs.join('\n');
-    return {
-      exitCode: 0,
-      stdout: JSON.stringify({
+      const msgs = [];
+      if (formatterModified) {
+        msgs.push(
+          `[Burnoff BO-FMT-02 Auto-Format Notice] Formatter modified ${path.basename(absFilePath)} on disk; ` +
+            `re-read edited lines before subsequent exact-match Edit calls to avoid stale-context failures.`
+        );
+      }
+      if (hasMixedIndent) {
+        msgs.push(
+          `[Burnoff BO-FMT-01 Post-Edit Formatter Coach] Mixed tab/space indentation detected in ${path.basename(absFilePath)}. ` +
+            `Run \`${cmdHint}\` instead of spending LLM tokens fixing whitespace.`
+        );
+      }
+      const msg = msgs.join('\n');
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: 'PostToolUse',
+            additionalContext: msg
+          }
+        }),
+        stderr: '',
+        formatterModified,
+        sanitized: { eligible: false, sanitized: false, offloaded: false, savedTokens: 0 },
         hookSpecificOutput: {
           hookEventName: 'PostToolUse',
           additionalContext: msg
         }
-      }),
-      stderr: '',
-      formatterModified,
-      sanitized: { eligible: false, sanitized: false, offloaded: false, savedTokens: 0 },
-      hookSpecificOutput: {
-        hookEventName: 'PostToolUse',
-        additionalContext: msg
-      }
-    };
-  } catch (fmtErr) {
-    void fmtErr; // ignore: non-fatal post-edit formatting inspection
-    return null;
+      };
+    } catch (fmtErr) {
+      void fmtErr; // ignore: non-fatal post-edit formatting inspection
+      return null;
+    }
   }
-}
 
   const unprefixed = toolName.replace(/^mcp__[a-zA-Z0-9_-]+__/i, '');
-  if (
-    !failed &&
-    /^(?:Read|read_file|view_file|View)$/i.test(unprefixed) &&
-    /\.jsonl$/i.test(filePath) &&
-    rawOutput
-  ) {
+  if (!failed && /^(?:Read|read_file|view_file|View)$/i.test(unprefixed) && /\.jsonl$/i.test(filePath) && rawOutput) {
     const readScrub = redactSecretsPure(rawOutput);
     if (readScrub.redactedCount > 0) {
       const replacement = buildReplacementToolOutput(rawEvent, readScrub.sanitized);
@@ -1165,8 +1154,7 @@ function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
     updatedToolOutput: rawOutput
   };
 
-  const ftsEnabled =
-    postCfg.fts5Enabled !== false && options.enableFts5CliCompression !== false;
+  const ftsEnabled = postCfg.fts5Enabled !== false && options.enableFts5CliCompression !== false;
   const minFtsBytes = Number(options.minBytes ?? postCfg.minBytesToCompress ?? 4096);
   const inlineMaxTokens = Number(
     options.inlineFilterMaxTokens ?? postCfg.inlineFilterMaxTokens ?? DEFAULT_INLINE_FILTER_MAX_TOKENS
@@ -1208,16 +1196,13 @@ function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
       const ftsScrub = redactSecretsPure(stripAnsiAndSpinners(rawOutput));
       const ansiCleanShell = ftsScrub.sanitized;
       const criticalLines = extractCriticalErrorLines(ansiCleanShell);
-      const ftsDbPath =
-        options.dbPath ||
-        options.ftsDbPath ||
-        getDefaultToolLogsDbPath(options.homeDir || null);
+      const ftsDbPath = options.dbPath || options.ftsDbPath || getDefaultToolLogsDbPath(options.homeDir || null);
       const turnId = String(event.tool_use_id || event.turn_id || event.turnId || `turn-${Date.now()}`);
       const ftsComp = compressCliOutputFts5Sync({
         sessionId,
         turnId,
         command: cmdStr,
-        exitCode: typeof rawExit === 'number' ? rawExit : (failed ? 1 : 0),
+        exitCode: typeof rawExit === 'number' ? rawExit : failed ? 1 : 0,
         rawOutput: ansiCleanShell,
         dbPath: ftsDbPath,
         homeDir: options.homeDir || null,
@@ -1257,9 +1242,7 @@ function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
             void archErr; // ignore: non-fatal archived command index update
           }
         }
-        const guaranteedOutput = redactSecretsPure(
-          appendMissingCriticalLines(ftsComp.output, criticalLines)
-        ).sanitized;
+        const guaranteedOutput = redactSecretsPure(appendMissingCriticalLines(ftsComp.output, criticalLines)).sanitized;
         const guaranteedTokens = Math.ceil(guaranteedOutput.length / CHARS_PER_TOKEN_ESTIMATE);
         const rawTokens = Math.ceil(rawOutput.length / CHARS_PER_TOKEN_ESTIMATE);
         const netSavedTokens = Math.max(0, rawTokens - guaranteedTokens);
@@ -1300,9 +1283,7 @@ function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
       offloadThresholdTokens: Number(
         options.offloadThresholdTokens ?? postCfg.offloadThresholdTokens ?? OFFLOAD_TOKEN_THRESHOLD
       ),
-      webFetchMaxTokens: Number(
-        options.webFetchMaxTokens ?? postCfg.webFetchMaxTokens ?? DEFAULT_WEBFETCH_MAX_TOKENS
-      )
+      webFetchMaxTokens: Number(options.webFetchMaxTokens ?? postCfg.webFetchMaxTokens ?? DEFAULT_WEBFETCH_MAX_TOKENS)
     });
     finalOutput = sanitized.updatedToolOutput;
     wasModified = sanitized.sanitized;
@@ -1313,17 +1294,9 @@ function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
     !isMcpTool && wasModified && postOutputMode === 'replace'
       ? buildReplacementToolOutput(event, finalOutput)
       : { ok: false };
-  const wouldInflate =
-    !isMcpTool &&
-    !hadSecretRedaction &&
-    replacement.ok &&
-    finalOutput.length >= rawOutput.length;
+  const wouldInflate = !isMcpTool && !hadSecretRedaction && replacement.ok && finalOutput.length >= rawOutput.length;
   const effectiveReplacementOk = replacement.ok && !wouldInflate;
-  const emitContext =
-    !isMcpTool &&
-    !effectiveReplacementOk &&
-    wasModified &&
-    postOutputMode === 'context';
+  const emitContext = !isMcpTool && !effectiveReplacementOk && wasModified && postOutputMode === 'context';
 
   if (!wasModified || (!isMcpTool && !effectiveReplacementOk && !emitContext)) {
     if (boTtl04Notice) {
@@ -1351,11 +1324,13 @@ function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
   }
 
   const outputAcceptedByHost = isMcpTool ? wasModified : effectiveReplacementOk;
-  const totalSavedTokens = outputAcceptedByHost
-    ? (ftsSavedTokens > 0 ? ftsSavedTokens : sanitized.savedTokens)
-    : 0;
+  const totalSavedTokens = outputAcceptedByHost ? (ftsSavedTokens > 0 ? ftsSavedTokens : sanitized.savedTokens) : 0;
 
-  if (totalSavedTokens > 0 && options.recordLedger !== false && (hasExplicitCwd || options.ledgerPath || options.recordLedger === true)) {
+  if (
+    totalSavedTokens > 0 &&
+    options.recordLedger !== false &&
+    (hasExplicitCwd || options.ledgerPath || options.recordLedger === true)
+  ) {
     const rawEventModel =
       typeof event.model === 'string'
         ? event.model
@@ -1368,8 +1343,7 @@ function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
       rates && !rates.unknownModel && Number.isFinite(rates.inputPer1M)
         ? Number(((totalSavedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
         : 0;
-    const writeRatePer1M =
-      rates && !rates.unknownModel ? (rates.write5mPer1M ?? rates.inputPer1M) : 0;
+    const writeRatePer1M = rates && !rates.unknownModel ? (rates.write5mPer1M ?? rates.inputPer1M) : 0;
     const writeRateUSD =
       Number.isFinite(writeRatePer1M) && writeRatePer1M > 0
         ? Number(((totalSavedTokens / 1_000_000) * writeRatePer1M).toFixed(6))
@@ -1379,7 +1353,7 @@ function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
       {
         sessionId,
         cwd: baseCwd,
-        modelId: rates.unknownModel ? (rates.rawModelId || modelId) : rates.modelId,
+        modelId: rates.unknownModel ? rates.rawModelId || modelId : rates.modelId,
         ledgerBucket: LEDGER_BUCKETS.AVOIDED_WRITE,
         category: sanitized.offloaded
           ? 'ARTIFACT_OFFLOAD_4K'

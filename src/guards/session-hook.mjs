@@ -99,8 +99,12 @@ export function buildLastSessionReceipt(cwd, currentSessionId = '', options = {}
       agg.latestTs = ts;
     }
 
-    const cat = String(entry.category || '').trim().toUpperCase();
-    const detectorId = String(entry.detectorId || '').trim().toUpperCase();
+    const cat = String(entry.category || '')
+      .trim()
+      .toUpperCase();
+    const detectorId = String(entry.detectorId || '')
+      .trim()
+      .toUpperCase();
     if (cat === 'BOUNDED_READ_ENFORCED' || cat === 'READ_CLAMPED') {
       agg.readsBounded += 1;
     } else if (
@@ -109,11 +113,7 @@ export function buildLastSessionReceipt(cwd, currentSessionId = '', options = {}
       (cat === 'RING0_VIOLATION_BLOCKED' && detectorId === 'DET-04')
     ) {
       agg.loopsStopped += 1;
-    } else if (
-      cat === 'RING0_VIOLATION_BLOCKED' ||
-      cat === 'SUBAGENT_FANOUT_BLOCKED' ||
-      cat === 'SCOPE_QUOTA_BRAKE'
-    ) {
+    } else if (cat === 'RING0_VIOLATION_BLOCKED' || cat === 'SUBAGENT_FANOUT_BLOCKED' || cat === 'SCOPE_QUOTA_BRAKE') {
       agg.guardsBlocked += 1;
     }
 
@@ -123,13 +123,7 @@ export function buildLastSessionReceipt(cwd, currentSessionId = '', options = {}
   }
 
   const candidates = [...sessions.values()]
-    .filter(
-      (s) =>
-        s.readsBounded > 0 ||
-        s.loopsStopped > 0 ||
-        s.guardsBlocked > 0 ||
-        s.tokensNotLoaded > 0
-    )
+    .filter((s) => s.readsBounded > 0 || s.loopsStopped > 0 || s.guardsBlocked > 0 || s.tokensNotLoaded > 0)
     .sort((a, b) => b.latestTs - a.latestTs);
 
   if (candidates.length === 0) {
@@ -148,10 +142,7 @@ export function buildLastSessionReceipt(cwd, currentSessionId = '', options = {}
     parts.push(`${latest.guardsBlocked} guard${latest.guardsBlocked === 1 ? '' : 's'} blocked`);
   }
 
-  const tokPart =
-    latest.tokensNotLoaded > 0
-      ? `${formatTokenCount(latest.tokensNotLoaded)} kept out of context`
-      : '';
+  const tokPart = latest.tokensNotLoaded > 0 ? `${formatTokenCount(latest.tokensNotLoaded)} kept out of context` : '';
 
   if (parts.length > 0 && tokPart) {
     return `Burnoff: Last session — ${parts.join(', ')} (${tokPart})`;
@@ -169,14 +160,14 @@ export function buildLastSessionReceipt(cwd, currentSessionId = '', options = {}
  * Evaluates a `SessionStart` or `PreCompact` lifecycle hook payload.
  */
 export function runSessionLifecycleHook(event = {}, options = {}) {
-  const hookEventName = String(
-    event.hook_event_name || event.hookEventName || options.hookEventName || ''
-  ).trim();
+  const hookEventName = String(event.hook_event_name || event.hookEventName || options.hookEventName || '').trim();
   // Model-switch hooks share this entrypoint but must NOT invalidate read snapshots.
   if (isModelSwitchEvent(event, options)) {
     return runModelSwitchHook(event, options);
   }
-  const source = String(event.source || options.source || '').trim().toLowerCase();
+  const source = String(event.source || options.source || '')
+    .trim()
+    .toLowerCase();
   const sessionId = String(event.session_id || event.sessionId || options.sessionId || 'default');
   const cwd = path.resolve(String(event.cwd || options.cwd || process.cwd()));
 
@@ -184,12 +175,7 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
   if (/^(?:PermissionDenied|Stop|SubagentStop)$/i.test(hookEventName)) {
     const ownerId =
       String(
-        event.agent_id ||
-          event.agentId ||
-          event.subagent_id ||
-          event.subagentId ||
-          event.ownerId ||
-          sessionId
+        event.agent_id || event.agentId || event.subagent_id || event.subagentId || event.ownerId || sessionId
       ).trim() || sessionId;
     const targetScope = /^PermissionDenied$/i.test(hookEventName)
       ? String(
@@ -218,7 +204,15 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
         const tIn = event.tool_input || event.toolInput || {};
         const command = String(tIn.command ?? tIn.CommandLine ?? tIn.cmd ?? event.command ?? '');
         const filePath = String(
-          tIn.file_path ?? tIn.filePath ?? tIn.notebook_path ?? tIn.path ?? tIn.Path ?? tIn.TargetFile ?? event.filePath ?? event.file_path ?? ''
+          tIn.file_path ??
+            tIn.filePath ??
+            tIn.notebook_path ??
+            tIn.path ??
+            tIn.Path ??
+            tIn.TargetFile ??
+            event.filePath ??
+            event.file_path ??
+            ''
         );
         const agentId = String(event.agent_id || event.agentId || event.subagent_id || event.subagentId || '').trim();
         appendFireLogEntry(
@@ -282,10 +276,7 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
         : Array.isArray(event.recentEditedFiles)
           ? event.recentEditedFiles
           : [];
-      const mergedFiles = [
-        ...(Array.isArray(snap?.editedFiles) ? snap.editedFiles : []),
-        ...explicitFiles
-      ];
+      const mergedFiles = [...(Array.isArray(snap?.editedFiles) ? snap.editedFiles : []), ...explicitFiles];
       const explicitConstraints = Array.isArray(event.activeConstraints)
         ? event.activeConstraints
         : Array.isArray(event.constraints)
@@ -351,8 +342,7 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
   }
 
   const shouldPersistResumeState =
-    options.persistState !== false &&
-    Boolean(cwd || options.breakerStatePath || options.persistState);
+    options.persistState !== false && Boolean(cwd || options.breakerStatePath || options.persistState);
   // /compact and /clear rebuild the cache anyway, so the sticky fast-mode header state resets with them.
   if ((source === 'compact' || source === 'clear') && shouldPersistResumeState) {
     try {

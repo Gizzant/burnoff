@@ -40,22 +40,13 @@ test('DET-01 blocks destructive git/shell commands and downgrades un-stashed dis
     evaluateDet01GitAndShellSafety({ toolName: 'Bash', command: 'HUSKY=0 git commit -m "wip"' }).decision,
     'deny'
   );
-  assert.equal(
-    evaluateDet01GitAndShellSafety({ toolName: 'Bash', command: 'rm -rf /' }).decision,
-    'deny'
-  );
-  assert.equal(
-    evaluateDet01GitAndShellSafety({ toolName: 'Bash', command: 'rm -rf ~' }).decision,
-    'deny'
-  );
+  assert.equal(evaluateDet01GitAndShellSafety({ toolName: 'Bash', command: 'rm -rf /' }).decision, 'deny');
+  assert.equal(evaluateDet01GitAndShellSafety({ toolName: 'Bash', command: 'rm -rf ~' }).decision, 'deny');
   assert.equal(
     evaluateDet01GitAndShellSafety({ toolName: 'Bash', command: 'rm -rf /tmp/safe-scratch' }).decision,
     'allow'
   );
-  assert.equal(
-    evaluateDet01GitAndShellSafety({ toolName: 'Bash', command: 'rm test/app.test.mjs' }).decision,
-    'ask'
-  );
+  assert.equal(evaluateDet01GitAndShellSafety({ toolName: 'Bash', command: 'rm test/app.test.mjs' }).decision, 'ask');
   assert.equal(
     evaluateDet01GitAndShellSafety({
       toolName: 'Bash',
@@ -124,29 +115,14 @@ test('DET-01 blocks destructive git/shell commands and downgrades un-stashed dis
 });
 
 test('DET-02 blocks credential paths while allowlisting .env.example and .env.sample', () => {
-  assert.equal(
-    evaluateDet02SecretBoundary({ toolName: 'Read', filePath: '.env.production' }).decision,
-    'deny'
-  );
-  assert.equal(
-    evaluateDet02SecretBoundary({ toolName: 'Read', filePath: '/home/dev/.ssh/id_rsa' }).decision,
-    'deny'
-  );
-  assert.equal(
-    evaluateDet02SecretBoundary({ toolName: 'Read', filePath: '.env.example' }).decision,
-    'allow'
-  );
-  assert.equal(
-    evaluateDet02SecretBoundary({ toolName: 'Read', filePath: 'config/.env.sample' }).decision,
-    'allow'
-  );
+  assert.equal(evaluateDet02SecretBoundary({ toolName: 'Read', filePath: '.env.production' }).decision, 'deny');
+  assert.equal(evaluateDet02SecretBoundary({ toolName: 'Read', filePath: '/home/dev/.ssh/id_rsa' }).decision, 'deny');
+  assert.equal(evaluateDet02SecretBoundary({ toolName: 'Read', filePath: '.env.example' }).decision, 'allow');
+  assert.equal(evaluateDet02SecretBoundary({ toolName: 'Read', filePath: 'config/.env.sample' }).decision, 'allow');
 });
 
 test('DET-03 gates lockfiles and workflow edits with ask', () => {
-  assert.equal(
-    evaluateDet03ProtectedFilesAskGate({ toolName: 'Edit', filePath: 'package-lock.json' }).decision,
-    'ask'
-  );
+  assert.equal(evaluateDet03ProtectedFilesAskGate({ toolName: 'Edit', filePath: 'package-lock.json' }).decision, 'ask');
   assert.equal(
     evaluateDet03ProtectedFilesAskGate({ toolName: 'Write', filePath: '.github/workflows/ci.yml' }).decision,
     'ask'
@@ -158,11 +134,7 @@ test('DET-04 trips on 4th attempt after 3 failures and resets on success or stas
   const sessionId = 'det04-seq';
   try {
     for (let i = 0; i < 3; i += 1) {
-      recordToolOutcomeAtomicSync(
-        sessionId,
-        { toolName: 'Bash', command: 'npm test', failed: true },
-        { cwd: tmpDir }
-      );
+      recordToolOutcomeAtomicSync(sessionId, { toolName: 'Bash', command: 'npm test', failed: true }, { cwd: tmpDir });
     }
 
     const gated = runPreToolUseHook(
@@ -342,8 +314,8 @@ test('BUG-06: DET-02 blocks command/process substitutions, secret globs, and inl
     'cat .e[n]v',
     'cat *.pem',
     'cat id_rs*',
-    'node -e "console.log(require(\'fs\').readFileSync(\'.env\',\'utf8\'))"',
-    'node -e "require(\'fs\').readFileSync(\'.\' + \'env\',\'utf8\')"',
+    "node -e \"console.log(require('fs').readFileSync('.env','utf8'))\"",
+    "node -e \"require('fs').readFileSync('.' + 'env','utf8')\"",
     'python3 -c "print(open(\'.env\').read())"',
     'python -c "open(\'/home/u/.aws/credentials\').read()"',
     'perl -e \'open(F, ".env")\''
@@ -358,11 +330,15 @@ test('BUG-06: DET-02 blocks command/process substitutions, secret globs, and inl
     'ls .*',
     'cat .env.example',
     'cat .env.ex*',
-    'node -e "console.log(require(\'fs\').readFileSync(\'.env.example\',\'utf8\'))"'
+    "node -e \"console.log(require('fs').readFileSync('.env.example','utf8'))\""
   ];
   for (const cmd of allowedCommands) {
     const verdict = evaluateDet02SecretBoundary({ toolName: 'Bash', command: cmd });
-    assert.equal(verdict.decision, 'allow', `Expected allow for "${cmd}", got "${verdict.decision}" (${verdict.reason})`);
+    assert.equal(
+      verdict.decision,
+      'allow',
+      `Expected allow for "${cmd}", got "${verdict.decision}" (${verdict.reason})`
+    );
   }
 });
 
@@ -530,16 +506,43 @@ test('Task 4 (BUG-03, BUG-05, BUG-09): Stage-1 false-positive battery, TDD edit 
     assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'cat .env' }).decision, 'deny');
     assert.equal(evaluateDet02SecretBoundary({ toolName: 'Read', filePath: '.env' }).decision, 'deny');
     assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'cp .env.example .env' }).decision, 'ask');
-    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'docker compose --env-file .env up' }).decision, 'ask');
-    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'npx dotenv -e .env.local -- npm test' }).decision, 'ask');
-    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'cat <<EOF > .env\nFOO=bar\nEOF' }).decision, 'ask');
+    assert.equal(
+      evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'docker compose --env-file .env up' }).decision,
+      'ask'
+    );
+    assert.equal(
+      evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'npx dotenv -e .env.local -- npm test' }).decision,
+      'ask'
+    );
+    assert.equal(
+      evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'cat <<EOF > .env\nFOO=bar\nEOF' }).decision,
+      'ask'
+    );
     assert.equal(evaluateDet02SecretBoundary({ toolName: 'Write', filePath: '.env.local' }).decision, 'ask');
-    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'ssh-keygen -f ./id_ed25519' }).decision, 'ask');
-    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'openssl x509 -in cert.pem -noout -text' }).decision, 'ask');
-    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'curl --cacert ca.pem https://example.com' }).decision, 'ask');
-    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'openssl pkey -in private.pem -text' }).decision, 'deny');
-    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'npm test -- --grep .env' }).decision, 'allow');
-    assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'npm test -- --grep=.env' }).decision, 'allow');
+    assert.equal(
+      evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'ssh-keygen -f ./id_ed25519' }).decision,
+      'ask'
+    );
+    assert.equal(
+      evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'openssl x509 -in cert.pem -noout -text' }).decision,
+      'ask'
+    );
+    assert.equal(
+      evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'curl --cacert ca.pem https://example.com' }).decision,
+      'ask'
+    );
+    assert.equal(
+      evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'openssl pkey -in private.pem -text' }).decision,
+      'deny'
+    );
+    assert.equal(
+      evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'npm test -- --grep .env' }).decision,
+      'allow'
+    );
+    assert.equal(
+      evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'npm test -- --grep=.env' }).decision,
+      'allow'
+    );
     assert.equal(
       evaluateDet02SecretBoundary({ toolName: 'Read', filePath: '.env.local', secretAllow: ['.env.local'] }).decision,
       'allow'
@@ -547,7 +550,10 @@ test('Task 4 (BUG-03, BUG-05, BUG-09): Stage-1 false-positive battery, TDD edit 
 
     // 2. Test deletion ask gates for rm and git rm
     assert.equal(evaluateDet01GitAndShellSafety({ toolName: 'Bash', command: 'rm test/foo.test.mjs' }).decision, 'ask');
-    assert.equal(evaluateDet01GitAndShellSafety({ toolName: 'Bash', command: 'git rm test/foo.test.mjs' }).decision, 'ask');
+    assert.equal(
+      evaluateDet01GitAndShellSafety({ toolName: 'Bash', command: 'git rm test/foo.test.mjs' }).decision,
+      'ask'
+    );
 
     // 3. An ask verdict must never be ledgered as a Ring-0 violation
     const askRes = runPreToolUseHook(
@@ -660,7 +666,7 @@ test('BUG-01 / BUG-09 / BUG-10: Windows backslash paths, protected repo deletion
 
   const ioInline = evaluateDet02SecretBoundary({
     toolName: 'Bash',
-    command: 'node -e "console.log(fs.readFileSync(\'.env\', \'utf8\'))"'
+    command: "node -e \"console.log(fs.readFileSync('.env', 'utf8'))\""
   });
   assert.equal(ioInline.decision, 'deny');
 });

@@ -105,7 +105,10 @@ test('Phase 7 Workstream B: cautionTokenWarning=4500, .cursorrules SessionStart 
 
     const cursorRulesPath = path.join(dir, '.cursorrules');
     // ~5,000 est tokens (~20,000 chars) across 10 rules: between 4,500 caution and 8,000 warn without tripping rule-count cliff
-    const proseBlock = 'Follow strict TypeScript module boundaries, validate external inputs cleanly, and document exported symbols concisely. '.repeat(16);
+    const proseBlock =
+      'Follow strict TypeScript module boundaries, validate external inputs cleanly, and document exported symbols concisely. '.repeat(
+        16
+      );
     const cursorBody = Array.from({ length: 10 }, (_, idx) => `${idx + 1}. ${proseBlock}`).join('\n');
     fs.writeFileSync(cursorRulesPath, `${cursorBody}\n`);
     const rulesRes = auditRulesFiles([cursorRulesPath]);
@@ -344,15 +347,33 @@ test('Phase 7 Workstream E: BO-TPM-01 warns on OpenAI rolling 60s cached+uncache
     // OpenAI burst cap tightens from 4 -> 2 (3rd spawn within window triggers BURST_FANOUT)
     const pBase = 'Shared immutable instructions for parallel workers in OpenAI burst rate test. '.repeat(3);
     runPreToolUseHook(
-      { session_id: 'p7-oai-burst', cwd: dir, model: 'gpt-5.6', tool_name: 'Agent', tool_input: { subagent_type: 'research', prompt: `${pBase} fileA` } },
+      {
+        session_id: 'p7-oai-burst',
+        cwd: dir,
+        model: 'gpt-5.6',
+        tool_name: 'Agent',
+        tool_input: { subagent_type: 'research', prompt: `${pBase} fileA` }
+      },
       { cwd: dir, homeDir: dir, persistState: true, nowMs: 4_000_000 }
     );
     runPreToolUseHook(
-      { session_id: 'p7-oai-burst', cwd: dir, model: 'gpt-5.6', tool_name: 'Agent', tool_input: { subagent_type: 'research', prompt: `${pBase} fileB` } },
+      {
+        session_id: 'p7-oai-burst',
+        cwd: dir,
+        model: 'gpt-5.6',
+        tool_name: 'Agent',
+        tool_input: { subagent_type: 'research', prompt: `${pBase} fileB` }
+      },
       { cwd: dir, homeDir: dir, persistState: true, nowMs: 4_005_000 }
     );
     const thirdSpawn = runPreToolUseHook(
-      { session_id: 'p7-oai-burst', cwd: dir, model: 'gpt-5.6', tool_name: 'Agent', tool_input: { subagent_type: 'research', prompt: `${pBase} fileC` } },
+      {
+        session_id: 'p7-oai-burst',
+        cwd: dir,
+        model: 'gpt-5.6',
+        tool_name: 'Agent',
+        tool_input: { subagent_type: 'research', prompt: `${pBase} fileC` }
+      },
       { cwd: dir, homeDir: dir, persistState: true, nowMs: 4_010_000 }
     );
     assert.equal(thirdSpawn.verdict?.detectorId, 'DET-05');
@@ -428,10 +449,7 @@ test('Phase 7 Workstream F: BO-THK-01 warns on high thinking spend, 20-block loo
     ]);
 
     assert.equal(attr.reconciliationDeltaTokens, 0);
-    assert.equal(
-      attr.buckets.unexplained_prefix_reset.truncationSummary.anthropic_20_block_lookback.calls,
-      1
-    );
+    assert.equal(attr.buckets.unexplained_prefix_reset.truncationSummary.anthropic_20_block_lookback.calls, 1);
     assert.equal(attr.buckets.unexplained_prefix_reset.subBuckets.upstream_provider_eviction.calls, 1);
     assert.equal(attr.subThresholdSummary.sessions, 1);
     assert.equal(attr.subThresholdSummary.calls, 3);

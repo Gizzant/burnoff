@@ -62,30 +62,30 @@ export function resolveIpcPath(options = {}) {
   if (Buffer.byteLength(candidate, 'utf8') <= POSIX_MAX_SOCK_BYTES) {
     return candidate;
   }
-  const sockHash = crypto
-    .createHash('sha1')
-    .update(`${runDir}\0${wsHash}`)
-    .digest('hex')
-    .slice(0, 16);
+  const sockHash = crypto.createHash('sha1').update(`${runDir}\0${wsHash}`).digest('hex').slice(0, 16);
   return path.posix.join('/tmp', `bo-${sockHash}.sock`);
 }
 
 export function formatJsonRpcRequest(method, params = {}, id = null) {
   const reqId = id !== null && id !== undefined ? id : Date.now() + Math.random().toString(36).slice(2, 8);
-  return JSON.stringify({
-    jsonrpc: '2.0',
-    id: reqId,
-    method: String(method),
-    params
-  }) + '\n';
+  return (
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: reqId,
+      method: String(method),
+      params
+    }) + '\n'
+  );
 }
 
 export function formatJsonRpcResponse(id, result) {
-  return JSON.stringify({
-    jsonrpc: '2.0',
-    id: id !== undefined ? id : null,
-    result: result !== undefined ? result : null
-  }) + '\n';
+  return (
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: id !== undefined ? id : null,
+      result: result !== undefined ? result : null
+    }) + '\n'
+  );
 }
 
 export function formatJsonRpcError(id, code, message, data = undefined) {
@@ -96,11 +96,13 @@ export function formatJsonRpcError(id, code, message, data = undefined) {
   if (data !== undefined) {
     errObj.data = data;
   }
-  return JSON.stringify({
-    jsonrpc: '2.0',
-    id: id !== undefined ? id : null,
-    error: errObj
-  }) + '\n';
+  return (
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: id !== undefined ? id : null,
+      error: errObj
+    }) + '\n'
+  );
 }
 
 export class JsonRpcStreamParser {

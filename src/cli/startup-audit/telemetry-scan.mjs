@@ -160,12 +160,7 @@ function scanClaudeTelemetrySummary({
         }
         if (row.type === 'assistant') {
           const rawTs = row.timestamp ?? row.ts;
-          const tsMs =
-            typeof rawTs === 'number'
-              ? rawTs
-              : rawTs
-                ? Date.parse(String(rawTs))
-                : NaN;
+          const tsMs = typeof rawTs === 'number' ? rawTs : rawTs ? Date.parse(String(rawTs)) : NaN;
           if (Number.isFinite(tsMs) && tsMs > 0) {
             if (lastAssistantTsMs !== null) {
               const gapMs = tsMs - lastAssistantTsMs;
@@ -186,7 +181,8 @@ function scanClaudeTelemetrySummary({
           ) {
             const prefixTok = Number(u.cache_read_input_tokens || 0) + Number(u.cache_creation_input_tokens || 0);
             if (Number.isFinite(prefixTok) && prefixTok >= 0) {
-              maxCachedPrefixTokens = maxCachedPrefixTokens === null ? prefixTok : Math.max(maxCachedPrefixTokens, prefixTok);
+              maxCachedPrefixTokens =
+                maxCachedPrefixTokens === null ? prefixTok : Math.max(maxCachedPrefixTokens, prefixTok);
             }
           }
           if (Array.isArray(row.message?.content)) {
@@ -233,7 +229,8 @@ function scanClaudeTelemetrySummary({
           (row.type === 'attachment' && row.attachment?.type === 'mcp_instructions_delta') ||
           row.subtype === 'mcp_instructions_delta'
         ) {
-          const payload = row.attachment?.content ?? row.attachment?.text ?? row.content ?? row.text ?? row.attachment ?? row;
+          const payload =
+            row.attachment?.content ?? row.attachment?.text ?? row.content ?? row.text ?? row.attachment ?? row;
           const charLen = typeof payload === 'string' ? payload.length : JSON.stringify(payload || '').length;
           if (charLen > observedMcpInstructionsDeltaChars) {
             observedMcpInstructionsDeltaChars = charLen;
@@ -372,10 +369,15 @@ export function scanClaudeCustomAgentSpecs({ homeDir = getHomeDir(), cwd = proce
  * Strictly read-only scan of `~/.gemini/config/agents/*.md` and `<cwd>/.agents/agents/*.md`
  * to identify lookup/search/research Antigravity subagents that omit `model:` (or set `model: inherit`).
  */
-export function scanAntigravityCustomAgentSpecs({ homeDir = getHomeDir(), cwd = process.cwd(), repoOnly = false } = {}) {
-  const dirs = repoOnly || !homeDir
-    ? [path.join(cwd, '.agents', 'agents')]
-    : [path.join(homeDir, '.gemini', 'config', 'agents'), path.join(cwd, '.agents', 'agents')];
+export function scanAntigravityCustomAgentSpecs({
+  homeDir = getHomeDir(),
+  cwd = process.cwd(),
+  repoOnly = false
+} = {}) {
+  const dirs =
+    repoOnly || !homeDir
+      ? [path.join(cwd, '.agents', 'agents')]
+      : [path.join(homeDir, '.gemini', 'config', 'agents'), path.join(cwd, '.agents', 'agents')];
   const seen = new Set();
   const agents = [];
 
@@ -413,7 +415,10 @@ export function scanAntigravityCustomAgentSpecs({ homeDir = getHomeDir(), cwd = 
         if (fmMatch) {
           const modelMatch = fmMatch[1].match(/(?:^|\r?\n)model\s*:\s*([^\r\n#]+)/i);
           if (modelMatch && modelMatch[1]) {
-            model = modelMatch[1].trim().replace(/^["']|["']$/g, '').trim();
+            model = modelMatch[1]
+              .trim()
+              .replace(/^["']|["']$/g, '')
+              .trim();
           }
           if (/(?:^|\r?\n)tools\s*:/i.test(fmMatch[1])) {
             hasNarrowTools = true;
@@ -484,7 +489,6 @@ function detectAnthropicSdkMarkers(cwd) {
   }
   return false;
 }
-
 
 export const RETIRED_MODELS_SPEC = Object.freeze({
   'gemini-3.8-flash': Object.freeze({
@@ -575,9 +579,10 @@ export const RETIRED_MODELS_SPEC = Object.freeze({
   })
 });
 
-
 function normalizeRetiredModelCandidate(raw) {
-  let s = String(raw || '').trim().toLowerCase();
+  let s = String(raw || '')
+    .trim()
+    .toLowerCase();
   if (!s) return '';
   s = s.replace(/\[[12]m\]/gi, '').replace(/@\d{8}$/, '');
   s = s.replace(/^claude-(opus|sonnet|haiku)-4\.6/, 'claude-$1-4-6');
@@ -785,7 +790,8 @@ function auditRetiredModelsAndDeprecatedFlags({
             harness: 'claude-code',
             file: source,
             message: `Deprecated / Retired Model or Flag: Migrate deprecated "disableArtifact": true in ${source} to "enableArtifact": false or --disallowedTools Artifact.`,
-            remediation: 'Replace "disableArtifact": true with "enableArtifact": false or pass --disallowedTools Artifact.'
+            remediation:
+              'Replace "disableArtifact": true with "enableArtifact": false or pass --disallowedTools Artifact.'
           });
         }
       }
@@ -797,14 +803,22 @@ function auditRetiredModelsAndDeprecatedFlags({
       }
     }
 
-    const claudeAgentDirs = repoOnly || !homeDir
-      ? [path.join(cwd, '.claude', 'agents')]
-      : [path.join(homeDir, '.claude', 'agents'), path.join(cwd, '.claude', 'agents')];
+    const claudeAgentDirs =
+      repoOnly || !homeDir
+        ? [path.join(cwd, '.claude', 'agents')]
+        : [path.join(homeDir, '.claude', 'agents'), path.join(cwd, '.claude', 'agents')];
     scanAgentMarkdownDirs(claudeAgentDirs, 'claude-code');
 
     const pkg = parseJsoncReadOnly(path.join(cwd, 'package.json'));
-    if (pkg.parseOk && pkg.parsed && typeof pkg.parsed === 'object' && pkg.parsed.scripts && typeof pkg.parsed.scripts === 'object') {
-      const retiredPattern = /\b(gemini-3[.-]8-flash|gemini-4-argon|claude-opus-4[.-]5|claude-opus-4[.-]6|claude-sonnet-4[.-]5|claude-sonnet-4[.-]6|gpt-oss-120b)(?:-[a-z0-9-]+)?\b/gi;
+    if (
+      pkg.parseOk &&
+      pkg.parsed &&
+      typeof pkg.parsed === 'object' &&
+      pkg.parsed.scripts &&
+      typeof pkg.parsed.scripts === 'object'
+    ) {
+      const retiredPattern =
+        /\b(gemini-3[.-]8-flash|gemini-4-argon|claude-opus-4[.-]5|claude-opus-4[.-]6|claude-sonnet-4[.-]5|claude-sonnet-4[.-]6|gpt-oss-120b)(?:-[a-z0-9-]+)?\b/gi;
       for (const [scriptName, scriptCmd] of Object.entries(pkg.parsed.scripts)) {
         if (typeof scriptCmd !== 'string') continue;
         if (/\bclaude\b/.test(scriptCmd) && !/\b(?:antigravity|gemini)\b/i.test(scriptCmd)) {
@@ -897,9 +911,10 @@ function auditRetiredModelsAndDeprecatedFlags({
       }
     }
 
-    const agAgentDirs = repoOnly || !homeDir
-      ? [path.join(cwd, '.agents', 'agents')]
-      : [path.join(homeDir, '.gemini', 'config', 'agents'), path.join(cwd, '.agents', 'agents')];
+    const agAgentDirs =
+      repoOnly || !homeDir
+        ? [path.join(cwd, '.agents', 'agents')]
+        : [path.join(homeDir, '.gemini', 'config', 'agents'), path.join(cwd, '.agents', 'agents')];
     scanAgentMarkdownDirs(agAgentDirs, 'antigravity');
     for (const rf of Array.isArray(antigravityRuleFiles) ? antigravityRuleFiles : []) {
       if (!rf || !fs.existsSync(rf)) continue;
@@ -912,8 +927,15 @@ function auditRetiredModelsAndDeprecatedFlags({
     }
 
     const pkg = parseJsoncReadOnly(path.join(cwd, 'package.json'));
-    if (pkg.parseOk && pkg.parsed && typeof pkg.parsed === 'object' && pkg.parsed.scripts && typeof pkg.parsed.scripts === 'object') {
-      const retiredPattern = /\b(gemini-3[.-]8-flash|gemini-4-argon|claude-opus-4[.-]6|claude-sonnet-4[.-]6|gpt-oss-120b)(?:-[a-z0-9-]+)?\b/gi;
+    if (
+      pkg.parseOk &&
+      pkg.parsed &&
+      typeof pkg.parsed === 'object' &&
+      pkg.parsed.scripts &&
+      typeof pkg.parsed.scripts === 'object'
+    ) {
+      const retiredPattern =
+        /\b(gemini-3[.-]8-flash|gemini-4-argon|claude-opus-4[.-]6|claude-sonnet-4[.-]6|gpt-oss-120b)(?:-[a-z0-9-]+)?\b/gi;
       for (const [scriptName, scriptCmd] of Object.entries(pkg.parsed.scripts)) {
         if (typeof scriptCmd !== 'string') continue;
         if (/\bclaude\b/.test(scriptCmd) && !/\b(?:antigravity|gemini)\b/i.test(scriptCmd)) continue;
@@ -979,9 +1001,7 @@ export function auditIdleCompactionConfig({
 
   const parsedMinTok = Number(envMinTokensRaw);
   const idleCompactMinTokens =
-    Number.isFinite(parsedMinTok) && parsedMinTok > 0
-      ? Math.round(parsedMinTok)
-      : DEFAULT_IDLE_COMPACT_MIN_TOKENS;
+    Number.isFinite(parsedMinTok) && parsedMinTok > 0 ? Math.round(parsedMinTok) : DEFAULT_IDLE_COMPACT_MIN_TOKENS;
 
   const versionSupported = Boolean(
     claudeCodeVersion && compareSemver(String(claudeCodeVersion), IDLE_COMPACTION_MIN_VERSION) >= 0
@@ -1046,7 +1066,8 @@ export function auditIdleCompactionConfig({
       claude55Active,
       idleCompactionAlert: false,
       coachingMode: 'surgical_idle_disabled_overflow_protected',
-      coachingNote: 'Surgical "idleCompaction": false preserves reasoning nuance past 54m idle while keeping autoCompactEnabled active.',
+      coachingNote:
+        'Surgical "idleCompaction": false preserves reasoning nuance past 54m idle while keeping autoCompactEnabled active.',
       fix: null,
       lints: []
     };
@@ -1081,7 +1102,8 @@ export function auditIdleCompactionConfig({
           harness: 'claude-code',
           file,
           message,
-          remediation: 'Set "idleCompaction": false surgically in settings.json while keeping "autoCompactEnabled": true.'
+          remediation:
+            'Set "idleCompaction": false surgically in settings.json while keeping "autoCompactEnabled": true.'
         }
       ]
     };
@@ -1102,7 +1124,6 @@ export function auditIdleCompactionConfig({
     lints: []
   };
 }
-
 
 function createEmptyClaudeTelemetryStub() {
   return {

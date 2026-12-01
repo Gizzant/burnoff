@@ -78,7 +78,10 @@ test('burnoff startup-audit enforces Chrome ~/.claude.json scoping, one-way enab
     assert.equal(res.claudeCode.checks.bundledSkillsAndWorkflows.priority, 'high');
     assert.equal(res.claudeCode.checks.mcpStartupTax.eagerGateActive, false);
     assert.equal(res.claudeCode.checks.mcpStartupTax.startupTaxTokensPerTurn, 0);
-    assert.equal(res.claudeCode.checks.mcpStartupTax.summaryLine, 'MCP startup tax: 0 tok/turn (deferred loading active)');
+    assert.equal(
+      res.claudeCode.checks.mcpStartupTax.summaryLine,
+      'MCP startup tax: 0 tok/turn (deferred loading active)'
+    );
     assert.equal(res.rulesAudit.byHarness.claudeCode.totalRuleCount, 2);
 
     const text = formatClaudeStartupAuditReport(res);
@@ -87,7 +90,10 @@ test('burnoff startup-audit enforces Chrome ~/.claude.json scoping, one-way enab
 
     // Check CLI validation helper
     assert.equal(validateClaudeCliCommand('claude --tools Read').ok, false);
-    assert.equal(validateClaudeCliCommand(`claude --settings ${formatJsonCliArg({ disableBundledSkills: true }, 'linux')}`).ok, true);
+    assert.equal(
+      validateClaudeCliCommand(`claude --settings ${formatJsonCliArg({ disableBundledSkills: true }, 'linux')}`).ok,
+      true
+    );
     assert.ok(VERIFIED_CLAUDE_FLAGS.includes('--disallowedTools'));
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
@@ -221,7 +227,15 @@ test('Phase 4: audit --startup --ci isolates repo-local lints, emits GH annotati
   const ws = makeTmp('burnoff-ci-lint-ws-');
   const capture = () => {
     let out = '';
-    return { stream: { write: (c) => { out += String(c); return true; } }, read: () => out };
+    return {
+      stream: {
+        write: (c) => {
+          out += String(c);
+          return true;
+        }
+      },
+      read: () => out
+    };
   };
   try {
     // Pollute global home with comments + Chrome flag; --ci must ignore homeDir
@@ -231,10 +245,10 @@ test('Phase 4: audit --startup --ci isolates repo-local lints, emits GH annotati
 
     const passOut = capture();
     const passErr = capture();
-    const passCode = await runCli(
-      ['audit', '--startup', '--ci', '--strict', '--cwd', ws, '--home', home, '--json'],
-      { stdout: passOut.stream, stderr: passErr.stream }
-    );
+    const passCode = await runCli(['audit', '--startup', '--ci', '--strict', '--cwd', ws, '--home', home, '--json'], {
+      stdout: passOut.stream,
+      stderr: passErr.stream
+    });
     assert.equal(passCode, 0);
     const passJson = JSON.parse(passOut.read());
     assert.equal(passJson.ci?.verdict, 'PASS');
@@ -243,19 +257,19 @@ test('Phase 4: audit --startup --ci isolates repo-local lints, emits GH annotati
     // Warn-level repo-local JSONC comment in .mcp.json: WARN (exit 0) by default, FAIL (exit 1) with --strict
     writeText(path.join(ws, '.mcp.json'), '// comment triggers BO-CFG-01\n{\n  "mcpServers": {},\n}\n');
     const warnOut = capture();
-    const warnCode = await runCli(
-      ['audit', '--startup', '--ci', '--github-annotations', '--cwd', ws, '--home', home],
-      { stdout: warnOut.stream, stderr: capture().stream }
-    );
+    const warnCode = await runCli(['audit', '--startup', '--ci', '--github-annotations', '--cwd', ws, '--home', home], {
+      stdout: warnOut.stream,
+      stderr: capture().stream
+    });
     assert.equal(warnCode, 0);
     assert.match(warnOut.read(), /^::warning file=\.mcp\.json,title=BO-CFG-01::/m);
     assert.match(warnOut.read(), /CI Verdict: WARN/);
 
     const strictFailOut = capture();
-    const strictFailCode = await runCli(
-      ['audit', '--startup', '--ci', '--strict', '--cwd', ws, '--home', home],
-      { stdout: strictFailOut.stream, stderr: capture().stream }
-    );
+    const strictFailCode = await runCli(['audit', '--startup', '--ci', '--strict', '--cwd', ws, '--home', home], {
+      stdout: strictFailOut.stream,
+      stderr: capture().stream
+    });
     assert.equal(strictFailCode, 1);
     assert.match(strictFailOut.read(), /CI Verdict: FAIL/);
 

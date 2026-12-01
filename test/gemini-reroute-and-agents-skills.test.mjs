@@ -159,7 +159,10 @@ test('auditAntigravitySkillDirs lints ~/.agents/skills and flags names shadowed 
 
     // Repo-only / CI mode never reads the user's home skill folders.
     const repoOnly = auditAntigravitySkillDirs({ cwd, homeDir: home, geminiSkillsDir: geminiSkills, repoOnly: true });
-    assert.equal(repoOnly.some((l) => /no-frontmatter|Shadowed Skill/.test(`${l.file} ${l.message}`)), false);
+    assert.equal(
+      repoOnly.some((l) => /no-frontmatter|Shadowed Skill/.test(`${l.file} ${l.message}`)),
+      false
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -172,7 +175,11 @@ test('runAntigravityStartupAudit surfaces the ~/.agents/skills shadowing lint', 
     const cwd = path.join(tmp, 'repo');
     fs.mkdirSync(cwd, { recursive: true });
     writeSkill(path.join(home, '.agents', 'skills'), 'review', '---\nname: review\ndescription: Review helper.\n---');
-    writeSkill(path.join(home, '.gemini', 'config', 'skills'), 'review', '---\nname: review\ndescription: Override.\n---');
+    writeSkill(
+      path.join(home, '.gemini', 'config', 'skills'),
+      'review',
+      '---\nname: review\ndescription: Override.\n---'
+    );
 
     const audit = runAntigravityStartupAudit({ homeDir: home, cwd });
     const shadowed = audit.lints.filter((l) => l.ruleId === 'BO-CFG-16' && /Shadowed Skill/.test(l.message));

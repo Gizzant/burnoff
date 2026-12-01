@@ -153,7 +153,9 @@ test('BUG-16: structured data <128 KB is never clamped while >=128 KB and readCl
     const structuredExts = ['json', 'yaml', 'yml', 'toml', 'xml', 'csv'];
     for (const ext of structuredExts) {
       const file = path.join(tmpDir, `config.${ext}`);
-      const content = Array.from({ length: 480 }, (_, i) => `row_${i} = "structured_payload_value_padded_${i}"`).join('\n');
+      const content = Array.from({ length: 480 }, (_, i) => `row_${i} = "structured_payload_value_padded_${i}"`).join(
+        '\n'
+      );
       fs.writeFileSync(file, content, 'utf8');
       assert.ok(Buffer.byteLength(content, 'utf8') > 16_384 && Buffer.byteLength(content, 'utf8') < 131_072);
 
@@ -169,7 +171,9 @@ test('BUG-16: structured data <128 KB is never clamped while >=128 KB and readCl
     }
 
     const hugeJson = path.join(tmpDir, 'package-lock.json');
-    const largePayload = Array.from({ length: 3500 }, (_, i) => `  "pkg_${i}": "1.0.${i}_long_metadata_entry"`).join(',\n');
+    const largePayload = Array.from({ length: 3500 }, (_, i) => `  "pkg_${i}": "1.0.${i}_long_metadata_entry"`).join(
+      ',\n'
+    );
     fs.writeFileSync(hugeJson, `{\n${largePayload}\n}\n`, 'utf8');
     assert.ok(fs.statSync(hugeJson).size >= 131_072);
     const largeRes = evaluateShieldReadGuard({
@@ -276,10 +280,7 @@ test('BUG-16: >=128 KB JSON, YAML, and Markdown snap at structural boundaries (i
         `## Section ${s}`,
         '```bash',
         '# Fake Heading Inside Fence That Must Be Ignored',
-        ...Array.from(
-          { length: 24 },
-          (__, k) => `echo "fenced markdown payload line ${s}-${k} abcdefghijklmnopqrst"`
-        ),
+        ...Array.from({ length: 24 }, (__, k) => `echo "fenced markdown payload line ${s}-${k} abcdefghijklmnopqrst"`),
         '```',
         `Summary paragraph for section ${s} with extra padding text.`
       ].join('\n');
@@ -307,7 +308,8 @@ test('BUG-16: >=128 KB JSON, YAML, and Markdown snap at structural boundaries (i
     // 4. >=128 KB unstructured file (>400 lines, <3 boundaries) uses 150-line fallback
     const logLines = Array.from(
       { length: 1800 },
-      (_, i) => `2026-11-27T19:00:${String(i % 60).padStart(2, '0')}Z INFO plain unstructured telemetry line payload ${i} padding_abcdefghijklmno`
+      (_, i) =>
+        `2026-11-27T19:00:${String(i % 60).padStart(2, '0')}Z INFO plain unstructured telemetry line payload ${i} padding_abcdefghijklmno`
     );
     const logFile = path.join(tmpDir, 'server-unstructured.log');
     fs.writeFileSync(logFile, logLines.join('\n'), 'utf8');
@@ -336,7 +338,11 @@ test('BUG-02: neverClampCodeOffCliff=true is never overridden by sightseeing dis
     for (let i = 0; i < 12; i += 1) {
       const f = path.join(tmpDir, 'src', `mod_${i}.mjs`);
       fs.mkdirSync(path.dirname(f), { recursive: true });
-      fs.writeFileSync(f, Array.from({ length: 400 }, (_, j) => `export const v_${j} = ${j};`).join('\n') + '\n', 'utf8');
+      fs.writeFileSync(
+        f,
+        Array.from({ length: 400 }, (_, j) => `export const v_${j} = ${j};`).join('\n') + '\n',
+        'utf8'
+      );
       srcFiles.push(f);
     }
 

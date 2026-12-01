@@ -10,7 +10,10 @@ test('cli-output-filters compresses git, pytest, vitest, cargo, and npm while pr
   // 1. pytest with 60 passing lines and 1 failure block
   const pytestOut = [
     'collected 61 items',
-    ...Array.from({ length: 60 }, (_, i) => `tests/test_mod_${i}.py::test_case_${i} PASSED [ ${Math.round(((i + 1) / 61) * 100)}%]`),
+    ...Array.from(
+      { length: 60 },
+      (_, i) => `tests/test_mod_${i}.py::test_case_${i} PASSED [ ${Math.round(((i + 1) / 61) * 100)}%]`
+    ),
     '=================================== FAILURES ===================================',
     '_______________________________ test_auth_token ________________________________',
     '    assert token == "expected"',
@@ -88,9 +91,10 @@ test('PostToolUse emits inline filtered output directly without FTS5 second-turn
     assert.equal(hookRes.sanitized?.inlineFiltered, true);
     assert.equal(fs.existsSync(dbPath), false, 'Inline-filtered output under budget should not require FTS5 offload');
     const parsed = JSON.parse(hookRes.stdout);
-    const outStr = typeof parsed.hookSpecificOutput?.updatedToolOutput === 'string'
-      ? parsed.hookSpecificOutput.updatedToolOutput
-      : parsed.hookSpecificOutput?.updatedToolOutput?.stdout || '';
+    const outStr =
+      typeof parsed.hookSpecificOutput?.updatedToolOutput === 'string'
+        ? parsed.hookSpecificOutput.updatedToolOutput
+        : parsed.hookSpecificOutput?.updatedToolOutput?.stdout || '';
     assert.match(outStr, /FAILED tests\/test_core\.py::test_invariant/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -5,11 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import {
-  clearBurnoffPolicyCache,
-  loadBurnoffPolicy,
-  parseSimpleYaml
-} from '../src/config/policy.mjs';
+import { clearBurnoffPolicyCache, loadBurnoffPolicy, parseSimpleYaml } from '../src/config/policy.mjs';
 import { BurnoffDaemon } from '../src/ipc/daemon.mjs';
 import { sendDaemonRpc } from '../src/ipc/fast-client.mjs';
 import { normalize as normalizeAntigravity } from '../src/clients/antigravity.mjs';
@@ -21,23 +17,33 @@ function makeIoCapture() {
   let stdout = '';
   let stderr = '';
   return {
-    stdout: { write: (s) => { stdout += String(s); } },
-    stderr: { write: (s) => { stderr += String(s); } },
+    stdout: {
+      write: (s) => {
+        stdout += String(s);
+      }
+    },
+    stderr: {
+      write: (s) => {
+        stderr += String(s);
+      }
+    },
     read: () => ({ stdout, stderr })
   };
 }
 
 test('Phase 2.1: policy parser handles inline maps, escapes, markers, sci-notation, .burnoff.json, and rejects unsupported YAML loudly', () => {
   clearBurnoffPolicyCache();
-  const parsed = parseSimpleYaml([
-    '---',
-    '# document header',
-    'ciBudgetGate: { maxPrCostUsd: 5, mode: "advisory" }',
-    'guards:',
-    '  mode: "quoted \\"value\\" with # not comment and \\\\ slash"',
-    '  openaiTpmWarnThreshold: 1.5e6',
-    '...'
-  ].join('\n'));
+  const parsed = parseSimpleYaml(
+    [
+      '---',
+      '# document header',
+      'ciBudgetGate: { maxPrCostUsd: 5, mode: "advisory" }',
+      'guards:',
+      '  mode: "quoted \\"value\\" with # not comment and \\\\ slash"',
+      '  openaiTpmWarnThreshold: 1.5e6',
+      '...'
+    ].join('\n')
+  );
 
   assert.deepEqual(parsed.ciBudgetGate, { maxPrCostUsd: 5, mode: 'advisory' });
   assert.equal(parsed.guards.mode, 'quoted "value" with # not comment and \\ slash');
@@ -184,9 +190,7 @@ test('Phase 2.5 & 2.6: subagents do not contaminate parent lastModel/BO-MOD-02, 
       },
       { persistState: true, recordLedger: false }
     );
-    const subModWarn = (subRes.verdict?.advisories || [subRes.verdict]).some(
-      (v) => v?.detectorId === 'BO-MOD-02'
-    );
+    const subModWarn = (subRes.verdict?.advisories || [subRes.verdict]).some((v) => v?.detectorId === 'BO-MOD-02');
     assert.equal(subModWarn, false);
 
     // Subsequent parent Opus turn must NOT raise MODEL_ROUTER_PING_PONG

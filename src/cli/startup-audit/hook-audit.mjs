@@ -10,11 +10,9 @@ import path from 'node:path';
 
 const BURNOFF_HOOK_CMD_RE =
   /\bburnoff\b|pre-tool-guard\.mjs|post-tool-sanitizer\.mjs|prompt-guard|session-hook|model-switch-hook|hook-shim\.mjs|fast-client\.mjs/i;
-const HIGH_OUTPUT_UPS_CMD_RE =
-  /\b(?:git\s+(?:status|diff|log)|find|tree|cat|env|printenv|ps)\b|\bls\s+-/i;
+const HIGH_OUTPUT_UPS_CMD_RE = /\b(?:git\s+(?:status|diff|log)|find|tree|cat|env|printenv|ps)\b|\bls\s+-/i;
 const BROAD_OR_SHELL_POST_MATCHER_RE = /^$|^\*$|^\.\*$|Bash|PowerShell/i;
-const EXIT2_BLOCK_RE =
-  /(?:\bexit\s+2\b|process\.exit\s*\(\s*2\s*\)|sys\.exit\s*\(\s*2\s*\)|"decision"\s*:\s*"block")/;
+const EXIT2_BLOCK_RE = /(?:\bexit\s+2\b|process\.exit\s*\(\s*2\s*\)|sys\.exit\s*\(\s*2\s*\)|"decision"\s*:\s*"block")/;
 const UPDATED_OUTPUT_RE = /updatedToolOutput|updatedMCPToolOutput/;
 const LOCAL_SCRIPT_TOKEN_RE =
   /(?:"([^"\r\n]+\.(?:sh|mjs|js|cjs|py|ps1))"|'([^'\r\n]+\.(?:sh|mjs|js|cjs|py|ps1))'|([^\s"'`]+\.(?:sh|mjs|js|cjs|py|ps1)))/gi;
@@ -78,12 +76,7 @@ function extractCommandHooksFromGroup(group) {
 /**
  * Statically audits configured third-party hooks across settings layers (`BO-CFG-20`).
  */
-export function auditConfiguredHooks({
-  settingsLayers = [],
-  cwd = '',
-  homeDir = '',
-  repoOnly = false
-} = {}) {
+export function auditConfiguredHooks({ settingsLayers = [], cwd = '', homeDir = '', repoOnly = false } = {}) {
   const userPromptSubmitHooks = [];
   const contextAddingHooks = [];
   const postToolUseHooks = [];
@@ -130,8 +123,7 @@ export function auditConfiguredHooks({
         message:
           `Volatile UserPromptSubmit Hook Injection (BO-CFG-20): Third-party hook "${h.command.slice(0, 80)}" ` +
           'runs a high-output/volatile command on every prompt, adding uncached per-turn context bloat.',
-        remediation:
-          'Remove volatile git/directory dumps from UserPromptSubmit hooks or move checks on-demand.'
+        remediation: 'Remove volatile git/directory dumps from UserPromptSubmit hooks or move checks on-demand.'
       });
     }
   }
@@ -185,11 +177,7 @@ export function auditConfiguredHooks({
     }
   }
 
-  const status = lints.some((l) => l.severity === 'warn')
-    ? 'warn'
-    : lints.length > 0
-      ? 'info'
-      : 'pass';
+  const status = lints.some((l) => l.severity === 'warn') ? 'warn' : lints.length > 0 ? 'info' : 'pass';
 
   return {
     status,
@@ -235,10 +223,7 @@ export function auditPromptCachingEnvAndTtl({
       promptCacheTtl = String(parsed.promptCacheTtl).trim();
       ttlSource = label;
     }
-    if (
-      parsed.subagentPromptCacheTtl !== undefined &&
-      String(parsed.subagentPromptCacheTtl).trim() !== ''
-    ) {
+    if (parsed.subagentPromptCacheTtl !== undefined && String(parsed.subagentPromptCacheTtl).trim() !== '') {
       subagentPromptCacheTtl = String(parsed.subagentPromptCacheTtl).trim();
       ttlSource = label;
     }
@@ -289,10 +274,10 @@ export function auditPromptCachingEnvAndTtl({
 
   const isApiOrCloudAuth = Boolean(
     getEnvVal('ANTHROPIC_API_KEY') ||
-      getEnvVal('ANTHROPIC_AUTH_TOKEN') ||
-      isTruthyFlag(getEnvVal('CLAUDE_CODE_USE_BEDROCK')) ||
-      isTruthyFlag(getEnvVal('CLAUDE_CODE_USE_VERTEX')) ||
-      isTruthyFlag(getEnvVal('CLAUDE_CODE_USE_FOUNDRY'))
+    getEnvVal('ANTHROPIC_AUTH_TOKEN') ||
+    isTruthyFlag(getEnvVal('CLAUDE_CODE_USE_BEDROCK')) ||
+    isTruthyFlag(getEnvVal('CLAUDE_CODE_USE_VERTEX')) ||
+    isTruthyFlag(getEnvVal('CLAUDE_CODE_USE_FOUNDRY'))
   );
 
   // Documented precedence per bucket (Claude Code v2.1.242+): FORCE_PROMPT_CACHING_5M, then the bucket's
@@ -300,8 +285,16 @@ export function auditPromptCachingEnvAndTtl({
   // Each control takes exactly `5m` or `1h`; any other value is ignored.
   const isValidTtl = (v) => v === '5m' || v === '1h';
   const controls = [
-    { name: 'CLAUDE_CODE_PROMPT_CACHE_TTL', value: getEnvVal('CLAUDE_CODE_PROMPT_CACHE_TTL'), file: effectiveEnv.get('CLAUDE_CODE_PROMPT_CACHE_TTL')?.source },
-    { name: 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', value: getEnvVal('CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL'), file: effectiveEnv.get('CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL')?.source },
+    {
+      name: 'CLAUDE_CODE_PROMPT_CACHE_TTL',
+      value: getEnvVal('CLAUDE_CODE_PROMPT_CACHE_TTL'),
+      file: effectiveEnv.get('CLAUDE_CODE_PROMPT_CACHE_TTL')?.source
+    },
+    {
+      name: 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL',
+      value: getEnvVal('CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL'),
+      file: effectiveEnv.get('CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL')?.source
+    },
     { name: 'promptCacheTtl', value: String(promptCacheTtl || ''), file: ttlSource },
     { name: 'subagentPromptCacheTtl', value: String(subagentPromptCacheTtl || ''), file: ttlSource }
   ];
@@ -325,8 +318,7 @@ export function auditPromptCachingEnvAndTtl({
   const mainSettingTtl = isValidTtl(controls[2].value) ? controls[2].value : '';
   const subSettingTtl = isValidTtl(controls[3].value) ? controls[3].value : '';
   const enable1hEnv = isTruthyFlag(getEnvVal('ENABLE_PROMPT_CACHING_1H'));
-  const resolveBucket = (envTtl, settingTtl) =>
-    force5m ? '5m' : envTtl || settingTtl || (enable1hEnv ? '1h' : '');
+  const resolveBucket = (envTtl, settingTtl) => (force5m ? '5m' : envTtl || settingTtl || (enable1hEnv ? '1h' : ''));
   const effectiveMainTtl = resolveBucket(mainEnvTtl, mainSettingTtl);
   const effectiveSubagentTtl = resolveBucket(subEnvTtl, subSettingTtl);
 
@@ -385,11 +377,7 @@ export function auditPromptCachingEnvAndTtl({
     }
   }
 
-  const status = lints.some((l) => l.severity === 'warn')
-    ? 'warn'
-    : lints.length > 0
-      ? 'info'
-      : 'pass';
+  const status = lints.some((l) => l.severity === 'warn') ? 'warn' : lints.length > 0 ? 'info' : 'pass';
 
   return {
     status,
@@ -696,9 +684,7 @@ export function auditCodeIntelPluginBinaries({
     const baseName = pluginId.replace(/@.*$/, '').toLowerCase();
 
     if (customCmds.length > 0) {
-      const missingCmds = customCmds.filter(
-        (cmd) => !isBinaryAvailableOnPath(cmd, { env, platform, binaryResolver })
-      );
+      const missingCmds = customCmds.filter((cmd) => !isBinaryAvailableOnPath(cmd, { env, platform, binaryResolver }));
       checkedPlugins.push({
         pluginId,
         expected: customCmds,
@@ -724,9 +710,7 @@ export function auditCodeIntelPluginBinaries({
 
     const expected = KNOWN_LSP_PLUGIN_BINARIES[baseName];
     if (!expected) continue;
-    const found = expected.some((bin) =>
-      isBinaryAvailableOnPath(bin, { env, platform, binaryResolver })
-    );
+    const found = expected.some((bin) => isBinaryAvailableOnPath(bin, { env, platform, binaryResolver }));
     checkedPlugins.push({
       pluginId,
       expected: [...expected],

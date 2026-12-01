@@ -6,12 +6,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import {
-  buildClaudeHooksConfig,
-  initBurnoff,
-  planAntigravityShim,
-  uninstallBurnoff
-} from '../src/cli/init.mjs';
+import { buildClaudeHooksConfig, initBurnoff, planAntigravityShim, uninstallBurnoff } from '../src/cli/init.mjs';
 import { runDoctor } from '../src/cli/doctor.mjs';
 import { maybeSpawnAutoDaemon } from '../src/ipc/fast-client.mjs';
 import { runPreToolUseHook } from '../src/guards/pre-tool-engine.mjs';
@@ -158,14 +153,26 @@ test('BUG-20: DET-20 scope-lock conflict asks by default, respects strict-deny, 
   assert.ok(readActiveScopeLocks({ cwd: dir }).locks.length >= 1);
 
   const askRes = runPreToolUseHook(
-    { hook_event_name: 'PreToolUse', session_id: 'main-s', cwd: dir, tool_name: 'Edit', tool_input: { file_path: targetFile } },
+    {
+      hook_event_name: 'PreToolUse',
+      session_id: 'main-s',
+      cwd: dir,
+      tool_name: 'Edit',
+      tool_input: { file_path: targetFile }
+    },
     { cwd: dir, persistState: true, scopeLockOwnerId: 'main-agent' }
   );
   assert.equal(askRes.exitCode, 0);
   assert.equal(askRes.verdict.decision, 'ask');
 
   const strictRes = runPreToolUseHook(
-    { hook_event_name: 'PreToolUse', session_id: 'main-s', cwd: dir, tool_name: 'Edit', tool_input: { file_path: targetFile } },
+    {
+      hook_event_name: 'PreToolUse',
+      session_id: 'main-s',
+      cwd: dir,
+      tool_name: 'Edit',
+      tool_input: { file_path: targetFile }
+    },
     { cwd: dir, persistState: false, scopeLockOwnerId: 'main-agent', scopeLockStrictDeny: true }
   );
   assert.equal(strictRes.exitCode, 2);
@@ -173,7 +180,13 @@ test('BUG-20: DET-20 scope-lock conflict asks by default, respects strict-deny, 
   // allow-once DET-20 lifts conflict for main agent without pausing other guards
   grantAskSnoozeAtomicSync({ sessionId: 'main-s', detectorId: 'DET-20', count: 1 }, { cwd: dir, homeDir: dir });
   const allowedOnce = runPreToolUseHook(
-    { hook_event_name: 'PreToolUse', session_id: 'main-s', cwd: dir, tool_name: 'Edit', tool_input: { file_path: targetFile } },
+    {
+      hook_event_name: 'PreToolUse',
+      session_id: 'main-s',
+      cwd: dir,
+      tool_name: 'Edit',
+      tool_input: { file_path: targetFile }
+    },
     { cwd: dir, homeDir: dir, persistState: true, scopeLockOwnerId: 'main-agent' }
   );
   assert.equal(allowedOnce.verdict.decision, 'allow');
@@ -181,7 +194,13 @@ test('BUG-20: DET-20 scope-lock conflict asks by default, respects strict-deny, 
   // pause also lifts DET-20 scope lock ask
   setWorkspacePauseAtomicSync({ durationMs: 60_000 }, { cwd: dir, homeDir: dir });
   const pausedRes = runPreToolUseHook(
-    { hook_event_name: 'PreToolUse', session_id: 'main-s', cwd: dir, tool_name: 'Edit', tool_input: { file_path: targetFile } },
+    {
+      hook_event_name: 'PreToolUse',
+      session_id: 'main-s',
+      cwd: dir,
+      tool_name: 'Edit',
+      tool_input: { file_path: targetFile }
+    },
     { cwd: dir, homeDir: dir, persistState: true, scopeLockOwnerId: 'main-agent' }
   );
   assert.equal(pausedRes.verdict.decision, 'allow');
@@ -250,10 +269,16 @@ test('BUG-21: shim falls back when primary package disappears and doctor FAILs o
 
 test('BUG-22: Claude <2.1.332 omits PreSkillShellCommand cleanly, strips stale Burnoff optional entries, and doctor warns on mismatch', async (t) => {
   const defaultCfg = buildClaudeHooksConfig();
-  assert.deepEqual(
-    Object.keys(defaultCfg).sort(),
-    ['PermissionDenied', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'PreToolUse', 'SessionStart', 'Stop', 'SubagentStop']
-  );
+  assert.deepEqual(Object.keys(defaultCfg).sort(), [
+    'PermissionDenied',
+    'PostToolUse',
+    'PostToolUseFailure',
+    'PreCompact',
+    'PreToolUse',
+    'SessionStart',
+    'Stop',
+    'SubagentStop'
+  ]);
 
   const dir = makeTmpDir(t, 'burnoff-b22-');
   const settingsPath = path.join(dir, '.claude', 'settings.local.json');
@@ -308,8 +333,18 @@ test('BUG-23 & BUG-32: BURNOFF_LOCAL_PATHS_MANIFEST, README.md, and SECURITY.md 
 
   const repoBoth = path.join(dir, 'repo-both');
   initTempGitRepo(repoBoth);
-  initBurnoff({ cwd: repoBoth, homeDir: dir, client: 'both', useShim: false, packageRoot: REPO_ROOT, claudeVersion: '2.1.332' });
-  assert.equal(spawnSync('git', ['check-ignore', '.claude/settings.local.json'], { cwd: repoBoth, encoding: 'utf8' }).status, 0);
+  initBurnoff({
+    cwd: repoBoth,
+    homeDir: dir,
+    client: 'both',
+    useShim: false,
+    packageRoot: REPO_ROOT,
+    claudeVersion: '2.1.332'
+  });
+  assert.equal(
+    spawnSync('git', ['check-ignore', '.claude/settings.local.json'], { cwd: repoBoth, encoding: 'utf8' }).status,
+    0
+  );
   assert.equal(spawnSync('git', ['check-ignore', '.agents/hooks.json'], { cwd: repoBoth, encoding: 'utf8' }).status, 0);
 
   // Claim 2: FTS5 retention matches DEFAULT_POLICY.postTool.retentionDays (30 days, not 14).
@@ -317,7 +352,10 @@ test('BUG-23 & BUG-32: BURNOFF_LOCAL_PATHS_MANIFEST, README.md, and SECURITY.md 
   assert.equal(expectedDays, 30);
   const ftsEntry = BURNOFF_LOCAL_PATHS_MANIFEST.find((e) => e.path.includes('tool_logs_fts5.db'));
   assert.ok(ftsEntry);
-  assert.ok(ftsEntry.retention.includes(`${expectedDays}-day TTL`), `Manifest FTS5 retention mismatch: ${ftsEntry.retention}`);
+  assert.ok(
+    ftsEntry.retention.includes(`${expectedDays}-day TTL`),
+    `Manifest FTS5 retention mismatch: ${ftsEntry.retention}`
+  );
   assert.equal(/14-day TTL/i.test(ftsEntry.retention), false);
   const readmeFtsLine = readme.split(/\r?\n/).find((l) => l.includes('tool_logs_fts5.db')) || '';
   const securityFtsLine = security.split(/\r?\n/).find((l) => l.includes('tool_logs_fts5.db')) || '';
@@ -375,7 +413,11 @@ test('BUG-24: auto-daemon defaults on with BURNOFF_AUTO_DAEMON=0 opt-out and REA
   assert.equal(optOutRes.spawned, false);
   assert.equal(optOutRes.reason, 'env_disabled');
 
-  const readmeFirstLines = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8').split(/\r?\n/).slice(0, 25).join('\n');
+  const readmeFirstLines = fs
+    .readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8')
+    .split(/\r?\n/)
+    .slice(0, 25)
+    .join('\n');
   assert.equal(/8\.0\s*ms/i.test(readmeFirstLines), false);
 });
 
@@ -414,11 +456,18 @@ test('BUG-26: pr-summary honors --expected-head-sha & GITHUB_EVENT_PATH, excuses
   const notStale = readPrSummary(summaryAbs, { cwd: repoDir, expectedHeadSha: sha2 });
   assert.equal(notStale.ok, true);
   assert.equal(notStale.stale, false);
-  assert.equal(notStale.report.notices.some((n) => n.code === 'STALE_PR_SUMMARY'), false);
+  assert.equal(
+    notStale.report.notices.some((n) => n.code === 'STALE_PR_SUMMARY'),
+    false
+  );
 
   // GITHUB_EVENT_PATH pick-up when expectedHeadSha omitted
   const eventPath = path.join(dir, 'gh-event.json');
-  fs.writeFileSync(eventPath, JSON.stringify({ pull_request: { head: { sha: 'deadbeef00000000000000000000000000000000' } } }), 'utf8');
+  fs.writeFileSync(
+    eventPath,
+    JSON.stringify({ pull_request: { head: { sha: 'deadbeef00000000000000000000000000000000' } } }),
+    'utf8'
+  );
   const prevGh = process.env.GITHUB_ACTIONS;
   const prevEvt = process.env.GITHUB_EVENT_PATH;
   process.env.GITHUB_ACTIONS = 'true';
@@ -427,7 +476,10 @@ test('BUG-26: pr-summary honors --expected-head-sha & GITHUB_EVENT_PATH, excuses
     const staleViaEvent = readPrSummary(summaryAbs, { cwd: repoDir });
     assert.equal(staleViaEvent.ok, true);
     assert.equal(staleViaEvent.stale, true);
-    assert.equal(staleViaEvent.report.notices.some((n) => n.code === 'STALE_PR_SUMMARY'), true);
+    assert.equal(
+      staleViaEvent.report.notices.some((n) => n.code === 'STALE_PR_SUMMARY'),
+      true
+    );
   } finally {
     if (prevGh !== undefined) process.env.GITHUB_ACTIONS = prevGh;
     else delete process.env.GITHUB_ACTIONS;
@@ -488,11 +540,7 @@ test('BUG-27: antigravity skips read-interval overlap trimming while preserving 
 
 test('BUG-28: ci-gate omits failOnMissingTranscripts suggestion when already enabled, and workflow updates sticky PR comments', (t) => {
   const dir = makeTmpDir(t, 'burnoff-b28-');
-  fs.writeFileSync(
-    path.join(dir, '.burnoff.yaml'),
-    'ciBudgetGate:\n  failOnMissingTranscripts: true\n',
-    'utf8'
-  );
+  fs.writeFileSync(path.join(dir, '.burnoff.yaml'), 'ciBudgetGate:\n  failOnMissingTranscripts: true\n', 'utf8');
   const res = evaluateCiBudgetGate({
     cwd: dir,
     attribution: {
@@ -523,7 +571,10 @@ test('BUG-28: ci-gate omits failOnMissingTranscripts suggestion when already ena
 
 test('BUG-29: formatCompactionBatonContext returns empty string when empty and SessionStart omits empty baton', (t) => {
   assert.equal(formatCompactionBatonContext({}), '');
-  assert.equal(formatCompactionBatonContext({ model: 'claude-sonnet-5-5', recentEditedFiles: [], recentCommands: [] }), '');
+  assert.equal(
+    formatCompactionBatonContext({ model: 'claude-sonnet-5-5', recentEditedFiles: [], recentCommands: [] }),
+    ''
+  );
 
   const dir = makeTmpDir(t, 'burnoff-b29-');
   const batonPath = path.join(dir, 'empty-baton.json');

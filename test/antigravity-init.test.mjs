@@ -22,7 +22,11 @@ test('initBurnoff --client antigravity merges .agents/hooks.json safely, preserv
     const hooksPath = path.join(tmpDir, '.agents', 'hooks.json');
     fs.writeFileSync(
       hooksPath,
-      JSON.stringify({ 'custom-linter': { PostToolUse: [{ matcher: 'run_command', hooks: [{ command: 'echo ok' }] }] } }, null, 2),
+      JSON.stringify(
+        { 'custom-linter': { PostToolUse: [{ matcher: 'run_command', hooks: [{ command: 'echo ok' }] }] } },
+        null,
+        2
+      ),
       'utf8'
     );
 
@@ -57,7 +61,11 @@ test('initBurnoff --client antigravity merges .agents/hooks.json safely, preserv
     assert.equal(hasQuotedAntigravityPath(preCmd), false, 'Antigravity PreToolUse command must be unquoted');
     assert.equal(hasQuotedAntigravityPath(postCmd), false, 'Antigravity PostToolUse command must be unquoted');
     assert.equal(preCmd.includes('..\\') || preCmd.includes('../'), false, 'Antigravity hook command must be absolute');
-    assert.equal(postCmd.includes('..\\') || postCmd.includes('../'), false, 'Antigravity hook command must be absolute');
+    assert.equal(
+      postCmd.includes('..\\') || postCmd.includes('../'),
+      false,
+      'Antigravity hook command must be absolute'
+    );
     assert.equal(preCmd.includes('\\'), false, 'Antigravity hook command must use forward slashes');
     assert.equal(postCmd.includes('\\'), false, 'Antigravity hook command must use forward slashes');
 
@@ -167,7 +175,11 @@ test('initBurnoff project install always uses an absolute, space-free shim when 
       const execRun = spawnSync(tokens[0], tokens.slice(1), {
         shell: false,
         cwd: spawnCwd,
-        input: JSON.stringify({ conversationId: 'ag-space-proj', cwd: projDir, toolCall: { name: 'run_command', args: { CommandLine: 'git status' } } }),
+        input: JSON.stringify({
+          conversationId: 'ag-space-proj',
+          cwd: projDir,
+          toolCall: { name: 'run_command', args: { CommandLine: 'git status' } }
+        }),
         encoding: 'utf8',
         windowsHide: true
       });
@@ -336,7 +348,11 @@ test('initBurnoff --global installs a space-free absolute shim when packageRoot 
 
     const globalDoctor = await runDoctor({ cwd: projDir, homeDir: tmpHome, skipDaemonCheck: true });
     assert.equal(globalDoctor.antigravityHooks?.healthCheck?.checked, true);
-    assert.equal(globalDoctor.antigravityHooks?.healthCheck?.ok, true, globalDoctor.antigravityHooks?.healthCheck?.error);
+    assert.equal(
+      globalDoctor.antigravityHooks?.healthCheck?.ok,
+      true,
+      globalDoctor.antigravityHooks?.healthCheck?.error
+    );
     assert.equal(globalDoctor.antigravityHooks?.healthCheck?.probes?.length, 2);
 
     // Quoted PostToolUse command must also fail doctor
@@ -420,7 +436,16 @@ test('BUG-35 & BUG-36: initBurnoff refuses git-tracked .agents/hooks.json withou
     // CLI exit code must also be 1 without --force
     const cliRefused = spawnSync(
       process.execPath,
-      [path.join(REPO_ROOT, 'bin', 'burnoff.mjs'), 'init', '--client', 'antigravity', '--cwd', repoDir, '--home', tmpHome],
+      [
+        path.join(REPO_ROOT, 'bin', 'burnoff.mjs'),
+        'init',
+        '--client',
+        'antigravity',
+        '--cwd',
+        repoDir,
+        '--home',
+        tmpHome
+      ],
       { encoding: 'utf8', windowsHide: true }
     );
     assert.equal(cliRefused.status, 1);

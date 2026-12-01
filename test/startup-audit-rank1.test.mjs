@@ -37,7 +37,10 @@ test('burnoff BO-CFG-01 & BO-CFG-02: strict JSON lint and misplaced Chrome key w
       claudeInChromeDefaultEnabled: false,
       note: 'https://api.anthropic.com // inside string'
     });
-    assert.equal(inspectJsoncSyntax(fs.readFileSync(path.join(home, '.claude.json'), 'utf8')).hasNonStrictSyntax, false);
+    assert.equal(
+      inspectJsoncSyntax(fs.readFileSync(path.join(home, '.claude.json'), 'utf8')).hasNonStrictSyntax,
+      false
+    );
 
     writeText(
       path.join(home, '.claude', 'settings.json'),
@@ -168,9 +171,18 @@ test('burnoff BO-MCP-05, BO-SEC-08 & BO-CFG-09: 64-char MCP tool guard, redacted
       assert.ok(sonnetLint && sonnetLint.severity === 'info');
       assert.equal(opusLint.sourceUrl, RETIRED_MODELS_SPEC['claude-opus-4-6'].anthropicApi.sourceUrl);
       assert.equal(opusLint.checkedOn, '2026-11-27');
-      assert.equal(cfg09.some((l) => l.severity === 'error'), false);
-      assert.equal(cfg09.some((l) => l.message.includes('gpt-oss-120b')), false);
-      assert.equal(cfg09.some((l) => l.message.includes('gemini-4-argon')), false);
+      assert.equal(
+        cfg09.some((l) => l.severity === 'error'),
+        false
+      );
+      assert.equal(
+        cfg09.some((l) => l.message.includes('gpt-oss-120b')),
+        false
+      );
+      assert.equal(
+        cfg09.some((l) => l.message.includes('gemini-4-argon')),
+        false
+      );
       assert.ok(cfg09.some((l) => l.severity === 'warn' && l.message.includes('--tools')));
     }
 
@@ -196,7 +208,13 @@ test('burnoff BO-MCP-05, BO-SEC-08 & BO-CFG-09: 64-char MCP tool guard, redacted
       nowMs: Date.parse('2026-11-27T12:00:00Z')
     });
     const agPreCfg09 = agPre.lints.filter((l) => l.ruleId === 'BO-CFG-09');
-    for (const modelToken of ['gemini-3.8-flash-high', 'gemini-4-argon', 'claude-opus-4-6', 'claude-sonnet-4-6', 'gpt-oss-120b']) {
+    for (const modelToken of [
+      'gemini-3.8-flash-high',
+      'gemini-4-argon',
+      'claude-opus-4-6',
+      'claude-sonnet-4-6',
+      'gpt-oss-120b'
+    ]) {
       const m = agPreCfg09.find((l) => l.message.includes(modelToken));
       assert.ok(m, `Expected Antigravity warn lint for ${modelToken}`);
       assert.equal(m.severity, 'warn');
@@ -212,7 +230,13 @@ test('burnoff BO-MCP-05, BO-SEC-08 & BO-CFG-09: 64-char MCP tool guard, redacted
       nowMs: Date.parse('2026-11-30T00:00:00Z')
     });
     const agPostCfg09 = agPost.lints.filter((l) => l.ruleId === 'BO-CFG-09');
-    for (const modelToken of ['gemini-3.8-flash-high', 'gemini-4-argon', 'claude-opus-4-6', 'claude-sonnet-4-6', 'gpt-oss-120b']) {
+    for (const modelToken of [
+      'gemini-3.8-flash-high',
+      'gemini-4-argon',
+      'claude-opus-4-6',
+      'claude-sonnet-4-6',
+      'gpt-oss-120b'
+    ]) {
       const m = agPostCfg09.find((l) => l.message.includes(modelToken));
       assert.ok(m && m.severity === 'error', `Expected Antigravity error lint on 2026-11-30 for ${modelToken}`);
     }

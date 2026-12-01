@@ -95,7 +95,6 @@ export function formatClaudeStartupAuditReport(report) {
   return lines.join('\n') + '\n';
 }
 
-
 /**
  * Formats `runAntigravityStartupAudit()` for terminal output.
  */

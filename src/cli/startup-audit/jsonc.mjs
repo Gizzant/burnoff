@@ -42,9 +42,7 @@ export function formatJsonCliArg(obj, platform = process.platform) {
 export function validateClaudeCliCommand(cmd) {
   const str = String(cmd || '');
   const hasEmDash = str.includes('\u2014');
-  const stripped = str
-    .replace(/'(?:\\.|[^'\\])*'/g, ' ')
-    .replace(/"(?:\\.|[^"\\])*"/g, ' ');
+  const stripped = str.replace(/'(?:\\.|[^'\\])*'/g, ' ').replace(/"(?:\\.|[^"\\])*"/g, ' ');
 
   const flags = [];
   const unverifiedFlags = [];
@@ -308,7 +306,6 @@ const SECRET_ALLOW_PATTERNS = Object.freeze([
   { name: 'url_credentials', regex: /[a-z][a-z0-9+.-]*:\/\/[^:\s/]+:([^@\s/]+)@/i, captureGroup: 1 }
 ]);
 
-
 function isPlaceholderSecretValue(val) {
   const s = String(val || '').trim();
   if (!s) return true;
@@ -430,7 +427,10 @@ function auditLocalSettingsSecrets(projectLocalSettings, cwd) {
   const gitignored = isSettingsLocalGitignored(cwd);
   const missingGitignore = Boolean(projectLocalSettings?.exists && allowRules.length > 0 && !gitignored);
   const status = matches.length > 0 || missingGitignore ? 'warn' : 'pass';
-  const file = String(projectLocalSettings?.path || path.join(cwd, '.claude', 'settings.local.json')).replace(/\\/g, '/');
+  const file = String(projectLocalSettings?.path || path.join(cwd, '.claude', 'settings.local.json')).replace(
+    /\\/g,
+    '/'
+  );
 
   const lints = [];
   if (status === 'warn') {
@@ -462,7 +462,6 @@ function auditLocalSettingsSecrets(projectLocalSettings, cwd) {
   };
 }
 
-
 function makeMissingJsoncStub(filePath = '') {
   return {
     path: filePath,
@@ -483,7 +482,6 @@ function filterFilesWithinCwd(filePaths = [], cwd = process.cwd()) {
     return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
   });
 }
-
 
 export {
   buildClaudeCliCommand,

@@ -95,7 +95,8 @@ test('BO-CFG-27 stays quiet when excluded, outside home, default profile, no CLA
 
     writeJson(path.join(profile, 'settings.json'), { claudeMdExcludes: [leaked] });
     assert.equal(
-      auditClaudeConfigDirAncestorLeak({ env: { CLAUDE_CONFIG_DIR: profile }, cwd: project, homeDir: home }).lints.length,
+      auditClaudeConfigDirAncestorLeak({ env: { CLAUDE_CONFIG_DIR: profile }, cwd: project, homeDir: home }).lints
+        .length,
       0,
       'excluded in the profile settings'
     );
@@ -104,7 +105,8 @@ test('BO-CFG-27 stays quiet when excluded, outside home, default profile, no CLA
     const outside = path.join(tmp, 'elsewhere', 'proj');
     fs.mkdirSync(outside, { recursive: true });
     assert.equal(
-      auditClaudeConfigDirAncestorLeak({ env: { CLAUDE_CONFIG_DIR: profile }, cwd: outside, homeDir: home }).lints.length,
+      auditClaudeConfigDirAncestorLeak({ env: { CLAUDE_CONFIG_DIR: profile }, cwd: outside, homeDir: home }).lints
+        .length,
       0,
       'project outside home'
     );
@@ -126,15 +128,20 @@ test('BO-CFG-27 stays quiet when excluded, outside home, default profile, no CLA
     );
 
     assert.equal(
-      auditClaudeConfigDirAncestorLeak({ env: { CLAUDE_CONFIG_DIR: profile }, cwd: project, homeDir: home, repoOnly: true })
-        .lints.length,
+      auditClaudeConfigDirAncestorLeak({
+        env: { CLAUDE_CONFIG_DIR: profile },
+        cwd: project,
+        homeDir: home,
+        repoOnly: true
+      }).lints.length,
       0,
       'repo-only / CI'
     );
 
     fs.rmSync(leaked);
     assert.equal(
-      auditClaudeConfigDirAncestorLeak({ env: { CLAUDE_CONFIG_DIR: profile }, cwd: project, homeDir: home }).lints.length,
+      auditClaudeConfigDirAncestorLeak({ env: { CLAUDE_CONFIG_DIR: profile }, cwd: project, homeDir: home }).lints
+        .length,
       0,
       'no ~/.claude/CLAUDE.md'
     );
@@ -196,14 +203,53 @@ function buildTranscriptWithSubagents() {
     }
   });
   push({ type: 'user', timestamp: '2026-11-30T10:00:00.000Z', message: { role: 'user', content: 'Review the repo.' } });
-  push(assistant('msg_main_1', '2026-11-30T10:00:05.000Z', { input_tokens: 2, cache_creation_input_tokens: 20_000, cache_read_input_tokens: 0 }));
+  push(
+    assistant('msg_main_1', '2026-11-30T10:00:05.000Z', {
+      input_tokens: 2,
+      cache_creation_input_tokens: 20_000,
+      cache_read_input_tokens: 0
+    })
+  );
   // Subagent A: first request writes 30k, then a warm follow-up.
-  push(assistant('msg_sub_a1', '2026-11-30T10:00:10.000Z', { input_tokens: 3, cache_creation_input_tokens: 30_000, cache_read_input_tokens: 1_000 }), true);
-  push(assistant('msg_sub_a2', '2026-11-30T10:00:15.000Z', { input_tokens: 3, cache_creation_input_tokens: 500, cache_read_input_tokens: 30_000 }), true);
-  push(assistant('msg_main_2', '2026-11-30T10:00:20.000Z', { input_tokens: 2, cache_creation_input_tokens: 800, cache_read_input_tokens: 20_000 }));
+  push(
+    assistant('msg_sub_a1', '2026-11-30T10:00:10.000Z', {
+      input_tokens: 3,
+      cache_creation_input_tokens: 30_000,
+      cache_read_input_tokens: 1_000
+    }),
+    true
+  );
+  push(
+    assistant('msg_sub_a2', '2026-11-30T10:00:15.000Z', {
+      input_tokens: 3,
+      cache_creation_input_tokens: 500,
+      cache_read_input_tokens: 30_000
+    }),
+    true
+  );
+  push(
+    assistant('msg_main_2', '2026-11-30T10:00:20.000Z', {
+      input_tokens: 2,
+      cache_creation_input_tokens: 800,
+      cache_read_input_tokens: 20_000
+    })
+  );
   // Subagent B: first request writes 50k.
-  push(assistant('msg_sub_b1', '2026-11-30T10:00:25.000Z', { input_tokens: 3, cache_creation_input_tokens: 50_000, cache_read_input_tokens: 2_000 }), true);
-  push(assistant('msg_main_3', '2026-11-30T10:00:30.000Z', { input_tokens: 2, cache_creation_input_tokens: 700, cache_read_input_tokens: 20_800 }));
+  push(
+    assistant('msg_sub_b1', '2026-11-30T10:00:25.000Z', {
+      input_tokens: 3,
+      cache_creation_input_tokens: 50_000,
+      cache_read_input_tokens: 2_000
+    }),
+    true
+  );
+  push(
+    assistant('msg_main_3', '2026-11-30T10:00:30.000Z', {
+      input_tokens: 2,
+      cache_creation_input_tokens: 700,
+      cache_read_input_tokens: 20_800
+    })
+  );
   return lines.join('\n') + '\n';
 }
 
@@ -238,7 +284,14 @@ test('burnoff audit omits the subagent line when a session has no sidechain turn
   try {
     const transcript = path.join(tmp, 'session-main-only.jsonl');
     const lines = [
-      { parentUuid: null, isSidechain: false, uuid: 'u1', type: 'user', timestamp: '2026-11-30T10:00:00.000Z', message: { role: 'user', content: 'hi' } },
+      {
+        parentUuid: null,
+        isSidechain: false,
+        uuid: 'u1',
+        type: 'user',
+        timestamp: '2026-11-30T10:00:00.000Z',
+        message: { role: 'user', content: 'hi' }
+      },
       {
         parentUuid: 'u1',
         isSidechain: false,

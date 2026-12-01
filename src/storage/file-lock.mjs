@@ -12,13 +12,7 @@ import { recordLockTimeout, sleepSync } from './atomic-io.mjs';
  *   5. ledger.jsonl
  * Never acquire an outer lock while holding a higher-indexed lock.
  */
-export const LOCK_ORDER_DOC = Object.freeze([
-  'breaker_state',
-  'read_snapshots',
-  'sidecar',
-  'ledger_dedupe',
-  'ledger'
-]);
+export const LOCK_ORDER_DOC = Object.freeze(['breaker_state', 'read_snapshots', 'sidecar', 'ledger_dedupe', 'ledger']);
 
 const DEFAULT_MAX_WAIT_MS = 2500;
 const DEFAULT_STALE_MS = 5000;
@@ -121,10 +115,7 @@ export function withFileLockSync(targetPath, fn, options = {}) {
     staleMs,
     Number.isFinite(rawHardStaleMs) && rawHardStaleMs > 0 ? rawHardStaleMs : HARD_STALE_MS
   );
-  const onTimeout =
-    options.onTimeout === 'throw' || options.onTimeout === 'fail-open'
-      ? options.onTimeout
-      : 'skip';
+  const onTimeout = options.onTimeout === 'throw' || options.onTimeout === 'fail-open' ? options.onTimeout : 'skip';
 
   const resolvedTarget = path.resolve(targetPath);
   const lockPath = `${resolvedTarget}.lock`;
@@ -152,12 +143,15 @@ export function withFileLockSync(targetPath, fn, options = {}) {
       break;
     } catch (err) {
       if (fd !== null) {
-        try { fsMod.closeSync(fd); } catch { /* ignore: close failure on aborted lock open */ }
+        try {
+          fsMod.closeSync(fd);
+        } catch {
+          /* ignore: close failure on aborted lock open */
+        }
       }
       const isContentionErr =
         err?.code === 'EEXIST' ||
-        (process.platform === 'win32' &&
-          (err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES'));
+        (process.platform === 'win32' && (err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES'));
       if (!isContentionErr) {
         if (onTimeout === 'throw') throw err;
         if (onTimeout === 'fail-open') return fn();
@@ -173,7 +167,7 @@ export function withFileLockSync(targetPath, fn, options = {}) {
 
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
-      const baseDelay = Math.min(50, 2 * (2 ** Math.min(attempt, 6)));
+      const baseDelay = Math.min(50, 2 * 2 ** Math.min(attempt, 6));
       const jitter = Math.floor(Math.random() * 6);
       sleepSync(Math.min(remaining, baseDelay + jitter));
       attempt += 1;
@@ -225,10 +219,7 @@ export function withFileLockSync(targetPath, fn, options = {}) {
           currentRaw = fsMod.readFileSync(lockPath, 'utf8');
           break;
         } catch (readErr) {
-          if (
-            rAttempt < 7 &&
-            (readErr?.code === 'EPERM' || readErr?.code === 'EBUSY' || readErr?.code === 'EACCES')
-          ) {
+          if (rAttempt < 7 && (readErr?.code === 'EPERM' || readErr?.code === 'EBUSY' || readErr?.code === 'EACCES')) {
             sleepSync(5);
             continue;
           }
@@ -254,10 +245,7 @@ export function withFileLockSync(targetPath, fn, options = {}) {
               released = true;
               break;
             }
-            if (
-              rAttempt < 9 &&
-              (relErr?.code === 'EPERM' || relErr?.code === 'EBUSY' || relErr?.code === 'EACCES')
-            ) {
+            if (rAttempt < 9 && (relErr?.code === 'EPERM' || relErr?.code === 'EBUSY' || relErr?.code === 'EACCES')) {
               sleepSync(5);
               continue;
             }

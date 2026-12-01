@@ -50,8 +50,7 @@ const PINNED_FILES = Object.freeze([
   {
     relPath: 'bin/burnoff.mjs',
     check: (content, ver) => content.includes(`return '${ver}';`),
-    bump: (content, ver) =>
-      content.replace(/return '\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?';/, `return '${ver}';`)
+    bump: (content, ver) => content.replace(/return '\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?';/, `return '${ver}';`)
   },
   {
     relPath: '.github/workflows/burnoff-pr-gate.yml',
@@ -59,8 +58,7 @@ const PINNED_FILES = Object.freeze([
       const matches = [...content.matchAll(/burnoff@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g)];
       return matches.length >= 2 && matches.every((m) => m[1] === ver);
     },
-    bump: (content, ver) =>
-      content.replace(/burnoff@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g, `burnoff@${ver}`)
+    bump: (content, ver) => content.replace(/burnoff@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g, `burnoff@${ver}`)
   },
   {
     relPath: '.github/workflows/burnoff-startup-lint.yml',
@@ -68,8 +66,7 @@ const PINNED_FILES = Object.freeze([
       const matches = [...content.matchAll(/burnoff@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g)];
       return matches.length >= 1 && matches.every((m) => m[1] === ver);
     },
-    bump: (content, ver) =>
-      content.replace(/burnoff@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g, `burnoff@${ver}`)
+    bump: (content, ver) => content.replace(/burnoff@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g, `burnoff@${ver}`)
   },
   {
     relPath: 'README.md',
@@ -83,8 +80,7 @@ const PINNED_FILES = Object.freeze([
       const matches = [...content.matchAll(/burnoff@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g)];
       return matches.length >= 1 && matches.every((m) => m[1] === ver);
     },
-    bump: (content, ver) =>
-      content.replace(/burnoff@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g, `burnoff@${ver}`)
+    bump: (content, ver) => content.replace(/burnoff@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g, `burnoff@${ver}`)
   },
   {
     relPath: 'docs/DESIGN_PARTNER_INTAKE.md',
@@ -92,14 +88,12 @@ const PINNED_FILES = Object.freeze([
       const matches = [...content.matchAll(/burnoff@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g)];
       return matches.length >= 1 && matches.every((m) => m[1] === ver);
     },
-    bump: (content, ver) =>
-      content.replace(/burnoff@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g, `burnoff@${ver}`)
+    bump: (content, ver) => content.replace(/burnoff@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g, `burnoff@${ver}`)
   },
   {
     relPath: 'src/cli/preview.mjs',
     check: (content, ver) => content.includes(`return '${ver}';`),
-    bump: (content, ver) =>
-      content.replace(/return '\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?';/, `return '${ver}';`)
+    bump: (content, ver) => content.replace(/return '\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?';/, `return '${ver}';`)
   }
 ]);
 
@@ -464,11 +458,9 @@ async function runCli() {
     fs.writeFileSync(tmpNotes, parity.section + '\n', 'utf8');
     const ghView = runCmd('gh', ['release', 'view', tag]);
     if (ghView.status !== 0) {
-      const ghCreate = runCmd(
-        'gh',
-        ['release', 'create', tag, '--title', tag, '--notes-file', tmpNotes],
-        { inherit: true }
-      );
+      const ghCreate = runCmd('gh', ['release', 'create', tag, '--title', tag, '--notes-file', tmpNotes], {
+        inherit: true
+      });
       if (ghCreate.status !== 0) {
         process.stderr.write(`Release error: gh release create ${tag} failed.\n`);
         process.exit(1);

@@ -22,20 +22,25 @@ const PREFIX_HASH_BYTES = 4096;
  * while identifying abandoned `/rewind` branches and consolidating streaming chunks sharing `message.id`.
  */
 export function stitchClaudeCodeDag(jsonlLinesOrContent = []) {
-  const rawArr = typeof jsonlLinesOrContent === 'string'
-    ? jsonlLinesOrContent.split(/\r?\n/).filter(Boolean)
-    : (Array.isArray(jsonlLinesOrContent) ? jsonlLinesOrContent : []);
-  const entries = rawArr.map((item) => {
-    if (typeof item === 'string') {
-      try {
-        return JSON.parse(item);
-      } catch (err) {
-        void err; // ignore: malformed JSONL line skipped during DAG stitch
-        return null;
+  const rawArr =
+    typeof jsonlLinesOrContent === 'string'
+      ? jsonlLinesOrContent.split(/\r?\n/).filter(Boolean)
+      : Array.isArray(jsonlLinesOrContent)
+        ? jsonlLinesOrContent
+        : [];
+  const entries = rawArr
+    .map((item) => {
+      if (typeof item === 'string') {
+        try {
+          return JSON.parse(item);
+        } catch (err) {
+          void err; // ignore: malformed JSONL line skipped during DAG stitch
+          return null;
+        }
       }
-    }
-    return item;
-  }).filter(Boolean);
+      return item;
+    })
+    .filter(Boolean);
 
   const nodeMap = new Map();
   const childrenMap = new Map();
@@ -74,21 +79,23 @@ export function stitchClaudeCodeDag(jsonlLinesOrContent = []) {
     }
 
     const nestedCreate = e.message?.usage?.cache_creation || e.usage?.cache_creation || e.cache_creation || null;
-    const nestedEphemeralCreate = nestedCreate && typeof nestedCreate === 'object'
-      ? (Number(nestedCreate.ephemeral_5m_input_tokens || 0) + Number(nestedCreate.ephemeral_1h_input_tokens || 0))
-      : 0;
-    const cacheCreate = Number(
-      e.cache_creation_input_tokens ??
-      e.message?.usage?.cache_creation_input_tokens ??
-      e.usage?.cache_creation_input_tokens ??
-      0
-    ) || nestedEphemeralCreate;
+    const nestedEphemeralCreate =
+      nestedCreate && typeof nestedCreate === 'object'
+        ? Number(nestedCreate.ephemeral_5m_input_tokens || 0) + Number(nestedCreate.ephemeral_1h_input_tokens || 0)
+        : 0;
+    const cacheCreate =
+      Number(
+        e.cache_creation_input_tokens ??
+          e.message?.usage?.cache_creation_input_tokens ??
+          e.usage?.cache_creation_input_tokens ??
+          0
+      ) || nestedEphemeralCreate;
     if (inferredSystemPromptTokens === 0 && cacheCreate > 0) {
       inferredSystemPromptTokens = cacheCreate;
     }
 
     const uuid = e.uuid || e.id || `step-${i}`;
-    const parentUuid = e.parentUuid !== undefined ? e.parentUuid : (lastEntryUuid || null);
+    const parentUuid = e.parentUuid !== undefined ? e.parentUuid : lastEntryUuid || null;
     lastEntryUuid = uuid;
 
     nodeMap.set(uuid, { ...e, uuid, parentUuid, rawIndex: i });
@@ -97,7 +104,7 @@ export function stitchClaudeCodeDag(jsonlLinesOrContent = []) {
     childrenMap.get(pKey).push(uuid);
   }
 
-  const activeTipUuid = (explicitLeafUuid && nodeMap.has(explicitLeafUuid)) ? explicitLeafUuid : lastEntryUuid;
+  const activeTipUuid = explicitLeafUuid && nodeMap.has(explicitLeafUuid) ? explicitLeafUuid : lastEntryUuid;
   const activeUuidSet = new Set();
   const activeChain = [];
 
@@ -126,8 +133,10 @@ export function stitchClaudeCodeDag(jsonlLinesOrContent = []) {
       if (!n) continue;
       count++;
       tip = u;
-      tokens += Number(n.output_tokens ?? n.message?.usage?.output_tokens ?? Math.ceil(String(n.content || '').length / 4));
-      for (const ch of (childrenMap.get(u) || [])) {
+      tokens += Number(
+        n.output_tokens ?? n.message?.usage?.output_tokens ?? Math.ceil(String(n.content || '').length / 4)
+      );
+      for (const ch of childrenMap.get(u) || []) {
         if (!subVisited.has(ch)) {
           stack.push(ch);
         }
@@ -178,8 +187,8 @@ export function stitchClaudeCodeDag(jsonlLinesOrContent = []) {
       }
       if (blk.type === 'text' && typeof blk.text === 'string') {
         const prevTextIdx = merged.findIndex(
-          (b) => b && b.type === 'text' && typeof b.text === 'string' &&
-            (b.text === blk.text || blk.text.startsWith(b.text))
+          (b) =>
+            b && b.type === 'text' && typeof b.text === 'string' && (b.text === blk.text || blk.text.startsWith(b.text))
         );
         if (prevTextIdx >= 0) {
           merged[prevTextIdx] = blk;
@@ -188,7 +197,10 @@ export function stitchClaudeCodeDag(jsonlLinesOrContent = []) {
       }
       if (blk.type === 'thinking' && typeof blk.thinking === 'string') {
         const prevThinkIdx = merged.findIndex(
-          (b) => b && b.type === 'thinking' && typeof b.thinking === 'string' &&
+          (b) =>
+            b &&
+            b.type === 'thinking' &&
+            typeof b.thinking === 'string' &&
             (b.thinking === blk.thinking || blk.thinking.startsWith(b.thinking))
         );
         if (prevThinkIdx >= 0) {
@@ -204,19 +216,17 @@ export function stitchClaudeCodeDag(jsonlLinesOrContent = []) {
   for (const node of activeChain) {
     const msg = node?.message && typeof node.message === 'object' ? node.message : null;
     const role = String(msg?.role || node?.role || node?.type || '').toLowerCase();
-    const msgId = (role === 'assistant' || node?.type === 'assistant')
-      ? String(msg?.id || node?.message_id || node?.messageId || '').trim()
-      : '';
+    const msgId =
+      role === 'assistant' || node?.type === 'assistant'
+        ? String(msg?.id || node?.message_id || node?.messageId || '').trim()
+        : '';
 
     if (msgId && msgIdIndexMap.has(msgId)) {
       const idx = msgIdIndexMap.get(msgId);
       const prev = consolidatedActiveChain[idx];
       const prevMsg = prev?.message && typeof prev.message === 'object' ? prev.message : {};
       const nextMsg = msg || {};
-      const mergedContent = mergeMessageContentBlocks(
-        prevMsg.content ?? prev.content,
-        nextMsg.content ?? node.content
-      );
+      const mergedContent = mergeMessageContentBlocks(prevMsg.content ?? prev.content, nextMsg.content ?? node.content);
       const prevTs = prev.firstChunkAt || prev.timestamp || prev.created_at || prev.createdAt || null;
       const nextTs = node.timestamp || node.created_at || node.createdAt || prev.lastChunkAt || prevTs;
       consolidatedActiveChain[idx] = {
@@ -231,14 +241,15 @@ export function stitchClaudeCodeDag(jsonlLinesOrContent = []) {
           ...(Array.isArray(prev.tool_calls) ? prev.tool_calls : []),
           ...(Array.isArray(node.tool_calls) ? node.tool_calls : [])
         ],
-        message: msg || prev.message
-          ? {
-              ...prevMsg,
-              ...nextMsg,
-              content: mergedContent,
-              usage: nextMsg.usage || prevMsg.usage
-            }
-          : undefined,
+        message:
+          msg || prev.message
+            ? {
+                ...prevMsg,
+                ...nextMsg,
+                content: mergedContent,
+                usage: nextMsg.usage || prevMsg.usage
+              }
+            : undefined,
         usage: node.usage || nextMsg.usage || prev.usage
       };
     } else {
@@ -438,9 +449,7 @@ export function parseClaudeCodeJsonl(rawContent = '') {
     const isUser = role === 'user' || node.type === 'USER_INPUT' || node.source === 'USER_EXPLICIT';
     const isSummary = role === 'summary' || node.type === 'summary' || node.type === 'CHECKPOINT';
     const isCompactionMarker =
-      isSummary ||
-      Boolean(node.isCompactSummary) ||
-      (node.type === 'system' && node.subtype === 'compact_boundary');
+      isSummary || Boolean(node.isCompactSummary) || (node.type === 'system' && node.subtype === 'compact_boundary');
     if (isCompactionMarker) {
       pendingCompaction = true;
       pendingAppendedPositions = 0;
@@ -450,7 +459,9 @@ export function parseClaudeCodeJsonl(rawContent = '') {
       (node.type === 'system' &&
         /^(?:resume|session_resume|session_start_resume)$/i.test(String(node.subtype || ''))) ||
       (/^(?:SessionStart)$/i.test(String(node.hook_event_name || node.hookEventName || '')) &&
-        String(node.source || '').trim().toLowerCase() === 'resume') ||
+        String(node.source || '')
+          .trim()
+          .toLowerCase() === 'resume') ||
       node.isResume ||
       node.hadResumeBefore ||
       node.resumedFromSession
@@ -461,7 +472,9 @@ export function parseClaudeCodeJsonl(rawContent = '') {
 
     const toolCalls = Array.isArray(node.tool_calls)
       ? [...node.tool_calls]
-      : (Array.isArray(node.toolCalls) ? [...node.toolCalls] : []);
+      : Array.isArray(node.toolCalls)
+        ? [...node.toolCalls]
+        : [];
     const textParts = [];
     let thinkingText = String(node.thinking || '');
     let hasThinkingBlock = Boolean(node.thinking);
@@ -499,11 +512,12 @@ export function parseClaudeCodeJsonl(rawContent = '') {
             args: block.input || block.args || {}
           });
         } else if (block.type === 'tool_result') {
-          const resContent = typeof block.content === 'string'
-            ? block.content
-            : (Array.isArray(block.content)
-              ? block.content.map((c) => c?.text || '').join('\n')
-              : JSON.stringify(block.content || ''));
+          const resContent =
+            typeof block.content === 'string'
+              ? block.content
+              : Array.isArray(block.content)
+                ? block.content.map((c) => c?.text || '').join('\n')
+                : JSON.stringify(block.content || '');
           if (resContent) textParts.push(resContent);
         }
       }
@@ -515,42 +529,55 @@ export function parseClaudeCodeJsonl(rawContent = '') {
     }
 
     const usage = msg?.usage || node.usage || node.token_usage || {};
-    const nestedCacheCreation = (usage.cache_creation && typeof usage.cache_creation === 'object')
-      ? usage.cache_creation
-      : ((node.cache_creation && typeof node.cache_creation === 'object') ? node.cache_creation : null);
-    const cacheCreationEphemeral5mInputTokens = Math.max(0, Number(
-      node.cache_creation_ephemeral_5m_input_tokens ??
-      node.cacheCreationEphemeral5mInputTokens ??
-      usage.cache_creation_ephemeral_5m_input_tokens ??
-      nestedCacheCreation?.ephemeral_5m_input_tokens ??
-      0
-    ) || 0);
-    const cacheCreationEphemeral1hInputTokens = Math.max(0, Number(
-      node.cache_creation_ephemeral_1h_input_tokens ??
-      node.cacheCreationEphemeral1hInputTokens ??
-      usage.cache_creation_ephemeral_1h_input_tokens ??
-      nestedCacheCreation?.ephemeral_1h_input_tokens ??
-      0
-    ) || 0);
+    const nestedCacheCreation =
+      usage.cache_creation && typeof usage.cache_creation === 'object'
+        ? usage.cache_creation
+        : node.cache_creation && typeof node.cache_creation === 'object'
+          ? node.cache_creation
+          : null;
+    const cacheCreationEphemeral5mInputTokens = Math.max(
+      0,
+      Number(
+        node.cache_creation_ephemeral_5m_input_tokens ??
+          node.cacheCreationEphemeral5mInputTokens ??
+          usage.cache_creation_ephemeral_5m_input_tokens ??
+          nestedCacheCreation?.ephemeral_5m_input_tokens ??
+          0
+      ) || 0
+    );
+    const cacheCreationEphemeral1hInputTokens = Math.max(
+      0,
+      Number(
+        node.cache_creation_ephemeral_1h_input_tokens ??
+          node.cacheCreationEphemeral1hInputTokens ??
+          usage.cache_creation_ephemeral_1h_input_tokens ??
+          nestedCacheCreation?.ephemeral_1h_input_tokens ??
+          0
+      ) || 0
+    );
 
     const inputTokens = Math.max(0, Number(node.input_tokens ?? node.inputTokens ?? usage.input_tokens ?? 0) || 0);
     const outputTokens = Math.max(0, Number(node.output_tokens ?? node.outputTokens ?? usage.output_tokens ?? 0) || 0);
-    const cacheReadTokens = Math.max(0, Number(
-      node.cache_read_input_tokens ??
-      node.cacheReadInputTokens ??
-      usage.cache_read_input_tokens ??
-      usage.cached_content_token_count ??
-      0
-    ) || 0);
-    const flatCacheCreationTokens = Math.max(0, Number(
-      node.cache_creation_input_tokens ??
-      node.cacheCreationInputTokens ??
-      usage.cache_creation_input_tokens ??
-      0
-    ) || 0);
-    const cacheCreationTokens = flatCacheCreationTokens > 0
-      ? flatCacheCreationTokens
-      : (cacheCreationEphemeral5mInputTokens + cacheCreationEphemeral1hInputTokens);
+    const cacheReadTokens = Math.max(
+      0,
+      Number(
+        node.cache_read_input_tokens ??
+          node.cacheReadInputTokens ??
+          usage.cache_read_input_tokens ??
+          usage.cached_content_token_count ??
+          0
+      ) || 0
+    );
+    const flatCacheCreationTokens = Math.max(
+      0,
+      Number(
+        node.cache_creation_input_tokens ?? node.cacheCreationInputTokens ?? usage.cache_creation_input_tokens ?? 0
+      ) || 0
+    );
+    const cacheCreationTokens =
+      flatCacheCreationTokens > 0
+        ? flatCacheCreationTokens
+        : cacheCreationEphemeral5mInputTokens + cacheCreationEphemeral1hInputTokens;
     const totalPromptTokens = inputTokens + cacheReadTokens + cacheCreationTokens;
     const explicitThinkingTokensRaw =
       node.thinking_tokens ??
@@ -618,11 +645,13 @@ export function parseClaudeCodeJsonl(rawContent = '') {
       pendingResume = false;
     }
     const cacheTtlTier = cacheCreationEphemeral1hInputTokens > 0 ? '1h' : '5m';
-    const systemSubtype = node.type === 'system' ? (node.subtype || null) : null;
+    const systemSubtype = node.type === 'system' ? node.subtype || null : null;
     const stepToolsUsed = node.type === 'tools-used' && Array.isArray(node.tools) ? [...node.tools] : null;
     const stepEntrypoint = node.entrypoint ? String(node.entrypoint) : latestEntrypoint;
     const speed =
-      String(usage.speed ?? node.speed ?? msg?.speed ?? '').trim().toLowerCase() || null;
+      String(usage.speed ?? node.speed ?? msg?.speed ?? '')
+        .trim()
+        .toLowerCase() || null;
     const serviceTier =
       String(usage.service_tier ?? usage.serviceTier ?? node.service_tier ?? node.serviceTier ?? '')
         .trim()
@@ -632,24 +661,21 @@ export function parseClaudeCodeJsonl(rawContent = '') {
         .trim()
         .toLowerCase() || null;
     const requestedModel =
-      String(
-        node.requestedModel ?? node.requested_model ?? msg?.requestedModel ?? msg?.requested_model ?? ''
-      ).trim() || null;
+      String(node.requestedModel ?? node.requested_model ?? msg?.requestedModel ?? msg?.requested_model ?? '').trim() ||
+      null;
     const rawPromptCacheRequested = node.promptCacheRequested ?? msg?.promptCacheRequested;
-    const promptCacheRequested =
-      typeof rawPromptCacheRequested === 'boolean' ? rawPromptCacheRequested : null;
+    const promptCacheRequested = typeof rawPromptCacheRequested === 'boolean' ? rawPromptCacheRequested : null;
     const rawFallbackCredit =
       usage.fallback_credit ?? usage.fallbackCredit ?? node.fallback_credit ?? node.fallbackCredit;
-    const fallbackCredit =
-      typeof rawFallbackCredit === 'boolean' ? rawFallbackCredit : null;
+    const fallbackCredit = typeof rawFallbackCredit === 'boolean' ? rawFallbackCredit : null;
     const hasCacheUsageFields = Boolean(
       usage.cache_read_input_tokens !== undefined ||
-        usage.cache_creation_input_tokens !== undefined ||
-        usage.cache_creation !== undefined ||
-        node.cache_read_input_tokens !== undefined ||
-        node.cache_creation_input_tokens !== undefined ||
-        node.cacheReadInputTokens !== undefined ||
-        node.cacheCreationInputTokens !== undefined
+      usage.cache_creation_input_tokens !== undefined ||
+      usage.cache_creation !== undefined ||
+      node.cache_read_input_tokens !== undefined ||
+      node.cache_creation_input_tokens !== undefined ||
+      node.cacheReadInputTokens !== undefined ||
+      node.cacheCreationInputTokens !== undefined
     );
     const isMainThread = !node.isSidechain;
     let appendedPositionsSincePrevCall = 0;
@@ -700,8 +726,8 @@ export function parseClaudeCodeJsonl(rawContent = '') {
       stepIndex: steps.length,
       agentId: 'parent',
       messageId: msg?.id || node.message_id || node.messageId || null,
-      source: isUser ? 'USER_EXPLICIT' : (isSummary ? 'SYSTEM' : 'MODEL'),
-      type: isSummary ? 'CHECKPOINT' : (isUser ? 'USER_INPUT' : 'PLANNER_RESPONSE'),
+      source: isUser ? 'USER_EXPLICIT' : isSummary ? 'SYSTEM' : 'MODEL',
+      type: isSummary ? 'CHECKPOINT' : isUser ? 'USER_INPUT' : 'PLANNER_RESPONSE',
       rawType: node.type || null,
       systemSubtype,
       status: 'DONE',
@@ -878,7 +904,10 @@ function resolveJsonlTranscriptFile(targetPath) {
   const st = fs.statSync(targetPath);
   if (st.isFile()) return targetPath;
   if (st.isDirectory()) {
-    const files = fs.readdirSync(targetPath).filter((f) => f.endsWith('.jsonl')).sort();
+    const files = fs
+      .readdirSync(targetPath)
+      .filter((f) => f.endsWith('.jsonl'))
+      .sort();
     if (files.length > 0) return path.join(targetPath, files[files.length - 1]);
   }
   return null;
@@ -889,8 +918,8 @@ function resolveJsonlTranscriptFile(targetPath) {
  * a 4 KB prefix SHA-256 guard (`schemaRev: 4`), and bounded tail seek.
  */
 export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null, options = {}) {
-  const actualOpts = cacheDir && typeof cacheDir === 'object' ? cacheDir : (options || {});
-  const actualCacheDirArg = typeof cacheDir === 'string' ? cacheDir : (actualOpts.cacheDir || null);
+  const actualOpts = cacheDir && typeof cacheDir === 'object' ? cacheDir : options || {};
+  const actualCacheDirArg = typeof cacheDir === 'string' ? cacheDir : actualOpts.cacheDir || null;
   const filePath = resolveJsonlTranscriptFile(transcriptPathOrDir);
   if (!filePath) {
     return {
@@ -991,12 +1020,9 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
   if (cacheHit && cached.lastByteOffset < stat.size) {
     const rawNewContent = readSliceUtf8FromFd(filePath, cached.lastByteOffset, stat.size);
     const lastNewlineIdx = rawNewContent.lastIndexOf('\n');
-    const newContent = lastNewlineIdx === -1
-      ? ''
-      : rawNewContent.slice(0, lastNewlineIdx + 1);
-    const nextByteOffset = newContent.length > 0
-      ? cached.lastByteOffset + Buffer.byteLength(newContent, 'utf8')
-      : cached.lastByteOffset;
+    const newContent = lastNewlineIdx === -1 ? '' : rawNewContent.slice(0, lastNewlineIdx + 1);
+    const nextByteOffset =
+      newContent.length > 0 ? cached.lastByteOffset + Buffer.byteLength(newContent, 'utf8') : cached.lastByteOffset;
     if (newContent && !/"leafUuid"/.test(newContent)) {
       const parsedAppend = parseClaudeCodeJsonl(newContent);
       const baseIdx = Array.isArray(cached.steps) ? cached.steps.length : 0;
@@ -1017,9 +1043,12 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
       const mergedTitle = cached.sessionTitle || parsedAppend.sessionTitle || '';
       const mergedWorkspace = cached.workspacePath || parsedAppend.workspacePath || '';
       const mergedEntrypoint = cached.entrypoint || parsedAppend.entrypoint || null;
-      const mergedToolsUsed = (Array.isArray(parsedAppend.toolsUsed) && parsedAppend.toolsUsed.length > 0)
-        ? parsedAppend.toolsUsed
-        : (Array.isArray(cached.toolsUsed) ? cached.toolsUsed : []);
+      const mergedToolsUsed =
+        Array.isArray(parsedAppend.toolsUsed) && parsedAppend.toolsUsed.length > 0
+          ? parsedAppend.toolsUsed
+          : Array.isArray(cached.toolsUsed)
+            ? cached.toolsUsed
+            : [];
       const allSteps = [...(cached.steps || []), ...appendedSteps];
 
       const updatedCachePayload = {
@@ -1086,7 +1115,9 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
   const tailBytes =
     rawTail === 0 || rawTail === null || rawTail === Infinity
       ? 0
-      : (Number.isFinite(Number(rawTail)) && Number(rawTail) > 0 ? Number(rawTail) : DEFAULT_CLAUDE_TAIL_BYTES);
+      : Number.isFinite(Number(rawTail)) && Number(rawTail) > 0
+        ? Number(rawTail)
+        : DEFAULT_CLAUDE_TAIL_BYTES;
   const tailStart = tailBytes > 0 && stat.size > tailBytes ? Math.max(0, stat.size - tailBytes) : 0;
   let rawContent = readSliceUtf8FromFd(filePath, tailStart, stat.size);
   let headMeta = null;

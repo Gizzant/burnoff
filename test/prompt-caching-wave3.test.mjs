@@ -14,14 +14,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  auditCodeIntelPluginBinaries,
-  isBinaryAvailableOnPath
-} from '../src/cli/startup-audit/hook-audit.mjs';
-import {
-  parseSkillFrontmatter,
-  auditModelSwitchConfigRisks
-} from '../src/cli/startup-audit/rules-hygiene.mjs';
+import { auditCodeIntelPluginBinaries, isBinaryAvailableOnPath } from '../src/cli/startup-audit/hook-audit.mjs';
+import { parseSkillFrontmatter, auditModelSwitchConfigRisks } from '../src/cli/startup-audit/rules-hygiene.mjs';
 import { runClaudeStartupAudit } from '../src/cli/startup-audit.mjs';
 import { runPreToolUseHook } from '../src/guards/pre-tool-engine.mjs';
 import { runPostToolUseHook } from '../src/guards/post-tool-engine.mjs';
@@ -223,15 +217,22 @@ test('#5 BO-CFG-22: flags opusplan and skill/command model frontmatter without c
   assert.equal(cfg22.length, 2);
   assert.ok(cfg22.some((l) => l.file.includes('bad-skill/SKILL.md')));
   assert.ok(cfg22.some((l) => l.file.includes('commands/review.md')));
-  assert.equal(cfg22.some((l) => l.file.includes('forked-skill')), false);
-  assert.equal(cfg22.some((l) => l.file.includes('same-family')), false);
-  assert.equal(cfg22.some((l) => l.file.includes('inherit-cmd')), false);
+  assert.equal(
+    cfg22.some((l) => l.file.includes('forked-skill')),
+    false
+  );
+  assert.equal(
+    cfg22.some((l) => l.file.includes('same-family')),
+    false
+  );
+  assert.equal(
+    cfg22.some((l) => l.file.includes('inherit-cmd')),
+    false
+  );
 
   // opusplan configured in settings -> BO-CFG-22
   const opusPlanRes = auditModelSwitchConfigRisks({
-    settingsLayers: [
-      { label: '.claude/settings.json', doc: { parsed: { model: 'opusplan' } } }
-    ],
+    settingsLayers: [{ label: '.claude/settings.json', doc: { parsed: { model: 'opusplan' } } }],
     cwd,
     homeDir,
     env: {},
@@ -427,11 +428,25 @@ test('#15 /rewind coaching appears in DET-19, BO-CLF-01, DET-04, and audit.mjs a
   const cwdOpts = { cwd };
   // Seed consecutiveFailures >= 2 via failed PostToolUse
   runPostToolUseHook(
-    { session_id: pgSid, cwd, tool_name: 'Bash', exit_code: 1, tool_input: { command: 'npm test' }, tool_response: 'FAIL' },
+    {
+      session_id: pgSid,
+      cwd,
+      tool_name: 'Bash',
+      exit_code: 1,
+      tool_input: { command: 'npm test' },
+      tool_response: 'FAIL'
+    },
     { nowMs: 10_000 }
   );
   runPostToolUseHook(
-    { session_id: pgSid, cwd, tool_name: 'Bash', exit_code: 1, tool_input: { command: 'npm test' }, tool_response: 'FAIL' },
+    {
+      session_id: pgSid,
+      cwd,
+      tool_name: 'Bash',
+      exit_code: 1,
+      tool_input: { command: 'npm test' },
+      tool_response: 'FAIL'
+    },
     { nowMs: 11_000 }
   );
   const pgRes = evaluateUserPromptSubmit(
@@ -444,7 +459,14 @@ test('#15 /rewind coaching appears in DET-19, BO-CLF-01, DET-04, and audit.mjs a
   // 3. DET-19 mentions /rewind
   const det19Sid = 'wave3-det19-rewind';
   runPostToolUseHook(
-    { session_id: det19Sid, cwd, tool_name: 'Bash', exit_code: 0, tool_input: { command: 'git commit -m "feat"' }, tool_response: 'ok' },
+    {
+      session_id: det19Sid,
+      cwd,
+      tool_name: 'Bash',
+      exit_code: 0,
+      tool_input: { command: 'git commit -m "feat"' },
+      tool_response: 'ok'
+    },
     { nowMs: 20_000 }
   );
   const det19Res = runPreToolUseHook(

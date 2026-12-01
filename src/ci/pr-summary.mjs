@@ -66,7 +66,10 @@ const SUMMARY_ALLOWED_KEYS = Object.freeze([
 ]);
 
 function isExcludedLocalToolPath(relPath = '') {
-  const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+  const norm = String(relPath || '')
+    .replace(/\\/g, '/')
+    .replace(/^\.\//, '')
+    .toLowerCase();
   return norm === '.claude/settings.local.json' || norm.endsWith('/.claude/settings.local.json');
 }
 
@@ -81,7 +84,9 @@ function sanitizeRepoPath(rawPath = '', cwd = '') {
       normalized = rel;
     }
   }
-  const homeNorm = String(os.homedir() || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const homeNorm = String(os.homedir() || '')
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '');
   if (homeNorm && normalized.toLowerCase().startsWith(`${homeNorm.toLowerCase()}/`)) {
     normalized = normalized.slice(homeNorm.length + 1);
   }
@@ -368,7 +373,7 @@ export function buildPrSummary(report, options = {}) {
       ? options.headSha
       : report.headSha !== undefined
         ? report.headSha
-        : resolveGitHeadSha(cwd, head) ?? (commits.length ? commits[commits.length - 1].sha || null : null);
+        : (resolveGitHeadSha(cwd, head) ?? (commits.length ? commits[commits.length - 1].sha || null : null));
 
   const doc = {
     format: PR_SUMMARY_FORMAT,
@@ -480,15 +485,14 @@ export function readPrSummary(summaryPath, options = {}) {
       return {
         ok: false,
         code: 'SUMMARY_INTEGRITY_MISMATCH',
-        error: 'PR summary checksum mismatch (file may be corrupted or modified). Re-run `burnoff pr-cost --write-summary`.'
+        error:
+          'PR summary checksum mismatch (file may be corrupted or modified). Re-run `burnoff pr-cost --write-summary`.'
       };
     }
   }
 
   const expectedHeadSha =
-    options.expectedHeadSha !== undefined &&
-    options.expectedHeadSha !== null &&
-    String(options.expectedHeadSha).trim()
+    options.expectedHeadSha !== undefined && options.expectedHeadSha !== null && String(options.expectedHeadSha).trim()
       ? String(options.expectedHeadSha).trim()
       : resolveExpectedHeadShaFromGithubEvent() || resolveGitHeadSha(cwd, options.head || doc.head || 'HEAD');
 

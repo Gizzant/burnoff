@@ -38,10 +38,10 @@ test('init and uninstall refuse JSONC (comment + trailing comma) global settings
 
     const out1 = makeCaptureStream();
     const err1 = makeCaptureStream();
-    const exitInit = await runCli(
-      ['init', '--global', '--client', 'claude', '--cwd', cwd, '--home', homeDir],
-      { stdout: out1.stream, stderr: err1.stream }
-    );
+    const exitInit = await runCli(['init', '--global', '--client', 'claude', '--cwd', cwd, '--home', homeDir], {
+      stdout: out1.stream,
+      stderr: err1.stream
+    });
     assert.notEqual(exitInit, 0);
     assert.match(err1.read(), /settings\.json/);
     assert.match(err1.read(), /local|settings\.local\.json/i);
@@ -54,10 +54,10 @@ test('init and uninstall refuse JSONC (comment + trailing comma) global settings
 
     const out2 = makeCaptureStream();
     const err2 = makeCaptureStream();
-    const exitUn = await runCli(
-      ['uninstall', '--global', '--client', 'claude', '--cwd', cwd, '--home', homeDir],
-      { stdout: out2.stream, stderr: err2.stream }
-    );
+    const exitUn = await runCli(['uninstall', '--global', '--client', 'claude', '--cwd', cwd, '--home', homeDir], {
+      stdout: out2.stream,
+      stderr: err2.stream
+    });
     assert.notEqual(exitUn, 0);
     assert.equal(fs.readFileSync(globalSettings, 'utf8'), original);
   } finally {
@@ -130,10 +130,10 @@ test('init creates rolling .burnoff-bak before modifying an existing valid setti
 
     const out = makeCaptureStream();
     const err = makeCaptureStream();
-    const exitCode = await runCli(
-      ['init', '--global', '--client', 'claude', '--cwd', cwd, '--home', homeDir],
-      { stdout: out.stream, stderr: err.stream }
-    );
+    const exitCode = await runCli(['init', '--global', '--client', 'claude', '--cwd', cwd, '--home', homeDir], {
+      stdout: out.stream,
+      stderr: err.stream
+    });
     assert.equal(exitCode, 0);
 
     const bakPath = `${globalSettings}.burnoff-bak`;

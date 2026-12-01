@@ -92,9 +92,13 @@ test('withFileLockSync reaps dead-PID lock after grace, reaps unparseable lock b
     const oldTime = new Date(Date.now() - 10_000);
     fs.utimesSync(corruptLock, oldTime, oldTime);
     let corruptEntered = false;
-    withFileLockSync(corruptTarget, () => {
-      corruptEntered = true;
-    }, { staleMs: 5000 });
+    withFileLockSync(
+      corruptTarget,
+      () => {
+        corruptEntered = true;
+      },
+      { staleMs: 5000 }
+    );
     assert.equal(corruptEntered, true);
 
     // 3. Hard stale ceiling reaps stuck live-PID lock, while refreshLock keeps createdAtMs fresh
@@ -107,7 +111,9 @@ test('withFileLockSync reaps dead-PID lock after grace, reaps unparseable lock b
         assert.equal(typeof ctx?.refreshLock, 'function');
         const before = JSON.parse(fs.readFileSync(refreshLockFile, 'utf8')).createdAtMs;
         const start = Date.now();
-        while (Date.now() - start < 20) { /* spin 20ms */ }
+        while (Date.now() - start < 20) {
+          /* spin 20ms */
+        }
         ctx.refreshLock(true);
         refreshedTs = JSON.parse(fs.readFileSync(refreshLockFile, 'utf8')).createdAtMs;
         assert.ok(refreshedTs > before);
@@ -197,10 +203,7 @@ test('non-hook CLI/rotation paths throw on lock timeout by default', () => {
       JSON.stringify({ pid: process.pid, nonce: 'busy', createdAtMs: Date.now() }),
       'utf8'
     );
-    assert.throws(
-      () => rotateMonthlyLedger({ homeDir: tmpHome, maxWaitMs: 60 }),
-      /Timed out waiting for file lock/
-    );
+    assert.throws(() => rotateMonthlyLedger({ homeDir: tmpHome, maxWaitMs: 60 }), /Timed out waiting for file lock/);
 
     const pauseRes = setWorkspacePauseAtomicSync({ durationMs: 1000 }, { cwd: ws, homeDir: tmpHome });
     assert.equal(pauseRes.ok, true);

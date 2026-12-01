@@ -13,10 +13,7 @@ import {
   runPostToolUseHook
 } from '../src/guards/post-tool-engine.mjs';
 import { getBurnoffCacheDir, getBurnoffLedgerDir } from '../src/config/paths.mjs';
-import {
-  pruneExpiredFts5LogsSync,
-  searchToolLogsFts5
-} from '../src/storage/fts5-archive.mjs';
+import { pruneExpiredFts5LogsSync, searchToolLogsFts5 } from '../src/storage/fts5-archive.mjs';
 import { getDatabaseSyncClass, openBurnoffDb } from '../src/storage/sqlite-client.mjs';
 import { readLedgerEntries } from '../src/storage/ledger.mjs';
 import { runDoctor, formatDoctorReport } from '../src/cli/doctor.mjs';
@@ -32,10 +29,7 @@ test('buildReplacementToolOutput preserves native shapes and rejects unknown obj
   assert.equal(bashRes.ok, true);
   assert.deepEqual(bashRes.value, { stdout: 'compact out', stderr: '', exit_code: 1 });
 
-  const grepRes = buildReplacementToolOutput(
-    { tool_response: { content: 'a\nb\nc', numLines: 3 } },
-    'a\nb'
-  );
+  const grepRes = buildReplacementToolOutput({ tool_response: { content: 'a\nb\nc', numLines: 3 } }, 'a\nb');
   assert.equal(grepRes.ok, true);
   assert.equal(grepRes.value.content, 'a\nb');
   assert.equal(grepRes.value.numLines, 2);
@@ -50,13 +44,27 @@ test('buildReplacementToolOutput preserves native shapes and rejects unknown obj
   assert.equal(globRes.value.truncated, true);
 
   const unknownRes = buildReplacementToolOutput(
-    { tool_response: { content: [{ type: 'text', text: 'hello' }, { type: 'image', data: 'xyz' }] } },
+    {
+      tool_response: {
+        content: [
+          { type: 'text', text: 'hello' },
+          { type: 'image', data: 'xyz' }
+        ]
+      }
+    },
     'compact'
   );
   assert.deepEqual(unknownRes, { ok: false });
 
   const mcpTextRes = buildReplacementToolOutput(
-    { tool_response: { content: [{ type: 'text', text: 'long block 1' }, { type: 'text', text: 'long block 2' }] } },
+    {
+      tool_response: {
+        content: [
+          { type: 'text', text: 'long block 1' },
+          { type: 'text', text: 'long block 2' }
+        ]
+      }
+    },
     'compact block'
   );
   assert.deepEqual(mcpTextRes, { ok: true, value: { content: [{ type: 'text', text: 'compact block' }] } });
@@ -83,7 +91,8 @@ test('PostToolUse FTS5 compression preserves 100% critical errors and indexes se
     const turnId = 'turn-fts5-001';
     const fillerLines = Array.from(
       { length: 120 },
-      (_, i) => `tests/unit/test_suite_${i}.py::test_case_${i} PASSED [ ${Math.min(100, i)}% ] verbose telemetry diagnostic payload padding ${'x'.repeat(30)}`
+      (_, i) =>
+        `tests/unit/test_suite_${i}.py::test_case_${i} PASSED [ ${Math.min(100, i)}% ] verbose telemetry diagnostic payload padding ${'x'.repeat(30)}`
     );
     const errLine1 = 'FAILED tests/unit/test_auth.py::test_token_rotation - AssertionError: expected 200 got 401';
     const errLine2 = 'AssertionError: token signature mismatch at src/auth/jwt.py:84';
@@ -303,7 +312,10 @@ test('unknown tool_response shape falls back cleanly without recording phantom l
 test('isHostTruncatedShellOutput: modern hosts never skip on length alone; legacy opt-in preserves skip', () => {
   const full30k = 'a'.repeat(30_000);
   assert.equal(isHostTruncatedShellOutput('Bash', full30k), false);
-  assert.equal(isHostTruncatedShellOutput('Bash', 'x'.repeat(128_000), { env: { BASH_MAX_OUTPUT_LENGTH: '128000' } }), false);
+  assert.equal(
+    isHostTruncatedShellOutput('Bash', 'x'.repeat(128_000), { env: { BASH_MAX_OUTPUT_LENGTH: '128000' } }),
+    false
+  );
   assert.equal(isHostTruncatedShellOutput('Bash', 'short output'), false);
   assert.equal(isHostTruncatedShellOutput('Bash', full30k, { claudeCodeVersion: '2.1.0' }), true);
   assert.equal(isHostTruncatedShellOutput('Bash', full30k, { legacyInlineTruncation: true }), true);
@@ -331,7 +343,8 @@ test('isHostTruncatedShellOutput: modern hosts never skip on length alone; legac
 test('modern path sanitizes complete 30K and 128K inline Bash output instead of skipping', () => {
   for (const size of [30_000, 128_000]) {
     let noisy = '';
-    for (let i = 0; noisy.length < size; i += 1) noisy += `[INFO] 2026-01-01T00:00:00Z worker=${i % 7} status=ok duplicate noisy progress line\n`;
+    for (let i = 0; noisy.length < size; i += 1)
+      noisy += `[INFO] 2026-01-01T00:00:00Z worker=${i % 7} status=ok duplicate noisy progress line\n`;
     const res = runPostToolUseHook(
       {
         session_id: `modern-${size}`,
@@ -505,7 +518,10 @@ test('BUG-16 & BUG-17: FTS5 skips SQLite insert when minTokensSaved is unmet and
       const mtime = new Date(1_700_000_000_000 + i * 1000);
       fs.utimesSync(f, mtime, mtime);
     }
-    const bigHtml = Array.from({ length: 120 }, (_, i) => `## Heading ${i}\nParagraph content padding ${'x'.repeat(80)}`).join('\n');
+    const bigHtml = Array.from(
+      { length: 120 },
+      (_, i) => `## Heading ${i}\nParagraph content padding ${'x'.repeat(80)}`
+    ).join('\n');
     const wfRes = runPostToolUseHook(
       {
         session_id: 'b17',

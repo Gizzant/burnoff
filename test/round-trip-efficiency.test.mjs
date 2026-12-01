@@ -38,10 +38,7 @@ function getAdvisoryText(res) {
     }
   }
   return String(
-    res?.verdict?.additionalContext ||
-      res?.verdict?.reason ||
-      res?.hookSpecificOutput?.additionalContext ||
-      ''
+    res?.verdict?.additionalContext || res?.verdict?.reason || res?.hookSpecificOutput?.additionalContext || ''
   );
 }
 
@@ -50,10 +47,11 @@ function getAdvisoryText(res) {
 // ============================================================================
 
 test('BO-CMD-01 normalizes quote-aware pipelines, ||, $(...), leading cd/env, and 2>&1', () => {
-  assert.deepEqual(
-    splitPipelineStagesQuoteAware('npm test | rg "a|b" || echo failed | tail -20'),
-    ['npm test', 'rg "a|b" || echo failed', 'tail -20']
-  );
+  assert.deepEqual(splitPipelineStagesQuoteAware('npm test | rg "a|b" || echo failed | tail -20'), [
+    'npm test',
+    'rg "a|b" || echo failed',
+    'tail -20'
+  ]);
 
   const subshell = splitPipelineStagesQuoteAware('echo "$(cat a.txt | grep x)" | head -5');
   assert.deepEqual(subshell, ['echo "$(cat a.txt | grep x)"', 'head -5']);
@@ -111,7 +109,12 @@ test('BO-CMD-01 trips at 3 re-filtered runs in PreToolUse, ignores > build.log, 
 
     // Log redirection does not reset the rerun counter
     const rLog = runPreToolUseHook(
-      { tool_name: 'Bash', tool_input: { command: 'echo "checkpoint" > build.log 2>&1' }, session_id: 'sess-cmd01', cwd: tmp },
+      {
+        tool_name: 'Bash',
+        tool_input: { command: 'echo "checkpoint" > build.log 2>&1' },
+        session_id: 'sess-cmd01',
+        cwd: tmp
+      },
       hookOpts
     );
     assert.doesNotMatch(getAdvisoryText(rLog), /BO-CMD-01/);
@@ -173,7 +176,10 @@ test('BO-CMD-01 catches previously archived non-verification commands and points
   const tmp = makeTmpDir('burnoff-cmd01-arch-');
   try {
     const dbPath = path.join(tmp, 'tool_logs.db');
-    const hugeLines = Array.from({ length: 220 }, (_, i) => `2026-11-30 line=${i} worker processing payload=${'x'.repeat(30)}`).join('\n');
+    const hugeLines = Array.from(
+      { length: 220 },
+      (_, i) => `2026-11-30 line=${i} worker processing payload=${'x'.repeat(30)}`
+    ).join('\n');
     const postRes = runPostToolUseHook(
       {
         tool_name: 'Bash',
@@ -189,15 +195,30 @@ test('BO-CMD-01 catches previously archived non-verification commands and points
 
     const hookOpts = { cwd: tmp, homeDir: tmp, sessionId: 'sess-arch' };
     runPreToolUseHook(
-      { tool_name: 'Bash', tool_input: { command: 'gh run view 12345 --log | grep worker' }, session_id: 'sess-arch', cwd: tmp },
+      {
+        tool_name: 'Bash',
+        tool_input: { command: 'gh run view 12345 --log | grep worker' },
+        session_id: 'sess-arch',
+        cwd: tmp
+      },
       hookOpts
     );
     runPreToolUseHook(
-      { tool_name: 'Bash', tool_input: { command: 'gh run view 12345 --log | tail -10' }, session_id: 'sess-arch', cwd: tmp },
+      {
+        tool_name: 'Bash',
+        tool_input: { command: 'gh run view 12345 --log | tail -10' },
+        session_id: 'sess-arch',
+        cwd: tmp
+      },
       hookOpts
     );
     const r3 = runPreToolUseHook(
-      { tool_name: 'Bash', tool_input: { command: 'gh run view 12345 --log | head -5' }, session_id: 'sess-arch', cwd: tmp },
+      {
+        tool_name: 'Bash',
+        tool_input: { command: 'gh run view 12345 --log | head -5' },
+        session_id: 'sess-arch',
+        cwd: tmp
+      },
       hookOpts
     );
     const msg = getAdvisoryText(r3);
@@ -258,13 +279,23 @@ test('BO-POL-01 fires at 3 poll loops and BO-TTL-05 gates on active TTL tier', (
     assert.doesNotMatch(getAdvisoryText(p1), /BO-POL-01|BO-TTL-05/);
 
     const p2 = runPreToolUseHook(
-      { tool_name: 'PowerShell', tool_input: { command: 'Start-Sleep -Seconds 20; gh run view 1' }, session_id: 'sess-pol01', cwd: tmp },
+      {
+        tool_name: 'PowerShell',
+        tool_input: { command: 'Start-Sleep -Seconds 20; gh run view 1' },
+        session_id: 'sess-pol01',
+        cwd: tmp
+      },
       hookOpts
     );
     assert.doesNotMatch(getAdvisoryText(p2), /BO-POL-01|BO-TTL-05/);
 
     const p3 = runPreToolUseHook(
-      { tool_name: 'Bash', tool_input: { command: 'timeout /t 20 && gh run view 1' }, session_id: 'sess-pol01', cwd: tmp },
+      {
+        tool_name: 'Bash',
+        tool_input: { command: 'timeout /t 20 && gh run view 1' },
+        session_id: 'sess-pol01',
+        cwd: tmp
+      },
       hookOpts
     );
     const msg3 = getAdvisoryText(p3);
@@ -277,20 +308,29 @@ test('BO-POL-01 fires at 3 poll loops and BO-TTL-05 gates on active TTL tier', (
       command: 'Start-Sleep -Seconds 300',
       effectiveTtlMs: 5 * 60 * 1000
     });
-    assert.equal(ttl5m.findings.some((f) => f.detectorId === 'BO-TTL-05'), true);
+    assert.equal(
+      ttl5m.findings.some((f) => f.detectorId === 'BO-TTL-05'),
+      true
+    );
 
     // 1h TTL tier: sleep 300 does NOT trigger BO-TTL-05, sleep 3600 DOES trigger BO-TTL-05
     const ttl1hShort = evaluateSleepAndPoll({
       command: 'sleep 300',
       effectiveTtlMs: 60 * 60 * 1000
     });
-    assert.equal(ttl1hShort.findings.some((f) => f.detectorId === 'BO-TTL-05'), false);
+    assert.equal(
+      ttl1hShort.findings.some((f) => f.detectorId === 'BO-TTL-05'),
+      false
+    );
 
     const ttl1hLong = evaluateSleepAndPoll({
       command: 'sleep 3600',
       effectiveTtlMs: 60 * 60 * 1000
     });
-    assert.equal(ttl1hLong.findings.some((f) => f.detectorId === 'BO-TTL-05'), true);
+    assert.equal(
+      ttl1hLong.findings.some((f) => f.detectorId === 'BO-TTL-05'),
+      true
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -14,9 +14,7 @@ export function loadModelCatalog(options = {}) {
     const raw = fs.readFileSync(CATALOG_URL, 'utf8');
     cachedBaseCatalog = Object.freeze(JSON.parse(raw));
   }
-  const customCeilings = options.customCeilings !== undefined
-    ? options.customCeilings
-    : loadCustomCeilings(options);
+  const customCeilings = options.customCeilings !== undefined ? options.customCeilings : loadCustomCeilings(options);
   if (!customCeilings || typeof customCeilings !== 'object') {
     return cachedBaseCatalog;
   }
@@ -26,7 +24,9 @@ export function loadModelCatalog(options = {}) {
 
 export function hasExtended1MHint(rawModelId = '', options = {}) {
   if (options?.extendedContext1M === true) return true;
-  const raw = String(rawModelId || '').toLowerCase().trim();
+  const raw = String(rawModelId || '')
+    .toLowerCase()
+    .trim();
   return /\[1m\]|(?:^|[-_:\s])1m(?:$|[-_:\s\]])/.test(raw);
 }
 
@@ -69,7 +69,10 @@ function canonicalizeModelToken(rawModelId = '') {
     .trim()
     .replace(/\[[12]m\]/gi, '')
     .replace(/[-_:\s]+1m$/g, '')
-    .replace(/\s*\((?:xhigh|extra[\s-]*high|high|medium|med|low|max|minimal|auto|fast|thinking|standard|extended[\s-]*thinking)(?:\s*[,/|]\s*(?:xhigh|extra[\s-]*high|high|medium|med|low|max|minimal|auto|fast|thinking|standard|extended[\s-]*thinking))*\)\s*$/gi, '')
+    .replace(
+      /\s*\((?:xhigh|extra[\s-]*high|high|medium|med|low|max|minimal|auto|fast|thinking|standard|extended[\s-]*thinking)(?:\s*[,/|]\s*(?:xhigh|extra[\s-]*high|high|medium|med|low|max|minimal|auto|fast|thinking|standard|extended[\s-]*thinking))*\)\s*$/gi,
+      ''
+    )
     .trim()
     .replace(/\s+/g, '-');
 
@@ -201,11 +204,12 @@ export function resolveCustomCeilingForModel(modelId = '', options = {}) {
   const customCeilings = loadCustomCeilings(options);
   if (!customCeilings || typeof customCeilings !== 'object') return null;
 
-  const sourceMap = customCeilings.models && typeof customCeilings.models === 'object'
-    ? customCeilings.models
-    : customCeilings.ceilings && typeof customCeilings.ceilings === 'object'
-      ? customCeilings.ceilings
-      : customCeilings;
+  const sourceMap =
+    customCeilings.models && typeof customCeilings.models === 'object'
+      ? customCeilings.models
+      : customCeilings.ceilings && typeof customCeilings.ceilings === 'object'
+        ? customCeilings.ceilings
+        : customCeilings;
 
   const normId = normalizeModelId(modelId, options);
   const cleanedRaw = canonicalizeModelToken(modelId);
@@ -234,11 +238,12 @@ export function resolveCustomCeilingForModel(modelId = '', options = {}) {
 function applyCeilingOverrides(catalog, customCeilings) {
   if (!customCeilings || typeof customCeilings !== 'object') return catalog;
 
-  const sourceMap = customCeilings.models && typeof customCeilings.models === 'object'
-    ? customCeilings.models
-    : customCeilings.ceilings && typeof customCeilings.ceilings === 'object'
-      ? customCeilings.ceilings
-      : customCeilings;
+  const sourceMap =
+    customCeilings.models && typeof customCeilings.models === 'object'
+      ? customCeilings.models
+      : customCeilings.ceilings && typeof customCeilings.ceilings === 'object'
+        ? customCeilings.ceilings
+        : customCeilings;
 
   if (typeof sourceMap['*'] === 'number' && sourceMap['*'] > 0) {
     for (const modelSpec of Object.values(catalog.models)) {
@@ -408,7 +413,13 @@ export function extractNormalizedTokenBreakdown(usage = {}) {
   );
   const genericWriteTokens = Math.max(
     0,
-    Number(usage.cacheWriteTokens ?? usage.cacheCreationInputTokens ?? usage.cache_creation_input_tokens ?? usage.lastWriteTokens ?? 0)
+    Number(
+      usage.cacheWriteTokens ??
+        usage.cacheCreationInputTokens ??
+        usage.cache_creation_input_tokens ??
+        usage.lastWriteTokens ??
+        0
+    )
   );
 
   const remainingGenericWriteTokens = Math.max(0, genericWriteTokens - (write5mTokens + write1hTokens));
@@ -466,10 +477,7 @@ export function computeTotalPromptTokens(usage = {}) {
     : 0;
 
   const computedPromptTokens =
-    breakdown.uncachedInputTokens +
-    breakdown.cacheReadTokens +
-    breakdown.totalCacheWriteTokens +
-    unattributedCached;
+    breakdown.uncachedInputTokens + breakdown.cacheReadTokens + breakdown.totalCacheWriteTokens + unattributedCached;
 
   const hasExplicitUncached =
     usage.uncachedInputTokens !== undefined ||
@@ -558,7 +566,10 @@ export function resolveEffectiveRates(modelId = 'claude-sonnet-5-5', totalPrompt
     };
   }
 
-  const isPriorityTier = String(options.serviceTier || 'standard').toLowerCase().trim() === 'priority';
+  const isPriorityTier =
+    String(options.serviceTier || 'standard')
+      .toLowerCase()
+      .trim() === 'priority';
   let baseRates = isPriorityTier && spec.priorityRatesPer1M ? spec.priorityRatesPer1M : spec.ratesPer1M;
   let scheduleWindow = 'standard';
   if (Array.isArray(spec.rateSchedules) && spec.rateSchedules.length > 0) {
@@ -580,9 +591,7 @@ export function resolveEffectiveRates(modelId = 'claude-sonnet-5-5', totalPrompt
     cliff && promptTokens >= (cliff.preCliffWarningTokens || cliff.thresholdTokens * 0.9)
   );
 
-  const activeRates = cliffTriggered && cliff.ratesPer1MAboveCliff
-    ? cliff.ratesPer1MAboveCliff
-    : baseRates;
+  const activeRates = cliffTriggered && cliff.ratesPer1MAboveCliff ? cliff.ratesPer1MAboveCliff : baseRates;
 
   return {
     modelId: spec.id,

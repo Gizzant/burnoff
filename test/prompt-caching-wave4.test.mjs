@@ -21,11 +21,7 @@ import { readBreakerStateSnapshot } from '../src/guards/loop-breaker.mjs';
 import { parseClaudeCodeJsonl } from '../src/storage/jsonl-parser.mjs';
 import { attributeUncachedTokens } from '../src/config/uncached-attribution.mjs';
 import { resolveModelRateCard } from '../src/config/pricing.mjs';
-import {
-  computeGemini4GapHitRates,
-  auditClaudeSessions,
-  formatAuditReport
-} from '../src/cli/audit.mjs';
+import { computeGemini4GapHitRates, auditClaudeSessions, formatAuditReport } from '../src/cli/audit.mjs';
 
 function makeTmpDir(prefix = 'burnoff-wave4-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -214,7 +210,10 @@ test('#17 evaluatePrefixIntegrity detects consecutive stop_reason="max_tokens" t
       cwd,
       homeDir
     });
-    assert.equal(r1.findings.some((f) => f.detectorId === 'BO-OUT-01'), false);
+    assert.equal(
+      r1.findings.some((f) => f.detectorId === 'BO-OUT-01'),
+      false
+    );
     assert.equal(r1.nextStatePatch.maxTokensStreak, 1);
 
     // Second consecutive max_tokens via transcript tail
@@ -252,7 +251,10 @@ test('#17 evaluatePrefixIntegrity detects consecutive stop_reason="max_tokens" t
       homeDir
     });
     assert.equal(r2Dup.nextStatePatch.maxTokensStreak, 2);
-    assert.equal(r2Dup.findings.some((f) => f.detectorId === 'BO-OUT-01'), false);
+    assert.equal(
+      r2Dup.findings.some((f) => f.detectorId === 'BO-OUT-01'),
+      false
+    );
 
     // end_turn resets the streak
     const r3 = evaluatePrefixIntegrity({
@@ -265,7 +267,10 @@ test('#17 evaluatePrefixIntegrity detects consecutive stop_reason="max_tokens" t
       homeDir
     });
     assert.equal(r3.nextStatePatch.maxTokensStreak, 0);
-    assert.equal(r3.findings.some((f) => f.detectorId === 'BO-OUT-01'), false);
+    assert.equal(
+      r3.findings.some((f) => f.detectorId === 'BO-OUT-01'),
+      false
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -331,7 +336,10 @@ test('#17 attributeUncachedTokens, auditClaudeSessions, and formatAuditReport su
     assert.equal(report.truncationLoops.examples.length, 1);
 
     const rendered = formatAuditReport(report);
-    assert.match(rendered, /Output Audit\s+: \[BO-OUT-01\] 1 output truncation loop\(s\) \(2 calls, max streak 2, 16,384 output tok, 700 uncached tok\)/);
+    assert.match(
+      rendered,
+      /Output Audit\s+: \[BO-OUT-01\] 1 output truncation loop\(s\) \(2 calls, max streak 2, 16,384 output tok, 700 uncached tok\)/
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -343,9 +351,7 @@ test('#17 attributeUncachedTokens, auditClaudeSessions, and formatAuditReport su
 
 test('#16 catalog.json documents per-model Gemini minCacheableTokens (2.5 = 2048, 3.x/4 = 4096) and rate cards resolve it', () => {
   const preRerouteMs = Date.parse('2026-11-15T00:00:00Z');
-  const catalog = JSON.parse(
-    fs.readFileSync(path.resolve('src/config/catalog.json'), 'utf8')
-  );
+  const catalog = JSON.parse(fs.readFileSync(path.resolve('src/config/catalog.json'), 'utf8'));
   const geminiEntries = Object.entries(catalog.models).filter(([k]) => /^gemini-/i.test(k));
   assert.equal(geminiEntries.length, 10);
   // Per https://ai.google.dev/gemini-api/docs/caching: Gemini 2.5 Flash/Pro = 2,048; Gemini 3.x / 4 = 4,096.
@@ -357,7 +363,11 @@ test('#16 catalog.json documents per-model Gemini minCacheableTokens (2.5 = 2048
       'https://ai.google.dev/gemini-api/docs/caching',
       `${id} minCacheableSourceUrl`
     );
-    assert.equal(resolveModelRateCard({ model: id, timestampMs: preRerouteMs }).minCacheableTokens, expectedFloor(id), `${id} rate card`);
+    assert.equal(
+      resolveModelRateCard({ model: id, timestampMs: preRerouteMs }).minCacheableTokens,
+      expectedFloor(id),
+      `${id} rate card`
+    );
   }
 });
 
@@ -483,7 +493,10 @@ test('#16 computeGemini4GapHitRates buckets inter-turn gaps across all 5 bands a
     gemini4GapHitRates: hist,
     sessions: []
   });
-  assert.match(rendered, /Gemini 4 Gaps\s+: <15s=100\.0% \(n=1\) \| 15-40s=0\.0% \(n=1\) \| 40-150s=100\.0% \(n=1\) \| 150-260s=0\.0% \(n=1\) \| >=260s=100\.0% \(n=1\)/);
+  assert.match(
+    rendered,
+    /Gemini 4 Gaps\s+: <15s=100\.0% \(n=1\) \| 15-40s=0\.0% \(n=1\) \| 40-150s=100\.0% \(n=1\) \| 150-260s=0\.0% \(n=1\) \| >=260s=100\.0% \(n=1\)/
+  );
 });
 
 // ============================================================================

@@ -50,8 +50,18 @@ function captureIo() {
   return {
     buf,
     io: {
-      stdout: { write: (s) => { buf.out += String(s); return true; } },
-      stderr: { write: (s) => { buf.err += String(s); return true; } }
+      stdout: {
+        write: (s) => {
+          buf.out += String(s);
+          return true;
+        }
+      },
+      stderr: {
+        write: (s) => {
+          buf.err += String(s);
+          return true;
+        }
+      }
     }
   };
 }
@@ -79,7 +89,13 @@ async function withEnv(vars, fn) {
 test('BUG-01: Claude hook shim runs DET-01 end-to-end (git reset --hard => exit 2)', () => {
   const tmp = makeTmp('burnoff-b01c-');
   try {
-    const res = initBurnoff({ cwd: tmp, homeDir: path.join(tmp, 'home'), client: 'claude', useShim: true, packageRoot: REPO_ROOT });
+    const res = initBurnoff({
+      cwd: tmp,
+      homeDir: path.join(tmp, 'home'),
+      client: 'claude',
+      useShim: true,
+      packageRoot: REPO_ROOT
+    });
     assert.ok(res.shimPath && fs.existsSync(res.shimPath));
     const run = spawnSync(process.execPath, [res.shimPath, 'pre'], {
       cwd: tmp,
@@ -104,7 +120,13 @@ test('BUG-01: Claude hook shim runs DET-01 end-to-end (git reset --hard => exit 
 test('BUG-01: Antigravity hook shim runs DET-01 end-to-end (decision: deny, exit 0)', () => {
   const tmp = makeTmp('burnoff-b01a-');
   try {
-    const res = initBurnoff({ cwd: tmp, homeDir: path.join(tmp, 'home'), client: 'antigravity', useShim: true, packageRoot: REPO_ROOT });
+    const res = initBurnoff({
+      cwd: tmp,
+      homeDir: path.join(tmp, 'home'),
+      client: 'antigravity',
+      useShim: true,
+      packageRoot: REPO_ROOT
+    });
     const command = res.antigravityHooks.PreToolUse[0].hooks[0].command;
     const tokens = command.trim().split(/\s+/);
     const run = spawnSync(tokens[0], tokens.slice(1), {
@@ -268,13 +290,15 @@ test('BUG-05: cache writes carry full base-equivalent weight; surcharge is only 
     `got ${val.uncachedEquivalentInputUnits}`
   );
 
-  const batch = valuateBatch([{
-    model: 'claude-sonnet-4-6',
-    uncachedTokens: 0,
-    cacheCreationTokens: 1_000_000,
-    outputTokens: 0,
-    timestampMs: Date.parse('2026-11-27T11:59:00Z')
-  }]);
+  const batch = valuateBatch([
+    {
+      model: 'claude-sonnet-4-6',
+      uncachedTokens: 0,
+      cacheCreationTokens: 1_000_000,
+      outputTokens: 0,
+      timestampMs: Date.parse('2026-11-27T11:59:00Z')
+    }
+  ]);
   assert.ok(Math.abs(batch.cacheWriteTotalUsd - card.write5mPer1M) < 0.01);
   assert.ok(batch.cacheWriteSurchargeUsd < batch.cacheWriteTotalUsd);
   assert.ok(Math.abs(batch.totalEstimatedUsd - batch.cacheWriteTotalUsd) < 0.01);
@@ -300,7 +324,11 @@ test('BUG-06: burnoff export honors --since windows, --format csv, and fails cle
   try {
     fs.mkdirSync(homeDir, { recursive: true });
     execFileSync('git', ['init', '-q'], { cwd: tmp });
-    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.t', 'commit', '--allow-empty', '-q', '-m', 'init'], { cwd: tmp });
+    execFileSync(
+      'git',
+      ['-c', 'user.name=t', '-c', 'user.email=t@t.t', 'commit', '--allow-empty', '-q', '-m', 'init'],
+      { cwd: tmp }
+    );
     const base = ['export', '--cwd', tmp, '--home', homeDir, '--client', 'claude'];
 
     for (const since of ['7d', '2020-01-01']) {
@@ -321,7 +349,11 @@ test('BUG-06: burnoff export honors --since windows, --format csv, and fails cle
     assert.match(badSince.buf.err, /Invalid --since/);
 
     const badBase = captureIo();
-    assert.equal(await runCli([...base, '--base', 'no-such-ref-xyz'], badBase.io), 1, 'must not silently fall back to recent commits');
+    assert.equal(
+      await runCli([...base, '--base', 'no-such-ref-xyz'], badBase.io),
+      1,
+      'must not silently fall back to recent commits'
+    );
     assert.equal(badBase.buf.out, '');
 
     const badFormat = captureIo();
@@ -352,11 +384,18 @@ tryTier1PreToolFastPath(
     );
     const runs = 12;
     await Promise.all(
-      Array.from({ length: runs }, (_, i) => new Promise((resolve, reject) => {
-        const child = spawn(process.execPath, [script, tmp, breakerPath, i % 2 ? 'Glob' : 'Grep'], { windowsHide: true, stdio: 'ignore' });
-        child.on('error', reject);
-        child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`child exit ${code}`))));
-      }))
+      Array.from(
+        { length: runs },
+        (_, i) =>
+          new Promise((resolve, reject) => {
+            const child = spawn(process.execPath, [script, tmp, breakerPath, i % 2 ? 'Glob' : 'Grep'], {
+              windowsHide: true,
+              stdio: 'ignore'
+            });
+            child.on('error', reject);
+            child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`child exit ${code}`))));
+          })
+      )
     );
     const snap = JSON.parse(fs.readFileSync(breakerPath, 'utf8'));
     assert.equal(snap.discoveryCallsTotal, runs);
@@ -370,7 +409,11 @@ test('BUG-07: budget exhaustion falls through to the core engine (returns null)'
   const tmp = makeTmp('burnoff-b07b-');
   try {
     const breakerPath = path.join(tmp, 'b.json');
-    fs.writeFileSync(breakerPath, JSON.stringify({ discoveryCallsSinceLastMutation: 9, discoveryCallsTotal: 9 }), 'utf8');
+    fs.writeFileSync(
+      breakerPath,
+      JSON.stringify({ discoveryCallsSinceLastMutation: 9, discoveryCallsTotal: 9 }),
+      'utf8'
+    );
     const res = tryTier1PreToolFastPath(
       { tool_name: 'Grep', session_id: 's', cwd: tmp, tool_input: { pattern: 'x' } },
       { breakerStatePath: breakerPath, explorationBudgetCalls: 10, homeDir: tmp }
@@ -412,7 +455,11 @@ test('BUG-10: fast-allowed bounded reads are recorded so overlapping re-reads re
   const tmp = makeTmp('burnoff-b10-');
   try {
     fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(tmp, 'src', 'Mixed.mjs'), Array.from({ length: 300 }, (_, i) => `// line ${i + 1}`).join('\n'), 'utf8');
+    fs.writeFileSync(
+      path.join(tmp, 'src', 'Mixed.mjs'),
+      Array.from({ length: 300 }, (_, i) => `// line ${i + 1}`).join('\n'),
+      'utf8'
+    );
     const read = (offset, limit) => ({
       tool_name: 'Read',
       session_id: 'b10',
@@ -431,7 +478,13 @@ test('BUG-10: fast-allowed bounded reads are recorded so overlapping re-reads re
     assert.equal(canFastAllowBoundedRead(read(1, 50), opts), false, 'identical re-read must reach DET-06');
     assert.equal(canFastAllowBoundedRead(read(100, 20), opts), true, 'disjoint range may still fast-allow');
 
-    assert.equal(canFastAllowBoundedRead({ ...read(1, 20), tool_input: { file_path: 'src/missing.mjs', offset: 1, limit: 20 } }, opts), false);
+    assert.equal(
+      canFastAllowBoundedRead(
+        { ...read(1, 20), tool_input: { file_path: 'src/missing.mjs', offset: 1, limit: 20 } },
+        opts
+      ),
+      false
+    );
   } finally {
     rmTmp(tmp);
   }
@@ -452,11 +505,17 @@ test('BUG-12: OpenAI prompt_tokens/cached_tokens payloads are treated as inclusi
   assert.equal(flat.cacheRead, 8_000);
   assert.equal(flat.hitRate, 0.8);
 
-  const nested = normalizeCacheTokenAccounting({ prompt_tokens: 10_000, prompt_tokens_details: { cached_tokens: 8_000 } });
+  const nested = normalizeCacheTokenAccounting({
+    prompt_tokens: 10_000,
+    prompt_tokens_details: { cached_tokens: 8_000 }
+  });
   assert.equal(nested.freshInputTokens, 2_000);
   assert.equal(nested.hitRate, 0.8);
 
-  const responses = normalizeCacheTokenAccounting({ input_tokens: 5_000, input_tokens_details: { cached_tokens: 1_000 } });
+  const responses = normalizeCacheTokenAccounting({
+    input_tokens: 5_000,
+    input_tokens_details: { cached_tokens: 1_000 }
+  });
   assert.equal(responses.freshInputTokens, 4_000);
   assert.equal(responses.totalPrompt, 5_000);
 
@@ -473,7 +532,10 @@ test('BUG-13: countChangedLinesForEdit understands Antigravity 2.0 keys and igno
   assert.equal(countChangedLinesForEdit('Edit', { old_string: 'a', new_string: 'a\nb' }), 2);
   assert.equal(
     countChangedLinesForEdit('multi_replace_file_content', {
-      ReplacementChunks: [{ Target: 'a\nb', Replacement: 'c' }, { TargetContent: 'd', ReplacementContent: 'e\nf\ng' }]
+      ReplacementChunks: [
+        { Target: 'a\nb', Replacement: 'c' },
+        { TargetContent: 'd', ReplacementContent: 'e\nf\ng' }
+      ]
     }),
     5
   );
@@ -528,7 +590,10 @@ test('BUG-15: readBoundedTailUtf8 returns only whole lines from the tail window'
     const tail = readBoundedTailUtf8(file, 100).split('\n').filter(Boolean);
     assert.ok(tail.length > 0 && tail.length < 20);
     assert.equal(tail[tail.length - 1], 'line-200');
-    assert.ok(tail.every((l) => /^line-\d{3}$/.test(l)), 'first partial line must be dropped');
+    assert.ok(
+      tail.every((l) => /^line-\d{3}$/.test(l)),
+      'first partial line must be dropped'
+    );
     assert.equal(readBoundedTailUtf8(file, 0).split('\n').filter(Boolean).length, 200);
     assert.equal(readBoundedTailUtf8(file, 10_000_000).split('\n').filter(Boolean).length, 200);
   } finally {
@@ -542,9 +607,15 @@ test('BUG-15: read-only Antigravity DBs get PRAGMA busy_timeout = 3000', () => {
     fs.writeFileSync(path.join(tmp, 'conv.db'), '', 'utf8');
     const execCalls = [];
     class MockDb {
-      constructor(file, opts) { this.opts = opts; }
-      exec(sql) { execCalls.push(sql); }
-      prepare() { return { all: () => [] }; }
+      constructor(file, opts) {
+        this.opts = opts;
+      }
+      exec(sql) {
+        execCalls.push(sql);
+      }
+      prepare() {
+        return { all: () => [] };
+      }
       close() {}
     }
     const out = scanAntigravityHookFailures({ dir: tmp, DatabaseSyncClass: MockDb });
@@ -559,7 +630,9 @@ test('BUG-15: read-only Antigravity DBs get PRAGMA busy_timeout = 3000', () => {
 // BUG-16: YAML policy parsing and parse-error visibility
 // ---------------------------------------------------------------------------------------------
 test('BUG-16: zero-indent block lists stay attached and siblings still close them', () => {
-  const parsed = parseSimpleYaml('guards:\n  secretAllow:\n  - "foo.txt"\n  - bar.txt\n  mode: guard\nreadClamp:\n  neverClampExt:\n    - md\n');
+  const parsed = parseSimpleYaml(
+    'guards:\n  secretAllow:\n  - "foo.txt"\n  - bar.txt\n  mode: guard\nreadClamp:\n  neverClampExt:\n    - md\n'
+  );
   assert.deepEqual(parsed.guards.secretAllow, ['foo.txt', 'bar.txt']);
   assert.equal(parsed.guards.mode, 'guard');
   assert.deepEqual(parsed.readClamp.neverClampExt, ['md']);
@@ -620,12 +693,20 @@ test('BUG-17: BURNOFF_PRETOOL_FAIL_MODE=closed emits an Antigravity JSON deny wi
       await withEnv({ BURNOFF_PRETOOL_FAIL_MODE: failMode }, () =>
         executePreToolUseCli({
           readPayload: async () => payload,
-          runHook: () => { throw new Error('boom'); },
+          runHook: () => {
+            throw new Error('boom');
+          },
           tracePath: path.join(tmp, 'trace.jsonl'),
           ioOverride: {
-            stdoutWrite: (s) => { stdout += s; },
-            stderrWrite: (s) => { stderr += s; },
-            exitFn: (code) => { exitCode = code; }
+            stdoutWrite: (s) => {
+              stdout += s;
+            },
+            stderrWrite: (s) => {
+              stderr += s;
+            },
+            exitFn: (code) => {
+              exitCode = code;
+            }
           }
         })
       );

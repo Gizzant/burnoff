@@ -19,10 +19,7 @@ import {
   getReadSnapFilePath,
   updateReadSnapStoreAtomicSync
 } from '../src/guards/read-clamp.mjs';
-import {
-  compressCliOutputFts5Sync,
-  getDefaultToolLogsDbPath
-} from '../src/storage/fts5-archive.mjs';
+import { compressCliOutputFts5Sync, getDefaultToolLogsDbPath } from '../src/storage/fts5-archive.mjs';
 import { getDatabaseSyncClass, openBurnoffDb } from '../src/storage/sqlite-client.mjs';
 import { findLiteLlmEntry, mergeLiteLlmPricingIntoCatalog } from '../scripts/sync-litellm-pricing.mjs';
 
@@ -63,12 +60,14 @@ test('Phase 3.1: RATE_CARD_MODELS derives from catalog.json, supports priority t
     fs.writeFileSync(sessPath, `${row}\n`, 'utf8');
     const audit = auditClaudeSessions({ sessionPath: sessPath, homeDir: tmpDir });
     assert.equal(audit.totals.cliffTurns, 1);
-    const batch = valuateBatch([{
-      model: 'gpt-5.4',
-      timestampMs: '2026-11-27T12:00:00Z',
-      uncachedTokens: 300_000,
-      outputTokens: 1_000
-    }]);
+    const batch = valuateBatch([
+      {
+        model: 'gpt-5.4',
+        timestampMs: '2026-11-27T12:00:00Z',
+        uncachedTokens: 300_000,
+        outputTokens: 1_000
+      }
+    ]);
     assert.equal(audit.totals.estimatedCostUsd, 1.5225);
     assert.equal(Number(audit.totals.estimatedCostUsd.toFixed(2)), batch.totalEstimatedUsd);
     const formatted = formatAuditReport(audit);

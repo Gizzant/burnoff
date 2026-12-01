@@ -22,9 +22,7 @@ test('burnoff-proxy preserves system & cache_control prefixes bit-for-bit while 
       cachedUserMsg,
       {
         role: 'user',
-        content: [
-          { type: 'tool_result', tool_use_id: 'tu_1', content: noisyPytest }
-        ]
+        content: [{ type: 'tool_result', tool_use_id: 'tu_1', content: noisyPytest }]
       }
     ]
   };
@@ -105,7 +103,10 @@ test('burnoff-proxy replays prior compressions across turns for bit-exact prefix
     const turn1 = {
       model: 'claude-sonnet-5-5',
       messages: [
-        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_preexisting', content: unseenHistoryPytest }] },
+        {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'tu_preexisting', content: unseenHistoryPytest }]
+        },
         { role: 'assistant', content: [{ type: 'text', text: 'Running core suite.' }] },
         { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_1', content: noisyPytest }] }
       ]
@@ -121,11 +122,16 @@ test('burnoff-proxy replays prior compressions across turns for bit-exact prefix
     const turn2 = {
       model: 'claude-sonnet-5-5',
       messages: [
-        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_preexisting', content: unseenHistoryPytest }] },
+        {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'tu_preexisting', content: unseenHistoryPytest }]
+        },
         { role: 'assistant', content: [{ type: 'text', text: 'Running core suite.' }] },
         {
           role: 'user',
-          content: [{ type: 'tool_result', tool_use_id: 'tu_1', content: noisyPytest, cache_control: { type: 'ephemeral' } }]
+          content: [
+            { type: 'tool_result', tool_use_id: 'tu_1', content: noisyPytest, cache_control: { type: 'ephemeral' } }
+          ]
         },
         { role: 'assistant', content: [{ type: 'text', text: 'Fixing test_x now.' }] },
         { role: 'user', content: [{ type: 'text', text: 'Re-run status check.' }] }
@@ -163,9 +169,7 @@ test('burnoff-proxy strips transfer-encoding and sets exact content-length on ch
   ].join('\n');
   const payload = {
     model: 'claude-sonnet-5-5',
-    messages: [
-      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_chunk', content: noisyPytest }] }
-    ]
+    messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_chunk', content: noisyPytest }] }]
   };
   const bodyJson = JSON.stringify(payload);
 
@@ -229,7 +233,9 @@ test('burnoff-proxy handles Anthropic array-form tool_result, ignores unrecogniz
     ...Array.from({ length: 45 }, (_, i) => `tests/test_arr_${i}.py::test_fn_${i} PASSED`),
     'FAILED tests/test_arr.py::test_boom - AssertionError: fail'
   ].join('\n');
-  const unknownProse = Array.from({ length: 40 }, (_, i) => `prose status line ${i}: regular text without errors`).join('\n');
+  const unknownProse = Array.from({ length: 40 }, (_, i) => `prose status line ${i}: regular text without errors`).join(
+    '\n'
+  );
 
   const history = new Map();
   const turn1 = {
@@ -260,10 +266,7 @@ test('burnoff-proxy handles Anthropic array-form tool_result, ignores unrecogniz
   };
   const r2 = transformProxyRequestBody(turn2, { compressedHistory: history });
   assert.equal(r2.replayedBlocks, 1);
-  assert.equal(
-    r2.body.messages[0].content[0].content[0].text,
-    r1.body.messages[0].content[0].content[0].text
-  );
+  assert.equal(r2.body.messages[0].content[0].content[0].text, r1.body.messages[0].content[0].content[0].text);
 
   // 413 payload limit + post-header upstream error handling (no appended JSON)
   let dropUpstreamSocket = false;
@@ -345,7 +348,9 @@ test('burnoff-proxy handles Anthropic array-form tool_result, ignores unrecogniz
             settled = true;
             resolve(buf);
           };
-          res.on('data', (d) => { buf += d.toString('utf8'); });
+          res.on('data', (d) => {
+            buf += d.toString('utf8');
+          });
           res.on('end', done);
           res.on('error', done);
           res.on('close', done);

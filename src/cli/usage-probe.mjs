@@ -77,9 +77,7 @@ export function parseAntigravityUsageOutput(rawStdout = '') {
   let weeklyRemainingFraction =
     extractFractionFromEntry(parsed.weekly || parsed.seven_day || parsed.sevenDay || parsed['7d']) ??
     readFiniteFraction(
-      parsed.weekly_remaining_fraction ??
-        parsed.weeklyRemainingFraction ??
-        parsed.remaining_fraction_weekly
+      parsed.weekly_remaining_fraction ?? parsed.weeklyRemainingFraction ?? parsed.remaining_fraction_weekly
     );
 
   const listCandidates = [
@@ -154,14 +152,17 @@ export function probeAntigravityUsage({
     const status = Number(res?.status ?? (res?.error ? 1 : 0));
     const stdout = String(res?.stdout || '');
     const stderr = String(res?.stderr || '');
-    const parsed = status === 0 ? parseAntigravityUsageOutput(stdout) : { ok: false, fiveHourRemainingFraction: null, weeklyRemainingFraction: null, raw: null };
+    const parsed =
+      status === 0
+        ? parseAntigravityUsageOutput(stdout)
+        : { ok: false, fiveHourRemainingFraction: null, weeklyRemainingFraction: null, raw: null };
     sampleResults.push({
       index: i + 1,
       status,
       ok: status === 0 && parsed.ok,
       fiveHourRemainingFraction: parsed.fiveHourRemainingFraction,
       weeklyRemainingFraction: parsed.weeklyRemainingFraction,
-      error: status === 0 ? null : (stderr.trim() || res?.error?.message || `exit ${status}`)
+      error: status === 0 ? null : stderr.trim() || res?.error?.message || `exit ${status}`
     });
   }
 
@@ -169,10 +170,8 @@ export function probeAntigravityUsage({
     .map((s) => s.fiveHourRemainingFraction)
     .filter((v) => typeof v === 'number' && Number.isFinite(v));
 
-  const minFiveHourRemainingFraction =
-    validFractions.length > 0 ? Math.min(...validFractions) : null;
-  const maxFiveHourRemainingFraction =
-    validFractions.length > 0 ? Math.max(...validFractions) : null;
+  const minFiveHourRemainingFraction = validFractions.length > 0 ? Math.min(...validFractions) : null;
+  const maxFiveHourRemainingFraction = validFractions.length > 0 ? Math.max(...validFractions) : null;
   const spread =
     minFiveHourRemainingFraction !== null && maxFiveHourRemainingFraction !== null
       ? Number((maxFiveHourRemainingFraction - minFiveHourRemainingFraction).toFixed(6))
@@ -187,8 +186,7 @@ export function probeAntigravityUsage({
     maxFiveHourRemainingFraction,
     spread,
     samples: sampleResults,
-    note:
-      'Use the minimum 5-hour remaining_fraction across spaced samples for A/B quota measurements; the weekly bar is a rolling window and can increase.'
+    note: 'Use the minimum 5-hour remaining_fraction across spaced samples for A/B quota measurements; the weekly bar is a rolling window and can increase.'
   };
 }
 

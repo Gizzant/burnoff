@@ -162,7 +162,10 @@ test('Phase 6: Read firewall clamps lockfiles, denies minified bundles, and dedu
     // Full unchanged re-read dedup via PreToolUse
     const authFile = path.join(dir, 'src', 'auth.ts');
     fs.mkdirSync(path.dirname(authFile), { recursive: true });
-    fs.writeFileSync(authFile, makeLines(300, (i) => `export const line_${i} = ${i};`));
+    fs.writeFileSync(
+      authFile,
+      makeLines(300, (i) => `export const line_${i} = ${i};`)
+    );
     const first = runPreToolUseHook(
       { session_id: 'p6-reread', cwd: dir, tool_name: 'Read', tool_input: { file_path: authFile } },
       { cwd: dir, homeDir: dir }
@@ -188,15 +191,15 @@ test('Phase 6: DET-07, DET-08 elision/shrinkage, and DET-10 full-file Write regu
       evaluateDet07CommandOutputGuard({ toolName: 'Bash', command: 'ls -laR src', cwd: dir }).triggered,
       true
     );
-    assert.equal(
-      evaluateDet07CommandOutputGuard({ toolName: 'Bash', command: 'tree', cwd: dir }).triggered,
-      true
-    );
+    assert.equal(evaluateDet07CommandOutputGuard({ toolName: 'Bash', command: 'tree', cwd: dir }).triggered, true);
     assert.equal(
       evaluateDet07CommandOutputGuard({ toolName: 'Bash', command: 'find / -name "*.ts"', cwd: dir }).triggered,
       true
     );
-    fs.writeFileSync(path.join(dir, 'Cargo.lock'), makeLines(300, (i) => `name = "pkg-${i}"`));
+    fs.writeFileSync(
+      path.join(dir, 'Cargo.lock'),
+      makeLines(300, (i) => `name = "pkg-${i}"`)
+    );
     assert.equal(
       evaluateDet07CommandOutputGuard({ toolName: 'Bash', command: 'cat Cargo.lock', cwd: dir }).triggered,
       true
@@ -247,7 +250,10 @@ test('Phase 6: PreToolUse DET-05 swarm scope, DET-20 dup cold read, DET-15, DET-
     // 1. DET-05 overlapping target + general-purpose swarm & DET-20 duplicate cold reads
     const coreA = path.join(dir, 'src', 'core', 'a.ts');
     fs.mkdirSync(path.dirname(coreA), { recursive: true });
-    fs.writeFileSync(coreA, makeLines(40, (i) => `export const a_${i} = ${i};`));
+    fs.writeFileSync(
+      coreA,
+      makeLines(40, (i) => `export const a_${i} = ${i};`)
+    );
 
     const spawn1 = runPreToolUseHook(
       { session_id: 'p6-swarm', cwd: dir, tool_name: 'Task', tool_input: { prompt: 'Check src/core/a.ts' } },
@@ -276,7 +282,12 @@ test('Phase 6: PreToolUse DET-05 swarm scope, DET-20 dup cold read, DET-15, DET-
     const claudeMd = path.join(dir, 'CLAUDE.md');
     fs.writeFileSync(claudeMd, '# Rules\n');
     const ruleEdit = runPreToolUseHook(
-      { session_id: 'p6-rules', cwd: dir, tool_name: 'Edit', tool_input: { file_path: claudeMd, old_string: '# Rules', new_string: '# Rules\n- Be brief' } },
+      {
+        session_id: 'p6-rules',
+        cwd: dir,
+        tool_name: 'Edit',
+        tool_input: { file_path: claudeMd, old_string: '# Rules', new_string: '# Rules\n- Be brief' }
+      },
       { cwd: dir, homeDir: dir }
     );
     assert.equal(ruleEdit.exitCode, 0);
@@ -312,12 +323,22 @@ test('Phase 6: PreToolUse DET-05 swarm scope, DET-20 dup cold read, DET-15, DET-
     fs.writeFileSync(b1, 'export const a = 1;\n');
     fs.writeFileSync(b2, 'export const b = 1;\n');
     const e1 = runPreToolUseHook(
-      { session_id: 'p6-d17', cwd: dir, tool_name: 'Edit', tool_input: { file_path: b1, old_string: 'a = 1', new_string: 'a = 2' } },
+      {
+        session_id: 'p6-d17',
+        cwd: dir,
+        tool_name: 'Edit',
+        tool_input: { file_path: b1, old_string: 'a = 1', new_string: 'a = 2' }
+      },
       { cwd: dir, homeDir: dir }
     );
     assert.equal(e1.verdict?.decision, 'allow');
     const e2 = runPreToolUseHook(
-      { session_id: 'p6-d17', cwd: dir, tool_name: 'Edit', tool_input: { file_path: b2, old_string: 'b = 1', new_string: 'b = 2' } },
+      {
+        session_id: 'p6-d17',
+        cwd: dir,
+        tool_name: 'Edit',
+        tool_input: { file_path: b2, old_string: 'b = 1', new_string: 'b = 2' }
+      },
       { cwd: dir, homeDir: dir }
     );
     assert.equal(e2.verdict?.detectorId, 'DET-17');
@@ -344,14 +365,25 @@ test('Phase 6: PreToolUse DET-05 swarm scope, DET-20 dup cold read, DET-15, DET-
     assert.ok((mcpHit?.stdout || '').includes('BO-MCP-11'));
 
     runPostToolUseHook(
-      { session_id: 'p6-commit', cwd: dir, tool_name: 'Bash', tool_input: { command: 'git commit -m "feat"' }, tool_response: { stdout: '[main 123] feat', exit_code: 0 } },
+      {
+        session_id: 'p6-commit',
+        cwd: dir,
+        tool_name: 'Bash',
+        tool_input: { command: 'git commit -m "feat"' },
+        tool_response: { stdout: '[main 123] feat', exit_code: 0 }
+      },
       { cwd: dir, homeDir: dir, persistState: true }
     );
     const modNew = path.join(dir, 'src', 'reports', 'out.ts');
     fs.mkdirSync(path.dirname(modNew), { recursive: true });
     fs.writeFileSync(modNew, 'export const x = 1;\n');
     const postCommitEdit = runPreToolUseHook(
-      { session_id: 'p6-commit', cwd: dir, tool_name: 'Write', tool_input: { file_path: modNew, content: 'export const x = 2;\n' } },
+      {
+        session_id: 'p6-commit',
+        cwd: dir,
+        tool_name: 'Write',
+        tool_input: { file_path: modNew, content: 'export const x = 2;\n' }
+      },
       { cwd: dir, homeDir: dir }
     );
     assert.ok((postCommitEdit.stdout || '').includes('DET-19'));
@@ -400,10 +432,7 @@ test('Phase 6: PostToolUse WebFetch <=4000 tok budget, BO-FMT-01 formatter coach
 
     // 3. BO-CFG-12 contradictions + SessionStart + PreCompact BO-TTL-02
     const mdPath = path.join(dir, 'CLAUDE.md');
-    fs.writeFileSync(
-      mdPath,
-      '# Rules\n- Always use tabs for indentation.\n- NEVER use tabs for indentation.\n'
-    );
+    fs.writeFileSync(mdPath, '# Rules\n- Always use tabs for indentation.\n- NEVER use tabs for indentation.\n');
     const contradictions = detectRuleContradictions(fs.readFileSync(mdPath, 'utf8'), mdPath);
     assert.equal(contradictions.length, 1);
     assert.equal(auditRulesFiles([mdPath]).status, 'warn');
@@ -448,21 +477,58 @@ test('Phase 6: PostToolUse WebFetch <=4000 tok budget, BO-FMT-01 formatter coach
 
     // 5. Attribution effort switch + truncationKind + routerPingPong
     const effortAttr = attributeUncachedTokens([
-      { conv: 'e1', idx: 1, model: 'claude-opus-4-6', effort: 'high', start: 0, end: 10, uncachedTokens: 1000, cachedTokens: 60000 },
-      { conv: 'e1', idx: 2, model: 'claude-opus-4-6', effort: 'low', start: 30, end: 40, uncachedTokens: 1000, cacheWrite5mTokens: 61000, cachedTokens: 0 }
+      {
+        conv: 'e1',
+        idx: 1,
+        model: 'claude-opus-4-6',
+        effort: 'high',
+        start: 0,
+        end: 10,
+        uncachedTokens: 1000,
+        cachedTokens: 60000
+      },
+      {
+        conv: 'e1',
+        idx: 2,
+        model: 'claude-opus-4-6',
+        effort: 'low',
+        start: 30,
+        end: 40,
+        uncachedTokens: 1000,
+        cacheWrite5mTokens: 61000,
+        cachedTokens: 0
+      }
     ]);
     assert.equal(effortAttr.buckets.model_or_effort_switch.calls, 1);
 
     const pingPongAttr = attributeUncachedTokens([
       { conv: 'pp', idx: 1, model: 'claude-opus-4-6', start: 0, end: 10, uncachedTokens: 1000, cachedTokens: 120000 },
-      { conv: 'pp', idx: 2, model: 'claude-haiku-4-5', start: 20, end: 25, uncachedTokens: 1000, cacheWrite5mTokens: 121000, cachedTokens: 0 },
+      {
+        conv: 'pp',
+        idx: 2,
+        model: 'claude-haiku-4-5',
+        start: 20,
+        end: 25,
+        uncachedTokens: 1000,
+        cacheWrite5mTokens: 121000,
+        cachedTokens: 0
+      },
       { conv: 'pp', idx: 3, model: 'claude-opus-4-6', start: 40, end: 50, uncachedTokens: 1000, cachedTokens: 122000 }
     ]);
     assert.ok(pingPongAttr.providerQuirks.router_ping_pong.events >= 1);
 
     const sliceAttr = attributeUncachedTokens([
       { conv: 'sl', idx: 1, model: 'claude-sonnet-4-6', start: 0, end: 10, uncachedTokens: 1000, cachedTokens: 60000 },
-      { conv: 'sl', idx: 2, model: 'claude-sonnet-4-6', start: 30, end: 40, uncachedTokens: 1000, cacheWrite5mTokens: 52000, cachedTokens: 0 }
+      {
+        conv: 'sl',
+        idx: 2,
+        model: 'claude-sonnet-4-6',
+        start: 30,
+        end: 40,
+        uncachedTokens: 1000,
+        cacheWrite5mTokens: 52000,
+        cachedTokens: 0
+      }
     ]);
     assert.equal(sliceAttr.buckets.unexplained_prefix_reset.examples[0].truncationKind, 'front_slice');
   } finally {
@@ -492,18 +558,36 @@ test('Phase 6: prefix-guard detects MCP mutation, A->B->A ping-pong, BO-PFX-01 s
 
     // 2. A -> B -> A model router ping-pong via PreToolUse
     const p1 = runPreToolUseHook(
-      { session_id: 'p6-pingpong', cwd: dir, model: 'claude-opus-4-6', tool_name: 'Bash', tool_input: { command: 'echo 1' } },
+      {
+        session_id: 'p6-pingpong',
+        cwd: dir,
+        model: 'claude-opus-4-6',
+        tool_name: 'Bash',
+        tool_input: { command: 'echo 1' }
+      },
       { cwd: dir, homeDir: dir }
     );
     assert.equal(p1.verdict?.detectorId, undefined);
     const p2 = runPreToolUseHook(
-      { session_id: 'p6-pingpong', cwd: dir, model: 'claude-haiku-4-5', tool_name: 'Bash', tool_input: { command: 'echo 2' } },
+      {
+        session_id: 'p6-pingpong',
+        cwd: dir,
+        model: 'claude-haiku-4-5',
+        tool_name: 'Bash',
+        tool_input: { command: 'echo 2' }
+      },
       { cwd: dir, homeDir: dir }
     );
     assert.equal(p2.verdict?.detectorId, 'BO-MOD-02');
     assert.equal(p2.verdict?.subType, 'MID_SESSION_MODEL_EFFORT_SWITCH');
     const p3 = runPreToolUseHook(
-      { session_id: 'p6-pingpong', cwd: dir, model: 'claude-opus-4-6', tool_name: 'Bash', tool_input: { command: 'echo 3' } },
+      {
+        session_id: 'p6-pingpong',
+        cwd: dir,
+        model: 'claude-opus-4-6',
+        tool_name: 'Bash',
+        tool_input: { command: 'echo 3' }
+      },
       { cwd: dir, homeDir: dir }
     );
     assert.equal(p3.verdict?.detectorId, 'BO-MOD-02');
@@ -589,7 +673,10 @@ test('Phase 6: prefix-guard detects MCP mutation, A->B->A ping-pong, BO-PFX-01 s
       effectiveTtlMs: 300_000,
       nowMs: 1_700_000_400_000
     });
-    assert.equal(idleExpired.findings.some((f) => f.detectorId === 'BO-PFX-01'), false);
+    assert.equal(
+      idleExpired.findings.some((f) => f.detectorId === 'BO-PFX-01'),
+      false
+    );
 
     // 4. cacheTtlTier persistence across UserPromptSubmit -> PreCompact -> statusline
     const T0 = 1_700_000_000_000;
@@ -603,19 +690,34 @@ test('Phase 6: prefix-guard detects MCP mutation, A->B->A ping-pong, BO-PFX-01 s
       { cwd: dir, homeDir: dir, nowMs: T1 }
     );
     assert.equal(compact1h.stdout, '');
-    const sl1h = renderBurnoffStatusLine(
-      { session_id: 'p6-ttl-1h', cwd: dir },
-      { cwd: dir, homeDir: dir, nowMs: T1 }
-    );
+    const sl1h = renderBurnoffStatusLine({ session_id: 'p6-ttl-1h', cwd: dir }, { cwd: dir, homeDir: dir, nowMs: T1 });
     assert.equal(/ttl:\s*COLD/i.test(sl1h), false);
     assert.match(sl1h, /ttl:\s*53m00s/);
 
     // 5. Attribution truncationSummary + formatAuditReport output
     const attrReport = attributeUncachedTokens([
       { conv: 'ar', idx: 1, model: 'claude-opus-4-6', start: 0, end: 10, uncachedTokens: 1000, cachedTokens: 80000 },
-      { conv: 'ar', idx: 2, model: 'claude-haiku-4-5', start: 20, end: 25, uncachedTokens: 1000, cacheWrite5mTokens: 81000, cachedTokens: 0 },
+      {
+        conv: 'ar',
+        idx: 2,
+        model: 'claude-haiku-4-5',
+        start: 20,
+        end: 25,
+        uncachedTokens: 1000,
+        cacheWrite5mTokens: 81000,
+        cachedTokens: 0
+      },
       { conv: 'ar', idx: 3, model: 'claude-opus-4-6', start: 40, end: 50, uncachedTokens: 1000, cachedTokens: 82000 },
-      { conv: 'ar', idx: 4, model: 'claude-opus-4-6', start: 60, end: 70, uncachedTokens: 1000, cacheWrite5mTokens: 60000, cachedTokens: 12000 }
+      {
+        conv: 'ar',
+        idx: 4,
+        model: 'claude-opus-4-6',
+        start: 60,
+        end: 70,
+        uncachedTokens: 1000,
+        cacheWrite5mTokens: 60000,
+        cachedTokens: 12000
+      }
     ]);
     assert.equal(attrReport.buckets.unexplained_prefix_reset.truncationSummary.mid_history_mutation.calls, 1);
     assert.match(attrReport.buckets.unexplained_prefix_reset.examples[0].diagnosis, /history truncated\/mutated/i);

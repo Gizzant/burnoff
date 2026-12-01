@@ -30,10 +30,7 @@ const LEGACY_MULTI_SUBTITLE_ALLOWLIST = Object.freeze({
     'Stacked UserPromptSubmit Hooks',
     'Volatile UserPromptSubmit Hook Injection'
   ]),
-  'BO-CFG-22': Object.freeze([
-    'OpusPlan Mode Toggle Cache Rebuild Risk',
-    'Skill/Command Model Frontmatter Cache Bust'
-  ]),
+  'BO-CFG-22': Object.freeze(['OpusPlan Mode Toggle Cache Rebuild Risk', 'Skill/Command Model Frontmatter Cache Bust']),
   'BO-CFG-23': Object.freeze([
     '1h Prompt-Cache TTL Opportunity',
     'Invalid Prompt-Cache TTL Value',
@@ -155,7 +152,11 @@ test('CI guard: every BO-XXX-NN lint title and ruleId owner in src/**/*.mjs is u
 
   const { titlesById, filesById, titleCollisions, fileCollisions } = findRuleIdCollisions(fileEntries);
 
-  assert.deepEqual(titleCollisions, [], `Duplicate or drifted <Title> (BO-XXX-NN) mappings: ${JSON.stringify(titleCollisions)}`);
+  assert.deepEqual(
+    titleCollisions,
+    [],
+    `Duplicate or drifted <Title> (BO-XXX-NN) mappings: ${JSON.stringify(titleCollisions)}`
+  );
   assert.deepEqual(fileCollisions, [], `Cross-file BO-XXX-NN owner collisions: ${JSON.stringify(fileCollisions)}`);
 
   for (const id of ['BO-CFG-20', 'BO-CFG-21', 'BO-CFG-22', 'BO-CFG-24', 'BO-CFG-25', 'BO-CFG-26']) {

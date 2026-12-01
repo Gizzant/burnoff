@@ -11,13 +11,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import {
-  ensureDirSync,
-  getBurnoffHomeDir,
-  getHomeDir,
-  getWorkspaceStateDir,
-  resolveGitDir
-} from '../config/paths.mjs';
+import { ensureDirSync, getBurnoffHomeDir, getHomeDir, getWorkspaceStateDir, resolveGitDir } from '../config/paths.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { compareSemver } from '../config/semver.mjs';
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../storage/atomic-io.mjs';
@@ -29,8 +23,7 @@ export const CLAUDE_PRE_SKILL_SHELL_MIN_VERSION = '2.1.332';
 
 export const PRE_TOOL_MATCHER =
   'Bash|PowerShell|Edit|MultiEdit|Write|NotebookEdit|Read|Grep|Glob|Task|Agent|WebFetch|mcp__.*';
-export const POST_TOOL_MATCHER =
-  'Bash|PowerShell|Edit|MultiEdit|Write|NotebookEdit|Task|Agent|WebFetch|mcp__.*';
+export const POST_TOOL_MATCHER = 'Bash|PowerShell|Edit|MultiEdit|Write|NotebookEdit|Task|Agent|WebFetch|mcp__.*';
 export const SESSION_START_MATCHER = 'startup|resume|clear|compact';
 export const ANTIGRAVITY_PRE_TOOL_MATCHER =
   'run_command|read_file|view_file|write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content|grep_search|find_by_name|list_dir|invoke_subagent|read_url_content|call_mcp_tool|mcp_.*';
@@ -74,8 +67,7 @@ function isBurnoffCommand(command = '') {
   }
   return (
     /(?:^|[/"'\s])hooks\/(?:(?:pre|post)-tool-use|session-lifecycle|user-prompt-submit)\.mjs(?:["'\s]|$)/i.test(cmd) &&
-    (/burnoff/i.test(cmd) ||
-      cmd.includes(normalizeCommandPath(path.join(PACKAGE_ROOT, 'hooks'))))
+    (/burnoff/i.test(cmd) || cmd.includes(normalizeCommandPath(path.join(PACKAGE_ROOT, 'hooks'))))
   );
 }
 
@@ -91,7 +83,9 @@ export function isGitTrackedFile(cwd, relativePath, options = {}) {
   if (!options.execFileSyncFn && !fs.existsSync(path.join(gitDir, 'index'))) {
     return false;
   }
-  const rel = String(relativePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const rel = String(relativePath || '')
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '');
   if (!rel) return false;
   try {
     exec('git', ['ls-files', '--error-unmatch', '--', rel], {
@@ -114,21 +108,19 @@ function buildExcludeBlock(patterns = CLAUDE_EXCLUDE_PATTERNS) {
 
 function upsertExcludeBlock(existingContent = '', patterns = CLAUDE_EXCLUDE_PATTERNS) {
   const block = buildExcludeBlock(patterns);
-  const blockRe = new RegExp(
-    `${EXCLUDE_START_MARKER}[\\s\\S]*?${EXCLUDE_END_MARKER}\\r?\\n?`,
-    'g'
-  );
-  const stripped = String(existingContent || '').replace(blockRe, '').replace(/\s+$/, '');
+  const blockRe = new RegExp(`${EXCLUDE_START_MARKER}[\\s\\S]*?${EXCLUDE_END_MARKER}\\r?\\n?`, 'g');
+  const stripped = String(existingContent || '')
+    .replace(blockRe, '')
+    .replace(/\s+$/, '');
   if (!stripped) return `${block}\n`;
   return `${stripped}\n\n${block}\n`;
 }
 
 function removeExcludeBlock(existingContent = '') {
-  const blockRe = new RegExp(
-    `(?:\\r?\\n)*${EXCLUDE_START_MARKER}[\\s\\S]*?${EXCLUDE_END_MARKER}\\r?\\n?`,
-    'g'
-  );
-  const next = String(existingContent || '').replace(blockRe, '').replace(/\s+$/, '');
+  const blockRe = new RegExp(`(?:\\r?\\n)*${EXCLUDE_START_MARKER}[\\s\\S]*?${EXCLUDE_END_MARKER}\\r?\\n?`, 'g');
+  const next = String(existingContent || '')
+    .replace(blockRe, '')
+    .replace(/\s+$/, '');
   return next ? `${next}\n` : '';
 }
 
@@ -396,7 +388,10 @@ export function buildBurnoffStatuslineCommand({ packageRoot = PACKAGE_ROOT, shim
  * `UserPromptSubmit`, `PreModelSwitch`, `PostModelSwitch`) are added only when enabled.
  */
 export function buildClaudeHooksConfig(options = {}) {
-  const pluginRoot = typeof options.pluginRoot === 'string' && options.pluginRoot.trim() ? options.pluginRoot.trim().replace(/[\\/]+$/, '') : '';
+  const pluginRoot =
+    typeof options.pluginRoot === 'string' && options.pluginRoot.trim()
+      ? options.pluginRoot.trim().replace(/[\\/]+$/, '')
+      : '';
   const root = path.resolve(options.packageRoot || PACKAGE_ROOT);
   const cmdForHook = (shimKey, hookFile) => {
     if (options.shimPath) {
@@ -639,11 +634,12 @@ export function resolveSpaceFreeNodeBinary(execPath = process.execPath) {
   }
   if (process.platform === 'win32' && !/["%&|^<>!\r\n]/.test(candidate)) {
     try {
-      const shortRaw = execFileSync(
-        'cmd.exe',
-        ['/d', '/s', '/c', `"for %I in ("${candidate}") do @echo %~sI"`],
-        { encoding: 'utf8', timeout: 1500, windowsVerbatimArguments: true, windowsHide: true }
-      ).trim();
+      const shortRaw = execFileSync('cmd.exe', ['/d', '/s', '/c', `"for %I in ("${candidate}") do @echo %~sI"`], {
+        encoding: 'utf8',
+        timeout: 1500,
+        windowsVerbatimArguments: true,
+        windowsHide: true
+      }).trim();
       if (shortRaw && isSpaceFreeCommandPath(shortRaw) && fs.existsSync(shortRaw)) {
         return normalizeCommandPath(shortRaw);
       }
@@ -715,9 +711,7 @@ export function planAntigravityShim({
 
 function resolveAntigravityHookCommand(hookFileName, shimArg, options = {}) {
   const root = path.resolve(options.packageRoot || PACKAGE_ROOT);
-  const absTarget = options.shimPath
-    ? path.resolve(options.shimPath)
-    : path.join(root, 'hooks', hookFileName);
+  const absTarget = options.shimPath ? path.resolve(options.shimPath) : path.join(root, 'hooks', hookFileName);
   const suffix = options.shimPath ? ` ${shimArg}` : '';
   const normAbs = normalizeCommandPath(absTarget);
   const nodeBin =
@@ -765,16 +759,15 @@ export function buildAntigravityHooksConfig(options = {}) {
 }
 
 export function resolveInitClients(clientOpt = 'claude', { cwd = process.cwd(), homeDir = getHomeDir() } = {}) {
-  const raw = String(clientOpt || 'claude').trim().toLowerCase();
+  const raw = String(clientOpt || 'claude')
+    .trim()
+    .toLowerCase();
   if (raw === 'antigravity' || raw === 'ag') return ['antigravity'];
   if (raw === 'both' || raw === 'all') return ['claude', 'antigravity'];
   if (raw === 'auto') {
     const detected = [];
     if (fs.existsSync(path.join(cwd, '.claude'))) detected.push('claude');
-    if (
-      fs.existsSync(path.join(cwd, '.agents')) ||
-      fs.existsSync(path.join(homeDir, '.gemini', 'config'))
-    ) {
+    if (fs.existsSync(path.join(cwd, '.agents')) || fs.existsSync(path.join(homeDir, '.gemini', 'config'))) {
       detected.push('antigravity');
     }
     return detected.length > 0 ? detected : ['claude'];
@@ -821,9 +814,7 @@ export function initBurnoff(options = {}) {
     if ((trackedAntigravity || trackedClaudeLocal) && !force) {
       const relTarget = trackedAntigravity ? '.agents/hooks.json' : '.claude/settings.local.json';
       const trackedPath = path.join(cwd, ...relTarget.split('/'));
-      const globalHint = trackedAntigravity
-        ? 'burnoff init --client antigravity --global'
-        : 'burnoff init --global';
+      const globalHint = trackedAntigravity ? 'burnoff init --client antigravity --global' : 'burnoff init --global';
       const message =
         `Refusing to write machine-local absolute paths into git-tracked ${relTarget} (.git/info/exclude cannot ignore tracked files, so "git commit -a" would commit your local paths). ` +
         `Install globally with "${globalHint}", untrack first with "git rm --cached ${relTarget}", or pass --force to write anyway.`;
@@ -866,7 +857,11 @@ export function initBurnoff(options = {}) {
   }
 
   const manifestPath = getCreatedSettingsManifestPath({ cwd, homeDir, isGlobal });
-  const explicitMultiClient = ['both', 'all'].includes(String(options.client || '').trim().toLowerCase());
+  const explicitMultiClient = ['both', 'all'].includes(
+    String(options.client || '')
+      .trim()
+      .toLowerCase()
+  );
   const backups = [];
   const refusedFiles = [];
 
@@ -979,11 +974,7 @@ export function initBurnoff(options = {}) {
       ? path.join(homeDir, '.gemini', 'config', 'hooks.json')
       : path.join(cwd, '.agents', 'hooks.json');
     const readAg = readSettingsFile(antigravityHooksPath);
-    if (
-      readAg.status === 'unparseable' ||
-      readAg.status === 'not-object' ||
-      readAg.status === 'jsonc-readonly'
-    ) {
+    if (readAg.status === 'unparseable' || readAg.status === 'not-object' || readAg.status === 'jsonc-readonly') {
       const msg = formatSettingsRefusal(antigravityHooksPath, readAg, null, isGlobal);
       refusedFiles.push({ path: antigravityHooksPath, status: readAg.status, message: msg });
     } else {
@@ -1092,14 +1083,16 @@ export function uninstallBurnoff(options = {}) {
   const homeDir = options.homeDir || getHomeDir();
   const dryRun = Boolean(options.dryRun);
   const isGlobal = Boolean(options.global);
-  const clients = options.client
-    ? resolveInitClients(options.client, { cwd, homeDir })
-    : ['claude', 'antigravity'];
+  const clients = options.client ? resolveInitClients(options.client, { cwd, homeDir }) : ['claude', 'antigravity'];
   const uninstallClaude = clients.includes('claude');
   const uninstallAntigravity = clients.includes('antigravity');
 
   const manifestPath = getCreatedSettingsManifestPath({ cwd, homeDir, isGlobal });
-  const explicitMultiClient = ['both', 'all'].includes(String(options.client || '').trim().toLowerCase());
+  const explicitMultiClient = ['both', 'all'].includes(
+    String(options.client || '')
+      .trim()
+      .toLowerCase()
+  );
   const backups = [];
   const refusedFiles = [];
 
@@ -1162,8 +1155,7 @@ export function uninstallBurnoff(options = {}) {
         }
 
         const canUnlink =
-          Object.keys(nextSettings).length === 0 &&
-          isSettingsCreatedByBurnoff(manifestPath, settingsPath);
+          Object.keys(nextSettings).length === 0 && isSettingsCreatedByBurnoff(manifestPath, settingsPath);
 
         if (canUnlink) {
           removedSettings = true;
@@ -1201,11 +1193,7 @@ export function uninstallBurnoff(options = {}) {
 
   if (uninstallAntigravity && (!claudeRefused || explicitMultiClient || !options.client)) {
     const readAg = readSettingsFile(antigravityHooksPath);
-    if (
-      readAg.status === 'unparseable' ||
-      readAg.status === 'not-object' ||
-      readAg.status === 'jsonc-readonly'
-    ) {
+    if (readAg.status === 'unparseable' || readAg.status === 'not-object' || readAg.status === 'jsonc-readonly') {
       const msg = formatSettingsRefusal(antigravityHooksPath, readAg, null, isGlobal);
       refusedFiles.push({ path: antigravityHooksPath, status: readAg.status, message: msg });
     } else {
@@ -1220,9 +1208,7 @@ export function uninstallBurnoff(options = {}) {
       }
       if (process.platform === 'win32') {
         const pubRoot = process.env.PUBLIC || 'C:\\Users\\Public';
-        agShimPaths.push(
-          path.join(pubRoot, '.burnoff', 'bin', isGlobal ? 'hook-shim.mjs' : `${wsHash}-hook-shim.mjs`)
-        );
+        agShimPaths.push(path.join(pubRoot, '.burnoff', 'bin', isGlobal ? 'hook-shim.mjs' : `${wsHash}-hook-shim.mjs`));
       } else {
         agShimPaths.push(
           path.posix.join('/tmp', 'burnoff', 'bin', isGlobal ? 'hook-shim.mjs' : `${wsHash}-hook-shim.mjs`)
@@ -1244,8 +1230,7 @@ export function uninstallBurnoff(options = {}) {
           const nextAg = { ...currentAg };
           delete nextAg.burnoff;
           const canUnlinkAg =
-            Object.keys(nextAg).length === 0 &&
-            isSettingsCreatedByBurnoff(manifestPath, antigravityHooksPath);
+            Object.keys(nextAg).length === 0 && isSettingsCreatedByBurnoff(manifestPath, antigravityHooksPath);
           if (canUnlinkAg) {
             removedAntigravityHooks = true;
             if (!dryRun) {

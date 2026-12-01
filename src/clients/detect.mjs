@@ -7,7 +7,9 @@ import claudeCodeAdapter from './claude-code.mjs';
 import antigravityAdapter from './antigravity.mjs';
 
 function parseClientName(raw) {
-  const s = String(raw || '').trim().toLowerCase();
+  const s = String(raw || '')
+    .trim()
+    .toLowerCase();
   if (!s) return '';
   if (s === 'antigravity' || s === 'ag') return 'antigravity';
   if (s === 'claude' || s === 'claude-code' || s === 'claudecode') return 'claude-code';

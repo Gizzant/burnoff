@@ -35,12 +35,16 @@ export function parseNodeVersion(versionStr = (typeof process !== 'undefined' &&
   return { major: parts[0] || 0, minor: parts[1] || 0, patch: parts[2] || 0 };
 }
 
-export function isSupportedNodeVersion(versionStr = (typeof process !== 'undefined' && process.versions?.node) || '0.0.0') {
+export function isSupportedNodeVersion(
+  versionStr = (typeof process !== 'undefined' && process.versions?.node) || '0.0.0'
+) {
   const { major, minor } = parseNodeVersion(versionStr);
   return major > 20 || (major === 20 && minor >= 19);
 }
 
-export function hasNativeNodeSqlite(versionStr = (typeof process !== 'undefined' && process.versions?.node) || '0.0.0') {
+export function hasNativeNodeSqlite(
+  versionStr = (typeof process !== 'undefined' && process.versions?.node) || '0.0.0'
+) {
   if (typeof process !== 'undefined' && process.env?.BURNOFF_FORCE_NO_SQLITE === '1') {
     return false;
   }
@@ -96,9 +100,8 @@ export function getBurnoffHomeDir(homeDirOverride = null) {
   if (typeof homeDirOverride === 'string' && homeDirOverride.trim()) {
     return path.join(path.resolve(homeDirOverride.trim()), '.burnoff');
   }
-  const envOverride = typeof process !== 'undefined' && process.env?.BURNOFF_HOME
-    ? String(process.env.BURNOFF_HOME).trim()
-    : '';
+  const envOverride =
+    typeof process !== 'undefined' && process.env?.BURNOFF_HOME ? String(process.env.BURNOFF_HOME).trim() : '';
   if (envOverride) return path.resolve(envOverride);
   return path.join(getHomeDir(), '.burnoff');
 }
@@ -215,7 +218,9 @@ export function ensureDirSync(dirPath, mode = 0o700) {
   return resolved;
 }
 
-export function formatNodeUpgradeHint(versionStr = (typeof process !== 'undefined' && process.versions?.node) || '0.0.0') {
+export function formatNodeUpgradeHint(
+  versionStr = (typeof process !== 'undefined' && process.versions?.node) || '0.0.0'
+) {
   const cleanVer = String(versionStr || '0.0.0').replace(/^v/i, '');
   if (!isSupportedNodeVersion(versionStr)) {
     return [
@@ -249,7 +254,8 @@ export function ensureSupportedNodeVersion({
   const nativeSqlite = hasNativeNodeSqlite(versionStr);
   if (!nativeSqlite) {
     const message = formatNodeUpgradeHint(versionStr);
-    const isJsonOutput = typeof process !== 'undefined' && Array.isArray(process.argv) && process.argv.includes('--json');
+    const isJsonOutput =
+      typeof process !== 'undefined' && Array.isArray(process.argv) && process.argv.includes('--json');
     const alreadyWarned = typeof process !== 'undefined' && Boolean(process.__burnoffNodeFallbackWarned);
     if (!quietFallback && !isJsonOutput && !alreadyWarned && stream && typeof stream.write === 'function') {
       stream.write(message + '\n');

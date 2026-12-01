@@ -46,7 +46,7 @@ export const DEFAULT_POLICY = Object.freeze({
     det08CheckAssertionDrop: true,
     det08AssertionDropAction: 'advisory',
     preCliffEnabled: true,
-    preCliffWarnRatio: 0.90,
+    preCliffWarnRatio: 0.9,
     subagentPrefixCheckEnabled: true,
     subagentPrefixMinSharedChars: 64,
     openaiTpmWarnThreshold: 150000,
@@ -77,7 +77,7 @@ export const DEFAULT_POLICY = Object.freeze({
   ciBudgetGate: Object.freeze({
     maxPrCostUsd: 15,
     maxPrTokens: 1_500_000,
-    maxCacheMissRatio: 0.50,
+    maxCacheMissRatio: 0.5,
     maxWasteRatio: 0.35,
     wasteRatioBasis: 'actionable',
     excludeUpstreamBugHeuristics: false,
@@ -92,12 +92,7 @@ export const DEFAULT_POLICY = Object.freeze({
 });
 
 export const KNOWN_CI_BUDGET_GATE_KEYS = Object.freeze(
-  new Set([
-    ...Object.keys(DEFAULT_POLICY.ciBudgetGate),
-    'minCacheHitPct',
-    'maxWasteRatioPct',
-    'strict'
-  ])
+  new Set([...Object.keys(DEFAULT_POLICY.ciBudgetGate), 'minCacheHitPct', 'maxWasteRatioPct', 'strict'])
 );
 
 function cloneDefaultPolicy() {
@@ -129,8 +124,8 @@ function stripInlineComment(line) {
       continue;
     }
     if (inSingle) {
-      if (ch === '\'') {
-        if (line[i + 1] === '\'') {
+      if (ch === "'") {
+        if (line[i + 1] === "'") {
           i += 1;
           continue;
         }
@@ -138,7 +133,7 @@ function stripInlineComment(line) {
       }
       continue;
     }
-    if (ch === '\'') inSingle = true;
+    if (ch === "'") inSingle = true;
     else if (ch === '"') inDouble = true;
     else if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
       return line.slice(0, i);
@@ -161,7 +156,7 @@ function splitInlineYamlFlow(inner) {
       if (ch === '\\' && quote === '"' && i + 1 < inner.length) {
         cur += inner[++i];
       } else if (ch === quote) {
-        if (quote === '\'' && inner[i + 1] === '\'') {
+        if (quote === "'" && inner[i + 1] === "'") {
           cur += inner[++i];
         } else {
           quote = null;
@@ -169,7 +164,7 @@ function splitInlineYamlFlow(inner) {
       }
       continue;
     }
-    if (ch === '"' || ch === '\'') {
+    if (ch === '"' || ch === "'") {
       quote = ch;
       cur += ch;
     } else if (ch === '{') {
@@ -214,7 +209,7 @@ function findTopLevelColon(entry) {
       if (ch === '\\' && quote === '"' && i + 1 < entry.length) {
         i += 1;
       } else if (ch === quote) {
-        if (quote === '\'' && entry[i + 1] === '\'') {
+        if (quote === "'" && entry[i + 1] === "'") {
           i += 1;
         } else {
           quote = null;
@@ -222,7 +217,7 @@ function findTopLevelColon(entry) {
       }
       continue;
     }
-    if (ch === '"' || ch === '\'') quote = ch;
+    if (ch === '"' || ch === "'") quote = ch;
     else if (ch === '{') braceDepth += 1;
     else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
     else if (ch === '[') bracketDepth += 1;
@@ -240,8 +235,8 @@ function parseScalar(raw) {
   if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
     return JSON.parse(s);
   }
-  if (s.startsWith('\'') && s.endsWith('\'') && s.length >= 2) {
-    return s.slice(1, -1).replace(/''/g, '\'');
+  if (s.startsWith("'") && s.endsWith("'") && s.length >= 2) {
+    return s.slice(1, -1).replace(/''/g, "'");
   }
   if (/^[|>](?:[+-]?\d*)?$/.test(s)) {
     throw new SyntaxError(`Unsupported YAML block scalar indicator "${s}" (use inline strings or JSON)`);
@@ -276,7 +271,7 @@ function parseScalar(raw) {
       const rawVal = entry.slice(colonIdx + 1).trim();
       const key =
         (rawKey.startsWith('"') && rawKey.endsWith('"') && rawKey.length >= 2) ||
-        (rawKey.startsWith('\'') && rawKey.endsWith('\'') && rawKey.length >= 2)
+        (rawKey.startsWith("'") && rawKey.endsWith("'") && rawKey.length >= 2)
           ? String(parseScalar(rawKey))
           : rawKey;
       if (!key) {
@@ -344,7 +339,10 @@ export function parseSimpleYaml(text = '') {
       throw new SyntaxError(`Invalid YAML syntax (missing ':') at line ${idx + 1}`);
     }
 
-    const key = content.slice(0, colonIdx).trim().replace(/^['"]|['"]$/g, '');
+    const key = content
+      .slice(0, colonIdx)
+      .trim()
+      .replace(/^['"]|['"]$/g, '');
     const rest = content.slice(colonIdx + 1).trim();
     if (!key) {
       throw new SyntaxError(`Invalid YAML empty key at line ${idx + 1}`);
@@ -386,15 +384,17 @@ function mergePolicy(base, override) {
     }
   }
   if (Array.isArray(result.guards.secretAllow)) {
-    result.guards.secretAllow = result.guards.secretAllow
-      .map((item) => String(item || '').trim())
-      .filter(Boolean);
+    result.guards.secretAllow = result.guards.secretAllow.map((item) => String(item || '').trim()).filter(Boolean);
   } else {
     result.guards.secretAllow = [];
   }
   if (Array.isArray(result.readClamp.neverClampExt)) {
     result.readClamp.neverClampExt = result.readClamp.neverClampExt
-      .map((item) => String(item || '').trim().toLowerCase())
+      .map((item) =>
+        String(item || '')
+          .trim()
+          .toLowerCase()
+      )
       .filter(Boolean)
       .map((ext) => (ext.startsWith('.') ? ext : `.${ext}`));
   } else {

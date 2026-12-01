@@ -78,7 +78,10 @@ test('3a: unknown model reports unpricedModels + unpricedTokens, fails --strict 
     const pricedGate = evaluateCiBudgetGate({ cwd: tmpDir, attribution: report, strict: true, isCi: false });
     assert.equal(pricedGate.verdict, 'PASS');
     assert.equal(pricedGate.exitCode, 0);
-    assert.equal(pricedGate.violations.some((v) => v.ruleId === 'UNPRICED_USAGE'), false);
+    assert.equal(
+      pricedGate.violations.some((v) => v.ruleId === 'UNPRICED_USAGE'),
+      false
+    );
     assert.ok(pricedGate.notices.some((n) => n.code === 'UNPRICED_USAGE'));
     assert.ok(pricedGate.metrics.effectiveCostUsd > 0);
   } finally {
@@ -174,19 +177,19 @@ test('3b Option A: session 120 min before window is excluded and fails --strict 
     execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
     fs.writeFileSync(path.join(repoDir, 'a.txt'), 'base\n', 'utf8');
     execFileSync('git', ['add', 'a.txt'], { cwd: repoDir, stdio: 'ignore' });
-    execFileSync(
-      'git',
-      ['-c', 'user.name=Dev', '-c', 'user.email=dev@test.local', 'commit', '-m', 'base'],
-      { cwd: repoDir, stdio: 'ignore', env: { ...process.env, GIT_AUTHOR_DATE: '2026-11-27T09:00:00Z', GIT_COMMITTER_DATE: '2026-11-27T09:00:00Z' } }
-    );
+    execFileSync('git', ['-c', 'user.name=Dev', '-c', 'user.email=dev@test.local', 'commit', '-m', 'base'], {
+      cwd: repoDir,
+      stdio: 'ignore',
+      env: { ...process.env, GIT_AUTHOR_DATE: '2026-11-27T09:00:00Z', GIT_COMMITTER_DATE: '2026-11-27T09:00:00Z' }
+    });
     execFileSync('git', ['checkout', '-b', 'feat/branch-attr'], { cwd: repoDir, stdio: 'ignore' });
     fs.writeFileSync(path.join(repoDir, 'a.txt'), 'feat\n', 'utf8');
     execFileSync('git', ['add', 'a.txt'], { cwd: repoDir, stdio: 'ignore' });
-    execFileSync(
-      'git',
-      ['-c', 'user.name=Dev', '-c', 'user.email=dev@test.local', 'commit', '-m', 'feat'],
-      { cwd: repoDir, stdio: 'ignore', env: { ...process.env, GIT_AUTHOR_DATE: '2026-11-27T12:00:00Z', GIT_COMMITTER_DATE: '2026-11-27T12:00:00Z' } }
-    );
+    execFileSync('git', ['-c', 'user.name=Dev', '-c', 'user.email=dev@test.local', 'commit', '-m', 'feat'], {
+      cwd: repoDir,
+      stdio: 'ignore',
+      env: { ...process.env, GIT_AUTHOR_DATE: '2026-11-27T12:00:00Z', GIT_COMMITTER_DATE: '2026-11-27T12:00:00Z' }
+    });
 
     const branchReport = buildPrCostAttribution({
       cwd: repoDir,
@@ -254,7 +257,10 @@ test('3c: invalid summary metrics fail with INVALID_SUMMARY, unknown/unparseable
       });
       assert.equal(res.verdict, 'FAIL');
       assert.equal(res.exitCode, 1);
-      assert.ok(res.violations.some((v) => v.ruleId === 'INVALID_SUMMARY'), `Expected INVALID_SUMMARY for ${badVal}`);
+      assert.ok(
+        res.violations.some((v) => v.ruleId === 'INVALID_SUMMARY'),
+        `Expected INVALID_SUMMARY for ${badVal}`
+      );
     }
 
     // 2. Unknown .burnoff.yaml ciBudgetGate key -> WARN without strict, FAIL with --strict

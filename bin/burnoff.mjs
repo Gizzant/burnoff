@@ -9,10 +9,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import {
-  suppressSqliteExperimentalWarning,
-  ensureSupportedNodeVersion
-} from '../src/config/paths.mjs';
+import { suppressSqliteExperimentalWarning, ensureSupportedNodeVersion } from '../src/config/paths.mjs';
 import { isCliEntrypoint } from '../hooks/hook-io.mjs';
 import { atomicWriteFileSync } from '../src/storage/atomic-io.mjs';
 
@@ -237,9 +234,8 @@ async function handleDoctor(flags, io) {
 async function handleAudit(flags, io) {
   const clientOpt = typeof flags.client === 'string' ? flags.client : 'auto';
   if (flags.startup) {
-    const { runStartupAudit, formatStartupAuditReport, evaluateStartupAuditCi } = await import(
-      '../src/cli/startup-audit.mjs'
-    );
+    const { runStartupAudit, formatStartupAuditReport, evaluateStartupAuditCi } =
+      await import('../src/cli/startup-audit.mjs');
     const cwd = flags.cwd || process.cwd();
     const isCi = Boolean(flags.ci);
     const report = runStartupAudit({
@@ -286,9 +282,7 @@ async function handleAudit(flags, io) {
 }
 
 async function handlePrCost(flags, io) {
-  const { buildPrCostAttribution, formatPrAttributionMarkdown, writePrSummary } = await import(
-    '../src/ci/pr-cost.mjs'
-  );
+  const { buildPrCostAttribution, formatPrAttributionMarkdown, writePrSummary } = await import('../src/ci/pr-cost.mjs');
   const cwd = flags.cwd || process.cwd();
   const report = buildPrCostAttribution({
     cwd,
@@ -419,9 +413,7 @@ async function handleCiGate(flags, io) {
       io.stdout.write(`${line}\n`);
     }
   }
-  const text = flags.json
-    ? JSON.stringify(result, null, 2) + '\n'
-    : formatCiGateMarkdown(result);
+  const text = flags.json ? JSON.stringify(result, null, 2) + '\n' : formatCiGateMarkdown(result);
   writeOut(text, flags.out, io.stdout);
   return result.exitCode;
 }
@@ -527,16 +519,12 @@ async function handleDaemon(positionals, flags, io) {
 
   if (sub === 'status') {
     const ping = await sendDaemonRpc('daemon.ping', {}, { cwd, homeDir, ipcPath, requestTimeoutMs: 250 });
-    const statusObj = ping?.pong
-      ? { running: true, ...ping }
-      : { running: false, ipcPath };
+    const statusObj = ping?.pong ? { running: true, ...ping } : { running: false, ipcPath };
     if (flags.json) {
       io.stdout.write(JSON.stringify(statusObj, null, 2) + '\n');
     } else {
       const idleLabel =
-        Number(statusObj.idleTimeoutMs) > 0
-          ? `, idleTtl=${Math.round(Number(statusObj.idleTimeoutMs) / 60000)}m`
-          : '';
+        Number(statusObj.idleTimeoutMs) > 0 ? `, idleTtl=${Math.round(Number(statusObj.idleTimeoutMs) / 60000)}m` : '';
       io.stdout.write(
         statusObj.running
           ? `Burnoff daemon running (pid=${statusObj.pid}, ipc=${statusObj.ipcPath}, requests=${statusObj.requestCount}${idleLabel})\n`
@@ -551,7 +539,9 @@ async function handleDaemon(positionals, flags, io) {
     if (flags.json) {
       io.stdout.write(JSON.stringify({ stopped: Boolean(stopRes?.stopping), ipcPath }, null, 2) + '\n');
     } else {
-      io.stdout.write(stopRes?.stopping ? `Burnoff daemon stopping (pid=${stopRes.pid})\n` : 'Burnoff daemon not running.\n');
+      io.stdout.write(
+        stopRes?.stopping ? `Burnoff daemon stopping (pid=${stopRes.pid})\n` : 'Burnoff daemon not running.\n'
+      );
     }
     return 0;
   }
@@ -570,7 +560,12 @@ async function handleDaemon(positionals, flags, io) {
 
     if (flags.foreground) {
       const { BurnoffDaemon } = await import('../src/ipc/daemon.mjs');
-      const daemon = new BurnoffDaemon({ cwd, homeDir, ipcPath, ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}) });
+      const daemon = new BurnoffDaemon({
+        cwd,
+        homeDir,
+        ipcPath,
+        ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {})
+      });
       await daemon.listen();
       io.stdout.write(`Burnoff daemon listening on ${daemon.ipcPath} (pid=${process.pid})\n`);
       await new Promise((resolve) => {
@@ -585,16 +580,12 @@ async function handleDaemon(positionals, flags, io) {
     const spawnArgs = [cliEntry, 'daemon', 'start', '--foreground', '--cwd', cwd, '--ipc', ipcPath];
     if (homeDir) spawnArgs.push('--home', homeDir);
     if (idleTimeoutMs !== undefined) spawnArgs.push('--idle-ms', String(idleTimeoutMs));
-    const child = spawn(
-      process.execPath,
-      spawnArgs,
-      {
-        cwd,
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true
-      }
-    );
+    const child = spawn(process.execPath, spawnArgs, {
+      cwd,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true
+    });
     child.unref();
     let readyPing = null;
     for (let attempt = 0; attempt < 16; attempt += 1) {
@@ -619,21 +610,17 @@ async function handleAllow(cmd, positionals, flags, io) {
 
   const isDirectCmdPath =
     cmd === 'bypass' ||
-    (cmd === 'allow' &&
-      (typeof flags.grant === 'string' || (Array.isArray(flags.__rest) && flags.__rest.length > 0)));
+    (cmd === 'allow' && (typeof flags.grant === 'string' || (Array.isArray(flags.__rest) && flags.__rest.length > 0)));
 
   if (isDirectCmdPath) {
     if (typeof flags.grant === 'string' && flags.grant.trim()) {
-      const {
-        grantAskSnoozeAtomicSync,
-        resolveSnoozeTargetClients,
-        DEFAULT_ALLOW_ONCE_TTL_MS
-      } = await import('../src/guards/snooze.mjs');
+      const { grantAskSnoozeAtomicSync, resolveSnoozeTargetClients, DEFAULT_ALLOW_ONCE_TTL_MS } =
+        await import('../src/guards/snooze.mjs');
       const scope = flags.grant.trim();
-      const targetClients = resolveSnoozeTargetClients(
-        typeof flags.client === 'string' ? flags.client : 'auto',
-        { cwd, homeDir }
-      );
+      const targetClients = resolveSnoozeTargetClients(typeof flags.client === 'string' ? flags.client : 'auto', {
+        cwd,
+        homeDir
+      });
       const grants = targetClients.map((client) =>
         grantAskSnoozeAtomicSync(
           {
@@ -642,18 +629,13 @@ async function handleAllow(cmd, positionals, flags, io) {
             scope,
             count: 1,
             ttlMs: DEFAULT_ALLOW_ONCE_TTL_MS,
-            reason:
-              typeof flags.reason === 'string' && flags.reason
-                ? flags.reason
-                : `CLI ${cmd} --grant`
+            reason: typeof flags.reason === 'string' && flags.reason ? flags.reason : `CLI ${cmd} --grant`
           },
           { cwd, homeDir, client }
         )
       );
       const res =
-        grants.length === 1
-          ? grants[0]
-          : { ...grants[0], clients: targetClients, grants: grants.map((g) => g.grant) };
+        grants.length === 1 ? grants[0] : { ...grants[0], clients: targetClients, grants: grants.map((g) => g.grant) };
       if (flags.json) {
         io.stdout.write(JSON.stringify(res, null, 2) + '\n');
       } else {
@@ -665,24 +647,17 @@ async function handleAllow(cmd, positionals, flags, io) {
       return 0;
     }
 
-    const cmdArgs =
-      Array.isArray(flags.__rest) && flags.__rest.length > 0 ? flags.__rest : positionals.slice(1);
+    const cmdArgs = Array.isArray(flags.__rest) && flags.__rest.length > 0 ? flags.__rest : positionals.slice(1);
     if (cmdArgs.length === 0) {
       io.stderr.write(`Usage: burnoff ${cmd} [--grant <substr> | -- <cmd...>]\n`);
       return 1;
     }
 
     const noticePrefix = cmd === 'bypass' ? '[Burnoff bypass]' : '[Burnoff allow]';
-    io.stderr.write(
-      `${noticePrefix} Running directly outside hook read clamps: ${cmdArgs.join(' ')}\n`
-    );
+    io.stderr.write(`${noticePrefix} Running directly outside hook read clamps: ${cmdArgs.join(' ')}\n`);
     const spawnOpts = { cwd, encoding: 'utf8', windowsHide: true };
     let run = spawnSync(cmdArgs[0], cmdArgs.slice(1), spawnOpts);
-    if (
-      run.error &&
-      process.platform === 'win32' &&
-      (run.error.code === 'ENOENT' || run.error.code === 'EINVAL')
-    ) {
+    if (run.error && process.platform === 'win32' && (run.error.code === 'ENOENT' || run.error.code === 'EINVAL')) {
       const comSpec = process.env.ComSpec || 'cmd.exe';
       run = spawnSync(comSpec, ['/d', '/s', '/c', ...cmdArgs], spawnOpts);
     }
@@ -707,16 +682,18 @@ async function handleAllow(cmd, positionals, flags, io) {
   } = await import('../src/guards/snooze.mjs');
 
   // Default (auto) writes to every Burnoff-wired client so the active harness always sees the override.
-  const targetClients = resolveSnoozeTargetClients(
-    typeof flags.client === 'string' ? flags.client : 'auto',
-    { cwd, homeDir }
-  );
+  const targetClients = resolveSnoozeTargetClients(typeof flags.client === 'string' ? flags.client : 'auto', {
+    cwd,
+    homeDir
+  });
   const storeOptsFor = (client) => ({ cwd, homeDir, client });
 
   const rawDetArg = positionals[1];
   const detectorId = normalizeSnoozeDetectorId(rawDetArg === undefined ? '*' : rawDetArg);
   if (!detectorId) {
-    io.stderr.write(`Invalid detector ID "${rawDetArg}". Expected DET-01..DET-04, DET-07..DET-10, DET-17, DET-20, all, or *.\n`);
+    io.stderr.write(
+      `Invalid detector ID "${rawDetArg}". Expected DET-01..DET-04, DET-07..DET-10, DET-17, DET-20, all, or *.\n`
+    );
     return 1;
   }
 
@@ -781,10 +758,7 @@ async function handleAllow(cmd, positionals, flags, io) {
     defaultCount = cmd === 'snooze' ? null : 1;
   }
 
-  const count =
-    flags.count !== undefined
-      ? Math.max(1, Math.floor(Number(flags.count) || 1))
-      : defaultCount;
+  const count = flags.count !== undefined ? Math.max(1, Math.floor(Number(flags.count) || 1)) : defaultCount;
   const scope = typeof flags.scope === 'string' && flags.scope.trim() ? flags.scope.trim() : '*';
   const reason = typeof flags.reason === 'string' ? flags.reason : '';
 
@@ -817,12 +791,14 @@ async function handlePause(positionals, flags, io) {
 
   const cwd = path.resolve(flags.cwd || process.cwd());
   const homeDir = flags.home || undefined;
-  const targetClients = resolveSnoozeTargetClients(
-    typeof flags.client === 'string' ? flags.client : 'auto',
-    { cwd, homeDir }
-  );
+  const targetClients = resolveSnoozeTargetClients(typeof flags.client === 'string' ? flags.client : 'auto', {
+    cwd,
+    homeDir
+  });
   const storeOptsFor = (client) => ({ cwd, homeDir, client });
-  const rawArg = String(positionals[1] ?? '').trim().toLowerCase();
+  const rawArg = String(positionals[1] ?? '')
+    .trim()
+    .toLowerCase();
 
   if (flags.clear || rawArg === 'off' || rawArg === 'resume' || rawArg === 'clear') {
     const results = targetClients.map((client) => ({
@@ -835,9 +811,7 @@ async function handlePause(positionals, flags, io) {
       io.stdout.write(JSON.stringify(payload, null, 2) + '\n');
     } else {
       io.stdout.write(
-        clearedAny
-          ? `Burnoff soft pause cleared (${targetClients.join(', ')}).\n`
-          : 'No active Burnoff soft pause.\n'
+        clearedAny ? `Burnoff soft pause cleared (${targetClients.join(', ')}).\n` : 'No active Burnoff soft pause.\n'
       );
     }
     return 0;
@@ -850,9 +824,7 @@ async function handlePause(positionals, flags, io) {
     }));
     const activeEntry = statuses.find((s) => s.active) || statuses[0];
     if (flags.json) {
-      io.stdout.write(
-        JSON.stringify({ ok: true, active: Boolean(activeEntry?.active), statuses }, null, 2) + '\n'
-      );
+      io.stdout.write(JSON.stringify({ ok: true, active: Boolean(activeEntry?.active), statuses }, null, 2) + '\n');
     } else if (activeEntry?.active) {
       const remMins = Math.max(1, Math.ceil((activeEntry.remainingMs || 0) / 60_000));
       io.stdout.write(
@@ -916,7 +888,9 @@ async function handlePreview(flags, io) {
 }
 
 async function handleHook(positionals, _flags, io) {
-  const target = String(positionals[1] || '').trim().toLowerCase();
+  const target = String(positionals[1] || '')
+    .trim()
+    .toLowerCase();
   const HOOK_HANDLERS = {
     pre: { modPath: '../hooks/pre-tool-use.mjs', fn: 'executePreToolUseCli' },
     post: { modPath: '../hooks/post-tool-use.mjs', fn: 'executePostToolUseCli' },

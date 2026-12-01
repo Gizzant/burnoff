@@ -102,7 +102,10 @@ test('BO-MCP-06 (#2812): scans capabilities.tools.listChanged & runtime notifica
     assert.ok(mcp06.some((l) => l.message.includes('dynSrv')));
     assert.ok(mcp06.some((l) => l.message.includes('dynManifest')));
     assert.ok(mcp06.some((l) => l.message.includes('rtSrv')));
-    assert.equal(mcp06.some((l) => l.message.includes('offSrv')), false);
+    assert.equal(
+      mcp06.some((l) => l.message.includes('offSrv')),
+      false
+    );
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(ws, { recursive: true, force: true });
@@ -191,10 +194,7 @@ test('Antigravity Turn-0 parity: BO-CFG-01 harness, BO-MCP-05, BO-MCP-06, BO-MCP
   const ws = makeTmp('burnoff-ag-parity-ws-');
   try {
     fs.mkdirSync(path.join(home, '.gemini', 'config', 'plugins', 'demo-plugin'), { recursive: true });
-    writeText(
-      path.join(ws, '.agents', 'hooks.json'),
-      '// JSONC comment\n{\n  "hooks": {}\n}\n'
-    );
+    writeText(path.join(ws, '.agents', 'hooks.json'), '// JSONC comment\n{\n  "hooks": {}\n}\n');
     writeJson(path.join(ws, '.agents', 'mcp_config.json'), {
       mcpServers: {
         very_long_antigravity_mcp_server_alias_name: {

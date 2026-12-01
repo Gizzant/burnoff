@@ -125,10 +125,7 @@ export function detectStructuralBoundaries(lines = [], { filePath = '' } = {}) {
  * @param {{ filePath?: string, maxLimit?: number, minLimit?: number }} [options={}]
  * @returns {{ endLine: number, snapped: boolean, usedFallback: boolean, boundaryCount: number }}
  */
-export function chooseStructuralClampEndLine(
-  lines = [],
-  { filePath = '', maxLimit = 250, minLimit = 15 } = {}
-) {
+export function chooseStructuralClampEndLine(lines = [], { filePath = '', maxLimit = 250, minLimit = 15 } = {}) {
   const list = Array.isArray(lines) ? lines : [];
   const floorMin = Math.max(1, Number(minLimit) || 15);
   const rawMax = Math.max(1, Math.min(Number(maxLimit) || 250, list.length || Number(maxLimit) || 250));

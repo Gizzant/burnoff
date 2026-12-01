@@ -6,11 +6,7 @@ import path from 'node:path';
 import { runAntigravityStartupAudit } from '../src/cli/startup-audit.mjs';
 import { scanAntigravityTelemetrySummary } from '../src/cli/startup-audit/telemetry-scan.mjs';
 import { formatAntigravityStartupAuditReport } from '../src/cli/startup-audit/formatter.mjs';
-import {
-  formatUsageProbeReport,
-  parseAntigravityUsageOutput,
-  probeAntigravityUsage
-} from '../src/cli/usage-probe.mjs';
+import { formatUsageProbeReport, parseAntigravityUsageOutput, probeAntigravityUsage } from '../src/cli/usage-probe.mjs';
 import { runCli } from '../bin/burnoff.mjs';
 import { readLatestTranscriptTailMeta } from '../src/guards/prefix-guard.mjs';
 import { runPreToolUseHook } from '../src/guards/pre-tool-engine.mjs';
@@ -153,7 +149,10 @@ test('Item 6: scanAntigravityTelemetrySummary measures cold subagent step-1 inpu
     assert.match(cfg26.message, /2 global skill\(s\) and 1 plugin\(s\)/);
 
     const formatted = formatAntigravityStartupAuditReport(agAudit);
-    assert.match(formatted, /Cold Subagents \[info\]: 3 spawn\(s\), median 18,200 step-1 input tok \(2 skills, 1 plugins\)/);
+    assert.match(
+      formatted,
+      /Cold Subagents \[info\]: 3 spawn\(s\), median 18,200 step-1 input tok \(2 skills, 1 plugins\)/
+    );
     assert.match(formatted, /\[info\] BO-CFG-26: Cold Subagent Prompt Tax \(BO-CFG-26\):/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -179,7 +178,7 @@ test('Item 7: parseAntigravityUsageOutput, probeAntigravityUsage, and CLI probe-
   assert.equal(noisy.weeklyRemainingFraction, 0.88);
 
   const snapshots = [
-    JSON.stringify({ five_hour: { remaining_fraction: 0.81 }, weekly: { remaining_fraction: 0.90 } }),
+    JSON.stringify({ five_hour: { remaining_fraction: 0.81 }, weekly: { remaining_fraction: 0.9 } }),
     JSON.stringify({ five_hour: { remaining_fraction: 0.74 }, weekly: { remaining_fraction: 0.92 } }),
     JSON.stringify({ five_hour: { remaining_fraction: 0.77 }, weekly: { remaining_fraction: 0.91 } })
   ];
@@ -202,7 +201,11 @@ test('Item 7: parseAntigravityUsageOutput, probeAntigravityUsage, and CLI probe-
 
   let helpOut = '';
   const code = await runCli(['probe-usage', '--help'], {
-    stdout: { write: (s) => { helpOut += s; } },
+    stdout: {
+      write: (s) => {
+        helpOut += s;
+      }
+    },
     stderr: { write: () => {} }
   });
   assert.equal(code, 0);

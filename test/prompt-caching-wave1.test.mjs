@@ -571,7 +571,10 @@ test('#10 PostToolUse emits updatedToolOutput for short Bash, Grep (tier1Active)
     tool_input: { file_path: '/home/u/.claude/projects/p/sess.jsonl' },
     tool_response: 'x-anthropic-billing-header: cch=123ab'
   });
-  assert.equal(jsonlRead.hookSpecificOutput?.updatedToolOutput, 'x-anthropic-billing-header: cch=[REDACTED:BILLING_HASH]');
+  assert.equal(
+    jsonlRead.hookSpecificOutput?.updatedToolOutput,
+    'x-anthropic-billing-header: cch=[REDACTED:BILLING_HASH]'
+  );
 
   const normalRead = runPostToolUseHook({
     hook_event_name: 'PostToolUse',

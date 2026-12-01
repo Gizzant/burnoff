@@ -229,7 +229,10 @@ test('Phase 4 Step 2: DET-06 & DET-07 allow <=48 KB / <=500-line .md/.txt off-cl
     // 1. 350-line (~28 KB) .md and .txt allowed off-cliff by both DET-06 and DET-07
     const mediumMd = path.join(tmpDir, 'spec.md');
     const mediumTxt = path.join(tmpDir, 'notes.txt');
-    const medLines = Array.from({ length: 350 }, (_, i) => `- Line ${i + 1}: specification details padding text here abcdefghijklmnop`);
+    const medLines = Array.from(
+      { length: 350 },
+      (_, i) => `- Line ${i + 1}: specification details padding text here abcdefghijklmnop`
+    );
     const medText = medLines.join('\n');
     const medBytes = Buffer.byteLength(medText, 'utf8');
     assert.ok(medBytes > 16_384 && medBytes < 49_152, `Expected 16KB < ${medBytes} < 48KB`);
@@ -267,7 +270,9 @@ test('Phase 4 Step 2: DET-06 & DET-07 allow <=48 KB / <=500-line .md/.txt off-cl
     const bigMd = path.join(tmpDir, 'LARGE_SPEC.md');
     fs.writeFileSync(
       bigMd,
-      Array.from({ length: 620 }, (_, i) => `- Section line ${i + 1}: long architecture specification details`).join('\n'),
+      Array.from({ length: 620 }, (_, i) => `- Section line ${i + 1}: long architecture specification details`).join(
+        '\n'
+      ),
       'utf8'
     );
     const bigMdClamp = evaluateShieldReadGuard({
@@ -285,7 +290,10 @@ test('Phase 4 Step 2: DET-06 & DET-07 allow <=48 KB / <=500-line .md/.txt off-cl
     const shortMd = path.join(tmpDir, 'CLIFF_SPEC.md');
     fs.writeFileSync(
       shortMd,
-      Array.from({ length: 200 }, (_, i) => `- Short cliff line ${i + 1}: padded specification bullet point value xyz123`).join('\n'),
+      Array.from(
+        { length: 200 },
+        (_, i) => `- Short cliff line ${i + 1}: padded specification bullet point value xyz123`
+      ).join('\n'),
       'utf8'
     );
     const cliffClamp = evaluateShieldReadGuard({
@@ -304,7 +312,9 @@ test('Phase 4 Step 2: DET-06 & DET-07 allow <=48 KB / <=500-line .md/.txt off-cl
     const buildLog = path.join(tmpDir, 'build.log');
     fs.writeFileSync(
       buildLog,
-      Array.from({ length: 350 }, (_, i) => `2026-11-30 INFO log row ${i + 1}: compilation output line details`).join('\n'),
+      Array.from({ length: 350 }, (_, i) => `2026-11-30 INFO log row ${i + 1}: compilation output line details`).join(
+        '\n'
+      ),
       'utf8'
     );
     const logClamp = evaluateShieldReadGuard({
@@ -353,7 +363,10 @@ test('Phase 4 Step 3: CI gate defaults to advisory (WARN/exit 0) while --strict 
     assert.equal(missingWarn.violations.length, 0);
     assert.ok(missingWarn.notices.some((n) => n.code === 'MISSING_TRANSCRIPTS'));
     assert.ok(missingWarn.annotations.some((a) => a.startsWith('::warning ') && a.includes('MISSING_TRANSCRIPTS')));
-    assert.equal(missingWarn.annotations.some((a) => a.startsWith('::error ')), false);
+    assert.equal(
+      missingWarn.annotations.some((a) => a.startsWith('::error ')),
+      false
+    );
 
     // 2. Missing transcripts in CI with --strict -> FAIL / exit 1 + ::error
     const missingStrict = evaluateCiBudgetGate({

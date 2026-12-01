@@ -3,16 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {
-  classifyAntigravityCheckpoint,
-  parseAntigravityTranscript
-} from '../src/storage/antigravity-parser.mjs';
+import { classifyAntigravityCheckpoint, parseAntigravityTranscript } from '../src/storage/antigravity-parser.mjs';
 import { mergeAntigravitySessionSources } from '../src/storage/telemetry-metrics.mjs';
-import {
-  auditClaudeSessions,
-  detectSerialReadTriangles,
-  formatAuditReport
-} from '../src/cli/audit.mjs';
+import { auditClaudeSessions, detectSerialReadTriangles, formatAuditReport } from '../src/cli/audit.mjs';
 import { runAntigravityStartupAudit } from '../src/cli/startup-audit.mjs';
 import { scanAntigravityCustomAgentSpecs } from '../src/cli/startup-audit/telemetry-scan.mjs';
 import { evaluateSubagentModelInheritance, writeBreakerStateSnapshot } from '../src/guards/loop-breaker.mjs';
@@ -99,7 +92,10 @@ test('Item 5: parseAntigravityTranscript counts only compaction checkpoints and 
     const parsed = parseAntigravityTranscript(browserTranscript);
     assert.equal(parsed.compactionCheckpoints, 0);
     assert.equal(parsed.browserCheckpoints, 3);
-    assert.equal(parsed.steps.every((s) => s.hadCompactionBefore === false), true);
+    assert.equal(
+      parsed.steps.every((s) => s.hadCompactionBefore === false),
+      true
+    );
 
     const browserAudit = auditClaudeSessions({ sessionPath: browserTranscript });
     assert.equal(browserAudit.sessions[0].compactionCycles, 0);
@@ -112,13 +108,41 @@ test('Item 5: parseAntigravityTranscript counts only compaction checkpoints and 
     const compactTranscript = path.join(convDir, 'compact.jsonl');
     const compactRows = [
       { step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>Long session</USER_REQUEST>' },
-      { step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-carbon', input_tokens: 5000, cache_read_tokens: 500000, output_tokens: 500 },
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        model: 'gemini-4-carbon',
+        input_tokens: 5000,
+        cache_read_tokens: 500000,
+        output_tokens: 500
+      },
       { step_index: 2, type: 'CHECKPOINT', content: '# Resuming from a compaction\nCycle 1' },
-      { step_index: 3, type: 'PLANNER_RESPONSE', model: 'gemini-4-carbon', input_tokens: 3000, cache_read_tokens: 80000, output_tokens: 300 },
+      {
+        step_index: 3,
+        type: 'PLANNER_RESPONSE',
+        model: 'gemini-4-carbon',
+        input_tokens: 3000,
+        cache_read_tokens: 80000,
+        output_tokens: 300
+      },
       { step_index: 4, type: 'CHECKPOINT', content: '# Resuming from a compaction\nCycle 2' },
-      { step_index: 5, type: 'PLANNER_RESPONSE', model: 'gemini-4-carbon', input_tokens: 3000, cache_read_tokens: 90000, output_tokens: 300 },
+      {
+        step_index: 5,
+        type: 'PLANNER_RESPONSE',
+        model: 'gemini-4-carbon',
+        input_tokens: 3000,
+        cache_read_tokens: 90000,
+        output_tokens: 300
+      },
       { step_index: 6, type: 'CHECKPOINT', content: '# Resuming from a compaction\nCycle 3' },
-      { step_index: 7, type: 'PLANNER_RESPONSE', model: 'gemini-4-carbon', input_tokens: 3000, cache_read_tokens: 85000, output_tokens: 300 }
+      {
+        step_index: 7,
+        type: 'PLANNER_RESPONSE',
+        model: 'gemini-4-carbon',
+        input_tokens: 3000,
+        cache_read_tokens: 85000,
+        output_tokens: 300
+      }
     ];
     fs.writeFileSync(compactTranscript, compactRows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
 
@@ -128,7 +152,10 @@ test('Item 5: parseAntigravityTranscript counts only compaction checkpoints and 
     assert.equal(compactAudit.sessions[0].peakPromptTokens, 505000);
     assert.equal(compactAudit.compactionAudit.flaggedSessions.length, 1);
     const formattedWarn = formatAuditReport(compactAudit);
-    assert.match(formattedWarn, /Compaction Warn:\s*\[BO-CMP-02\] 1 session\(s\) hit >= 3 compaction cycles \(max 3 cycles, peak 505\.0k tok\)/);
+    assert.match(
+      formattedWarn,
+      /Compaction Warn:\s*\[BO-CMP-02\] 1 session\(s\) hit >= 3 compaction cycles \(max 3 cycles, peak 505\.0k tok\)/
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -141,14 +168,44 @@ test('Item 5: mergeAntigravitySessionSources deduplicates SQLite stepType=23 and
       ok: true,
       trajectoryType: 'cascade',
       steps: [
-        { idx: 1, stepType: 15, inputTokens: 4000, cacheReadTokens: 100000, outputTokens: 200, hadCompactionBefore: false },
-        { idx: 3, stepType: 15, inputTokens: 3000, cacheReadTokens: 40000, outputTokens: 200, hadCompactionBefore: true }
+        {
+          idx: 1,
+          stepType: 15,
+          inputTokens: 4000,
+          cacheReadTokens: 100000,
+          outputTokens: 200,
+          hadCompactionBefore: false
+        },
+        {
+          idx: 3,
+          stepType: 15,
+          inputTokens: 3000,
+          cacheReadTokens: 40000,
+          outputTokens: 200,
+          hadCompactionBefore: true
+        }
       ]
     },
     transcriptParsed: {
       steps: [
-        { stepIndex: 1, model: 'gemini-4-carbon', hadCompactionBefore: false, freshInputTokens: 4000, cacheReadTokens: 100000, outputTokens: 200, toolCalls: [] },
-        { stepIndex: 3, model: 'gemini-4-carbon', hadCompactionBefore: true, freshInputTokens: 3000, cacheReadTokens: 40000, outputTokens: 200, toolCalls: [] }
+        {
+          stepIndex: 1,
+          model: 'gemini-4-carbon',
+          hadCompactionBefore: false,
+          freshInputTokens: 4000,
+          cacheReadTokens: 100000,
+          outputTokens: 200,
+          toolCalls: []
+        },
+        {
+          stepIndex: 3,
+          model: 'gemini-4-carbon',
+          hadCompactionBefore: true,
+          freshInputTokens: 3000,
+          cacheReadTokens: 40000,
+          outputTokens: 200,
+          toolCalls: []
+        }
       ]
     }
   });
@@ -159,8 +216,22 @@ test('Item 5: mergeAntigravitySessionSources deduplicates SQLite stepType=23 and
   try {
     const shrinkFile = path.join(tmpDir, 'shrink.jsonl');
     const shrinkRows = [
-      { step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-carbon', input_tokens: 5000, cache_read_tokens: 195000, output_tokens: 300 },
-      { step_index: 2, type: 'PLANNER_RESPONSE', model: 'gemini-4-carbon', input_tokens: 3000, cache_read_tokens: 47000, output_tokens: 300 }
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        model: 'gemini-4-carbon',
+        input_tokens: 5000,
+        cache_read_tokens: 195000,
+        output_tokens: 300
+      },
+      {
+        step_index: 2,
+        type: 'PLANNER_RESPONSE',
+        model: 'gemini-4-carbon',
+        input_tokens: 3000,
+        cache_read_tokens: 47000,
+        output_tokens: 300
+      }
     ];
     fs.writeFileSync(shrinkFile, shrinkRows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
 
@@ -222,28 +293,34 @@ test('Item 1: audit headlines Cache Re-Reads USD + share % and detects serial si
     const claudeFile = path.join(tmpDir, 'claude-serial.jsonl');
     const claudeLines = [];
     for (let i = 0; i < 8; i += 1) {
-      claudeLines.push(JSON.stringify({
-        type: 'assistant',
-        timestamp: `2026-11-30T10:0${i}:00Z`,
-        message: {
-          model: 'claude-sonnet-5-5',
-          usage: {
-            input_tokens: 500,
-            cache_creation_input_tokens: 0,
-            cache_read_input_tokens: 70000 + i * 2000,
-            output_tokens: 120
-          },
-          content: [{ type: 'tool_use', id: `tu_${i}`, name: i % 2 === 0 ? 'Read' : 'Grep', input: { file_path: 'src/a.js' } }]
-        }
-      }));
-      claudeLines.push(JSON.stringify({
-        type: 'user',
-        timestamp: `2026-11-30T10:0${i}:05Z`,
-        message: {
-          role: 'user',
-          content: [{ type: 'tool_result', tool_use_id: `tu_${i}`, content: 'ok' }]
-        }
-      }));
+      claudeLines.push(
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: `2026-11-30T10:0${i}:00Z`,
+          message: {
+            model: 'claude-sonnet-5-5',
+            usage: {
+              input_tokens: 500,
+              cache_creation_input_tokens: 0,
+              cache_read_input_tokens: 70000 + i * 2000,
+              output_tokens: 120
+            },
+            content: [
+              { type: 'tool_use', id: `tu_${i}`, name: i % 2 === 0 ? 'Read' : 'Grep', input: { file_path: 'src/a.js' } }
+            ]
+          }
+        })
+      );
+      claudeLines.push(
+        JSON.stringify({
+          type: 'user',
+          timestamp: `2026-11-30T10:0${i}:05Z`,
+          message: {
+            role: 'user',
+            content: [{ type: 'tool_result', tool_use_id: `tu_${i}`, content: 'ok' }]
+          }
+        })
+      );
     }
     fs.writeFileSync(claudeFile, claudeLines.join('\n') + '\n', 'utf8');
 
@@ -257,7 +334,10 @@ test('Item 1: audit headlines Cache Re-Reads USD + share % and detects serial si
     const text = formatAuditReport(report);
     assert.match(text, /Cache Re-Reads\s*:\s*\$\d+\.\d{4} \(\d+(?:\.\d+)?% of est\. cost;/);
     assert.match(text, /worst: claude-seria/);
-    assert.match(text, /Read Triangle\s*:\s*\[BO-READ-01\] 1 serial single-read streak\(s\) across 1 session\(s\) \(max 8 turns >= 50k prefix/);
+    assert.match(
+      text,
+      /Read Triangle\s*:\s*\[BO-READ-01\] 1 serial single-read streak\(s\) across 1 session\(s\) \(max 8 turns >= 50k prefix/
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -300,10 +380,7 @@ test('Item 4: Antigravity startup audit flags lookup subagents inheriting model 
 
     const specScan = scanAntigravityCustomAgentSpecs({ homeDir: tmpHome, cwd: tmpCwd });
     assert.equal(specScan.totalAgents, 5);
-    assert.deepEqual(
-      specScan.inheritModelCandidates.map((a) => a.name).sort(),
-      ['code-search', 'log-scout']
-    );
+    assert.deepEqual(specScan.inheritModelCandidates.map((a) => a.name).sort(), ['code-search', 'log-scout']);
 
     const audit = runAntigravityStartupAudit({ homeDir: tmpHome, cwd: tmpCwd });
     const boCfg24 = audit.lints.find((l) => l.ruleId === 'BO-CFG-24');

@@ -43,7 +43,9 @@ function collectClaudeMcpServers({ workspacePath, claudeJsonParsed }) {
       const normWs = path.resolve(workspacePath).replace(/\\/g, '/').toLowerCase();
       for (const [projKey, projCfg] of Object.entries(projects)) {
         if (!projCfg || typeof projCfg !== 'object') continue;
-        const normKey = String(projKey || '').replace(/\\/g, '/').toLowerCase();
+        const normKey = String(projKey || '')
+          .replace(/\\/g, '/')
+          .toLowerCase();
         if (normKey === normWs && projCfg.mcpServers) {
           addMap(projCfg.mcpServers, `~/.claude.json#projects[${projKey}]`);
         }
@@ -93,8 +95,8 @@ function evaluateClaudeEagerMcpGate({
   const discovered = collectClaudeMcpServers({ workspacePath: paths.cwd, claudeJsonParsed });
   const isSshSession = Boolean(
     (env?.SSH_CONNECTION && String(env.SSH_CONNECTION).trim()) ||
-      (env?.SSH_TTY && String(env.SSH_TTY).trim()) ||
-      (env?.SSH_CLIENT && String(env.SSH_CLIENT).trim())
+    (env?.SSH_TTY && String(env.SSH_TTY).trim()) ||
+    (env?.SSH_CLIENT && String(env.SSH_CLIENT).trim())
   );
   const gatewayVerified =
     gatewaySupportsToolSearch === true ||
@@ -224,12 +226,12 @@ export function evaluateMcpProxyAndMetaToolCoaching({
   const proxyLooksLikeMcpGateway = /mcp|proxy|gateway|router/i.test(String(baseUrl || ''));
   const proxyCacheBackfireTrap = Boolean(
     harness === 'claude-code' &&
-      isLocalhostProxy &&
-      !gatewayVerified &&
-      !toolSearchDisabled &&
-      !disableExperimentalBetas &&
-      !isSshSession &&
-      (configuredServerCount > 0 || proxyLooksLikeMcpGateway)
+    isLocalhostProxy &&
+    !gatewayVerified &&
+    !toolSearchDisabled &&
+    !disableExperimentalBetas &&
+    !isSshSession &&
+    (configuredServerCount > 0 || proxyLooksLikeMcpGateway)
   );
 
   const meetsCoarseThreshold =
@@ -241,8 +243,7 @@ export function evaluateMcpProxyAndMetaToolCoaching({
   let coachingNote = null;
 
   if (proxyCacheBackfireTrap) {
-    coachingNote =
-      `CACHE-BACKFIRE TRAP (BO-MCP-10): Localhost ANTHROPIC_BASE_URL proxy (${baseUrl}) wraps an otherwise native-deferred Claude Code setup, risking #95087 beta-header stripping (forcing eager MCP fallback) and extra proxy latency. Unset ANTHROPIC_BASE_URL to restore native ToolSearch deferral, or set BURNOFF_GATEWAY_VERIFIED_TOOL_SEARCH=1 if verified.`;
+    coachingNote = `CACHE-BACKFIRE TRAP (BO-MCP-10): Localhost ANTHROPIC_BASE_URL proxy (${baseUrl}) wraps an otherwise native-deferred Claude Code setup, risking #95087 beta-header stripping (forcing eager MCP fallback) and extra proxy latency. Unset ANTHROPIC_BASE_URL to restore native ToolSearch deferral, or set BURNOFF_GATEWAY_VERIFIED_TOOL_SEARCH=1 if verified.`;
     lints.push({
       ruleId: 'BO-MCP-10',
       kind: 'proxy_cache_backfire',
@@ -254,8 +255,7 @@ export function evaluateMcpProxyAndMetaToolCoaching({
         'Remove unnecessary local ANTHROPIC_BASE_URL MCP proxies when native Claude Code ToolSearch deferral is available.'
     });
   } else if (coarseMetaToolCoaching) {
-    coachingNote =
-      `Eager MCP Coarse Meta-Tool Coaching (BO-MCP-10): Eager schema loading active (${configuredServerCount} servers, ~${Number(startupTaxTokensPerTurn || 0).toLocaleString('en-US')} est. tok/turn). Consolidate fine-grained MCP tools into coarse progressive-disclosure meta-tools or disable unused servers between sessions.`;
+    coachingNote = `Eager MCP Coarse Meta-Tool Coaching (BO-MCP-10): Eager schema loading active (${configuredServerCount} servers, ~${Number(startupTaxTokensPerTurn || 0).toLocaleString('en-US')} est. tok/turn). Consolidate fine-grained MCP tools into coarse progressive-disclosure meta-tools or disable unused servers between sessions.`;
     lints.push({
       ruleId: 'BO-MCP-10',
       kind: 'eager_coarse_meta_tool',
@@ -340,7 +340,10 @@ export function scanMcpToolNameLengthViolations({
   if (includeClaudeDefaults) {
     const projMcp = parseJsoncReadOnly(path.join(workspacePath, '.mcp.json'));
     if (projMcp.parseOk && projMcp.parsed && typeof projMcp.parsed === 'object') {
-      inspectServerMap(projMcp.parsed.mcpServers || projMcp.parsed.servers || projMcp.parsed, projMcp.path.replace(/\\/g, '/'));
+      inspectServerMap(
+        projMcp.parsed.mcpServers || projMcp.parsed.servers || projMcp.parsed,
+        projMcp.path.replace(/\\/g, '/')
+      );
     }
 
     const claudeJson = repoOnly
@@ -353,7 +356,9 @@ export function scanMcpToolNameLengthViolations({
         const normWs = path.resolve(workspacePath).replace(/\\/g, '/').toLowerCase();
         for (const [projKey, projCfg] of Object.entries(projects)) {
           if (!projCfg || typeof projCfg !== 'object') continue;
-          const normKey = String(projKey || '').replace(/\\/g, '/').toLowerCase();
+          const normKey = String(projKey || '')
+            .replace(/\\/g, '/')
+            .toLowerCase();
           if (normKey === normWs && projCfg.mcpServers) {
             inspectServerMap(projCfg.mcpServers, `~/.claude.json#projects[${projKey}]`);
           }
@@ -462,7 +467,9 @@ function collectDisabledMcpServers({
       trackServerMap(projMcp.parsed.mcpServers || projMcp.parsed.servers || projMcp.parsed);
     }
 
-    const claudeJson = homeDir ? parseJsoncReadOnly(path.join(homeDir, '.claude.json')) : { parseOk: false, parsed: null };
+    const claudeJson = homeDir
+      ? parseJsoncReadOnly(path.join(homeDir, '.claude.json'))
+      : { parseOk: false, parsed: null };
     if (claudeJson.parseOk && claudeJson.parsed && typeof claudeJson.parsed === 'object') {
       trackServerMap(claudeJson.parsed.mcpServers);
       const projects = claudeJson.parsed.projects;
@@ -470,7 +477,9 @@ function collectDisabledMcpServers({
         const normWs = path.resolve(workspacePath).replace(/\\/g, '/').toLowerCase();
         for (const [projKey, projCfg] of Object.entries(projects)) {
           if (!projCfg || typeof projCfg !== 'object') continue;
-          const normKey = String(projKey || '').replace(/\\/g, '/').toLowerCase();
+          const normKey = String(projKey || '')
+            .replace(/\\/g, '/')
+            .toLowerCase();
           if (normKey === normWs && projCfg.mcpServers) {
             trackServerMap(projCfg.mcpServers);
           }
@@ -493,9 +502,9 @@ function hasListChangedFlag(doc) {
   if (!doc || typeof doc !== 'object') return false;
   return Boolean(
     doc.capabilities?.tools?.listChanged === true ||
-      doc.result?.capabilities?.tools?.listChanged === true ||
-      doc.tools?.listChanged === true ||
-      doc.listChanged === true
+    doc.result?.capabilities?.tools?.listChanged === true ||
+    doc.tools?.listChanged === true ||
+    doc.listChanged === true
   );
 }
 
@@ -560,7 +569,9 @@ export function scanMcpListChangedCapabilities({
         const normWs = path.resolve(workspacePath).replace(/\\/g, '/').toLowerCase();
         for (const [projKey, projCfg] of Object.entries(projects)) {
           if (!projCfg || typeof projCfg !== 'object') continue;
-          const normKey = String(projKey || '').replace(/\\/g, '/').toLowerCase();
+          const normKey = String(projKey || '')
+            .replace(/\\/g, '/')
+            .toLowerCase();
           if (normKey === normWs && projCfg.mcpServers) {
             inspectConfigMap(projCfg.mcpServers, `~/.claude.json#projects[${projKey}]`);
           }
@@ -573,10 +584,7 @@ export function scanMcpListChangedCapabilities({
     if (!extraPath) continue;
     const extraMcp = parseJsoncReadOnly(extraPath);
     if (extraMcp.parseOk && extraMcp.parsed && typeof extraMcp.parsed === 'object') {
-      inspectConfigMap(
-        extraMcp.parsed.mcpServers || extraMcp.parsed.servers || extraMcp.parsed,
-        extraMcp.path
-      );
+      inspectConfigMap(extraMcp.parsed.mcpServers || extraMcp.parsed.servers || extraMcp.parsed, extraMcp.path);
     }
   }
 
@@ -691,7 +699,6 @@ export function estimateSubagentMcpInstructionsTax({
   };
 }
 
-
 function collectAntigravityCommandSources({ cwd, projectHooks, userHooks, acpAgentCommand = null } = {}) {
   const sources = [];
   if (typeof acpAgentCommand === 'string' && acpAgentCommand.trim()) {
@@ -728,8 +735,4 @@ function collectAntigravityCommandSources({ cwd, projectHooks, userHooks, acpAge
  * Runs Turn-0 startup config, rules-count, and MCP config audit for Google Antigravity.
  */
 
-export {
-  collectClaudeMcpServers,
-  evaluateClaudeEagerMcpGate,
-  collectAntigravityCommandSources
-};
+export { collectClaudeMcpServers, evaluateClaudeEagerMcpGate, collectAntigravityCommandSources };

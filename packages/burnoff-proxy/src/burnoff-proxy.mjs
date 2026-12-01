@@ -121,13 +121,7 @@ export function transformProxyRequestBody(payload, options = {}) {
 
       const toolUseId = typeof block.tool_use_id === 'string' && block.tool_use_id ? block.tool_use_id : '';
       if (typeof block.content === 'string') {
-        const res = transformToolResultText(
-          block.content,
-          toolUseId,
-          isLatestMsg,
-          Boolean(block.cache_control),
-          ctx
-        );
+        const res = transformToolResultText(block.content, toolUseId, isLatestMsg, Boolean(block.cache_control), ctx);
         if (!res.changed) return block;
         msgChanged = true;
         return { ...block, content: res.text };
@@ -184,8 +178,7 @@ export function createBurnoffProxyServer(options = {}) {
   const parsedTarget = new URL(targetUrl);
   const enableFilters = options.enableInlineCliFilters !== false;
   const maxBodyBytes = Number(options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES);
-  const compressedHistory =
-    options.compressedHistory instanceof Map ? options.compressedHistory : new Map();
+  const compressedHistory = options.compressedHistory instanceof Map ? options.compressedHistory : new Map();
 
   const server = http.createServer((req, res) => {
     const chunks = [];
@@ -249,9 +242,7 @@ export function createBurnoffProxyServer(options = {}) {
 
       const forwardHeaders = { ...req.headers };
       forwardHeaders.host = parsedTarget.host;
-      const hadTransferEncoding = Object.keys(forwardHeaders).some(
-        (k) => k.toLowerCase() === 'transfer-encoding'
-      );
+      const hadTransferEncoding = Object.keys(forwardHeaders).some((k) => k.toLowerCase() === 'transfer-encoding');
       if (forwardBody !== rawBody || hadTransferEncoding) {
         deleteHeaderCaseInsensitive(forwardHeaders, 'transfer-encoding');
         deleteHeaderCaseInsensitive(forwardHeaders, 'content-length');

@@ -158,10 +158,20 @@ test('WS2: model/provider matrix for BO-MOD-01, BO-MOD-02 and BO-THK-01 guidance
       prompt: 'Check test output',
       usage: { cache_read_input_tokens: 50_000, input_tokens: 1_000, output_tokens: 500, thinking_tokens: 4_800 }
     });
-    const thk46 = runUserPromptSubmitHook(thkEvent('claude-sonnet-4-6', 'p8-thk46'), { cwd: dir, homeDir: dir, persistState: true, nowMs: 6_000_000 });
+    const thk46 = runUserPromptSubmitHook(thkEvent('claude-sonnet-4-6', 'p8-thk46'), {
+      cwd: dir,
+      homeDir: dir,
+      persistState: true,
+      nowMs: 6_000_000
+    });
     assert.ok(thk46.detectorIds.includes('BO-THK-01'));
     assert.ok((thk46.stdout || '').includes('Do NOT toggle reasoning effort mid-session'));
-    const thk55 = runUserPromptSubmitHook(thkEvent('claude-sonnet-5-5', 'p8-thk55'), { cwd: dir, homeDir: dir, persistState: true, nowMs: 6_000_000 });
+    const thk55 = runUserPromptSubmitHook(thkEvent('claude-sonnet-5-5', 'p8-thk55'), {
+      cwd: dir,
+      homeDir: dir,
+      persistState: true,
+      nowMs: 6_000_000
+    });
     assert.ok(thk55.detectorIds.includes('BO-THK-01'));
     assert.equal((thk55.stdout || '').includes('Do NOT toggle reasoning effort mid-session'), false);
     assert.ok(/\/effort (?:medium|low)/.test(thk55.stdout || ''));
@@ -261,8 +271,17 @@ test('WS5: DET-17 asks only for vague refactor prompts; read-dedup entries expir
   const entry = { recordedAt: now - 1000, recordedTurn: 3 };
   assert.equal(isReadIntervalEntryFresh(entry, { nowMs: now, ttlMs: 600_000, currentTurn: 5, maxTurnGap: 15 }), true);
   assert.equal(isReadIntervalEntryFresh(entry, { nowMs: now, ttlMs: 600_000, currentTurn: 30, maxTurnGap: 15 }), false);
-  assert.equal(isReadIntervalEntryFresh({ recordedAt: now - 700_000, recordedTurn: 3 }, { nowMs: now, ttlMs: 600_000, currentTurn: 4, maxTurnGap: 15 }), false);
-  assert.equal(isReadIntervalEntryFresh(entry, { nowMs: now, ttlMs: 600_000, currentTurn: null, maxTurnGap: 15 }), true);
+  assert.equal(
+    isReadIntervalEntryFresh(
+      { recordedAt: now - 700_000, recordedTurn: 3 },
+      { nowMs: now, ttlMs: 600_000, currentTurn: 4, maxTurnGap: 15 }
+    ),
+    false
+  );
+  assert.equal(
+    isReadIntervalEntryFresh(entry, { nowMs: now, ttlMs: 600_000, currentTurn: null, maxTurnGap: 15 }),
+    true
+  );
 });
 
 test('WS6: model-switch hooks warn, deny on policy, update state, keep read snapshots, and are wired', () => {
@@ -280,7 +299,13 @@ test('WS6: model-switch hooks warn, deny on policy, update state, keep read snap
     );
 
     const pre = runModelSwitchHook(
-      { hook_event_name: 'PreModelSwitch', session_id: 'p8-ms', cwd: dir, from_model: 'claude-opus-4-6', to_model: 'claude-sonnet-4-6' },
+      {
+        hook_event_name: 'PreModelSwitch',
+        session_id: 'p8-ms',
+        cwd: dir,
+        from_model: 'claude-opus-4-6',
+        to_model: 'claude-sonnet-4-6'
+      },
       { cwd: dir, homeDir: dir, persistState: true }
     );
     assert.equal(pre.exitCode, 0);
@@ -290,7 +315,13 @@ test('WS6: model-switch hooks warn, deny on policy, update state, keep read snap
     const denyPolicy = loadBurnoffPolicy(dir);
     denyPolicy.guards = { ...denyPolicy.guards, modelSwitchAction: 'deny' };
     const denied = runModelSwitchHook(
-      { hook_event_name: 'PreModelSwitch', session_id: 'p8-ms', cwd: dir, from_model: 'claude-opus-4-6', to_model: 'claude-sonnet-4-6' },
+      {
+        hook_event_name: 'PreModelSwitch',
+        session_id: 'p8-ms',
+        cwd: dir,
+        from_model: 'claude-opus-4-6',
+        to_model: 'claude-sonnet-4-6'
+      },
       { cwd: dir, homeDir: dir, persistState: true, policy: denyPolicy }
     );
     assert.equal(denied.exitCode, 2);
@@ -298,14 +329,26 @@ test('WS6: model-switch hooks warn, deny on policy, update state, keep read snap
 
     // Post is observational: never blocks, records the new model in state.
     const post = runModelSwitchHook(
-      { hook_event_name: 'PostModelSwitch', session_id: 'p8-ms', cwd: dir, from_model: 'claude-opus-4-6', to_model: 'claude-sonnet-4-6' },
+      {
+        hook_event_name: 'PostModelSwitch',
+        session_id: 'p8-ms',
+        cwd: dir,
+        from_model: 'claude-opus-4-6',
+        to_model: 'claude-sonnet-4-6'
+      },
       { cwd: dir, homeDir: dir, persistState: true, policy: denyPolicy }
     );
     assert.equal(post.exitCode, 0);
 
     // Lifecycle dispatcher routes model-switch events without clearing read snapshots.
     const viaLifecycle = runSessionLifecycleHook(
-      { hook_event_name: 'PostModelSwitch', session_id: 'p8-ms', cwd: dir, from_model: 'claude-sonnet-4-6', to_model: 'claude-opus-4-6' },
+      {
+        hook_event_name: 'PostModelSwitch',
+        session_id: 'p8-ms',
+        cwd: dir,
+        from_model: 'claude-sonnet-4-6',
+        to_model: 'claude-opus-4-6'
+      },
       { cwd: dir, homeDir: dir, persistState: true }
     );
     assert.equal(viaLifecycle.exitCode, 0);

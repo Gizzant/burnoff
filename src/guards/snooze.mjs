@@ -89,7 +89,9 @@ function jsonFileMentionsBurnoff(filePath, { key = null } = {}) {
  * Burnoff hooks installed (project or global), falling back to `claude-code`.
  */
 export function resolveSnoozeTargetClients(clientFlag = 'auto', { cwd = process.cwd(), homeDir = null } = {}) {
-  const raw = String(clientFlag ?? 'auto').trim().toLowerCase();
+  const raw = String(clientFlag ?? 'auto')
+    .trim()
+    .toLowerCase();
   if (raw === 'claude' || raw === 'claude-code') return ['claude-code'];
   if (raw === 'antigravity' || raw === 'ag') return ['antigravity'];
   if (raw === 'both' || raw === 'all') return ['claude-code', 'antigravity'];
@@ -148,7 +150,10 @@ export function pruneExpiredSnoozes(snoozes = [], nowMs = Date.now()) {
 }
 
 function normalizeScopeString(val = '') {
-  return String(val || '').replace(/\\/g, '/').trim().toLowerCase();
+  return String(val || '')
+    .replace(/\\/g, '/')
+    .trim()
+    .toLowerCase();
 }
 
 /**
@@ -190,10 +195,7 @@ function normalizeGrantInput({
   }
   const finiteTtl = Number(ttlMs);
   const safeTtlMs = Number.isFinite(finiteTtl) && finiteTtl > 0 ? finiteTtl : DEFAULT_ALLOW_ONCE_TTL_MS;
-  const remaining =
-    count === null || count === undefined
-      ? null
-      : Math.max(1, Math.floor(Number(count) || 1));
+  const remaining = count === null || count === undefined ? null : Math.max(1, Math.floor(Number(count) || 1));
 
   return {
     id: crypto.randomUUID(),
@@ -225,9 +227,7 @@ export function grantAskSnoozeAtomicSync(
 ) {
   const grant = normalizeGrantInput({ detectorId, scope, count, ttlMs, reason, nowMs });
   const hasSession = typeof sessionId === 'string' && sessionId.trim().length > 0;
-  const targetPath = hasSession
-    ? getBreakerStateFilePath(sessionId, options)
-    : getWorkspaceSnoozeFilePath(options);
+  const targetPath = hasSession ? getBreakerStateFilePath(sessionId, options) : getWorkspaceSnoozeFilePath(options);
 
   withFileLockSync(
     targetPath,
@@ -390,22 +390,12 @@ export function consumeMatchingAskSnoozeAtomicSync(
 
   if (typeof sessionId === 'string' && sessionId.trim().length > 0) {
     const sessPath = getBreakerStateFilePath(sessionId, options);
-    const sessMatch = tryConsumeFromFileSync(
-      sessPath,
-      'session',
-      { detectorId: det, target, nowMs },
-      options
-    );
+    const sessMatch = tryConsumeFromFileSync(sessPath, 'session', { detectorId: det, target, nowMs }, options);
     if (sessMatch) return sessMatch;
   }
 
   const wsPath = getWorkspaceSnoozeFilePath(options);
-  const wsMatch = tryConsumeFromFileSync(
-    wsPath,
-    'workspace',
-    { detectorId: det, target, nowMs },
-    options
-  );
+  const wsMatch = tryConsumeFromFileSync(wsPath, 'workspace', { detectorId: det, target, nowMs }, options);
   if (wsMatch) return wsMatch;
 
   return { matched: false };
@@ -419,23 +409,16 @@ export function parseDurationMs(raw = '15m') {
   if (typeof raw === 'number') {
     return Number.isFinite(raw) && raw > 0 ? Math.round(raw * 60 * 1000) : null;
   }
-  const str = String(raw || '').trim().toLowerCase();
+  const str = String(raw || '')
+    .trim()
+    .toLowerCase();
   if (!str) return null;
   const m = str.match(/^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)?$/);
   if (!m) return null;
   const val = Number(m[1]);
   if (!Number.isFinite(val) || val <= 0) return null;
   const unit = m[2] || 'm';
-  const mult =
-    unit === 'ms'
-      ? 1
-      : unit === 's'
-        ? 1000
-        : unit === 'm'
-          ? 60_000
-          : unit === 'h'
-            ? 3_600_000
-            : 86_400_000;
+  const mult = unit === 'ms' ? 1 : unit === 's' ? 1000 : unit === 'm' ? 60_000 : unit === 'h' ? 3_600_000 : 86_400_000;
   return Math.round(val * mult);
 }
 
@@ -447,9 +430,10 @@ export function setWorkspacePauseAtomicSync(
   { durationMs = DEFAULT_SNOOZE_TTL_MS, reason = '', nowMs = Date.now() } = {},
   options = {}
 ) {
-  const safeMs = Number.isFinite(Number(durationMs)) && Number(durationMs) > 0
-    ? Math.round(Number(durationMs))
-    : DEFAULT_SNOOZE_TTL_MS;
+  const safeMs =
+    Number.isFinite(Number(durationMs)) && Number(durationMs) > 0
+      ? Math.round(Number(durationMs))
+      : DEFAULT_SNOOZE_TTL_MS;
   const targetPath = getWorkspaceSnoozeFilePath(options);
   const pauseRecord = {
     createdAtMs: nowMs,

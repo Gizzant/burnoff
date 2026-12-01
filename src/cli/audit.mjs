@@ -7,10 +7,7 @@
 
 import path from 'node:path';
 import { getHomeDir } from '../config/paths.mjs';
-import {
-  discoverClaudeCodeSessions,
-  parseTranscriptIncremental
-} from '../storage/jsonl-parser.mjs';
+import { discoverClaudeCodeSessions, parseTranscriptIncremental } from '../storage/jsonl-parser.mjs';
 import {
   discoverAntigravityTranscripts,
   isAntigravityTranscriptFile,
@@ -84,9 +81,7 @@ function summarizeParsedSession(meta, parsed, options = {}) {
 
     apiCalls += 1;
     const stepToolCalls = Array.isArray(step.toolCalls) ? step.toolCalls : [];
-    const stepToolCount = Number(
-      step.toolCallsInTurn ?? step.toolUseCount ?? stepToolCalls.length
-    );
+    const stepToolCount = Number(step.toolCallsInTurn ?? step.toolUseCount ?? stepToolCalls.length);
     toolCallsCount += stepToolCount;
     for (const tc of stepToolCalls) {
       if (!tc || !AUDIT_EDIT_TOOL_RE.test(String(tc.name || ''))) continue;
@@ -108,7 +103,7 @@ function summarizeParsedSession(meta, parsed, options = {}) {
     }
     if (
       prevPromptTokens >= 50_000 &&
-      stepPromptTokens <= prevPromptTokens * 0.80 &&
+      stepPromptTokens <= prevPromptTokens * 0.8 &&
       prevPromptTokens - stepPromptTokens >= 20_000 &&
       prevModelForShrink === effectiveModel
     ) {
@@ -144,24 +139,18 @@ function summarizeParsedSession(meta, parsed, options = {}) {
       entrypoint: step.entrypoint || entrypoint || null,
       shapeHash: step.shapeHash || null,
       toolCallsInTurn: Number(
-        step.toolCallsInTurn ??
-          step.toolUseCount ??
-          (Array.isArray(step.toolCalls) ? step.toolCalls.length : 0)
+        step.toolCallsInTurn ?? step.toolUseCount ?? (Array.isArray(step.toolCalls) ? step.toolCalls.length : 0)
       ),
-      contentBlocksSinceBreakpoint: Number(
-        step.contentBlocksSinceBreakpoint ?? step.contentBlockCount ?? 0
-      ),
+      contentBlocksSinceBreakpoint: Number(step.contentBlocksSinceBreakpoint ?? step.contentBlockCount ?? 0),
       appendedPositionsSincePrevCall: Number(step.appendedPositionsSincePrevCall ?? 0),
       cacheTtlTier: step.cacheTtlTier || (w1h > 0 ? '1h' : '5m'),
       speed: step.speed || null,
       serviceTier: step.serviceTier || null,
       stopReason: step.stopReason || null,
       requestedModel: step.requestedModel || null,
-      promptCacheRequested:
-        typeof step.promptCacheRequested === 'boolean' ? step.promptCacheRequested : null,
+      promptCacheRequested: typeof step.promptCacheRequested === 'boolean' ? step.promptCacheRequested : null,
       fallbackCredit: typeof step.fallbackCredit === 'boolean' ? step.fallbackCredit : null,
-      hasCacheUsageFields:
-        typeof step.hasCacheUsageFields === 'boolean' ? step.hasCacheUsageFields : null
+      hasCacheUsageFields: typeof step.hasCacheUsageFields === 'boolean' ? step.hasCacheUsageFields : null
     });
     const val = valuateCall({
       model: effectiveModel,
@@ -221,9 +210,7 @@ function summarizeParsedSession(meta, parsed, options = {}) {
     if (stepTokSum === 0) continue;
     const isModelStep = step.source ? step.source === 'MODEL' : true;
     const stepToolCount = Number(
-      step.toolCallsInTurn ??
-        step.toolUseCount ??
-        (Array.isArray(step.toolCalls) ? step.toolCalls.length : 0)
+      step.toolCallsInTurn ?? step.toolUseCount ?? (Array.isArray(step.toolCalls) ? step.toolCalls.length : 0)
     );
     if (!isModelStep || stepToolCount > 0) continue;
 
@@ -244,15 +231,12 @@ function summarizeParsedSession(meta, parsed, options = {}) {
 
   const editedFilesCount = editedFilesSet.size;
   const avgPromptTokensPerCall = apiCalls > 0 ? Math.round(sumPromptTokens / apiCalls) : 0;
-  const estimatedCostPerCallUsd =
-    apiCalls > 0 ? Number((estimatedCostUsd / apiCalls).toFixed(4)) : 0;
-  const callsPerEditedFile =
-    editedFilesCount > 0 ? Number((apiCalls / editedFilesCount).toFixed(1)) : null;
-  const intermediateNoToolSharePct =
-    apiCalls > 0 ? Number(((intermediateNoToolTurns / apiCalls) * 100).toFixed(1)) : 0;
+  const estimatedCostPerCallUsd = apiCalls > 0 ? Number((estimatedCostUsd / apiCalls).toFixed(4)) : 0;
+  const callsPerEditedFile = editedFilesCount > 0 ? Number((apiCalls / editedFilesCount).toFixed(1)) : null;
+  const intermediateNoToolSharePct = apiCalls > 0 ? Number(((intermediateNoToolTurns / apiCalls) * 100).toFixed(1)) : 0;
   const compactionCycles = explicitCompactionCycles > 0 ? explicitCompactionCycles : heuristicCompactionCycles;
   const compactionCyclesSource =
-    explicitCompactionCycles > 0 ? 'explicit' : (heuristicCompactionCycles > 0 ? 'heuristic_shrink' : 'none');
+    explicitCompactionCycles > 0 ? 'explicit' : heuristicCompactionCycles > 0 ? 'heuristic_shrink' : 'none';
 
   const uncachedAttribution = attributeUncachedTokens(attributionCalls, {
     claudeCodeVersion: options.claudeCodeVersion || null
@@ -260,9 +244,7 @@ function summarizeParsedSession(meta, parsed, options = {}) {
   const stepTimings = steps.map(extractStepTimingMetrics);
   const sessionTelemetry = aggregateTelemetryMetrics({ stepTimings });
 
-  const rawRewindBranches = Array.isArray(parsed?.claudeDag?.rewindBranches)
-    ? parsed.claudeDag.rewindBranches
-    : [];
+  const rawRewindBranches = Array.isArray(parsed?.claudeDag?.rewindBranches) ? parsed.claudeDag.rewindBranches : [];
   const rewindAbandonedTokens = rawRewindBranches.reduce(
     (sum, br) => sum + Math.max(0, Number(br?.abandonedTokens ?? br?.droppedTokens ?? 0)),
     0
@@ -349,18 +331,13 @@ function summarizeParsedSession(meta, parsed, options = {}) {
  * Scans audited Claude Code sessions for custom-gateway cache stripping or dropped cache
  * usage counters (`BO-GW-01`) across consecutive `>= 4,096`-token zero-cache turns.
  */
-export function detectGatewayCacheDiagnostics({
-  sessions = [],
-  env = undefined,
-  homeDir = '',
-  cwd = ''
-} = {}) {
+export function detectGatewayCacheDiagnostics({ sessions = [], env = undefined, homeDir = '', cwd = '' } = {}) {
   const customGatewayUrl = resolveCustomGatewayBaseUrl({ cwd, homeDir, env });
   const diagnostics = [];
 
   for (const s of sessions) {
     if (!s || s.client === 'antigravity') continue;
-    const steps = Array.isArray(s._steps) ? s._steps : (Array.isArray(s.steps) ? s.steps : []);
+    const steps = Array.isArray(s._steps) ? s._steps : Array.isArray(s.steps) ? s.steps : [];
     let curStreak = 0;
     let curMissingUsage = false;
     let curCacheRequested = false;
@@ -393,9 +370,7 @@ export function detectGatewayCacheDiagnostics({
     }
 
     if (bestRun.streak >= 3 && (customGatewayUrl || bestRun.cacheRequested)) {
-      const subType = bestRun.missingUsage
-        ? 'GATEWAY_USAGE_DROPPED'
-        : 'GATEWAY_CACHE_CONTROL_STRIPPED';
+      const subType = bestRun.missingUsage ? 'GATEWAY_USAGE_DROPPED' : 'GATEWAY_CACHE_CONTROL_STRIPPED';
       const targetLabel = customGatewayUrl ? ` (${customGatewayUrl})` : '';
       const message =
         subType === 'GATEWAY_USAGE_DROPPED'
@@ -499,7 +474,15 @@ export function computeGemini4GapHitRates(attributionCalls = []) {
       const curr = currEntry.call;
       if (prevEntry.ts === null || currEntry.ts === null) continue;
       if (!isGemini4ModelName(prev.model, prev.label) || !isGemini4ModelName(curr.model, curr.label)) continue;
-      if (String(prev.model || '').trim().toLowerCase() !== String(curr.model || '').trim().toLowerCase()) continue;
+      if (
+        String(prev.model || '')
+          .trim()
+          .toLowerCase() !==
+        String(curr.model || '')
+          .trim()
+          .toLowerCase()
+      )
+        continue;
       if (curr.hadCompactionBefore || curr.isCompactSummary || curr.isCompactionBoundary) continue;
 
       const gapSec = currEntry.ts - prevEntry.ts;
@@ -527,8 +510,7 @@ export function computeGemini4GapHitRates(attributionCalls = []) {
   for (const band of GEMINI4_GAP_BANDS) {
     const b = bands[band];
     b.hitRatePct = b.turns > 0 ? Number(((b.hits / b.turns) * 100).toFixed(1)) : null;
-    b.tokenHitRatePct =
-      b.promptTokens > 0 ? Number(((b.cacheReadTokens / b.promptTokens) * 100).toFixed(1)) : null;
+    b.tokenHitRatePct = b.promptTokens > 0 ? Number(((b.cacheReadTokens / b.promptTokens) * 100).toFixed(1)) : null;
   }
 
   return { totalPairs, bands };
@@ -548,7 +530,7 @@ export function detectSerialReadTriangles(sessions = [], options = {}) {
 
   for (const s of Array.isArray(sessions) ? sessions : []) {
     if (!s || typeof s !== 'object') continue;
-    const steps = Array.isArray(s._steps) ? s._steps : (Array.isArray(s.steps) ? s.steps : []);
+    const steps = Array.isArray(s._steps) ? s._steps : Array.isArray(s.steps) ? s.steps : [];
     let run = [];
 
     const flushRun = () => {
@@ -611,11 +593,7 @@ export function detectSerialReadTriangles(sessions = [], options = {}) {
     flushRun();
   }
 
-  findings.sort(
-    (a, b) =>
-      b.cacheReadTokensInStreak - a.cacheReadTokensInStreak ||
-      b.streakLength - a.streakLength
-  );
+  findings.sort((a, b) => b.cacheReadTokensInStreak - a.cacheReadTokensInStreak || b.streakLength - a.streakLength);
 
   return {
     ruleId: 'BO-READ-01',
@@ -635,14 +613,13 @@ export function detectSerialReadTriangles(sessions = [], options = {}) {
  * Audits local Claude Code and/or Google Antigravity JSONL transcripts (or a single `--session <path>` file).
  */
 export function auditClaudeSessions(options = {}) {
-  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim()
-    ? options.homeDir.trim()
-    : null;
+  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim() ? options.homeDir.trim() : null;
   const homeDir = explicitHomeDir || getHomeDir();
   const limit = Math.max(1, Number(options.limit ?? 20));
-  const clientOpt = String(options.client || 'auto').trim().toLowerCase();
-  const includeAg =
-    clientOpt === 'antigravity' || clientOpt === 'ag' || clientOpt === 'both' || clientOpt === 'auto';
+  const clientOpt = String(options.client || 'auto')
+    .trim()
+    .toLowerCase();
+  const includeAg = clientOpt === 'antigravity' || clientOpt === 'ag' || clientOpt === 'both' || clientOpt === 'auto';
   let candidates;
   if (options.sessionPath) {
     const abs = path.resolve(options.sessionPath);
@@ -659,12 +636,12 @@ export function auditClaudeSessions(options = {}) {
   } else {
     const includeClaude = clientOpt !== 'antigravity' && clientOpt !== 'ag';
     const claudeList = includeClaude ? discoverClaudeCodeSessions(homeDir, options) : [];
-    const agList = includeAg ? discoverAntigravityTranscripts({ homeDir, cwd: options.cwd, allWorkspaces: options.allWorkspaces }) : [];
+    const agList = includeAg
+      ? discoverAntigravityTranscripts({ homeDir, cwd: options.cwd, allWorkspaces: options.allWorkspaces })
+      : [];
     const daysFilter = Number(options.days);
     const cutoffMs =
-      Number.isFinite(daysFilter) && daysFilter > 0
-        ? (options.nowMs ?? Date.now()) - daysFilter * 86_400_000
-        : null;
+      Number.isFinite(daysFilter) && daysFilter > 0 ? (options.nowMs ?? Date.now()) - daysFilter * 86_400_000 : null;
     candidates = [...claudeList, ...agList]
       .filter((m) => cutoffMs === null || !m.mtimeMs || m.mtimeMs >= cutoffMs)
       .sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0))
@@ -782,13 +759,9 @@ export function auditClaudeSessions(options = {}) {
     }
   );
   totals.thinkingCostSharePct =
-    totals.estimatedCostUsd > 0
-      ? Number(((totals.thinkingCostUsd / totals.estimatedCostUsd) * 100).toFixed(1))
-      : 0;
+    totals.estimatedCostUsd > 0 ? Number(((totals.thinkingCostUsd / totals.estimatedCostUsd) * 100).toFixed(1)) : 0;
   totals.cacheReadShareOfCostPct =
-    totals.estimatedCostUsd > 0
-      ? Number(((totals.cacheReadCostUsd / totals.estimatedCostUsd) * 100).toFixed(1))
-      : 0;
+    totals.estimatedCostUsd > 0 ? Number(((totals.cacheReadCostUsd / totals.estimatedCostUsd) * 100).toFixed(1)) : 0;
   const denom = totals.inputTokens + totals.cacheWriteTokens + totals.cacheReadTokens;
   totals.cacheHitPct = denom > 0 ? Math.round((totals.cacheReadTokens / denom) * 100) : 0;
 
@@ -922,14 +895,8 @@ export function auditClaudeSessions(options = {}) {
   const totalApiCalls = sessions.reduce((a, s) => a + Number(s.apiCalls || 0), 0);
   const totalToolCalls = sessions.reduce((a, s) => a + Number(s.toolCalls || 0), 0);
   const totalEditedFiles = sessions.reduce((a, s) => a + Number(s.editedFilesCount || 0), 0);
-  const totalIntermediateNoToolTurns = sessions.reduce(
-    (a, s) => a + Number(s.intermediateNoToolTurns || 0),
-    0
-  );
-  const totalPromptTokensAcrossCalls = sessions.reduce(
-    (a, s) => a + Number(s._sumPromptTokens || 0),
-    0
-  );
+  const totalIntermediateNoToolTurns = sessions.reduce((a, s) => a + Number(s.intermediateNoToolTurns || 0), 0);
+  const totalPromptTokensAcrossCalls = sessions.reduce((a, s) => a + Number(s._sumPromptTokens || 0), 0);
   const toRoundTripEntry = (s) => ({
     sessionId: s.sessionId,
     sessionTitle: s.sessionTitle || '',
@@ -966,19 +933,14 @@ export function auditClaudeSessions(options = {}) {
     apiCalls: totalApiCalls,
     toolCalls: totalToolCalls,
     editedFiles: totalEditedFiles,
-    callsPerEditedFile:
-      totalEditedFiles > 0 ? Number((totalApiCalls / totalEditedFiles).toFixed(1)) : null,
+    callsPerEditedFile: totalEditedFiles > 0 ? Number((totalApiCalls / totalEditedFiles).toFixed(1)) : null,
     callsPerEditedFileLabel:
       totalEditedFiles > 0 ? `${Number((totalApiCalls / totalEditedFiles).toFixed(1))}` : 'n/a (no edits)',
     intermediateNoToolTurns: totalIntermediateNoToolTurns,
     intermediateNoToolSharePct:
-      totalApiCalls > 0
-        ? Number(((totalIntermediateNoToolTurns / totalApiCalls) * 100).toFixed(1))
-        : 0,
-    avgPromptTokensPerCall:
-      totalApiCalls > 0 ? Math.round(totalPromptTokensAcrossCalls / totalApiCalls) : 0,
-    estimatedCostPerCallUsd:
-      totalApiCalls > 0 ? Number((totals.estimatedCostUsd / totalApiCalls).toFixed(4)) : 0,
+      totalApiCalls > 0 ? Number(((totalIntermediateNoToolTurns / totalApiCalls) * 100).toFixed(1)) : 0,
+    avgPromptTokensPerCall: totalApiCalls > 0 ? Math.round(totalPromptTokensAcrossCalls / totalApiCalls) : 0,
+    estimatedCostPerCallUsd: totalApiCalls > 0 ? Number((totals.estimatedCostUsd / totalApiCalls).toFixed(4)) : 0,
     worstEditedSessions,
     worstReadOnlySessions,
     note: 'Edited file counts reflect edit/write tool calls; edits made via Bash may be undercounted.'
@@ -1152,9 +1114,8 @@ export function formatAuditReport(report = {}) {
   if (perf) {
     const perfParts = [];
     if (perf.medianTtftMs !== null && perf.medianTtftMs !== undefined) {
-      const label = perf.medianTtftMs >= 1000
-        ? `${(perf.medianTtftMs / 1000).toFixed(2)}s`
-        : `${Math.round(perf.medianTtftMs)}ms`;
+      const label =
+        perf.medianTtftMs >= 1000 ? `${(perf.medianTtftMs / 1000).toFixed(2)}s` : `${Math.round(perf.medianTtftMs)}ms`;
       perfParts.push(`TTFT p50=${label}`);
     }
     if (perf.medianTokensPerSec !== null && perf.medianTokensPerSec !== undefined) {
@@ -1326,15 +1287,11 @@ export function formatAuditReport(report = {}) {
   if (gp && Number(gp.totalFires || 0) > 0) {
     lines.push('', `  Guardrail Pressure (${gp.totalFires} fires, from the local fire log):`);
     if (Array.isArray(gp.topRules) && gp.topRules.length > 0) {
-      const ruleText = gp.topRules
-        .map((r) => `${r.ruleId}=${r.fires} (${r.sessions} sess)`)
-        .join(', ');
+      const ruleText = gp.topRules.map((r) => `${r.ruleId}=${r.fires} (${r.sessions} sess)`).join(', ');
       lines.push(`    Top Rules    : ${ruleText}`);
     }
     if (Array.isArray(gp.topTargets) && gp.topTargets.length > 0) {
-      const targetText = gp.topTargets
-        .map((tgt) => `${tgt.target} (${tgt.fires})`)
-        .join(', ');
+      const targetText = gp.topTargets.map((tgt) => `${tgt.target} (${tgt.fires})`).join(', ');
       lines.push(`    Top Targets  : ${targetText}`);
     }
     const retries = gp.retriesAfterBlock;
@@ -1349,9 +1306,7 @@ export function formatAuditReport(report = {}) {
       }
     }
     if (Array.isArray(gp.topSessions) && gp.topSessions.length > 0) {
-      const sessText = gp.topSessions
-        .map((s) => `${String(s.sessionId || '').slice(0, 12)}=${s.fires}`)
-        .join(', ');
+      const sessText = gp.topSessions.map((s) => `${String(s.sessionId || '').slice(0, 12)}=${s.fires}`).join(', ');
       lines.push(`    Top Sessions : ${sessText}`);
     }
   }

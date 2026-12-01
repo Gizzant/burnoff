@@ -237,9 +237,7 @@ export async function runHooksFireMatrix() {
 }
 
 export function formatHooksFireMarkdown(report) {
-  const rows = report.results
-    .map((r) => `| ${r.name} | PASS | ${r.durationMs} ms | \`${r.detail}\` |`)
-    .join('\n');
+  const rows = report.results.map((r) => `| ${r.name} | PASS | ${r.durationMs} ms | \`${r.detail}\` |`).join('\n');
   return [
     '# Burnoff Multi-OS Live Hook Verification (`HOOKS-FIRE.md`)',
     '',

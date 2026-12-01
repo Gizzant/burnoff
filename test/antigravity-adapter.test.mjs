@@ -34,13 +34,7 @@ test('client detection distinguishes Antigravity, Claude Code, and BURNOFF_CLIEN
     }),
     'claude-code'
   );
-  assert.equal(
-    detectClient(
-      { session_id: 'sess-1', tool_name: 'Bash' },
-      { client: 'antigravity' }
-    ),
-    'antigravity'
-  );
+  assert.equal(detectClient({ session_id: 'sess-1', tool_name: 'Bash' }, { client: 'antigravity' }), 'antigravity');
 });
 
 test('Antigravity adapter normalizes both Antigravity 2.0 and IDE v1 tool schemas', () => {
@@ -217,9 +211,7 @@ test('Antigravity PostToolUse drives DET-04 breaker via error field, writes stat
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-ag-state-'));
   const suffix = `${process.pid}-${Date.now()}`;
   const ipcPath =
-    process.platform === 'win32'
-      ? `\\\\.\\pipe\\burnoff-ag-test-${suffix}`
-      : path.join(tmpDir, 'ag.sock');
+    process.platform === 'win32' ? `\\\\.\\pipe\\burnoff-ag-test-${suffix}` : path.join(tmpDir, 'ag.sock');
   const daemon = new BurnoffDaemon({ cwd: tmpDir, homeDir: tmpHome, ipcPath });
   await daemon.listen();
 

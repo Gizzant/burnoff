@@ -183,9 +183,8 @@ export class BurnoffDaemon {
     const handlePreToolUse = async (params = {}) => {
       const event = params.event || params.input || params || {};
       const sessionId = String(event.conversationId || event.session_id || event.sessionId || 'default');
-      const baseOpts = this.options.cwd && !event.cwd
-        ? { persistState: true, cwd: this.options.cwd }
-        : { persistState: true };
+      const baseOpts =
+        this.options.cwd && !event.cwd ? { persistState: true, cwd: this.options.cwd } : { persistState: true };
       const hookOpts = {
         ...baseOpts,
         ...(params.client ? { client: params.client } : {}),
@@ -201,9 +200,8 @@ export class BurnoffDaemon {
     const handlePostToolUse = async (params = {}) => {
       const event = params.event || params.input || params || {};
       const sessionId = String(event.conversationId || event.session_id || event.sessionId || 'default');
-      const baseOpts = this.options.cwd && !event.cwd
-        ? { persistState: true, cwd: this.options.cwd }
-        : { persistState: true };
+      const baseOpts =
+        this.options.cwd && !event.cwd ? { persistState: true, cwd: this.options.cwd } : { persistState: true };
       const hookOpts = {
         ...baseOpts,
         ...(params.client ? { client: params.client } : {}),
@@ -219,9 +217,8 @@ export class BurnoffDaemon {
     const handleUserPromptSubmit = async (params = {}) => {
       const event = params.event || params.input || params || {};
       const sessionId = String(event.conversationId || event.session_id || event.sessionId || 'default');
-      const baseOpts = this.options.cwd && !event.cwd
-        ? { persistState: true, cwd: this.options.cwd }
-        : { persistState: true };
+      const baseOpts =
+        this.options.cwd && !event.cwd ? { persistState: true, cwd: this.options.cwd } : { persistState: true };
       const hookOpts = {
         ...baseOpts,
         ...(params.client ? { client: params.client } : {}),
@@ -260,14 +257,22 @@ export class BurnoffDaemon {
       const timer = setTimeout(() => {
         if (done) return;
         done = true;
-        try { sock.destroy(); } catch { /* ignore: probe timeout cleanup */ }
+        try {
+          sock.destroy();
+        } catch {
+          /* ignore: probe timeout cleanup */
+        }
         probeResolve(false);
       }, 50);
       sock.once('connect', () => {
         if (done) return;
         done = true;
         clearTimeout(timer);
-        try { sock.end(); } catch { /* ignore: probe close */ }
+        try {
+          sock.end();
+        } catch {
+          /* ignore: probe close */
+        }
         probeResolve(true);
       });
       sock.once('error', () => {
@@ -309,9 +314,7 @@ export class BurnoffDaemon {
             const id = msg.id !== undefined ? msg.id : null;
             if (!this._hasValidAuthToken(msg.authToken)) {
               if (!socket.destroyed) {
-                socket.write(
-                  formatJsonRpcError(id, JSON_RPC_ERRORS.INVALID_REQUEST, 'Unauthorized IPC request')
-                );
+                socket.write(formatJsonRpcError(id, JSON_RPC_ERRORS.INVALID_REQUEST, 'Unauthorized IPC request'));
               }
               return;
             }
@@ -340,7 +343,9 @@ export class BurnoffDaemon {
               }
             } catch (execErr) {
               if (!socket.destroyed && id !== null) {
-                socket.write(formatJsonRpcError(id, JSON_RPC_ERRORS.INTERNAL_ERROR, execErr?.message || String(execErr)));
+                socket.write(
+                  formatJsonRpcError(id, JSON_RPC_ERRORS.INTERNAL_ERROR, execErr?.message || String(execErr))
+                );
               }
             }
           },
@@ -354,7 +359,11 @@ export class BurnoffDaemon {
         socket.on('data', (chunk) => parser.feed(chunk));
         socket.on('error', () => {
           this.activeSockets.delete(socket);
-          try { socket.destroy(); } catch { /* ignore: socket destroy on error */ }
+          try {
+            socket.destroy();
+          } catch {
+            /* ignore: socket destroy on error */
+          }
         });
         socket.on('close', () => {
           this.activeSockets.delete(socket);

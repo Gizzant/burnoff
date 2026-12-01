@@ -68,7 +68,9 @@ const PLACEHOLDER_VALUE_RE =
  * Returns true when a matched value looks like documentation/example placeholder text.
  */
 export function isPlaceholderSecretValue(rawVal = '') {
-  const cleaned = String(rawVal || '').trim().replace(/^['"]|['"]$/g, () => '');
+  const cleaned = String(rawVal || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, () => '');
   if (!cleaned || cleaned.length < 8) return true;
   if (PLACEHOLDER_VALUE_RE.test(cleaned)) return true;
   if (/YOUR_API_KEY|EXAMPLE|CHANGEME|PLACEHOLDER|DUMMY|REDACTED|FAKE_KEY|SAMPLE_KEY/i.test(cleaned)) {

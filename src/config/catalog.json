@@ -290,9 +290,7 @@
       "shortLabel": "Gemini 2.5 Flash",
       "family": "flash",
       "generation": "2.5",
-      "aliases": [
-        "gemini-2.5-flash"
-      ],
+      "aliases": ["gemini-2.5-flash"],
       "contextCeiling": 1048576,
       "sharedPoolCeiling": 1048576,
       "operationalSoftCeiling": 200000,
@@ -329,9 +327,7 @@
       "shortLabel": "Gemini 2.5 Flash-Lite",
       "family": "flash",
       "generation": "2.5",
-      "aliases": [
-        "gemini-2.5-flash-lite"
-      ],
+      "aliases": ["gemini-2.5-flash-lite"],
       "contextCeiling": 1048576,
       "sharedPoolCeiling": 1048576,
       "operationalSoftCeiling": 200000,
@@ -368,9 +364,7 @@
       "shortLabel": "Gemini 3.5 Flash-Lite",
       "family": "flash",
       "generation": "3.5",
-      "aliases": [
-        "gemini-3.5-flash-lite"
-      ],
+      "aliases": ["gemini-3.5-flash-lite"],
       "contextCeiling": 1048576,
       "sharedPoolCeiling": 1048576,
       "operationalSoftCeiling": 200000,
@@ -531,10 +525,7 @@
       "shortLabel": "Argon",
       "family": "argon",
       "generation": "4",
-      "aliases": [
-        "gemini-pro-orchestrator-argon",
-        "orchestrator-argon"
-      ],
+      "aliases": ["gemini-pro-orchestrator-argon", "orchestrator-argon"],
       "contextCeiling": 1048576,
       "operationalSoftCeiling": 200000,
       "ratesPer1M": {
@@ -611,10 +602,7 @@
       "shortLabel": "Neon",
       "family": "neon",
       "generation": "4",
-      "aliases": [
-        "gemini-pro-orchestrator-neon",
-        "orchestrator-neon"
-      ],
+      "aliases": ["gemini-pro-orchestrator-neon", "orchestrator-neon"],
       "contextCeiling": 1048576,
       "operationalSoftCeiling": 200000,
       "ratesPer1M": {
@@ -691,10 +679,7 @@
       "shortLabel": "Flash 3.8",
       "family": "flash",
       "generation": "3.8",
-      "aliases": [
-        "gemini-3.8-flash",
-        "gemini-flash"
-      ],
+      "aliases": ["gemini-3.8-flash", "gemini-flash"],
       "contextCeiling": 1000000,
       "operationalSoftCeiling": 200000,
       "ratesPer1M": {
@@ -1301,10 +1286,7 @@
       "shortLabel": "GPT-6.1 Sol",
       "family": "openai-gpt6",
       "generation": "6.1",
-      "aliases": [
-        "gpt-6.1-sol",
-        "openai/gpt-6.1-sol"
-      ],
+      "aliases": ["gpt-6.1-sol", "openai/gpt-6.1-sol"],
       "contextCeiling": 1048576,
       "sharedPoolCeiling": 1048576,
       "operationalSoftCeiling": 200000,
@@ -1332,11 +1314,7 @@
       "shortLabel": "GPT-6.2 Astra",
       "family": "openai-gpt6",
       "generation": "6.2",
-      "aliases": [
-        "gpt-6.2-astra",
-        "openai/gpt-6.2-astra",
-        "openai/gpt-6-2-astra"
-      ],
+      "aliases": ["gpt-6.2-astra", "openai/gpt-6.2-astra", "openai/gpt-6-2-astra"],
       "contextCeiling": 1050000,
       "operationalSoftCeiling": 245000,
       "ratesPer1M": {
@@ -1376,11 +1354,7 @@
       "shortLabel": "GPT-6.2 Sol",
       "family": "openai-gpt6",
       "generation": "6.2",
-      "aliases": [
-        "gpt-6.2-sol",
-        "openai/gpt-6.2-sol",
-        "openai/gpt-6-2-sol"
-      ],
+      "aliases": ["gpt-6.2-sol", "openai/gpt-6.2-sol", "openai/gpt-6-2-sol"],
       "contextCeiling": 1050000,
       "operationalSoftCeiling": 245000,
       "ratesPer1M": {
@@ -1420,11 +1394,7 @@
       "shortLabel": "GPT-6.1 Terra",
       "family": "openai-gpt6",
       "generation": "6.1",
-      "aliases": [
-        "gpt-6.1-terra",
-        "openai/gpt-6.1-terra",
-        "openai/gpt-6-1-terra"
-      ],
+      "aliases": ["gpt-6.1-terra", "openai/gpt-6.1-terra", "openai/gpt-6-1-terra"],
       "contextCeiling": 1050000,
       "operationalSoftCeiling": 245000,
       "ratesPer1M": {
@@ -1463,10 +1433,7 @@
       "shortLabel": "GPT-6 Astra",
       "family": "openai-gpt6",
       "generation": "6",
-      "aliases": [
-        "gpt-6-astra",
-        "openai/gpt-6-astra"
-      ],
+      "aliases": ["gpt-6-astra", "openai/gpt-6-astra"],
       "contextCeiling": 1050000,
       "operationalSoftCeiling": 245000,
       "ratesPer1M": {
@@ -1505,10 +1472,7 @@
       "shortLabel": "GPT-6 Luna",
       "family": "openai-gpt6",
       "generation": "6",
-      "aliases": [
-        "gpt-6-luna",
-        "openai/gpt-6-luna"
-      ],
+      "aliases": ["gpt-6-luna", "openai/gpt-6-luna"],
       "contextCeiling": 1050000,
       "operationalSoftCeiling": 245000,
       "ratesPer1M": {

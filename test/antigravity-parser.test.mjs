@@ -79,9 +79,7 @@ test('antigravity-parser parses real PLANNER_RESPONSE transcripts and integrates
         input_tokens: 2000,
         cache_read_tokens: 15000,
         output_tokens: 350,
-        tool_calls: [
-          { name: 'edit_file', args: { Path: JSON.stringify(targetCodeFile) } }
-        ]
+        tool_calls: [{ name: 'edit_file', args: { Path: JSON.stringify(targetCodeFile) } }]
       })
     ];
     fs.writeFileSync(transcriptFile, lines.join('\n') + '\n', 'utf8');

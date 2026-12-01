@@ -37,8 +37,12 @@ function spawnPreHook(payload, envOverrides = {}) {
     });
     let stdout = '';
     let stderr = '';
-    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
-    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+    child.stdout.on('data', (d) => {
+      stdout += d.toString('utf8');
+    });
+    child.stderr.on('data', (d) => {
+      stderr += d.toString('utf8');
+    });
     child.on('error', reject);
     child.on('close', (code) => {
       resolve({ code, stdout, stderr, elapsedMs: performance.now() - t0 });
@@ -50,14 +54,9 @@ function spawnPreHook(payload, envOverrides = {}) {
 test('BurnoffDaemon enforces FIFO enqueueSessionTask ordering, handles PreToolUse RPC, and benchmarks cold vs warm latency', async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-daemon-bench-'));
   const suffix = `${process.pid}-${Date.now()}`;
-  const ipcPath =
-    process.platform === 'win32'
-      ? `\\\\.\\pipe\\burnoff-test-${suffix}`
-      : path.join(tmpDir, 'd.sock');
+  const ipcPath = process.platform === 'win32' ? `\\\\.\\pipe\\burnoff-test-${suffix}` : path.join(tmpDir, 'd.sock');
   const missingIpcPath =
-    process.platform === 'win32'
-      ? `\\\\.\\pipe\\burnoff-missing-${suffix}`
-      : path.join(tmpDir, 'm.sock');
+    process.platform === 'win32' ? `\\\\.\\pipe\\burnoff-missing-${suffix}` : path.join(tmpDir, 'm.sock');
 
   const smallFile = path.join(tmpDir, 'small.txt');
   fs.writeFileSync(smallFile, 'hello burnoff\n', 'utf8');
@@ -72,13 +71,15 @@ test('BurnoffDaemon enforces FIFO enqueueSessionTask ordering, handles PreToolUs
 
     // FIFO ordering per sessionId
     const order = [];
-    await Promise.all([1, 2, 3, 4].map((n) =>
-      daemon.enqueueSessionTask('serial-sid', async () => {
-        order.push(`s${n}`);
-        await new Promise((r) => setTimeout(r, (5 - n) * 4));
-        order.push(`e${n}`);
-      })
-    ));
+    await Promise.all(
+      [1, 2, 3, 4].map((n) =>
+        daemon.enqueueSessionTask('serial-sid', async () => {
+          order.push(`s${n}`);
+          await new Promise((r) => setTimeout(r, (5 - n) * 4));
+          order.push(`e${n}`);
+        })
+      )
+    );
     assert.deepEqual(order, ['s1', 'e1', 's2', 'e2', 's3', 'e3', 's4', 'e4']);
 
     // PreToolUse RPC verdicts
@@ -103,11 +104,7 @@ test('BurnoffDaemon enforces FIFO enqueueSessionTask ordering, handles PreToolUs
       tool_name: 'Read',
       tool_input: { file_path: smallFile, offset: 1, limit: 20 }
     };
-    const allowed = await tryFastDaemonRpc(
-      'hook.claude.preToolUse',
-      { event: safeReadEvent },
-      { ipcPath }
-    );
+    const allowed = await tryFastDaemonRpc('hook.claude.preToolUse', { event: safeReadEvent }, { ipcPath });
     assert.equal(allowed?.fullVerdict, true);
     assert.equal(allowed?.exitCode, 0);
 
@@ -199,7 +196,10 @@ test('BUG-22: cold daemon probe bails immediately without connectTimeoutMs stall
     );
     const absentElapsedMs = performance.now() - tAbsent0;
     assert.equal(absentRes, null);
-    assert.ok(absentElapsedMs < 80, `Expected <80ms fast bailout with 300ms timeout, got ${absentElapsedMs.toFixed(1)}ms`);
+    assert.ok(
+      absentElapsedMs < 80,
+      `Expected <80ms fast bailout with 300ms timeout, got ${absentElapsedMs.toFixed(1)}ms`
+    );
 
     const markerPath = resolveFastDaemonMarkerPath({ cwd: tmpDir, homeDir: tmpHome });
     if (process.platform === 'win32') {
@@ -255,7 +255,11 @@ test('Rank 3: BurnoffDaemon auto-reaps after idleTimeoutMs and maybeSpawnAutoDae
 
     await new Promise((r) => setTimeout(r, 260));
     assert.equal(daemon.server, null, 'Daemon should auto-reap after idleTimeoutMs');
-    const postPing = await sendDaemonRpc('daemon.ping', {}, { cwd: tmpDir, homeDir: tmpHome, ipcPath, connectTimeoutMs: 25 });
+    const postPing = await sendDaemonRpc(
+      'daemon.ping',
+      {},
+      { cwd: tmpDir, homeDir: tmpHome, ipcPath, connectTimeoutMs: 25 }
+    );
     assert.equal(postPing, null);
 
     // Throttled auto-daemon spawn: only 1 spawn occurs within cooldown window

@@ -49,8 +49,7 @@ const EDIT_WRITE_TOOL_RE =
 const ACTIVE_CODE_EXT_RE =
   /\.(?:mjs|cjs|js|jsx|ts|tsx|py|go|rs|java|kt|kts|cs|cpp|cc|c|rb|php|swift|scala|vue|svelte)$/i;
 
-const TEST_FILE_PATH_RE =
-  /(?:^|\/)(?:tests?|__tests__|spec)(?:\/|$)|\.(?:test|spec)\.[^./]+$|(?:^|\/)test_[^/]+\.py$/i;
+const TEST_FILE_PATH_RE = /(?:^|\/)(?:tests?|__tests__|spec)(?:\/|$)|\.(?:test|spec)\.[^./]+$|(?:^|\/)test_[^/]+\.py$/i;
 
 const VERIFICATION_SHELL_RE =
   /\b(?:npm\s+(?:test|run\s+(?:test|build|lint|check|typecheck)\b)|npx\s+(?:vitest|jest|mocha|tsc|eslint|prettier|playwright|cypress|burnoff\s+(?:doctor|audit))\b|pnpm\s+(?:test|build|lint)|yarn\s+(?:test|build|lint)|node\s+--test\b|pytest\b|python(?:3)?\s+-m\s+(?:pytest|unittest)\b|cargo\s+(?:test|check|build|clippy)\b|go\s+(?:test|vet|build)\b|dotnet\s+(?:test|build)\b|mvn\s+test\b|gradle\s+test\b|tsc\b|eslint\b|ruff\b|mypy\b|git\s+(?:stash|commit|status|diff)\b)/i;
@@ -64,8 +63,12 @@ const EXEMPT_MCP_CONFIG_RE = /^(?:\.mcp\.json|mcp_config\.json)$/i;
  * Resolves the enforcement decision (`allow` | `advisory` | `ask` | `deny`) for Phase 5 detectors.
  */
 export function resolvePhase5Decision(configuredAction = 'ask', guardMode = 'guard') {
-  const mode = String(guardMode || 'guard').trim().toLowerCase();
-  const action = String(configuredAction || 'ask').trim().toLowerCase();
+  const mode = String(guardMode || 'guard')
+    .trim()
+    .toLowerCase();
+  const action = String(configuredAction || 'ask')
+    .trim()
+    .toLowerCase();
 
   if (mode === 'off' || mode === 'disabled') {
     return 'allow';
@@ -96,7 +99,9 @@ export function normalizeEditThrashPath(filePath = '', cwd = '') {
   const raw = String(filePath || '').trim();
   if (!raw) return '';
   const resolved = cwd
-    ? (path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(String(cwd), raw))
+    ? path.isAbsolute(raw)
+      ? path.resolve(raw)
+      : path.resolve(String(cwd), raw)
     : path.resolve(raw);
   return normalizePlatformPathKey(resolved);
 }
@@ -116,7 +121,7 @@ function tokenizeSimpleArgs(segment = '') {
 
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
-    if (ch === '\'' && !inDouble) {
+    if (ch === "'" && !inDouble) {
       inSingle = !inSingle;
       hasToken = true;
       continue;
@@ -149,9 +154,7 @@ function hasBoundingPipeOrRedirect(segment = '') {
   if (/<</.test(segment)) return true;
 
   // Strip fd-duplication / stderr redirection before looking for stdout file redirects (`>` / `>>`).
-  const scrubbed = segment
-    .replace(/\b[12]?>&[12]\b/g, ' ')
-    .replace(/\b2>>?\s*\S+/g, ' ');
+  const scrubbed = segment.replace(/\b[12]?>&[12]\b/g, ' ').replace(/\b2>>?\s*\S+/g, ' ');
   return /(?:^|\s|[^\d])>>?\s*\S+/.test(scrubbed);
 }
 
@@ -212,12 +215,8 @@ function inspectReadBypassSegment(segment, { cwd, maxBytes, maxLines, neverClamp
     }
 
     const isProseDoc = !isArtifactOrLockfile && isProseDocPath(absPath);
-    const effectiveMaxBytes = isProseDoc
-      ? Math.max(maxBytes, DEFAULT_PROSE_DOC_MAX_UNSLICED_BYTES)
-      : maxBytes;
-    const effectiveMaxLines = isProseDoc
-      ? Math.max(maxLines, DEFAULT_PROSE_DOC_MAX_UNSLICED_LINES)
-      : maxLines;
+    const effectiveMaxBytes = isProseDoc ? Math.max(maxBytes, DEFAULT_PROSE_DOC_MAX_UNSLICED_BYTES) : maxBytes;
+    const effectiveMaxLines = isProseDoc ? Math.max(maxLines, DEFAULT_PROSE_DOC_MAX_UNSLICED_LINES) : maxLines;
 
     let lineCount = null;
     if (stat.size <= effectiveMaxBytes && stat.size <= 1_048_576) {
@@ -262,8 +261,9 @@ function inspectUnboundedGitSegment(segment, cwd) {
   if (logMatch) {
     const rest = String(logMatch[1] || '');
     const isBounded =
-      /(?:^|\s)(?:-n\s*\d+|-\d+\b|--max-count(?:=|\s+)\d+|--since\b|--after\b|--until\b|-S\b|-G\b|--grep\b|--walk-reflogs\b|--shortlog\b)/i.test(rest) ||
-      /\S+\.\.\S+/.test(rest);
+      /(?:^|\s)(?:-n\s*\d+|-\d+\b|--max-count(?:=|\s+)\d+|--since\b|--after\b|--until\b|-S\b|-G\b|--grep\b|--walk-reflogs\b|--shortlog\b)/i.test(
+        rest
+      ) || /\S+\.\.\S+/.test(rest);
     if (!isBounded) {
       const isOneline = /(?:^|\s)--oneline\b/i.test(rest);
       return {
@@ -281,8 +281,9 @@ function inspectUnboundedGitSegment(segment, cwd) {
   if (diffMatch) {
     const rest = String(diffMatch[1] || '');
     const hasStatOrSummary =
-      /(?:^|\s)--(?:stat|numstat|shortstat|name-only|name-status|check|quiet|exit-code|summary|dirstat)\b/i.test(rest) ||
-      /(?:^|\s)--\s+\S+/.test(rest);
+      /(?:^|\s)--(?:stat|numstat|shortstat|name-only|name-status|check|quiet|exit-code|summary|dirstat)\b/i.test(
+        rest
+      ) || /(?:^|\s)--\s+\S+/.test(rest);
     if (hasStatOrSummary) return null;
 
     const tokens = tokenizeSimpleArgs(rest);
@@ -320,9 +321,10 @@ function inspectUnboundedContainerLogSegment(segment) {
   if (!/^(?:docker(?:\s+compose)?|docker-compose|kubectl)\s+logs\b/i.test(segment)) {
     return null;
   }
-  const isBounded = /(?:^|\s)(?:--tail(?:=|\s+)\S+|-n\s*\d+|--since(?:=|\s+)\S+|--since-time(?:=|\s+)\S+|--limit-bytes(?:=|\s+)\S+)/i.test(
-    segment
-  );
+  const isBounded =
+    /(?:^|\s)(?:--tail(?:=|\s+)\S+|-n\s*\d+|--since(?:=|\s+)\S+|--since-time(?:=|\s+)\S+|--limit-bytes(?:=|\s+)\S+)/i.test(
+      segment
+    );
   if (isBounded) return null;
 
   return {
@@ -464,9 +466,10 @@ export function evaluateDet07CommandOutputGuard(params = {}) {
     return basePass;
   }
 
-  const normGuardMode = String(guardMode || 'guard').trim().toUpperCase();
-  const isStrictMode =
-    normGuardMode === 'STRICT' || normGuardMode === 'AUTO' || normGuardMode === 'AUTO_PILOT';
+  const normGuardMode = String(guardMode || 'guard')
+    .trim()
+    .toUpperCase();
+  const isStrictMode = normGuardMode === 'STRICT' || normGuardMode === 'AUTO' || normGuardMode === 'AUTO_PILOT';
   const finalDecision =
     resolvedDecision === 'advisory' || (hit.defaultAdvisory && params.action === undefined && !isStrictMode)
       ? 'allow'
@@ -507,8 +510,7 @@ function extractEditPairs(toolName, toolInput = {}, filePath = '', cwd = '') {
       }
     ];
   }
-  const writeContent =
-    toolInput.content ?? toolInput.Content ?? toolInput.CodeContent ?? toolInput.new_source;
+  const writeContent = toolInput.content ?? toolInput.Content ?? toolInput.CodeContent ?? toolInput.new_source;
   if (writeContent !== undefined) {
     let oldText = '';
     if (/^(?:Write|write_file|write_to_file)$/i.test(toolName) && filePath) {
@@ -588,10 +590,8 @@ function countEmptyCatchBlocks(text = '', filePath = '') {
 
 const LAZY_COMMENT_BODY_RE =
   /^\s*(?:\/\/|\/\*|#|<!--|--)\s*(?:\.{2,3}|…)?\s*(?:rest\s+of|existing|remaining|unchanged|omitted|previous|other)\s+(?:the\s+)?(?:code|impl(?:ementation)?|lines|methods|functions|body|logic|handlers|file)\b/i;
-const LAZY_COMMENT_ELLIPSIS_RE =
-  /^\s*(?:\/\/|\/\*|#|<!--|--)\s*(?:\.{2,3}|…)\s*(?:snip|unchanged|omitted|etc\.?)\b/i;
-const STUB_MARKER_RE =
-  /^\s*(?:\/\/|#)\s*stub\b|\b(?:NotImplementedError|TODO:\s*implement)\b/i;
+const LAZY_COMMENT_ELLIPSIS_RE = /^\s*(?:\/\/|\/\*|#|<!--|--)\s*(?:\.{2,3}|…)\s*(?:snip|unchanged|omitted|etc\.?)\b/i;
+const STUB_MARKER_RE = /^\s*(?:\/\/|#)\s*stub\b|\b(?:NotImplementedError|TODO:\s*implement)\b/i;
 
 function countLazyElisionMarkers(text = '') {
   if (!text) return 0;
@@ -688,11 +688,9 @@ export function evaluateDet08EditIntegrityGuard(params = {}) {
   const newSkipsAdded =
     checkTestSkip && countTestWeakeningMarkers(combinedNew) > countTestWeakeningMarkers(combinedOld);
   const newEmptyCatchAdded =
-    checkEmptyCatch &&
-    countEmptyCatchBlocks(combinedNew, normPath) > countEmptyCatchBlocks(combinedOld, normPath);
+    checkEmptyCatch && countEmptyCatchBlocks(combinedNew, normPath) > countEmptyCatchBlocks(combinedOld, normPath);
   const newLazyElisionAdded =
-    checkLazyElision &&
-    countLazyElisionMarkers(combinedNew) > countLazyElisionMarkers(combinedOld);
+    checkLazyElision && countLazyElisionMarkers(combinedNew) > countLazyElisionMarkers(combinedOld);
 
   const oldNonEmpty = countNonEmptyLines(combinedOld);
   const newNonEmpty = countNonEmptyLines(combinedNew);
@@ -731,16 +729,15 @@ export function evaluateDet08EditIntegrityGuard(params = {}) {
   if (severeShrink) activeFlags.push('DESTRUCTIVE_SHRINKAGE');
   if (assertionDrop) activeFlags.push('ASSERTION_COUNT_DROP');
 
-  const subType =
-    assertionDropOnly
-      ? 'ASSERTION_COUNT_DROP'
-      : newSkipsAdded && newEmptyCatchAdded && activeFlags.length === 2
-        ? 'BOTH'
-        : activeFlags.length === 1
-          ? activeFlags[0]
-          : newSkipsAdded && activeFlags.every((f) => f === 'TEST_WEAKENING' || f === 'ASSERTION_COUNT_DROP')
-            ? 'TEST_WEAKENING'
-            : 'MULTI';
+  const subType = assertionDropOnly
+    ? 'ASSERTION_COUNT_DROP'
+    : newSkipsAdded && newEmptyCatchAdded && activeFlags.length === 2
+      ? 'BOTH'
+      : activeFlags.length === 1
+        ? activeFlags[0]
+        : newSkipsAdded && activeFlags.every((f) => f === 'TEST_WEAKENING' || f === 'ASSERTION_COUNT_DROP')
+          ? 'TEST_WEAKENING'
+          : 'MULTI';
 
   const findings = [];
   if (newSkipsAdded) findings.push('skipped/disabled tests (.skip/.only/xit/pytest.skip)');
@@ -801,8 +798,7 @@ export function evaluateDet10FullFileRewriteGuard(params = {}) {
   }
 
   const toolInput = params.toolInput || {};
-  const writeContent =
-    toolInput.content ?? toolInput.Content ?? toolInput.CodeContent ?? toolInput.new_source;
+  const writeContent = toolInput.content ?? toolInput.Content ?? toolInput.CodeContent ?? toolInput.new_source;
   if (typeof writeContent !== 'string' || writeContent.length === 0) {
     return basePass;
   }
@@ -904,9 +900,7 @@ export function evaluateDet09EditThrash(params = {}) {
 
   const fileKey = normalizeEditThrashPath(filePath, params.cwd);
   const historyObj =
-    params.editThrashHistory && typeof params.editThrashHistory === 'object'
-      ? params.editThrashHistory
-      : {};
+    params.editThrashHistory && typeof params.editThrashHistory === 'object' ? params.editThrashHistory : {};
   const priorTimestamps = Array.isArray(historyObj[fileKey]) ? historyObj[fileKey] : [];
   const activeTimestamps = priorTimestamps
     .map((ts) => Number(ts))

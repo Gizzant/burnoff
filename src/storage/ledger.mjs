@@ -50,10 +50,7 @@ export const SAVINGS_BUCKETS = Object.freeze({
     id: 'prefixBustAvoided',
     label: 'Warm-Prefix Busts Avoided',
     shortLabel: 'Prefix Busts Avoided',
-    rawCategories: Object.freeze([
-      'COLD_PREFILL_AVOIDED',
-      'PREFIX_MUTATION_DEFERRED'
-    ])
+    rawCategories: Object.freeze(['COLD_PREFILL_AVOIDED', 'PREFIX_MUTATION_DEFERRED'])
   }),
   toolOutputCompressed: Object.freeze({
     id: 'toolOutputCompressed',
@@ -137,16 +134,12 @@ export function getLedgerFilePath(options = {}) {
   if (typeof options.ledgerPath === 'string' && options.ledgerPath.trim()) {
     return options.ledgerPath.trim();
   }
-  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim()
-    ? options.homeDir.trim()
-    : null;
+  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim() ? options.homeDir.trim() : null;
   return path.join(getBurnoffLedgerDir(explicitHomeDir), 'burnoff_ledger.jsonl');
 }
 
 export function getLedgerMonthKey(tsMs = Date.now()) {
-  const n = typeof tsMs === 'string' && !/^\d+(?:\.\d+)?$/.test(tsMs.trim())
-    ? Date.parse(tsMs)
-    : Number(tsMs);
+  const n = typeof tsMs === 'string' && !/^\d+(?:\.\d+)?$/.test(tsMs.trim()) ? Date.parse(tsMs) : Number(tsMs);
   const d = new Date(Number.isFinite(n) && n > 0 ? n : Date.now());
   return d.toISOString().slice(0, 7);
 }
@@ -178,7 +171,13 @@ function getLedgerShardPaths(basePath) {
   };
 }
 
-export function computeDedupeKey({ sessionId = 'default', category = 'CACHE_READ_DISCOUNT', dedupeId = '', turnId = '', detail = '' } = {}) {
+export function computeDedupeKey({
+  sessionId = 'default',
+  category = 'CACHE_READ_DISCOUNT',
+  dedupeId = '',
+  turnId = '',
+  detail = ''
+} = {}) {
   const token = String(dedupeId || turnId || '').trim();
   if (token) {
     return `${String(sessionId || 'default')}::${String(category)}::${token}`;
@@ -188,7 +187,9 @@ export function computeDedupeKey({ sessionId = 'default', category = 'CACHE_READ
 }
 
 export function normalizeSavingsBucketId(rawCategory = '') {
-  const upper = String(rawCategory || '').trim().toUpperCase();
+  const upper = String(rawCategory || '')
+    .trim()
+    .toUpperCase();
   for (const [bucketId, spec] of Object.entries(SAVINGS_BUCKETS)) {
     if (spec.rawCategories.includes(upper) || bucketId.toUpperCase() === upper) {
       return bucketId;
@@ -210,7 +211,9 @@ export function classifyLedgerBucket(entryOrCategory = '') {
     }
     return classifyLedgerBucket(entryOrCategory.category || '');
   }
-  const upper = String(entryOrCategory || '').trim().toUpperCase();
+  const upper = String(entryOrCategory || '')
+    .trim()
+    .toUpperCase();
   if (upper === 'REALIZED_PROMPT_BILL_SAVINGS' || upper.includes('REALIZED_PROMPT_BILL')) {
     return LEDGER_BUCKETS.REALIZED_PROMPT_BILL;
   }
@@ -272,7 +275,12 @@ export function rotateMonthlyLedger(options = {}) {
       }
 
       if (closedByMonth.size === 0) {
-        result = { rotatedCount: 0, closedMonths: [], currentCount: currentEntries.length, rollupPath: shards.rollupPath };
+        result = {
+          rotatedCount: 0,
+          closedMonths: [],
+          currentCount: currentEntries.length,
+          rollupPath: shards.rollupPath
+        };
         return;
       }
 
@@ -383,7 +391,10 @@ export function readLedgerEntries(options = {}) {
     }
     pathsToRead.push(filePath);
 
-    const combinedRaw = pathsToRead.map((p) => safeReadText(p)).filter(Boolean).join('\n');
+    const combinedRaw = pathsToRead
+      .map((p) => safeReadText(p))
+      .filter(Boolean)
+      .join('\n');
     if (!combinedRaw) return [];
     return parseLedgerJsonlText(combinedRaw);
   } catch (err) {
@@ -451,15 +462,17 @@ export function recordSavingsReceipt(receipt = {}, options = {}) {
   const rawTokens = Number(receipt.savedTokens || 0);
   const rawUsd = Number(receipt.savedUSD || 0);
   const savedTokens = isRealizedBucket
-    ? (Number.isFinite(rawTokens) ? Math.round(rawTokens) : 0)
+    ? Number.isFinite(rawTokens)
+      ? Math.round(rawTokens)
+      : 0
     : Math.max(0, Math.round(Number.isFinite(rawTokens) ? rawTokens : 0));
   const savedUSD = isRealizedBucket
-    ? (Number.isFinite(rawUsd) ? Number(rawUsd.toFixed(6)) : 0)
+    ? Number.isFinite(rawUsd)
+      ? Number(rawUsd.toFixed(6))
+      : 0
     : Math.max(0, Number((Number.isFinite(rawUsd) ? rawUsd : 0).toFixed(6)));
   const hasWriteRate =
-    typeof receipt.writeRateUSD === 'number' &&
-    Number.isFinite(receipt.writeRateUSD) &&
-    receipt.writeRateUSD >= 0;
+    typeof receipt.writeRateUSD === 'number' && Number.isFinite(receipt.writeRateUSD) && receipt.writeRateUSD >= 0;
   const wallClock = estimateSavedWallClockSeconds({
     ...receipt,
     category,
@@ -476,7 +489,7 @@ export function recordSavingsReceipt(receipt = {}, options = {}) {
     savedTokens,
     savedUSD,
     detail: String(receipt.detail || ''),
-    ...((receipt.cwd || options.cwd) ? { cwd: String(receipt.cwd || options.cwd) } : {}),
+    ...(receipt.cwd || options.cwd ? { cwd: String(receipt.cwd || options.cwd) } : {}),
     ...(wallClock.seconds > 0
       ? {
           savedWallClockSeconds: wallClock.seconds,
@@ -542,16 +555,16 @@ export function recordInterventionSavings(params = {}, options = {}) {
         return { recorded: false, deduplicated: true, receipt: null };
       }
       const existing = safeReadJson(dedupeIndexPath, null);
-      const rawKeys = existing && typeof existing.keys === 'object' && !Array.isArray(existing.keys)
-        ? existing.keys
-        : {};
+      const rawKeys =
+        existing && typeof existing.keys === 'object' && !Array.isArray(existing.keys) ? existing.keys : {};
       if (Object.prototype.hasOwnProperty.call(rawKeys, dedupeShortKey)) {
         recordedInterventionKeys.add(dedupeMemKey);
         return { recorded: false, deduplicated: true, receipt: null };
       }
 
-      prunedEntries = Object.entries(rawKeys)
-        .filter(([, ts]) => Number.isFinite(Number(ts)) && nowMs - Number(ts) <= THIRTY_DAYS_MS);
+      prunedEntries = Object.entries(rawKeys).filter(
+        ([, ts]) => Number.isFinite(Number(ts)) && nowMs - Number(ts) <= THIRTY_DAYS_MS
+      );
       prunedEntries.push([dedupeShortKey, nowMs]);
       if (prunedEntries.length > 10_000) {
         prunedEntries.sort((a, b) => Number(b[1]) - Number(a[1]));
@@ -623,7 +636,10 @@ export function computeExPostRealizedSavings(params = {}) {
   let withinTokenTolerance = null;
   if (hasEstTok && realizedPromptBillTokens !== 0) {
     tokenErrorPct = Number(
-      ((Math.abs(estimatedRealizedTokens - realizedPromptBillTokens) / Math.abs(realizedPromptBillTokens)) * 100).toFixed(2)
+      (
+        (Math.abs(estimatedRealizedTokens - realizedPromptBillTokens) / Math.abs(realizedPromptBillTokens)) *
+        100
+      ).toFixed(2)
     );
     withinTokenTolerance = tokenErrorPct <= tolerancePct;
   }
@@ -715,13 +731,7 @@ export function recordRealizedPromptBillSavings(params = {}, options = {}) {
 export function recordTurnCacheSavings(usage = {}, options = {}) {
   const sessionId = String(usage.sessionId || options.sessionId || 'default');
   const turnId =
-    usage.turnId ||
-    usage.turn_id ||
-    usage.messageId ||
-    usage.message_id ||
-    usage.message?.id ||
-    options.turnId ||
-    null;
+    usage.turnId || usage.turn_id || usage.messageId || usage.message_id || usage.message?.id || options.turnId || null;
 
   const dedupeKey = turnId ? `${getLedgerFilePath(options)}::${sessionId}::${turnId}` : null;
   if (dedupeKey) {
@@ -770,9 +780,7 @@ export function getSavedQuotaReceiptSummary(options = {}) {
   const nowMs = Number(options.nowMs || Date.now());
   const cutoff30d = nowMs - THIRTY_DAYS_MS;
   const allEntries = readLedgerEntries(options);
-  const filtered = options.sessionId
-    ? allEntries.filter((e) => e.sessionId === options.sessionId)
-    : allEntries;
+  const filtered = options.sessionId ? allEntries.filter((e) => e.sessionId === options.sessionId) : allEntries;
 
   const targetSessionId =
     options.sessionId ||
@@ -875,9 +883,7 @@ export function getSavedQuotaReceiptSummary(options = {}) {
     const usd = Math.max(0, Number(entry.savedUSD || 0));
     const rawEntryWallClock = Number(entry.savedWallClockSeconds || 0);
     const entryWallClock =
-      ledgerBucket === LEDGER_BUCKETS.AVOIDED_WRITE &&
-      Number.isFinite(rawEntryWallClock) &&
-      rawEntryWallClock > 0
+      ledgerBucket === LEDGER_BUCKETS.AVOIDED_WRITE && Number.isFinite(rawEntryWallClock) && rawEntryWallClock > 0
         ? rawEntryWallClock
         : 0;
     totalSavedTokens += tokens;
@@ -960,7 +966,9 @@ export function getSavedQuotaReceiptSummary(options = {}) {
       }
       if (ts >= cutoff30d) {
         buckets.realizedPromptBill.workspace30dTokens += signedTokens;
-        buckets.realizedPromptBill.workspace30dUSD = Number((buckets.realizedPromptBill.workspace30dUSD + signedUsd).toFixed(6));
+        buckets.realizedPromptBill.workspace30dUSD = Number(
+          (buckets.realizedPromptBill.workspace30dUSD + signedUsd).toFixed(6)
+        );
       }
       continue;
     }
@@ -969,9 +977,7 @@ export function getSavedQuotaReceiptSummary(options = {}) {
     const usd = Math.max(0, Number(entry.savedUSD || 0));
     const rawEntryWallClock = Number(entry.savedWallClockSeconds || 0);
     const entryWallClock =
-      ledgerBucket === LEDGER_BUCKETS.AVOIDED_WRITE &&
-      Number.isFinite(rawEntryWallClock) &&
-      rawEntryWallClock > 0
+      ledgerBucket === LEDGER_BUCKETS.AVOIDED_WRITE && Number.isFinite(rawEntryWallClock) && rawEntryWallClock > 0
         ? rawEntryWallClock
         : 0;
     const bucketId = normalizeSavingsBucketId(entry.category || 'OTHER');
@@ -1004,7 +1010,9 @@ export function getSavedQuotaReceiptSummary(options = {}) {
       workspace30dEntryCount += 1;
       if (ledgerBucket === LEDGER_BUCKETS.PLATFORM_CACHE_DISCOUNT) {
         buckets.platformCacheDiscount.workspace30dTokens += tokens;
-        buckets.platformCacheDiscount.workspace30dUSD = Number((buckets.platformCacheDiscount.workspace30dUSD + usd).toFixed(6));
+        buckets.platformCacheDiscount.workspace30dUSD = Number(
+          (buckets.platformCacheDiscount.workspace30dUSD + usd).toFixed(6)
+        );
       } else {
         buckets.avoidedWrites.workspace30dTokens += tokens;
         buckets.avoidedWrites.workspace30dUSD = Number((buckets.avoidedWrites.workspace30dUSD + usd).toFixed(6));
@@ -1026,7 +1034,11 @@ export function getSavedQuotaReceiptSummary(options = {}) {
     buckets.avoidedWrites.tokens
   );
   buckets.avoidedWrites.workspace30dUSD = Number(
-    Math.max(buckets.avoidedWrites.workspace30dUSD, buckets.avoidedWrites.sessionUSD, buckets.avoidedWrites.usd).toFixed(6)
+    Math.max(
+      buckets.avoidedWrites.workspace30dUSD,
+      buckets.avoidedWrites.sessionUSD,
+      buckets.avoidedWrites.usd
+    ).toFixed(6)
   );
   buckets.avoidedWrites.workspace30dWallClockSeconds = Number(
     Math.max(
@@ -1079,8 +1091,7 @@ export function getSavedQuotaReceiptSummary(options = {}) {
     if (
       bucket.id !== 'cacheReadDiscount' &&
       (bucket.savedTokens > topBurnoffDriver.savedTokens ||
-        (bucket.savedTokens === topBurnoffDriver.savedTokens &&
-          bucket.savedUSD > topBurnoffDriver.savedUSD))
+        (bucket.savedTokens === topBurnoffDriver.savedTokens && bucket.savedUSD > topBurnoffDriver.savedUSD))
     ) {
       topBurnoffDriver = {
         id: bucket.id,

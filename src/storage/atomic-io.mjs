@@ -66,31 +66,23 @@ export function atomicWriteFileSync(targetPath, content, options = {}) {
     throw new TypeError('atomicWriteFileSync requires a non-empty string targetPath');
   }
 
-  const opts = typeof options === 'string' ? { encoding: options } : (options || {});
+  const opts = typeof options === 'string' ? { encoding: options } : options || {};
   const encoding = opts.encoding || 'utf8';
   const fsMod = opts.fsModule || fs;
-  const maxAttempts = Number.isInteger(opts.maxRetries) && opts.maxRetries > 0
-    ? opts.maxRetries
-    : MAX_RENAME_ATTEMPTS;
+  const maxAttempts = Number.isInteger(opts.maxRetries) && opts.maxRetries > 0 ? opts.maxRetries : MAX_RENAME_ATTEMPTS;
 
   const resolvedTarget = path.resolve(targetPath);
   const parentDir = path.dirname(resolvedTarget);
-  const mkdirOpts = opts.dirMode !== undefined
-    ? { recursive: true, mode: opts.dirMode }
-    : { recursive: true };
+  const mkdirOpts = opts.dirMode !== undefined ? { recursive: true, mode: opts.dirMode } : { recursive: true };
   fsMod.mkdirSync(parentDir, mkdirOpts);
 
   const rand = Math.random().toString(36).slice(2, 8);
   const tempPath = `${resolvedTarget}.tmp.${process.pid}.${Date.now()}.${rand}`;
-  const buffer = Buffer.isBuffer(content)
-    ? content
-    : Buffer.from(String(content ?? ''), encoding);
+  const buffer = Buffer.isBuffer(content) ? content : Buffer.from(String(content ?? ''), encoding);
 
   let fd = null;
   try {
-    fd = opts.mode !== undefined
-      ? fsMod.openSync(tempPath, 'w', opts.mode)
-      : fsMod.openSync(tempPath, 'w');
+    fd = opts.mode !== undefined ? fsMod.openSync(tempPath, 'w', opts.mode) : fsMod.openSync(tempPath, 'w');
 
     let offset = 0;
     while (offset < buffer.length) {
@@ -136,13 +128,19 @@ export function atomicWriteFileSync(targetPath, content, options = {}) {
     return resolvedTarget;
   } catch (err) {
     if (fd !== null) {
-      try { fsMod.closeSync(fd); } catch { /* ignore: close failure during cleanup */ }
+      try {
+        fsMod.closeSync(fd);
+      } catch {
+        /* ignore: close failure during cleanup */
+      }
     }
     try {
       if (fsMod.existsSync(tempPath)) {
         fsMod.unlinkSync(tempPath);
       }
-    } catch { /* ignore: temp file cleanup best-effort */ }
+    } catch {
+      /* ignore: temp file cleanup best-effort */
+    }
     throw err;
   }
 }

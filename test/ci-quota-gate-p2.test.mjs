@@ -161,10 +161,16 @@ test('P2 Q4: configured maxPrQuotaUnits stays warn-only by default even under --
     assert.equal(warnGate.violations.length, 0);
     assert.ok(warnGate.notices.some((n) => n.code === 'MAX_PR_QUOTA_UNITS'));
     assert.ok(warnGate.annotations.some((a) => a.startsWith('::warning ') && a.includes('MAX_PR_QUOTA_UNITS')));
-    assert.equal(warnGate.annotations.some((a) => a.startsWith('::error ')), false);
+    assert.equal(
+      warnGate.annotations.some((a) => a.startsWith('::error ')),
+      false
+    );
 
     const warnMd = formatCiGateMarkdown(warnGate);
-    assert.match(warnMd, /\| `MAX_PR_QUOTA_UNITS` \| `2\.40 Q-units` \(est\.\) \| `<=2\.00 Q-units` \(`mode: warn`\) \| \*\*WARN\*\* \|/);
+    assert.match(
+      warnMd,
+      /\| `MAX_PR_QUOTA_UNITS` \| `2\.40 Q-units` \(est\.\) \| `<=2\.00 Q-units` \(`mode: warn`\) \| \*\*WARN\*\* \|/
+    );
     assert.match(warnMd, /Estimated Quota Burn: 2\.40 Q-units \(est\.;/);
 
     // Explicit quotaGateMode: 'fail' enforces failure
@@ -191,12 +197,7 @@ test('P2 Q4: missing usage transcripts never pass silently on 0 Q-units when max
     clearBurnoffPolicyCache();
     fs.writeFileSync(
       path.join(tmpDir, '.burnoff.yaml'),
-      [
-        'ciBudgetGate:',
-        '  maxPrCostUsd: 50',
-        '  maxPrQuotaUnits: 5.0',
-        '  failOnMissingTranscripts: false'
-      ].join('\n'),
+      ['ciBudgetGate:', '  maxPrCostUsd: 50', '  maxPrQuotaUnits: 5.0', '  failOnMissingTranscripts: false'].join('\n'),
       'utf8'
     );
 

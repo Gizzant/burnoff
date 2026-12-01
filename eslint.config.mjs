@@ -42,12 +42,7 @@ const NODE_GLOBALS = {
 
 export default [
   {
-    ignores: [
-      'node_modules/**',
-      'packages/burnoff-ide/**',
-      'burnoff_eval/**',
-      'test/fixtures/**'
-    ]
+    ignores: ['node_modules/**', 'packages/burnoff-ide/**', 'burnoff_eval/**', 'test/fixtures/**']
   },
   {
     files: [
@@ -66,10 +61,7 @@ export default [
     rules: {
       ...js.configs.recommended.rules,
       'no-empty': ['warn', { allowEmptyCatch: false }],
-      'no-unused-vars': [
-        'warn',
-        { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }
-      ],
+      'no-unused-vars': ['warn', { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }],
       'max-lines-per-function': ['warn', { max: 100, skipBlankLines: true, skipComments: true }],
       'max-lines': ['warn', { max: 800, skipBlankLines: true, skipComments: true }],
       complexity: ['warn', 25]

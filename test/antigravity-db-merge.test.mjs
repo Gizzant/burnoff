@@ -75,33 +75,99 @@ test('P1 Q3: readAntigravityConversationDbMetrics eliminates row.idx misjoins an
     );
 
     // gen_metadata 0, 1, 2
-    db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(0, buildGenMetadataBlob({ inputTokens: 10_000, outputTokens: 200, cacheReadTokens: 0 }));
-    db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(1, buildGenMetadataBlob({ inputTokens: 1_200, outputTokens: 300, cacheReadTokens: 10_000 }));
-    db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(2, buildGenMetadataBlob({ inputTokens: 800, outputTokens: 2_218, cacheReadTokens: 11_400 }));
+    db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(
+      0,
+      buildGenMetadataBlob({ inputTokens: 10_000, outputTokens: 200, cacheReadTokens: 0 })
+    );
+    db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(
+      1,
+      buildGenMetadataBlob({ inputTokens: 1_200, outputTokens: 300, cacheReadTokens: 10_000 })
+    );
+    db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(
+      2,
+      buildGenMetadataBlob({ inputTokens: 800, outputTokens: 2_218, cacheReadTokens: 11_400 })
+    );
 
     // idx 0: user prompt (step_type 14), no genIdx
-    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(0, 14, 1, buildStepMetadataBlob({ createdSec: 1795800000, finishedSec: 1795800001 }), null);
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(
+      0,
+      14,
+      1,
+      buildStepMetadataBlob({ createdSec: 1795800000, finishedSec: 1795800001 }),
+      null
+    );
     // idx 1: model turn 0 (step_type 15, genIdx 0, 4s -> 50 tok/s)
-    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(1, 15, 1, buildStepMetadataBlob({ createdSec: 1795800002, firstTokenSec: 1795800003, finishedSec: 1795800006, genIdx: 0 }), null);
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(
+      1,
+      15,
+      1,
+      buildStepMetadataBlob({ createdSec: 1795800002, firstTokenSec: 1795800003, finishedSec: 1795800006, genIdx: 0 }),
+      null
+    );
     // idx 2: tool step (step_type 132) with NO genIdx — old code fell back to row.idx=2 and misjoined gen_metadata[2]!
-    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(2, 132, 1, buildStepMetadataBlob({ createdSec: 1795800007, finishedSec: 1795800008 }), null);
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(
+      2,
+      132,
+      1,
+      buildStepMetadataBlob({ createdSec: 1795800007, finishedSec: 1795800008 }),
+      null
+    );
     // idx 4: model turn 1 (step_type 15, genIdx 1, 5s -> 60 tok/s)
-    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(4, 15, 1, buildStepMetadataBlob({ createdSec: 1795800010, firstTokenSec: 1795800011, finishedSec: 1795800015, genIdx: 1 }), null);
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(
+      4,
+      15,
+      1,
+      buildStepMetadataBlob({ createdSec: 1795800010, firstTokenSec: 1795800011, finishedSec: 1795800015, genIdx: 1 }),
+      null
+    );
     // idx 5, 6, 7: tool sub-steps (step_type 132) inheriting genIdx=1 — old code counted gen_metadata[1] 4x!
-    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(5, 132, 1, buildStepMetadataBlob({ createdSec: 1795800016, finishedSec: 1795800017, genIdx: 1 }), null);
-    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(6, 132, 1, buildStepMetadataBlob({ createdSec: 1795800017, finishedSec: 1795800018, genIdx: 1 }), null);
-    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(7, 132, 1, buildStepMetadataBlob({ createdSec: 1795800018, finishedSec: 1795800019, genIdx: 1 }), null);
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(
+      5,
+      132,
+      1,
+      buildStepMetadataBlob({ createdSec: 1795800016, finishedSec: 1795800017, genIdx: 1 }),
+      null
+    );
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(
+      6,
+      132,
+      1,
+      buildStepMetadataBlob({ createdSec: 1795800017, finishedSec: 1795800018, genIdx: 1 }),
+      null
+    );
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(
+      7,
+      132,
+      1,
+      buildStepMetadataBlob({ createdSec: 1795800018, finishedSec: 1795800019, genIdx: 1 }),
+      null
+    );
     // idx 8: compaction step (step_type 23)
-    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(8, 23, 1, buildStepMetadataBlob({ createdSec: 1795800020, finishedSec: 1795800021 }), null);
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(
+      8,
+      23,
+      1,
+      buildStepMetadataBlob({ createdSec: 1795800020, finishedSec: 1795800021 }),
+      null
+    );
     // idx 9: model turn 2 (step_type 15, genIdx 2, 22.18s -> 100 tok/s)
-    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(9, 15, 1, buildStepMetadataBlob({ createdSec: 1795800022, firstTokenSec: 1795800023, finishedSec: 1795800044, genIdx: 2 }), null);
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(
+      9,
+      15,
+      1,
+      buildStepMetadataBlob({ createdSec: 1795800022, firstTokenSec: 1795800023, finishedSec: 1795800044, genIdx: 2 }),
+      null
+    );
     db.close();
 
     const dbRes = readAntigravityConversationDbMetrics(dbPath);
     assert.equal(dbRes.ok, true);
     assert.equal(dbRes.trajectoryType, 4);
     assert.equal(dbRes.stepCount, 3);
-    assert.deepEqual(dbRes.steps.map((s) => s.idx), [1, 4, 9]);
+    assert.deepEqual(
+      dbRes.steps.map((s) => s.idx),
+      [1, 4, 9]
+    );
     assert.equal(dbRes.steps[0].inputTokens, 10_000);
     assert.equal(dbRes.steps[0].tokensPerSec, 50);
     assert.equal(dbRes.steps[1].inputTokens, 1_200);
@@ -134,10 +200,28 @@ test('P1 Q3: merges <uuid>.db + transcript.jsonl 1:1 without summing and falls b
       CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 0, metadata BLOB, error_details BLOB);
     `);
     db.prepare('INSERT INTO trajectory_meta VALUES (?, ?, ?, ?)').run('t1', uuid, 4, 19);
-    db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(0, buildGenMetadataBlob({ inputTokens: 15_000, outputTokens: 200, cacheReadTokens: 0 }));
-    db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(1, buildGenMetadataBlob({ inputTokens: 1_500, outputTokens: 300, cacheReadTokens: 15_000 }));
-    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(1, 15, 1, buildStepMetadataBlob({ createdSec: 1795800000, firstTokenSec: 1795800001, finishedSec: 1795800003, genIdx: 0 }), null);
-    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(4, 15, 1, buildStepMetadataBlob({ createdSec: 1795800010, firstTokenSec: 1795800011, finishedSec: 1795800014, genIdx: 1 }), null);
+    db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(
+      0,
+      buildGenMetadataBlob({ inputTokens: 15_000, outputTokens: 200, cacheReadTokens: 0 })
+    );
+    db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(
+      1,
+      buildGenMetadataBlob({ inputTokens: 1_500, outputTokens: 300, cacheReadTokens: 15_000 })
+    );
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(
+      1,
+      15,
+      1,
+      buildStepMetadataBlob({ createdSec: 1795800000, firstTokenSec: 1795800001, finishedSec: 1795800003, genIdx: 0 }),
+      null
+    );
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(
+      4,
+      15,
+      1,
+      buildStepMetadataBlob({ createdSec: 1795800010, firstTokenSec: 1795800011, finishedSec: 1795800014, genIdx: 1 }),
+      null
+    );
     db.close();
 
     // Transcript has different fallback counters so we can verify .db wins WITHOUT summing

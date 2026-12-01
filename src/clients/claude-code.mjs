@@ -16,11 +16,7 @@ export function detect(payload = {}) {
   if (payload.toolCall && typeof payload.toolCall === 'object') return false;
   if (payload.conversationId || Array.isArray(payload.workspacePaths)) return false;
   return Boolean(
-    payload.tool_name ||
-      payload.toolName ||
-      payload.session_id ||
-      payload.sessionId ||
-      payload.hook_event_name
+    payload.tool_name || payload.toolName || payload.session_id || payload.sessionId || payload.hook_event_name
   );
 }
 
@@ -42,8 +38,7 @@ export function normalize(payload = {}, options = {}) {
           ? payload.args
           : {};
   if (hookEventName === 'PreSkillShellCommand') {
-    const skillCommand =
-      payload.command ?? payload.shell_command ?? payload.command_name ?? toolInput.command ?? '';
+    const skillCommand = payload.command ?? payload.shell_command ?? payload.command_name ?? toolInput.command ?? '';
     if (!rawToolName) {
       rawToolName = 'Bash';
     }

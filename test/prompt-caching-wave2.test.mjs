@@ -23,11 +23,7 @@ import {
   evaluatePrefixIntegrity
 } from '../src/guards/prefix-guard.mjs';
 import { evaluateUserPromptSubmit } from '../src/guards/prompt-guard.mjs';
-import {
-  detectGatewayCacheDiagnostics,
-  auditClaudeSessions,
-  formatAuditReport
-} from '../src/cli/audit.mjs';
+import { detectGatewayCacheDiagnostics, auditClaudeSessions, formatAuditReport } from '../src/cli/audit.mjs';
 
 function makeTmpDir(prefix = 'burnoff-wave2-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -253,7 +249,10 @@ test('#4 computePluginToolsetFingerprint tracks MCP/LSP plugins, excludes skill/
 
     writeJson(path.join(mcpPluginDir, '.mcp.json'), { mcpServers: { docs: { command: 'node' } } });
     writeJson(path.join(lspPluginDir, '.lsp.json'), { typescript: { command: 'typescript-language-server' } });
-    writeJson(path.join(skillPluginDir, '.claude-plugin', 'plugin.json'), { name: 'commit-skills', skills: ['./skills'] });
+    writeJson(path.join(skillPluginDir, '.claude-plugin', 'plugin.json'), {
+      name: 'commit-skills',
+      skills: ['./skills']
+    });
     writeJson(path.join(themePluginDir, '.claude-plugin', 'plugin.json'), { name: 'nord-theme' });
 
     writeJson(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'), {
@@ -293,7 +292,10 @@ test('#4 computePluginToolsetFingerprint tracks MCP/LSP plugins, excludes skill/
       homeDir,
       nowMs: 2000
     });
-    assert.equal(turn2Skill.findings.some((f) => f.subType === 'MCP_PLUGIN_TOGGLE'), false);
+    assert.equal(
+      turn2Skill.findings.some((f) => f.subType === 'MCP_PLUGIN_TOGGLE'),
+      false
+    );
 
     // Enabling an LSP plugin (plus an uninstalled fallback *-lsp ID) triggers MCP_PLUGIN_TOGGLE
     writeJson(path.join(cwdA, '.claude', 'settings.local.json'), {
@@ -386,7 +388,10 @@ test('#14 evaluatePrefixIntegrity emits BO-GW-01 GATEWAY_USAGE_DROPPED and GATEW
     });
     prior = { ...lastEval.nextStatePatch, promptCount: i, lastTurnAtMs: i * 1000 };
     if (i < 3) {
-      assert.equal(lastEval.findings.some((f) => f.detectorId === 'BO-GW-01'), false);
+      assert.equal(
+        lastEval.findings.some((f) => f.detectorId === 'BO-GW-01'),
+        false
+      );
     }
   }
   assert.ok(lastEval.findings.some((f) => f.detectorId === 'BO-GW-01' && f.subType === 'GATEWAY_USAGE_DROPPED'));
@@ -430,7 +435,10 @@ test('#14 evaluatePrefixIntegrity emits BO-GW-01 GATEWAY_USAGE_DROPPED and GATEW
       nowMs: i * 1000,
       event: { usage: { input_tokens: 8000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }
     });
-    assert.equal(ev.findings.some((f) => f.detectorId === 'BO-GW-01'), false);
+    assert.equal(
+      ev.findings.some((f) => f.detectorId === 'BO-GW-01'),
+      false
+    );
     priorC = { ...ev.nextStatePatch, promptCount: i, lastTurnAtMs: i * 1000 };
   }
 });

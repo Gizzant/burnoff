@@ -22,14 +22,8 @@ import {
 } from '../config/pricing.mjs';
 import { attributeUncachedTokens } from '../config/uncached-attribution.mjs';
 import { readLedgerEntries } from '../storage/ledger.mjs';
-import {
-  discoverClaudeCodeSessions,
-  parseTranscriptIncremental
-} from '../storage/jsonl-parser.mjs';
-import {
-  discoverAntigravityTranscripts,
-  parseAntigravityTranscript
-} from '../storage/antigravity-parser.mjs';
+import { discoverClaudeCodeSessions, parseTranscriptIncremental } from '../storage/jsonl-parser.mjs';
+import { discoverAntigravityTranscripts, parseAntigravityTranscript } from '../storage/antigravity-parser.mjs';
 import {
   discoverAntigravityConversationDbs,
   readAntigravityConversationDbMetrics,
@@ -43,20 +37,17 @@ import {
   readPrSummary
 } from './pr-summary.mjs';
 
-export {
-  PR_SUMMARY_FORMAT,
-  DEFAULT_PR_SUMMARY_REL_PATH,
-  buildPrSummary,
-  writePrSummary,
-  readPrSummary
-};
+export { PR_SUMMARY_FORMAT, DEFAULT_PR_SUMMARY_REL_PATH, buildPrSummary, writePrSummary, readPrSummary };
 
 export const PR_ATTRIBUTION_FORMAT = 'burnoff-pr-attribution/v1';
 
 const RING0_DETECTORS = new Set(['DET-01', 'DET-02', 'DET-03', 'DET-04', 'DET-05']);
 
 function isExcludedLocalToolPath(relPath = '') {
-  const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+  const norm = String(relPath || '')
+    .replace(/\\/g, '/')
+    .replace(/^\.\//, '')
+    .toLowerCase();
   return norm === '.claude/settings.local.json' || norm.endsWith('/.claude/settings.local.json');
 }
 
@@ -71,7 +62,9 @@ export function sanitizeRelativeRepoPath(rawPath = '', cwd = '') {
       normalized = rel;
     }
   }
-  const homeNorm = String(os.homedir() || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const homeNorm = String(os.homedir() || '')
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '');
   if (homeNorm && normalized.toLowerCase().startsWith(`${homeNorm.toLowerCase()}/`)) {
     normalized = normalized.slice(homeNorm.length + 1);
   }
@@ -378,9 +371,7 @@ function extractStepFields(step = {}, cwd = '') {
     step.cacheCreationTokens ?? step.cache_creation_input_tokens ?? usage.cacheCreationTokens ?? 0
   );
   const cacheWriteTok = Math.max(cacheCreationTok, cacheWrite5mTok + cacheWrite1hTok);
-  const cacheReadTok = Number(
-    step.cacheReadTokens ?? step.cache_read_input_tokens ?? usage.cacheReadTokens ?? 0
-  );
+  const cacheReadTok = Number(step.cacheReadTokens ?? step.cache_read_input_tokens ?? usage.cacheReadTokens ?? 0);
   const rawOutTok = Number(step.outputTokens ?? step.output_tokens ?? usage.outputTokens ?? 0);
   const thinkTok = Number(step.thinkingTokens ?? step.thinking_tokens ?? usage.thinkingTokens ?? 0);
   const stepModel = step.model || step.modelId || usage.model || null;
@@ -388,10 +379,11 @@ function extractStepFields(step = {}, cwd = '') {
   const includesThinking =
     step.outputIncludesThinking !== undefined
       ? Boolean(step.outputIncludesThinking)
-      : (rateCard ? rateCard.outputIncludesThinking !== false : true);
+      : rateCard
+        ? rateCard.outputIncludesThinking !== false
+        : true;
   const outTok = includesThinking ? rawOutTok : rawOutTok + thinkTok;
-  const hasExplicitWaste =
-    step.wasteTokens !== undefined || step.wastedTokens !== undefined;
+  const hasExplicitWaste = step.wasteTokens !== undefined || step.wastedTokens !== undefined;
   const wasteTok = Number(step.wasteTokens ?? step.wastedTokens ?? 0);
   const rawTs = step.timestampMs ?? step.createdAt ?? step.created_at ?? step.timestamp ?? null;
   const tsMs = typeof rawTs === 'number' ? rawTs : rawTs ? Date.parse(String(rawTs)) : NaN;
@@ -402,11 +394,7 @@ function extractStepFields(step = {}, cwd = '') {
     const clean = sanitizeRelativeRepoPath(explicitFile, cwd);
     if (clean) filesTouched.add(clean);
   }
-  const calls = Array.isArray(step.toolCalls)
-    ? step.toolCalls
-    : Array.isArray(step.tool_calls)
-      ? step.tool_calls
-      : [];
+  const calls = Array.isArray(step.toolCalls) ? step.toolCalls : Array.isArray(step.tool_calls) ? step.tool_calls : [];
   for (const c of calls) {
     const args = c?.args || c?.parameters || c?.Arguments || c?.input || {};
     const fp = args.file_path || args.Path || args.path || args.TargetFile || args.AbsolutePath;
@@ -468,9 +456,9 @@ function extractStepFields(step = {}, cwd = '') {
 
 function computeStepCostUsd(inTok, cacheReadTok, outTok, pricePerMillionUsd = 3.0, cacheWriteTok = 0) {
   return (
-    (inTok * 1.0 + cacheWriteTok * 1.25 + cacheReadTok * DEFAULT_UNMAPPED_CACHED_WEIGHT + outTok * 5.0) /
-    1_000_000
-  ) * pricePerMillionUsd;
+    ((inTok * 1.0 + cacheWriteTok * 1.25 + cacheReadTok * DEFAULT_UNMAPPED_CACHED_WEIGHT + outTok * 5.0) / 1_000_000) *
+    pricePerMillionUsd
+  );
 }
 
 function computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, pathOpts = {}) {
@@ -552,9 +540,8 @@ function computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, 
     clientVersion: st?.clientVersion || null
   });
   const quotaUnits = Number((usd * (quotaWeight?.combinedQuotaMultiplier || 1)).toFixed(6));
-  const missingInfo = !hasExplicitPriceOverride && !st?.model
-    ? { assumedModel: 'fallback-3usd-per-1m', modelLabel: '(missing)' }
-    : {};
+  const missingInfo =
+    !hasExplicitPriceOverride && !st?.model ? { assumedModel: 'fallback-3usd-per-1m', modelLabel: '(missing)' } : {};
   return { usd, unknownModel: false, ...missingInfo, quotaUnits, quotaWeight };
 }
 
@@ -563,9 +550,7 @@ function computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, 
  */
 export function buildPrCostAttribution(options = {}) {
   const cwd = path.resolve(options.cwd || process.cwd());
-  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim()
-    ? options.homeDir.trim()
-    : null;
+  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim() ? options.homeDir.trim() : null;
   const homeDir = explicitHomeDir || getHomeDir();
   const base = String(options.base || 'main');
   const head = String(options.head || 'HEAD');
@@ -631,7 +616,9 @@ export function buildPrCostAttribution(options = {}) {
   }
   if (!Array.isArray(options.steps) && !Array.isArray(options.sessions) && options.readSessions !== false) {
     const maxSessions = Math.max(1, Number(options.maxSessions ?? 20));
-    const clientOpt = String(options.client || 'auto').trim().toLowerCase();
+    const clientOpt = String(options.client || 'auto')
+      .trim()
+      .toLowerCase();
     const includeClaude = clientOpt !== 'antigravity' && clientOpt !== 'ag';
     const includeAg = clientOpt === 'antigravity' || clientOpt === 'ag' || clientOpt === 'both' || clientOpt === 'auto';
 
@@ -779,20 +766,22 @@ export function buildPrCostAttribution(options = {}) {
   const unknownModelRateUsdPer1M =
     options.unknownModelRateUsdPer1M !== undefined
       ? options.unknownModelRateUsdPer1M
-      : loadedPolicy?.ciBudgetGate?.unknownModelRateUsdPer1M ?? null;
+      : (loadedPolicy?.ciBudgetGate?.unknownModelRateUsdPer1M ?? null);
   const excludeUpstreamBugHeuristics = Boolean(
     options.excludeUpstreamBugHeuristics ?? loadedPolicy?.ciBudgetGate?.excludeUpstreamBugHeuristics
   );
 
-  const gitMergeInfo = sinceInfo.kind === 'none'
-    ? resolveGitMergeBaseInfo(cwd, effectiveBase, head)
-    : { mergeBaseMs: null, headBranch: null };
+  const gitMergeInfo =
+    sinceInfo.kind === 'none'
+      ? resolveGitMergeBaseInfo(cwd, effectiveBase, head)
+      : { mergeBaseMs: null, headBranch: null };
   const headBranch = options.headBranch || gitMergeInfo.headBranch;
-  const windowStart = validTimestamps.length > 0
-    ? (Number.isFinite(gitMergeInfo.mergeBaseMs)
+  const windowStart =
+    validTimestamps.length > 0
+      ? Number.isFinite(gitMergeInfo.mergeBaseMs)
         ? Math.min(gitMergeInfo.mergeBaseMs, minCommitMs - 30 * 60 * 1000)
-        : minCommitMs - 30 * 60 * 1000)
-    : -Infinity;
+        : minCommitMs - 30 * 60 * 1000
+      : -Infinity;
   const windowEnd = validTimestamps.length > 0 ? maxCommitMs + 15 * 60 * 1000 : Infinity;
 
   const recordExcludedStep = (st, reason) => {
@@ -867,9 +856,7 @@ export function buildPrCostAttribution(options = {}) {
     }
 
     if (assignedIdx === -1 && st.filesTouched.length > 0 && sortedCommits.length > 0) {
-      assignedIdx = sortedCommits.findIndex((c) =>
-        c.files.some((cf) => st.filesTouched.includes(cf.filePath))
-      );
+      assignedIdx = sortedCommits.findIndex((c) => c.files.some((cf) => st.filesTouched.includes(cf.filePath)));
     }
 
     if (assignedIdx >= 0) {
@@ -1031,9 +1018,12 @@ export function buildPrCostAttribution(options = {}) {
   const attrActionableWaste = Number(wasteSummary.actionableWasteTokens || 0);
   const attrExcludedUpstream = Number(wasteSummary.excludedUpstreamTokens || 0);
   const attrGrossWaste = Number(wasteSummary.grossWasteTokens || 0);
-  const wasteRatioBasis = String(options.wasteRatioBasis || 'actionable').trim().toLowerCase() === 'gross'
-    ? 'gross'
-    : 'actionable';
+  const wasteRatioBasis =
+    String(options.wasteRatioBasis || 'actionable')
+      .trim()
+      .toLowerCase() === 'gross'
+      ? 'gross'
+      : 'actionable';
   const grossWasteTokens = explicitWasteTokens + attrGrossWaste;
   const excludedUpstreamTokens = attrExcludedUpstream;
   const actionableWasteTokens = explicitWasteTokens + attrActionableWaste;
@@ -1260,7 +1250,8 @@ function formatUpstreamBreakdownTag(s = {}) {
   if (Number(s.appendFloorTokens || 0) > 0) {
     parts.push(`append_floor: ${(s.appendFloorTokens / 1000).toFixed(1)}k`);
   }
-  const patterns = s.evictionByPattern && typeof s.evictionByPattern === 'object' ? Object.entries(s.evictionByPattern) : [];
+  const patterns =
+    s.evictionByPattern && typeof s.evictionByPattern === 'object' ? Object.entries(s.evictionByPattern) : [];
   if (patterns.length > 0) {
     parts.push(patterns.map(([k, v]) => `${k}: ${v}`).join(', '));
   }
@@ -1273,8 +1264,7 @@ function formatUpstreamBreakdownTag(s = {}) {
 export function formatPrAttributionMarkdown(report = {}) {
   const s = report.summary || {};
   const basis = s.wasteRatioBasis || 'actionable';
-  const hasWasteBreakdown =
-    typeof s.grossWasteTokens === 'number' || typeof s.actionableWasteTokens === 'number';
+  const hasWasteBreakdown = typeof s.grossWasteTokens === 'number' || typeof s.actionableWasteTokens === 'number';
   const grossTok = s.grossWasteTokens ?? s.estimatedWasteTokens ?? 0;
   const grossPct = s.grossWasteRatioPct ?? s.wasteRatioPct ?? 0;
   const exclTok = s.excludedUpstreamTokens ?? 0;
@@ -1321,7 +1311,13 @@ export function formatPrAttributionMarkdown(report = {}) {
     .map((f) => ({ ...f, filePath: sanitizeRelativeRepoPath(f.filePath) }))
     .filter((f) => f.filePath && !isExcludedLocalToolPath(f.filePath));
   if (cleanFiles.length > 0) {
-    lines.push('', '#### Top Cost-Driver Files', '', '| File | LOC Changed | Attributed Tokens | Est. Cost |', '| :--- | :---: | :---: | :---: |');
+    lines.push(
+      '',
+      '#### Top Cost-Driver Files',
+      '',
+      '| File | LOC Changed | Attributed Tokens | Est. Cost |',
+      '| :--- | :---: | :---: | :---: |'
+    );
     for (const f of cleanFiles) {
       lines.push(
         `| \`${f.filePath}\` | \`+${f.additions}/-${f.deletions}\` | \`${(f.attributedTokens / 1000).toFixed(1)}k\` | \`$${Number(f.estimatedCostUsd || 0).toFixed(4)}\` |`
@@ -1330,7 +1326,13 @@ export function formatPrAttributionMarkdown(report = {}) {
   }
 
   if (Array.isArray(report.commits) && report.commits.length > 0) {
-    lines.push('', '#### Commit Attribution Breakdown', '', '| Commit | Subject | Tokens | Cache Hit | Est. Cost |', '| :--- | :--- | :---: | :---: | :---: |');
+    lines.push(
+      '',
+      '#### Commit Attribution Breakdown',
+      '',
+      '| Commit | Subject | Tokens | Cache Hit | Est. Cost |',
+      '| :--- | :--- | :---: | :---: | :---: |'
+    );
     for (const c of report.commits) {
       lines.push(
         `| \`${c.shortSha}\` | ${String(c.subject || '').replace(/\|/g, '\\|')} | \`${(c.attributedTokens / 1000).toFixed(1)}k\` | \`${c.cacheHitPct}%\` | \`$${Number(c.estimatedCostUsd || 0).toFixed(4)}\` |`

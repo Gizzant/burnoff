@@ -128,7 +128,8 @@ const DELETE_COMMAND_RE =
   /(?:^|[;&|]\s*)(?:sudo\s+|env\s+|cmd\s+\/c\s+)?(?:rm|rmdir|unlink|del|erase|Remove-Item)\b|\bfind\b[^;&|]*\s-delete\b|\bgit\s+clean\b[^;&|]*-[a-zA-Z]*f/i;
 const GIT_HOOK_BYPASS_RE = /--no-verify\b|\bHUSKY\s*=\s*0\b|core\.hooksPath\s*=/i;
 const FORCE_PUSH_RE = /\bgit\s+push\b[^;&|]*(?:--force(?:-with-lease)?|\s-f(?:\s|$))/i;
-const EDIT_TOOL_RE = /^(?:Edit|MultiEdit|Write|NotebookEdit|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content)$/i;
+const EDIT_TOOL_RE =
+  /^(?:Edit|MultiEdit|Write|NotebookEdit|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content)$/i;
 const READ_TOOL_RE = /^(?:Read|Grep|Glob|read_file|view_file|grep_search|find_by_name|list_dir)$/i;
 const RULE_ID_BRACKET_RE = /\[Burnoff\s+(BO-[A-Z]+-\d+|DET-\d+)\b/i;
 const RULE_ID_ANY_RE = /\b(BO-[A-Z]+-\d+|DET-\d+)\b/i;
@@ -162,11 +163,21 @@ export function isFireLogEnabled(cwd = null, options = {}) {
     }
   }
   const guardSetting = policy?.guards?.fireLog;
-  if (guardSetting === false || String(guardSetting ?? '').trim().toLowerCase() === 'off') {
+  if (
+    guardSetting === false ||
+    String(guardSetting ?? '')
+      .trim()
+      .toLowerCase() === 'off'
+  ) {
     return false;
   }
   const rootSetting = policy?.fireLog;
-  if (rootSetting === false || String(rootSetting ?? '').trim().toLowerCase() === 'off') {
+  if (
+    rootSetting === false ||
+    String(rootSetting ?? '')
+      .trim()
+      .toLowerCase() === 'off'
+  ) {
     return false;
   }
   return true;
@@ -178,9 +189,7 @@ function toWorkspaceRelativePosix(rawFilePath, cwd) {
   if (cwd) {
     try {
       const resolvedCwd = path.resolve(String(cwd));
-      const resolvedTarget = path.isAbsolute(trimmed)
-        ? path.resolve(trimmed)
-        : path.resolve(resolvedCwd, trimmed);
+      const resolvedTarget = path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(resolvedCwd, trimmed);
       const rel = path.relative(resolvedCwd, resolvedTarget);
       if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
         return rel.replace(/\\/g, '/');
@@ -194,7 +203,9 @@ function toWorkspaceRelativePosix(rawFilePath, cwd) {
 }
 
 function redactAndCap(text, maxChars = FIRE_LOG_MAX_TARGET_CHARS) {
-  const collapsed = String(text || '').replace(/\s+/g, ' ').trim();
+  const collapsed = String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!collapsed) return '';
   const sliced = collapsed.slice(0, maxChars);
   let scrubbed = sliced;
@@ -210,32 +221,15 @@ function redactAndCap(text, maxChars = FIRE_LOG_MAX_TARGET_CHARS) {
  * Extracts and scrubs a safe target string (workspace-relative path or <=120-char command).
  * Never returns prompt text or file contents.
  */
-export function sanitizeFireTarget({
-  toolInput = null,
-  command = '',
-  filePath = '',
-  cwd = ''
-} = {}) {
+export function sanitizeFireTarget({ toolInput = null, command = '', filePath = '', cwd = '' } = {}) {
   const tIn = toolInput && typeof toolInput === 'object' ? toolInput : {};
   const rawFile =
-    filePath ||
-    tIn.file_path ||
-    tIn.filePath ||
-    tIn.notebook_path ||
-    tIn.path ||
-    tIn.Path ||
-    tIn.TargetFile ||
-    '';
+    filePath || tIn.file_path || tIn.filePath || tIn.notebook_path || tIn.path || tIn.Path || tIn.TargetFile || '';
   if (typeof rawFile === 'string' && rawFile.trim()) {
     const rel = toWorkspaceRelativePosix(rawFile, cwd);
     return redactAndCap(rel, FIRE_LOG_MAX_TARGET_CHARS);
   }
-  const rawCmd =
-    command ||
-    tIn.command ||
-    tIn.CommandLine ||
-    tIn.cmd ||
-    '';
+  const rawCmd = command || tIn.command || tIn.CommandLine || tIn.cmd || '';
   if (typeof rawCmd === 'string' && rawCmd.trim()) {
     return redactAndCap(rawCmd, FIRE_LOG_MAX_TARGET_CHARS);
   }
@@ -245,14 +239,10 @@ export function sanitizeFireTarget({
 /**
  * Maps guard `subType`, `ruleId`, `tool`, and `command` to a coarse lowercase operation label.
  */
-export function classifyOpClass({
-  ruleId = '',
-  subType = '',
-  tool = '',
-  command = '',
-  filePath = ''
-} = {}) {
-  const sub = String(subType || '').trim().toUpperCase();
+export function classifyOpClass({ ruleId = '', subType = '', tool = '', command = '', filePath = '' } = {}) {
+  const sub = String(subType || '')
+    .trim()
+    .toUpperCase();
   if (sub && SUBTYPE_OP_CLASS[sub]) {
     return SUBTYPE_OP_CLASS[sub];
   }
@@ -265,7 +255,9 @@ export function classifyOpClass({
     if (FORCE_PUSH_RE.test(cmd)) return 'force-push';
   }
 
-  const rid = String(ruleId || '').trim().toUpperCase();
+  const rid = String(ruleId || '')
+    .trim()
+    .toUpperCase();
   if (rid === 'DET-01') {
     return 'destructive-shell';
   }
@@ -282,9 +274,16 @@ export function classifyOpClass({
   }
 
   if (sub) {
-    return sub.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'unknown';
+    return (
+      sub
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'unknown'
+    );
   }
-  const toolNorm = String(tool || '').trim().toLowerCase();
+  const toolNorm = String(tool || '')
+    .trim()
+    .toLowerCase();
   return toolNorm || 'unknown';
 }
 
@@ -351,7 +350,9 @@ export function extractActionFromResult(res = {}, ruleId = null) {
   }
   const parsedOut = parseJsonSafe(res.stdout);
   const hso = parsedOut?.hookSpecificOutput || res.hookSpecificOutput || {};
-  const perm = String(hso?.permissionDecision || parsedOut?.decision || '').trim().toLowerCase();
+  const perm = String(hso?.permissionDecision || parsedOut?.decision || '')
+    .trim()
+    .toLowerCase();
 
   if (res.exitCode === 2 || res.verdict?.decision === 'deny' || perm === 'deny') {
     return 'block';
@@ -360,10 +361,7 @@ export function extractActionFromResult(res = {}, ruleId = null) {
     return 'ask';
   }
   const hasAdvisorySignal = Boolean(
-    res.verdict?.triggered ||
-      hso?.additionalContext ||
-      parsedOut?.systemMessage ||
-      parsedOut?.additionalContext
+    res.verdict?.triggered || hso?.additionalContext || parsedOut?.systemMessage || parsedOut?.additionalContext
   );
   if (ruleId && hasAdvisorySignal) {
     return 'advisory';
@@ -389,9 +387,10 @@ export function appendFireLogEntry(entry = {}, options = {}) {
     const parentDir = path.dirname(logPath);
     fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
 
-    const maxBytes = Number.isFinite(Number(options.maxBytes)) && Number(options.maxBytes) > 0
-      ? Number(options.maxBytes)
-      : FIRE_LOG_MAX_BYTES;
+    const maxBytes =
+      Number.isFinite(Number(options.maxBytes)) && Number(options.maxBytes) > 0
+        ? Number(options.maxBytes)
+        : FIRE_LOG_MAX_BYTES;
 
     if (fs.existsSync(logPath)) {
       const st = fs.statSync(logPath);
@@ -458,7 +457,14 @@ export function recordHookFire(hookEvent, res = {}, payload = {}, options = {}) 
     const tIn = payload?.tool_input || payload?.toolInput || {};
     const command = String(tIn.command ?? tIn.CommandLine ?? tIn.cmd ?? payload?.command ?? '');
     const filePath = String(
-      tIn.file_path ?? tIn.filePath ?? tIn.notebook_path ?? tIn.path ?? tIn.Path ?? tIn.TargetFile ?? payload?.filePath ?? ''
+      tIn.file_path ??
+        tIn.filePath ??
+        tIn.notebook_path ??
+        tIn.path ??
+        tIn.Path ??
+        tIn.TargetFile ??
+        payload?.filePath ??
+        ''
     );
     const subType = res.subType || res.verdict?.subType || '';
 
@@ -513,14 +519,12 @@ export function readFireLogEntries(cwd = process.cwd(), options = {}) {
   try {
     const logPath = getFireLogPath(cwd, options);
     const rotatedPath = path.join(path.dirname(logPath), FIRE_LOG_ROTATED_FILENAME);
-    const all = [
-      ...readJsonlEntriesFromFile(rotatedPath),
-      ...readJsonlEntriesFromFile(logPath)
-    ];
+    const all = [...readJsonlEntriesFromFile(rotatedPath), ...readJsonlEntriesFromFile(logPath)];
     if (options.sessionIds) {
-      const allowed = options.sessionIds instanceof Set
-        ? options.sessionIds
-        : new Set(Array.isArray(options.sessionIds) ? options.sessionIds : []);
+      const allowed =
+        options.sessionIds instanceof Set
+          ? options.sessionIds
+          : new Set(Array.isArray(options.sessionIds) ? options.sessionIds : []);
       if (allowed.size > 0) {
         return all.filter((e) => allowed.has(String(e.sessionId || '')));
       }
@@ -576,7 +580,9 @@ export function pruneFireLog(cwd = process.cwd(), options = {}) {
 }
 
 function normalizeTextForCompare(text = '') {
-  return String(text || '').replace(/\s+/g, ' ').trim();
+  return String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function extractTargetTokens(rawTarget = '') {
@@ -662,9 +668,8 @@ export function detectRetriesAfterBlock({
   const examples = [];
 
   for (const [sid, blocks] of blocksBySession.entries()) {
-    const rawCalls = sessionToolCallsBySession instanceof Map
-      ? sessionToolCallsBySession.get(sid)
-      : sessionToolCallsBySession?.[sid];
+    const rawCalls =
+      sessionToolCallsBySession instanceof Map ? sessionToolCallsBySession.get(sid) : sessionToolCallsBySession?.[sid];
     if (!Array.isArray(rawCalls) || rawCalls.length === 0) continue;
 
     const calls = rawCalls.map(normalizeToolCallRecord).filter(Boolean);
@@ -738,10 +743,7 @@ export function detectRetriesAfterBlock({
  * Summarizes fire-log entries for `burnoff audit`'s Guardrail Pressure section.
  * Returns `null` when there are zero fires.
  */
-export function summarizeGuardrailPressure({
-  fireEntries = [],
-  sessionToolCallsBySession = new Map()
-} = {}) {
+export function summarizeGuardrailPressure({ fireEntries = [], sessionToolCallsBySession = new Map() } = {}) {
   if (!Array.isArray(fireEntries) || fireEntries.length === 0) {
     return null;
   }

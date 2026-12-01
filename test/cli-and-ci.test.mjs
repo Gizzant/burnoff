@@ -44,9 +44,7 @@ test('burnoff init and uninstall keep git status spotless and leave settings.jso
     assert.equal(fs.existsSync(path.join(tmpDir, '.claude', 'settings.local.json')), true);
     assert.equal(fs.existsSync(path.join(tmpDir, '.claude', 'settings.json')), false);
 
-    const localSettings = JSON.parse(
-      fs.readFileSync(path.join(tmpDir, '.claude', 'settings.local.json'), 'utf8')
-    );
+    const localSettings = JSON.parse(fs.readFileSync(path.join(tmpDir, '.claude', 'settings.local.json'), 'utf8'));
     assert.equal(initRes.statusLineWired, true);
     assert.equal(localSettings.statusLine?.type, 'command');
     assert.match(localSettings.statusLine?.command || '', /burnoff-statusline\.mjs/);
@@ -302,7 +300,14 @@ test('team-digest formats strictly 5 lines and burnoff search CLI awaits FTS5 re
         `);
         db.prepare(
           'INSERT INTO tool_logs (session_id, turn_id, command, exit_code, raw_output, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-        ).run('s1', 'turn-cli-99', 'npm test', '1', 'line ok\nError: needle_found_here\nline tail', new Date().toISOString());
+        ).run(
+          's1',
+          'turn-cli-99',
+          'npm test',
+          '1',
+          'line ok\nError: needle_found_here\nline tail',
+          new Date().toISOString()
+        );
       } finally {
         db.close();
       }
@@ -413,27 +418,24 @@ test('BUG-19: explicit --home beats BURNOFF_HOME while omitted --home honors BUR
   process.env.BURNOFF_HOME = envBurnoffHome;
   try {
     assert.equal(getBurnoffHomeDir(), path.resolve(envBurnoffHome));
-    assert.equal(
-      getBurnoffHomeDir(explicitHome),
-      path.join(path.resolve(explicitHome), '.burnoff')
-    );
+    assert.equal(getBurnoffHomeDir(explicitHome), path.join(path.resolve(explicitHome), '.burnoff'));
 
     const outEnv = makeCaptureStream();
     const errEnv = makeCaptureStream();
-    const codeEnv = await runCli(
-      ['doctor', '--json', '--skip-daemon', '--cwd', repoDir],
-      { stdout: outEnv.stream, stderr: errEnv.stream }
-    );
+    const codeEnv = await runCli(['doctor', '--json', '--skip-daemon', '--cwd', repoDir], {
+      stdout: outEnv.stream,
+      stderr: errEnv.stream
+    });
     assert.equal(codeEnv, 0);
     const reportEnv = JSON.parse(outEnv.read());
     assert.equal(reportEnv.burnoffHome, path.resolve(envBurnoffHome));
 
     const outExplicit = makeCaptureStream();
     const errExplicit = makeCaptureStream();
-    const codeExplicit = await runCli(
-      ['doctor', '--json', '--skip-daemon', '--cwd', repoDir, '--home', explicitHome],
-      { stdout: outExplicit.stream, stderr: errExplicit.stream }
-    );
+    const codeExplicit = await runCli(['doctor', '--json', '--skip-daemon', '--cwd', repoDir, '--home', explicitHome], {
+      stdout: outExplicit.stream,
+      stderr: errExplicit.stream
+    });
     assert.equal(codeExplicit, 0);
     const reportExplicit = JSON.parse(outExplicit.read());
     assert.equal(reportExplicit.burnoffHome, path.join(path.resolve(explicitHome), '.burnoff'));
@@ -448,10 +450,10 @@ test('Phase 4: CLI allow-once and snooze subcommands manage grants cleanly', asy
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-cli-snooze-'));
   try {
     const grantOut = makeCaptureStream();
-    const grantCode = await runCli(
-      ['allow-once', 'DET-03', '--scope', 'deploy.yml', '--cwd', ws, '--json'],
-      { stdout: grantOut.stream, stderr: makeCaptureStream().stream }
-    );
+    const grantCode = await runCli(['allow-once', 'DET-03', '--scope', 'deploy.yml', '--cwd', ws, '--json'], {
+      stdout: grantOut.stream,
+      stderr: makeCaptureStream().stream
+    });
     assert.equal(grantCode, 0);
     const granted = JSON.parse(grantOut.read());
     assert.equal(granted.ok, true);
@@ -459,27 +461,27 @@ test('Phase 4: CLI allow-once and snooze subcommands manage grants cleanly', asy
     assert.equal(granted.grant.remaining, 1);
 
     const listOut = makeCaptureStream();
-    const listCode = await runCli(
-      ['allow-once', '--list', '--cwd', ws, '--json'],
-      { stdout: listOut.stream, stderr: makeCaptureStream().stream }
-    );
+    const listCode = await runCli(['allow-once', '--list', '--cwd', ws, '--json'], {
+      stdout: listOut.stream,
+      stderr: makeCaptureStream().stream
+    });
     assert.equal(listCode, 0);
     assert.equal(JSON.parse(listOut.read()).count, 1);
 
     const badOut = makeCaptureStream();
     const badErr = makeCaptureStream();
-    const badCode = await runCli(
-      ['allow-once', 'DET-05', '--cwd', ws],
-      { stdout: badOut.stream, stderr: badErr.stream }
-    );
+    const badCode = await runCli(['allow-once', 'DET-05', '--cwd', ws], {
+      stdout: badOut.stream,
+      stderr: badErr.stream
+    });
     assert.equal(badCode, 1);
     assert.match(badErr.read(), /Invalid detector ID/);
 
     const clearOut = makeCaptureStream();
-    const clearCode = await runCli(
-      ['allow-once', '--clear', '--cwd', ws, '--json'],
-      { stdout: clearOut.stream, stderr: makeCaptureStream().stream }
-    );
+    const clearCode = await runCli(['allow-once', '--clear', '--cwd', ws, '--json'], {
+      stdout: clearOut.stream,
+      stderr: makeCaptureStream().stream
+    });
     assert.equal(clearCode, 0);
     assert.equal(JSON.parse(clearOut.read()).clearedCount, 1);
   } finally {
@@ -603,10 +605,10 @@ test('Rank 4: burnoff pause & bypass suppress soft ask/clamp gates while Ring-0 
     const bypassOut = makeCaptureStream();
     const bypassErr = makeCaptureStream();
     assert.equal(
-      await runCli(
-        ['bypass', '--cwd', ws, '--', process.execPath, '-e', 'process.stdout.write("bypass-ok")'],
-        { stdout: bypassOut.stream, stderr: bypassErr.stream }
-      ),
+      await runCli(['bypass', '--cwd', ws, '--', process.execPath, '-e', 'process.stdout.write("bypass-ok")'], {
+        stdout: bypassOut.stream,
+        stderr: bypassErr.stream
+      }),
       0
     );
     assert.equal(bypassOut.read(), 'bypass-ok');
@@ -632,9 +634,7 @@ test('burnoff init respects --no-statusline and preserves pre-existing custom st
     // --no-statusline skips writing statusLine
     const skipped = initBurnoff({ cwd: ws, homeDir: ws, client: 'claude', noStatusline: true });
     assert.equal(skipped.statusLineWired, false);
-    const localAfterSkip = JSON.parse(
-      fs.readFileSync(path.join(ws, '.claude', 'settings.local.json'), 'utf8')
-    );
+    const localAfterSkip = JSON.parse(fs.readFileSync(path.join(ws, '.claude', 'settings.local.json'), 'utf8'));
     assert.equal(localAfterSkip.statusLine, undefined);
 
     // Pre-existing custom statusLine is never overwritten on init or deleted on uninstall
@@ -646,16 +646,12 @@ test('burnoff init respects --no-statusline and preserves pre-existing custom st
     );
     const withCustom = initBurnoff({ cwd: ws, homeDir: ws, client: 'claude' });
     assert.equal(withCustom.statusLineWired, false);
-    const afterCustomInit = JSON.parse(
-      fs.readFileSync(path.join(ws, '.claude', 'settings.local.json'), 'utf8')
-    );
+    const afterCustomInit = JSON.parse(fs.readFileSync(path.join(ws, '.claude', 'settings.local.json'), 'utf8'));
     assert.deepEqual(afterCustomInit.statusLine, customStatusLine);
 
     const uninstalled = uninstallBurnoff({ cwd: ws, homeDir: ws, client: 'claude' });
     assert.equal(uninstalled.removedSettings, false);
-    const afterCustomUninstall = JSON.parse(
-      fs.readFileSync(path.join(ws, '.claude', 'settings.local.json'), 'utf8')
-    );
+    const afterCustomUninstall = JSON.parse(fs.readFileSync(path.join(ws, '.claude', 'settings.local.json'), 'utf8'));
     assert.deepEqual(afterCustomUninstall.statusLine, customStatusLine);
     assert.equal(afterCustomUninstall.hooks, undefined);
   } finally {

@@ -169,7 +169,12 @@ test('Item 2: likely_lookback_miss counts message.id-deduped positions, collapse
   const alternatingCall1Blocks = [];
   for (let i = 0; i < 6; i += 1) {
     alternatingCall1Blocks.push({ type: 'text', text: `Thought step ${i}` });
-    alternatingCall1Blocks.push({ type: 'tool_use', id: `toolu_01A${i}`, name: 'Read', input: { file_path: `f${i}.js` } });
+    alternatingCall1Blocks.push({
+      type: 'tool_use',
+      id: `toolu_01A${i}`,
+      name: 'Read',
+      input: { file_path: `f${i}.js` }
+    });
   }
   const interleaved25 = [
     {
@@ -220,7 +225,15 @@ test('Item 2: likely_lookback_miss counts message.id-deduped positions, collapse
   assert.equal(attrA.wasteSummary.actionableWasteTokens, attrA.buckets.unexplained_prefix_reset.tokens);
 
   const reportA = formatAuditReport({
-    totals: { sessions: 1, turns: 2, totalTokens: 50_000, cacheHitPct: 0, estimatedCostUsd: 0.2, cliffTurns: 0, rewindBranches: 0 },
+    totals: {
+      sessions: 1,
+      turns: 2,
+      totalTokens: 50_000,
+      cacheHitPct: 0,
+      estimatedCostUsd: 0.2,
+      cliffTurns: 0,
+      rewindBranches: 0
+    },
     uncachedAttribution: attrA,
     ledger: { avoidedWriteUSD: 0, avoidedWriteTokens: 0 },
     sessions: []
@@ -229,7 +242,14 @@ test('Item 2: likely_lookback_miss counts message.id-deduped positions, collapse
 
   // (b) 8 positions stays actionable_prefix_reset
   const attrB = attributeUncachedTokens([
-    { conv: 'lookback-b', idx: 0, model: 'claude-sonnet-4-6', freshInputTokens: 20_000, cacheReadTokens: 0, createdAt: '2026-11-28T10:00:00Z' },
+    {
+      conv: 'lookback-b',
+      idx: 0,
+      model: 'claude-sonnet-4-6',
+      freshInputTokens: 20_000,
+      cacheReadTokens: 0,
+      createdAt: '2026-11-28T10:00:00Z'
+    },
     {
       conv: 'lookback-b',
       idx: 1,
@@ -288,7 +308,14 @@ test('Item 2: likely_lookback_miss counts message.id-deduped positions, collapse
 
   // (d) Gemini call with 25 positions -> not relabelled
   const attrD = attributeUncachedTokens([
-    { conv: 'lookback-d', idx: 0, model: 'gemini-3.1-pro', freshInputTokens: 20_000, cacheReadTokens: 0, createdAt: '2026-11-28T10:00:00Z' },
+    {
+      conv: 'lookback-d',
+      idx: 0,
+      model: 'gemini-3.1-pro',
+      freshInputTokens: 20_000,
+      cacheReadTokens: 0,
+      createdAt: '2026-11-28T10:00:00Z'
+    },
     {
       conv: 'lookback-d',
       idx: 1,

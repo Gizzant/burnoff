@@ -119,7 +119,6 @@ export const CALIBRATION_MANIFEST = Object.freeze({
   })
 });
 
-
 export const CLAUDE_WORKTREE_DEDUP_MIN_VERSION = '2.1.332';
 export const CLAUDE_CACHE_RESUME_MIN_VERSION = '2.1.331';
 export const CLAUDE_OMIT_CLAUDE_MD_MIN_VERSION = '2.1.271';
@@ -209,12 +208,8 @@ export function runClaudeStartupAudit({
       ? 'sdk-ts'
       : telemetry.entrypoints[0] || 'cli';
 
-  const claudeJson = isRepoOnly
-    ? makeMissingJsoncStub(paths.claudeJson)
-    : parseJsoncReadOnly(paths.claudeJson);
-  const userSettings = isRepoOnly
-    ? makeMissingJsoncStub(paths.userSettings)
-    : parseJsoncReadOnly(paths.userSettings);
+  const claudeJson = isRepoOnly ? makeMissingJsoncStub(paths.claudeJson) : parseJsoncReadOnly(paths.claudeJson);
+  const userSettings = isRepoOnly ? makeMissingJsoncStub(paths.userSettings) : parseJsoncReadOnly(paths.userSettings);
   const projectSettings = parseJsoncReadOnly(paths.projectSettings);
   const projectLocalSettings = parseJsoncReadOnly(paths.projectLocalSettings);
   const projectMcp = parseJsoncReadOnly(paths.projectMcpJson);
@@ -261,16 +256,19 @@ export function runClaudeStartupAudit({
     if (layer.enableArtifact !== undefined) enableArtifactValue = layer.enableArtifact;
     if (layer.disableArtifact === true) deprecatedDisableArtifactPresent = true;
   }
-  const sdkTsDropsArtifact =
-    observedEntrypoint === 'sdk-ts' && String(env?.CLAUDE_CODE_ARTIFACT || '').trim() !== '1';
+  const sdkTsDropsArtifact = observedEntrypoint === 'sdk-ts' && String(env?.CLAUDE_CODE_ARTIFACT || '').trim() !== '1';
   const hasObservedTelemetry = telemetry.sessionsScanned > 0;
   let artifactStatus = 'pass';
   let artifactReclaimable = 0;
   if (deprecatedDisableArtifactPresent) {
     artifactStatus = 'warn';
-    artifactReclaimable =
-      enableArtifactValue === false ? 0 : CALIBRATION_MANIFEST.claudeCodeTurn0.artifactTool.tokens;
-  } else if (hasObservedTelemetry && !sdkTsDropsArtifact && enableArtifactValue !== false && telemetry.artifactCalls7d === 0) {
+    artifactReclaimable = enableArtifactValue === false ? 0 : CALIBRATION_MANIFEST.claudeCodeTurn0.artifactTool.tokens;
+  } else if (
+    hasObservedTelemetry &&
+    !sdkTsDropsArtifact &&
+    enableArtifactValue !== false &&
+    telemetry.artifactCalls7d === 0
+  ) {
     artifactStatus = 'warn';
     artifactReclaimable = CALIBRATION_MANIFEST.claudeCodeTurn0.artifactTool.tokens;
   }
@@ -289,7 +287,10 @@ export function runClaudeStartupAudit({
       artifactStatus === 'warn'
         ? {
             ...(deprecatedDisableArtifactPresent
-              ? { migrateDeprecated: 'Replace deprecated "disableArtifact": true with "enableArtifact": false in ~/.claude/settings.json.' }
+              ? {
+                  migrateDeprecated:
+                    'Replace deprecated "disableArtifact": true with "enableArtifact": false in ~/.claude/settings.json.'
+                }
               : {}),
             occasionalArtifacts: `Leave "enableArtifact" unset and run terminal coding with: ${artifactDisallowedCmd}`
           }
@@ -367,9 +368,7 @@ export function runClaudeStartupAudit({
     repoOnly: isRepoOnly
   });
   const subagentCount =
-    telemetry.subagentSpawns7d ||
-    (telemetry.sidechainTurns7d > 0 ? 1 : 0) ||
-    customAgents.totalAgents;
+    telemetry.subagentSpawns7d || (telemetry.sidechainTurns7d > 0 ? 1 : 0) || customAgents.totalAgents;
   const subagentMcpInstructionsTax = estimateSubagentMcpInstructionsTax({
     connectedServerNames: mcpStartupTax.configuredServerNames,
     subagentCount,
@@ -597,8 +596,7 @@ export function runClaudeStartupAudit({
   }
 
   const hasTsLspPlugin = layers.some((layer) => {
-    const enabledMap =
-      layer?.enabledPlugins && typeof layer.enabledPlugins === 'object' ? layer.enabledPlugins : null;
+    const enabledMap = layer?.enabledPlugins && typeof layer.enabledPlugins === 'object' ? layer.enabledPlugins : null;
     if (
       enabledMap &&
       Object.entries(enabledMap).some(([name, val]) => Boolean(val) && /typescript-lsp/i.test(String(name)))
@@ -609,7 +607,9 @@ export function runClaudeStartupAudit({
       return layer.plugins.some((entry) => {
         if (typeof entry === 'string') return /typescript-lsp/i.test(entry);
         if (entry && typeof entry === 'object') {
-          return entry.enabled !== false && /typescript-lsp/i.test(String(entry.name || entry.id || entry.plugin || ''));
+          return (
+            entry.enabled !== false && /typescript-lsp/i.test(String(entry.name || entry.id || entry.plugin || ''))
+          );
         }
         return false;
       });
@@ -773,13 +773,9 @@ export function runAntigravityStartupAudit({
   const isRepoOnly = Boolean(repoOnly || ci);
   const paths = resolveAntigravityConfigPaths({ homeDir, cwd, platform: hostPlatform });
   const projectHooks = parseJsoncReadOnly(paths.projectHooksJson);
-  const userHooks = isRepoOnly
-    ? makeMissingJsoncStub(paths.userHooksJson)
-    : parseJsoncReadOnly(paths.userHooksJson);
+  const userHooks = isRepoOnly ? makeMissingJsoncStub(paths.userHooksJson) : parseJsoncReadOnly(paths.userHooksJson);
   const projectMcp = parseJsoncReadOnly(paths.projectMcpJson);
-  const userMcp = isRepoOnly
-    ? makeMissingJsoncStub(paths.userMcpJson)
-    : parseJsoncReadOnly(paths.userMcpJson);
+  const userMcp = isRepoOnly ? makeMissingJsoncStub(paths.userMcpJson) : parseJsoncReadOnly(paths.userMcpJson);
   const projectSettings = parseJsoncReadOnly(path.join(paths.projectAgentsDir, 'settings.json'));
   const userSettings = isRepoOnly
     ? makeMissingJsoncStub(path.join(paths.geminiConfigDir, 'settings.json'))
@@ -845,9 +841,7 @@ export function runAntigravityStartupAudit({
     .filter((item) => /\bacp\b[^\n]*--stdio\b/i.test(item.cmd))
     .map((item) => item.source);
   const acpStdioDetected = Boolean(
-    acpStdio ||
-      /^(1|true)$/i.test(String(env?.ANTIGRAVITY_ACP_STDIO || '').trim()) ||
-      acpStdioSources.length > 0
+    acpStdio || /^(1|true)$/i.test(String(env?.ANTIGRAVITY_ACP_STDIO || '').trim()) || acpStdioSources.length > 0
   );
 
   const eagerGateActive = hasExplicitEagerServer || (acpStdioDetected && uniqueServers.length > 0);
@@ -897,16 +891,19 @@ export function runAntigravityStartupAudit({
     extraMcpFiles: agMcpFiles
   });
 
-  const totalMcpManifestBytes = Object.keys(activeServersMap).length > 0
-    ? Buffer.byteLength(JSON.stringify({ mcpServers: activeServersMap }), 'utf8')
-    : 0;
+  const totalMcpManifestBytes =
+    Object.keys(activeServersMap).length > 0
+      ? Buffer.byteLength(JSON.stringify({ mcpServers: activeServersMap }), 'utf8')
+      : 0;
   let installedPluginCount = 0;
   let installedSkillCount = 0;
   if (!isRepoOnly) {
     const pluginsDir = path.join(paths.geminiConfigDir, 'plugins');
     if (fs.existsSync(pluginsDir)) {
       try {
-        installedPluginCount = fs.readdirSync(pluginsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).length;
+        installedPluginCount = fs
+          .readdirSync(pluginsDir, { withFileTypes: true })
+          .filter((d) => d.isDirectory()).length;
       } catch {
         installedPluginCount = 0; // ignore: unreadable Antigravity plugins dir
       }
@@ -1009,13 +1006,12 @@ export function runAntigravityStartupAudit({
       harness: 'antigravity',
       file: primaryMcpFile,
       message: `ACP --stdio ForceAllToolsEager Manifest Overflow (#1530): Active MCP manifest (${totalMcpManifestBytes.toLocaleString('en-US')} bytes > ${ANTIGRAVITY_ACP_STDIO_MANIFEST_MAX_BYTES.toLocaleString('en-US')} bytes) risks dropped tools under ACP --stdio${pluginNote}. ACP loads every MCP tool eagerly, and tools that do not fit the shared token budget are dropped rather than left available through call_mcp_tool (acknowledged by a collaborator on #2055, a duplicate of #1530).`,
-      remediation: 'Prune unused MCP servers, plugins, and skills for ACP sessions, or trim schema descriptions, so every tool you need fits the eager budget.'
+      remediation:
+        'Prune unused MCP servers, plugins, and skills for ACP sessions, or trim schema descriptions, so every tool you need fits the eager budget.'
     });
   }
   const detectedAgVersion =
-    typeof antigravityVersion === 'string' && antigravityVersion.trim()
-      ? antigravityVersion.trim()
-      : null;
+    typeof antigravityVersion === 'string' && antigravityVersion.trim() ? antigravityVersion.trim() : null;
   const affectedCustomAgentVersions = SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_AFFECTED_VERSIONS || [
     SUBSCRIPTION_QUOTA_CONSTANTS.ACP_CUSTOM_AGENT_AFFECTED_VERSION
   ];
@@ -1024,9 +1020,10 @@ export function runAntigravityStartupAudit({
     affectedCustomAgentVersions.some((v) => detectedAgVersion === v || detectedAgVersion.startsWith(v));
 
   for (const hit of customAgentMatches) {
-    const verNote = detectedAgVersion && !matchesKnownCustomAgent4xVersion
-      ? `unconfirmed on detected Antigravity ${detectedAgVersion}; reported on 1.5.17/1.5.18 -- verify locally with "burnoff probe-usage"`
-      : 'unconfirmed outside 1.5.17/1.5.18; verify locally with "burnoff probe-usage"';
+    const verNote =
+      detectedAgVersion && !matchesKnownCustomAgent4xVersion
+        ? `unconfirmed on detected Antigravity ${detectedAgVersion}; reported on 1.5.17/1.5.18 -- verify locally with "burnoff probe-usage"`
+        : 'unconfirmed outside 1.5.17/1.5.18; verify locally with "burnoff probe-usage"';
     lints.push({
       ruleId: 'BO-CFG-19',
       severity: matchesKnownCustomAgent4xVersion ? 'warn' : 'info',
@@ -1043,7 +1040,13 @@ export function runAntigravityStartupAudit({
     repoOnly: isRepoOnly
   });
   const scriptedAgentNames = new Set(
-    customAgentMatches.map((m) => String(m.agentName || '').trim().toLowerCase()).filter(Boolean)
+    customAgentMatches
+      .map((m) =>
+        String(m.agentName || '')
+          .trim()
+          .toLowerCase()
+      )
+      .filter(Boolean)
   );
   const excludeDefaultComponentsCandidates = agCustomAgents.agents.filter(
     (a) => !a.excludeDefaultComponents && (scriptedAgentNames.has(a.name.toLowerCase()) || a.hasNarrowTools)
@@ -1058,7 +1061,8 @@ export function runAntigravityStartupAudit({
       harness: 'antigravity',
       file: agCustomAgents.inheritModelCandidates[0].path,
       message: `Subagent Model Inherit Overhead (BO-CFG-24): Lookup/search/research agent(s) [${names}] omit "model:" (or set "model: inherit"), silently inheriting expensive parent models (e.g., Carbon/Neon) on spawn.`,
-      remediation: 'Set "model: flash" (documented Antigravity subagent tier: inherit, flash, or pro) in .agents/agents/*.md or ~/.gemini/config/agents/*.md frontmatter for read-only lookup subagents.'
+      remediation:
+        'Set "model: flash" (documented Antigravity subagent tier: inherit, flash, or pro) in .agents/agents/*.md or ~/.gemini/config/agents/*.md frontmatter for read-only lookup subagents.'
     });
   }
 
@@ -1070,7 +1074,8 @@ export function runAntigravityStartupAudit({
       harness: 'antigravity',
       file: excludeDefaultComponentsCandidates[0].path,
       message: `Antigravity Custom Agent excludeDefaultComponents Opportunity (BO-CFG-25): Custom agent(s) [${names}] omit "excludeDefaultComponents: true" in frontmatter, sending default prompt sections on every invocation.`,
-      remediation: 'Add "excludeDefaultComponents: true" in .agents/agents/*.md or ~/.gemini/config/agents/*.md frontmatter for minimal scripted or narrow-tool agents (trade-off: this also removes built-in tools while preserving post-invocation hooks).'
+      remediation:
+        'Add "excludeDefaultComponents: true" in .agents/agents/*.md or ~/.gemini/config/agents/*.md frontmatter for minimal scripted or narrow-tool agents (trade-off: this also removes built-in tools while preserving post-invocation hooks).'
     });
   }
 
@@ -1088,9 +1093,9 @@ export function runAntigravityStartupAudit({
     : scanAntigravityTelemetrySummary({ homeDir: paths.homeDir, cwd: paths.cwd });
   const coldSubagentTriggered = Boolean(
     !isRepoOnly &&
-      agTelemetry.subagentSpawns >= 3 &&
-      agTelemetry.medianColdStartInputTokens >= 12_000 &&
-      installedSkillCount + installedPluginCount > 0
+    agTelemetry.subagentSpawns >= 3 &&
+    agTelemetry.medianColdStartInputTokens >= 12_000 &&
+    installedSkillCount + installedPluginCount > 0
   );
   const coldSubagentTax = {
     status: coldSubagentTriggered ? 'info' : 'pass',
@@ -1107,7 +1112,8 @@ export function runAntigravityStartupAudit({
       harness: 'antigravity',
       file: path.join(paths.geminiConfigDir, 'skills').replace(/\\/g, '/'),
       message: `Cold Subagent Prompt Tax (BO-CFG-26): ${agTelemetry.subagentSpawns} cold subagent transcript(s) measured median ${agTelemetry.medianColdStartInputTokens.toLocaleString('en-US')} step-1 input tok (${agTelemetry.totalColdStartInputTokens.toLocaleString('en-US')} tok total) with ${installedSkillCount} global skill(s) and ${installedPluginCount} plugin(s) installed.`,
-      remediation: 'Prune unused global skills/plugins in ~/.gemini/config/skills/ and ~/.gemini/config/plugins/ to lower every cold subagent\'s Turn-0 input tokens.'
+      remediation:
+        "Prune unused global skills/plugins in ~/.gemini/config/skills/ and ~/.gemini/config/plugins/ to lower every cold subagent's Turn-0 input tokens."
     });
   }
 
@@ -1183,7 +1189,9 @@ export function runStartupAudit(options = {}) {
   const cwd = path.resolve(options.cwd || process.cwd());
   const homeDir = options.homeDir || getHomeDir();
   const isRepoOnly = Boolean(options.repoOnly || options.ci);
-  const rawClient = String(options.client || 'auto').trim().toLowerCase();
+  const rawClient = String(options.client || 'auto')
+    .trim()
+    .toLowerCase();
 
   let target = rawClient;
   if (rawClient === 'auto') {
@@ -1237,15 +1245,15 @@ export function runStartupAudit(options = {}) {
           (claudeReport.summary?.estimatedTurn0ReclaimableTokens || 0) +
           (agReport.summary?.estimatedTurn0ReclaimableTokens || 0),
         estimatedWeeklySavingsUsd: Number(
-          ((claudeReport.summary?.estimatedWeeklySavingsUsd || 0) +
-            (agReport.summary?.estimatedWeeklySavingsUsd || 0)).toFixed(2)
+          (
+            (claudeReport.summary?.estimatedWeeklySavingsUsd || 0) + (agReport.summary?.estimatedWeeklySavingsUsd || 0)
+          ).toFixed(2)
         )
       }
     };
   }
   return runClaudeStartupAudit(options);
 }
-
 
 export default {
   CALIBRATION_MANIFEST,

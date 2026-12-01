@@ -50,7 +50,12 @@ test('Rank 5: bare burnoff & preview run under 2500ms with zero mutations and cl
         timestamp: new Date().toISOString(),
         message: {
           model: 'claude-sonnet-4-6',
-          usage: { input_tokens: 1200, cache_creation_input_tokens: 4000, cache_read_input_tokens: 36000, output_tokens: 300 }
+          usage: {
+            input_tokens: 1200,
+            cache_creation_input_tokens: 4000,
+            cache_read_input_tokens: 36000,
+            output_tokens: 300
+          }
         }
       })
     ].join('\n');
@@ -120,7 +125,9 @@ test('BUG-03 / BUG-04 / BUG-06: preview detects Antigravity burnoff hooks, compu
     // BUG-03: Antigravity hooks under "burnoff" key must be detected as wired
     fs.writeFileSync(
       path.join(repoA, '.agents', 'hooks.json'),
-      JSON.stringify({ burnoff: { PreToolUse: [{ hooks: [{ command: 'node /app/.burnoff/bin/hook-shim.mjs pre' }] }] } }),
+      JSON.stringify({
+        burnoff: { PreToolUse: [{ hooks: [{ command: 'node /app/.burnoff/bin/hook-shim.mjs pre' }] }] }
+      }),
       'utf8'
     );
 
@@ -139,7 +146,12 @@ test('BUG-03 / BUG-04 / BUG-06: preview detects Antigravity burnoff hooks, compu
           message: {
             id: 'm1',
             model: 'claude-sonnet-4-6',
-            usage: { input_tokens: 1000, cache_creation_input_tokens: 20000, cache_read_input_tokens: 50000, output_tokens: 200 }
+            usage: {
+              input_tokens: 1000,
+              cache_creation_input_tokens: 20000,
+              cache_read_input_tokens: 50000,
+              output_tokens: 200
+            }
           }
         }),
         JSON.stringify({
@@ -149,7 +161,12 @@ test('BUG-03 / BUG-04 / BUG-06: preview detects Antigravity burnoff hooks, compu
           message: {
             id: 'm2',
             model: 'claude-opus-4-6',
-            usage: { input_tokens: 60000, cache_creation_input_tokens: 10000, cache_read_input_tokens: 0, output_tokens: 300 }
+            usage: {
+              input_tokens: 60000,
+              cache_creation_input_tokens: 10000,
+              cache_read_input_tokens: 0,
+              output_tokens: 300
+            }
           }
         })
       ].join('\n') + '\n',
@@ -197,8 +214,15 @@ test('BUG-03 / BUG-04 / BUG-06: preview detects Antigravity burnoff hooks, compu
     const prev = runQuickPreview({ cwd: repoA, homeDir, days: 7, nowMs });
     assert.equal(prev.detection.antigravity.installed, true);
     assert.equal(prev.detection.hooksInstalled, true);
-    assert.equal(prev.transcripts.sessions, 2, 'Should include recent Claude + repoA Antigravity session, excluding stale 30d & repoB');
-    assert.ok(prev.transcripts.estimatedMissedUsd > 0, `Expected non-zero Reclaim USD, got ${prev.transcripts.estimatedMissedUsd}`);
+    assert.equal(
+      prev.transcripts.sessions,
+      2,
+      'Should include recent Claude + repoA Antigravity session, excluding stale 30d & repoB'
+    );
+    assert.ok(
+      prev.transcripts.estimatedMissedUsd > 0,
+      `Expected non-zero Reclaim USD, got ${prev.transcripts.estimatedMissedUsd}`
+    );
     const receipt = formatPreviewReceipt(prev);
     assert.match(receipt, /Reclaim\s+:\s+~\$/);
   } finally {

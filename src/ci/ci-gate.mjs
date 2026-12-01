@@ -114,13 +114,9 @@ export function loadCiBudgetPolicy(cwd, overrides = {}) {
   };
 
   const hasFileFailOnMissing =
-    loaded.exists &&
-    !loaded.parseError &&
-    typeof filePolicy?.failOnMissingTranscripts === 'boolean';
+    loaded.exists && !loaded.parseError && typeof filePolicy?.failOnMissingTranscripts === 'boolean';
   const hasOverrideFailOnMissing = typeof overrides?.failOnMissingTranscripts === 'boolean';
-  const isCiEnv = Boolean(
-    overrides?.isCi ?? (globalThis.process?.env?.CI || globalThis.process?.env?.GITHUB_ACTIONS)
-  );
+  const isCiEnv = Boolean(overrides?.isCi ?? (globalThis.process?.env?.CI || globalThis.process?.env?.GITHUB_ACTIONS));
 
   if (loaded.exists) {
     applyLayer(filePolicy);
@@ -240,9 +236,12 @@ export function evaluateCiBudgetGate(options = {}) {
     attribution = attrRes;
   }
 
-  const rawSummary = attribution?.summary && typeof attribution.summary === 'object' && !Array.isArray(attribution.summary)
-    ? attribution.summary
-    : (attribution && typeof attribution === 'object' && !Array.isArray(attribution) ? attribution : null);
+  const rawSummary =
+    attribution?.summary && typeof attribution.summary === 'object' && !Array.isArray(attribution.summary)
+      ? attribution.summary
+      : attribution && typeof attribution === 'object' && !Array.isArray(attribution)
+        ? attribution
+        : null;
 
   const summaryValidationErrors = [];
   if (!rawSummary) {
@@ -255,7 +254,9 @@ export function evaluateCiBudgetGate(options = {}) {
         return;
       }
       if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
-        summaryValidationErrors.push(`summary.${key} must be a finite non-negative number (got ${JSON.stringify(val)}).`);
+        summaryValidationErrors.push(
+          `summary.${key} must be a finite non-negative number (got ${JSON.stringify(val)}).`
+        );
       }
     };
     checkFiniteNonNeg('estimatedCostUsd', true);
@@ -304,8 +305,7 @@ export function evaluateCiBudgetGate(options = {}) {
     summary.evictionByPattern && typeof summary.evictionByPattern === 'object' ? summary.evictionByPattern : {};
   const actionableWasteTokens = Number(summary.actionableWasteTokens ?? summary.estimatedWasteTokens ?? 0);
   const actionableWasteRatioPct = Number(summary.actionableWasteRatioPct ?? summary.wasteRatioPct ?? 0);
-  const wasteRatioPct =
-    policy.wasteRatioBasis === 'gross' ? grossWasteRatioPct : actionableWasteRatioPct;
+  const wasteRatioPct = policy.wasteRatioBasis === 'gross' ? grossWasteRatioPct : actionableWasteRatioPct;
   const ring0Violations = Number(summary.ring0Violations || 0);
   const estimatedQuotaUnits = Number(summary.estimatedQuotaUnits ?? 0);
   const quotaWeightsDisclosure =
@@ -313,17 +313,13 @@ export function evaluateCiBudgetGate(options = {}) {
   const quotaBreakdown =
     summary.quotaBreakdown && typeof summary.quotaBreakdown === 'object' ? summary.quotaBreakdown : null;
   const sessionCount =
-    typeof summary.sessionCount === 'number' && Number.isFinite(summary.sessionCount)
-      ? summary.sessionCount
-      : null;
+    typeof summary.sessionCount === 'number' && Number.isFinite(summary.sessionCount) ? summary.sessionCount : null;
   const missingUsageTranscripts =
     totalTokens === 0 &&
     totalInputTokens === 0 &&
     totalCacheReadTokens === 0 &&
     (sessionCount === null || sessionCount === 0);
-  const missingTranscripts =
-    reconciledCostUsd === null &&
-    missingUsageTranscripts;
+  const missingTranscripts = reconciledCostUsd === null && missingUsageTranscripts;
 
   const notices = [];
   const seenNotices = new Set();
@@ -400,10 +396,7 @@ export function evaluateCiBudgetGate(options = {}) {
     if (!notices.some((n) => n.code === 'UNATTRIBUTED_USAGE')) {
       notices.push({ code: 'UNATTRIBUTED_USAGE', message: unattrMsg });
     }
-    if (
-      (policy.mode === 'enforce' || options.strict === true) &&
-      unattributedPct > policy.maxUnattributedPct
-    ) {
+    if ((policy.mode === 'enforce' || options.strict === true) && unattributedPct > policy.maxUnattributedPct) {
       violations.push({
         ruleId: 'UNATTRIBUTED_USAGE',
         actual: unattributedPct,
@@ -514,8 +507,7 @@ export function evaluateCiBudgetGate(options = {}) {
     policy.quotaGateMode === 'fail' &&
     violations.some(
       (v) =>
-        v.ruleId === 'MAX_PR_QUOTA_UNITS' ||
-        (policy.maxPrQuotaUnits !== null && v.ruleId === 'MISSING_TRANSCRIPTS')
+        v.ruleId === 'MAX_PR_QUOTA_UNITS' || (policy.maxPrQuotaUnits !== null && v.ruleId === 'MISSING_TRANSCRIPTS')
     );
   const explicitAdvisoryMode =
     (loadedPolicy.exists &&
@@ -543,9 +535,7 @@ export function evaluateCiBudgetGate(options = {}) {
     ...violations.map((v) => `${annotationLevel} title=Burnoff CI Budget Gate (${v.ruleId})::${v.message}`),
     ...notices
       .filter(
-        (n) =>
-          !violations.some((v) => v.ruleId === n.code) &&
-          (verdict !== 'FAIL' || n.code === 'MAX_PR_QUOTA_UNITS')
+        (n) => !violations.some((v) => v.ruleId === n.code) && (verdict !== 'FAIL' || n.code === 'MAX_PR_QUOTA_UNITS')
       )
       .map((n) => `::warning title=Burnoff CI Budget Gate (${n.code})::${n.message}`)
   ];
@@ -622,9 +612,7 @@ export function formatCiGateMarkdown(result = {}) {
       ? result.verdict
       : violatedSet.has('MISSING_TRANSCRIPTS')
         ? result.verdict
-        : (result.notices || []).some(
-              (n) => n.code === 'MAX_PR_QUOTA_UNITS' || n.code === 'MISSING_TRANSCRIPTS'
-            )
+        : (result.notices || []).some((n) => n.code === 'MAX_PR_QUOTA_UNITS' || n.code === 'MISSING_TRANSCRIPTS')
           ? 'WARN'
           : 'PASS';
     lines.push(
@@ -638,7 +626,8 @@ export function formatCiGateMarkdown(result = {}) {
   );
 
   if (typeof m.grossWasteTokens === 'number' || typeof m.actionableWasteTokens === 'number') {
-    const patternEntries = m.evictionByPattern && typeof m.evictionByPattern === 'object' ? Object.entries(m.evictionByPattern) : [];
+    const patternEntries =
+      m.evictionByPattern && typeof m.evictionByPattern === 'object' ? Object.entries(m.evictionByPattern) : [];
     const upstreamNotes = [];
     if (Number(m.appendFloorTokens || 0) > 0) {
       upstreamNotes.push(`append_floor: ${Number(m.appendFloorTokens).toLocaleString('en-US')}`);

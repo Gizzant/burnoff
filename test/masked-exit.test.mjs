@@ -9,10 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  evaluateMaskedExitGuard,
-  evaluateRepeatedCommandFilter
-} from '../src/guards/round-trip-detectors.mjs';
+import { evaluateMaskedExitGuard, evaluateRepeatedCommandFilter } from '../src/guards/round-trip-detectors.mjs';
 import { runPreToolUseHook } from '../src/guards/pre-tool-engine.mjs';
 import { readBreakerStateSnapshot } from '../src/guards/loop-breaker.mjs';
 import { getRuleMeta } from '../src/config/rule-registry.mjs';
@@ -29,10 +26,7 @@ function getAdvisoryText(res) {
     }
   }
   return String(
-    res?.verdict?.additionalContext ||
-      res?.verdict?.reason ||
-      res?.hookSpecificOutput?.additionalContext ||
-      ''
+    res?.verdict?.additionalContext || res?.verdict?.reason || res?.hookSpecificOutput?.additionalContext || ''
   );
 }
 
@@ -90,10 +84,7 @@ test('BO-EXIT-01 flags PowerShell forced-success and trailing commands while all
     evaluateMaskedExitGuard({ toolName: 'PowerShell', command: 'cmd /c exit 1 | Select-Object -Last 1' }),
     null
   );
-  assert.equal(
-    evaluateMaskedExitGuard({ toolName: 'PowerShell', command: 'npm test | Out-String' }),
-    null
-  );
+  assert.equal(evaluateMaskedExitGuard({ toolName: 'PowerShell', command: 'npm test | Out-String' }), null);
   assert.equal(
     evaluateMaskedExitGuard({
       toolName: 'PowerShell',

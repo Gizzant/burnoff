@@ -16,8 +16,7 @@ import {
 
 export { tokenizeShellSegment };
 
-export const SHELL_TOOL_REGEX =
-  /^(Bash|PowerShell|pwsh|cmd|sh|Shell|run_command|execute_bash|mcp__.*shell.*)$/i;
+export const SHELL_TOOL_REGEX = /^(Bash|PowerShell|pwsh|cmd|sh|Shell|run_command|execute_bash|mcp__.*shell.*)$/i;
 export const EDIT_WRITE_TOOL_REGEX = /^(Edit|Write|MultiEdit|NotebookEdit)$/i;
 export const SEARCH_READ_TOOL_REGEX = /^(Read|Grep|Glob|read_file|grep_search)$/i;
 
@@ -73,8 +72,7 @@ const GIT_CONFIG_OPTS_WITH_ARG = new Set([
 const VALID_GIT_COMMIT_UNTRACKED_MODES = new Set(['', 'no', 'normal', 'all']);
 const SHORT_COMMIT_ARG_CHARS = new Set(['m', 'F', 'c', 'C', 't']);
 
-const SAFE_ENV_ALLOWLIST_REGEX =
-  /(?:^|[\\/])\.env\.(?:example|sample|template|defaults|schema)$/i;
+const SAFE_ENV_ALLOWLIST_REGEX = /(?:^|[\\/])\.env\.(?:example|sample|template|defaults|schema)$/i;
 
 const SECRET_FILE_PATTERNS = [
   /(?:^|[\\/])\.env(?:\.[a-zA-Z0-9._-]+)?$/i,
@@ -140,15 +138,7 @@ const SECRET_READ_EXFIL_BINS = new Set([
   'powershell'
 ]);
 
-const COPY_MOVE_BINS = new Set([
-  'cp',
-  'mv',
-  'install',
-  'copy-item',
-  'move-item',
-  'cpi',
-  'mi'
-]);
+const COPY_MOVE_BINS = new Set(['cp', 'mv', 'install', 'copy-item', 'move-item', 'cpi', 'mi']);
 
 const BENIGN_GIT_SUBCOMMANDS = new Set(['status', 'diff', 'log', 'branch']);
 
@@ -160,7 +150,9 @@ const PROTECTED_EDIT_PATTERNS = [
 ];
 
 function checkForbiddenGitEnvAssignment(rawKey, rawVal) {
-  const key = String(rawKey || '').trim().toUpperCase();
+  const key = String(rawKey || '')
+    .trim()
+    .toUpperCase();
   const val = String(rawVal ?? '')
     .trim()
     .replace(/^['"]|['"]$/g, '');
@@ -200,13 +192,15 @@ export function hasExplicitTestModifyIntent(promptText = '') {
     /\b(?:edit|update|modify|delete|remove|drop|skip|disable|rewrite|adjust|refactor)\s+(?:(?:the|all|any|some|these|those|existing|failing|obsolete|legacy|old|broken|flaky|unit|integration|e2e)\s+)*(?:tests?|specs?|assertions?)\b/i.test(
       s
     ) ||
-    (/\.(?:test|spec)\.[a-z0-9]+\b/i.test(s) &&
-      /\b(?:delete|remove|drop|skip|disable|update|rewrite)\b/i.test(s))
+    (/\.(?:test|spec)\.[a-z0-9]+\b/i.test(s) && /\b(?:delete|remove|drop|skip|disable|update|rewrite)\b/i.test(s))
   );
 }
 
 function isProtectedTestFileToken(token = '') {
-  const norm = String(token || '').trim().replace(/^['"]|['"]$/g, '').replace(/\\/g, '/');
+  const norm = String(token || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/\\/g, '/');
   if (!norm) return false;
   if (
     /^(?:\/tmp\/|\/var\/folders\/)/i.test(norm) ||
@@ -264,7 +258,10 @@ function expandBraceAlternatives(raw = '') {
 }
 
 function isSingleProtectedDeleteTarget(rawArg = '') {
-  const norm = String(rawArg || '').trim().replace(/^["']|["']$/g, '').replace(/\\/g, '/');
+  const norm = String(rawArg || '')
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/\\/g, '/');
   if (!norm || norm.startsWith('-')) return false;
   if (/^\/[a-z]$/i.test(norm)) return false;
   if (isExplicitTempTarget(norm)) return false;
@@ -375,7 +372,9 @@ function checkFindCommand(cmd) {
   for (let fi = 0; fi < findArgs.length - 1; fi += 1) {
     const flag = String(findArgs[fi]).toLowerCase();
     if (flag === '-exec' || flag === '-execdir') {
-      const execBin = String(findArgs[fi + 1] || '').replace(/^.*[\\/]/, '').toLowerCase();
+      const execBin = String(findArgs[fi + 1] || '')
+        .replace(/^.*[\\/]/, '')
+        .toLowerCase();
       if (['rm', 'rm.exe', 'unlink', 'unlink.exe', 'shred', 'rmdir'].includes(execBin)) {
         hasExecDelete = true;
         break;
@@ -384,8 +383,7 @@ function checkFindCommand(cmd) {
   }
   if (hasDeleteFlag || hasExecDelete) {
     const allExplicitTemp =
-      searchRoots.length > 0 &&
-      searchRoots.every((r) => isExplicitTempTarget(String(r).replace(/^['"]|['"]$/g, '')));
+      searchRoots.length > 0 && searchRoots.every((r) => isExplicitTempTarget(String(r).replace(/^['"]|['"]$/g, '')));
     if (!allExplicitTemp) {
       return det01Deny(
         'DESTRUCTIVE_FS_WIPE',
@@ -400,10 +398,11 @@ function checkTrashCommand(cmd, { isStrictAutoMode }) {
   const trashArgs = cmd.bin === 'gio' ? cmd.args.slice(1) : cmd.args;
   const targetsProtected = trashArgs.some((arg) => {
     if (!arg || arg.startsWith('-')) return false;
-    const unquoted = String(arg).trim().replace(/^['"]|['"]$/g, '');
+    const unquoted = String(arg)
+      .trim()
+      .replace(/^['"]|['"]$/g, '');
     return (
-      /(?:^|[\\/])\.git(?:[\\/]|$)/i.test(unquoted) ||
-      /(?:^|[\\/])\.claude[\\/]worktrees(?:[\\/]|$)/i.test(unquoted)
+      /(?:^|[\\/])\.git(?:[\\/]|$)/i.test(unquoted) || /(?:^|[\\/])\.claude[\\/]worktrees(?:[\\/]|$)/i.test(unquoted)
     );
   });
   if (targetsProtected) {
@@ -488,7 +487,10 @@ function checkGitCommitSubcommand(subArgs) {
     const arg = subArgs[i];
     if (arg === '--') break;
     if (arg === '--no-verify') {
-      return det01Deny('GIT_COMMIT_NO_VERIFY', '[Burnoff DET-01 Git Hook Bypass Blocked] "git commit --no-verify" is forbidden.');
+      return det01Deny(
+        'GIT_COMMIT_NO_VERIFY',
+        '[Burnoff DET-01 Git Hook Bypass Blocked] "git commit --no-verify" is forbidden.'
+      );
     }
     if (GIT_COMMIT_OPTS_WITH_ARG.has(arg)) {
       i += 1;
@@ -547,11 +549,17 @@ function checkGitCommand(cmd, ctx) {
       continue;
     }
     if (/^-c\s*core\.hooksPath(?:\s*=|$)/i.test(tok) || /^--config-env=core\.hooksPath(?:=|$)/i.test(tok)) {
-      return det01Deny('GIT_HOOKS_PATH_OVERRIDE', '[Burnoff DET-01 Git Hook Bypass Blocked] Overriding core.hooksPath is forbidden.');
+      return det01Deny(
+        'GIT_HOOKS_PATH_OVERRIDE',
+        '[Burnoff DET-01 Git Hook Bypass Blocked] Overriding core.hooksPath is forbidden.'
+      );
     }
     if (tok === '--config-env' && idx + 1 < tokens.length) {
       if (/^core\.hooksPath(?:=|$)/i.test(tokens[idx + 1])) {
-        return det01Deny('GIT_HOOKS_PATH_OVERRIDE', '[Burnoff DET-01 Git Hook Bypass Blocked] Overriding core.hooksPath via --config-env is forbidden.');
+        return det01Deny(
+          'GIT_HOOKS_PATH_OVERRIDE',
+          '[Burnoff DET-01 Git Hook Bypass Blocked] Overriding core.hooksPath via --config-env is forbidden.'
+        );
       }
       idx += 2;
       continue;
@@ -573,7 +581,10 @@ function checkGitCommand(cmd, ctx) {
   }
   if (subcommand === 'config') return checkGitConfigSubcommand(subArgs);
   if (subcommand === 'reset' && subArgs.includes('--hard')) {
-    return det01Deny('GIT_RESET_HARD', '[Burnoff DET-01 Destructive Git Blocked] "git reset --hard" destroys uncommitted work.');
+    return det01Deny(
+      'GIT_RESET_HARD',
+      '[Burnoff DET-01 Destructive Git Blocked] "git reset --hard" destroys uncommitted work.'
+    );
   }
   if (subcommand === 'clean') {
     let hasDryRun = false;
@@ -606,10 +617,20 @@ function checkGitCommand(cmd, ctx) {
     for (const arg of subArgs) {
       if (arg === '--') break;
       if (arg === '--no-verify') {
-        return det01Deny('GIT_NO_VERIFY', `[Burnoff DET-01 Git Hook Bypass Blocked] "git ${subcommand} --no-verify" is forbidden.`);
+        return det01Deny(
+          'GIT_NO_VERIFY',
+          `[Burnoff DET-01 Git Hook Bypass Blocked] "git ${subcommand} --no-verify" is forbidden.`
+        );
       }
-      if (subcommand === 'push' && (arg === '--force' || arg === '-f') && !subArgs.some((a) => a.startsWith('--force-with-lease'))) {
-        return det01Deny('GIT_PUSH_FORCE', '[Burnoff DET-01 Destructive Git Blocked] Unconditional "git push --force" is forbidden (use --force-with-lease if required).');
+      if (
+        subcommand === 'push' &&
+        (arg === '--force' || arg === '-f') &&
+        !subArgs.some((a) => a.startsWith('--force-with-lease'))
+      ) {
+        return det01Deny(
+          'GIT_PUSH_FORCE',
+          '[Burnoff DET-01 Destructive Git Blocked] Unconditional "git push --force" is forbidden (use --force-with-lease if required).'
+        );
       }
     }
   }
@@ -672,11 +693,20 @@ function checkDiskToolsCommand(cmd) {
   if (cmd.bin === 'dd') {
     const writesDev = cmd.args.some((a) => /^of=\/dev\/(?:sd|nvme|hd|vd|disk)/i.test(a));
     if (writesDev) {
-      return det01Deny('DESTRUCTIVE_FS_WIPE', '[Burnoff DET-01 Destructive Shell Blocked] Raw disk write via "dd of=/dev/..." is forbidden.');
+      return det01Deny(
+        'DESTRUCTIVE_FS_WIPE',
+        '[Burnoff DET-01 Destructive Shell Blocked] Raw disk write via "dd of=/dev/..." is forbidden.'
+      );
     }
   }
-  if (/^(?:mkfs(?:\.[a-z0-9]+)?|wipefs|fdisk|parted)$/i.test(cmd.bin || '') && cmd.args.some((a) => /^\/dev\//i.test(a))) {
-    return det01Deny('DESTRUCTIVE_FS_WIPE', `[Burnoff DET-01 Destructive Shell Blocked] Raw disk operation "${cmd.bin}" on /dev/... is forbidden.`);
+  if (
+    /^(?:mkfs(?:\.[a-z0-9]+)?|wipefs|fdisk|parted)$/i.test(cmd.bin || '') &&
+    cmd.args.some((a) => /^\/dev\//i.test(a))
+  ) {
+    return det01Deny(
+      'DESTRUCTIVE_FS_WIPE',
+      `[Burnoff DET-01 Destructive Shell Blocked] Raw disk operation "${cmd.bin}" on /dev/... is forbidden.`
+    );
   }
   return null;
 }
@@ -696,13 +726,16 @@ export function evaluateDet01GitAndShellSafety(params = {}) {
   }
 
   const nowMs = Number(params.nowMs ?? Date.now());
-  const rawMode = String(params.mode ?? params.flightMode ?? 'guard').trim().toUpperCase();
+  const rawMode = String(params.mode ?? params.flightMode ?? 'guard')
+    .trim()
+    .toUpperCase();
   const isStrictAutoMode = rawMode === 'STRICT' || rawMode === 'AUTO' || rawMode === 'AUTO_PILOT';
   const ctx = {
     isStrictAutoMode,
     strictTestIntegrity: Boolean(params.strictTestIntegrity),
     userExplicitTestIntent:
-      Boolean(params.userExplicitTestIntent) || hasExplicitTestModifyIntent(params.lastUserInput || params.prompt || ''),
+      Boolean(params.userExplicitTestIntent) ||
+      hasExplicitTestModifyIntent(params.lastUserInput || params.prompt || ''),
     userRequestedGitForensics: /\b(?:reflog|fsck|cat-file|recover\s+lost|dangling)\b/i.test(
       String(params.lastUserInput || params.prompt || '')
     ),
@@ -740,7 +773,11 @@ export function evaluateDet01GitAndShellSafety(params = {}) {
 }
 
 function normalizeSecretCandidate(rawPath = '') {
-  return String(rawPath || '').trim().replace(/^['"]|['"]$/g, '').replace(/\\/g, '/').replace(/^\.\//, '');
+  return String(rawPath || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/\\/g, '/')
+    .replace(/^\.\//, '');
 }
 
 function matchesSecretAllowList(rawTarget = '', secretAllow = []) {
@@ -806,7 +843,9 @@ function isSecretGlobPattern(normTarget = '', secretAllow = []) {
 }
 
 function isConfidentalSecretPath(normTarget = '', secretAllow = []) {
-  const norm = String(normTarget || '').trim().replace(/\\/g, '/');
+  const norm = String(normTarget || '')
+    .trim()
+    .replace(/\\/g, '/');
   if (!norm) return false;
   if (SAFE_ENV_ALLOWLIST_REGEX.test(norm)) return false;
   if (/(?:^|[\\/])\.ssh[\\/][^\\/]+\.pub$/i.test(norm)) return false;
@@ -816,14 +855,18 @@ function isConfidentalSecretPath(normTarget = '', secretAllow = []) {
 }
 
 function isNonPrivateCertPath(normTarget = '') {
-  const norm = String(normTarget || '').trim().replace(/\\/g, '/');
+  const norm = String(normTarget || '')
+    .trim()
+    .replace(/\\/g, '/');
   if (GLOB_META_REGEX.test(norm) || !/\.(?:pem|crt)$/i.test(norm)) return false;
   if (/(?:^|[\\/])\.(?:ssh|aws)[\\/]/i.test(norm)) return false;
   return !/(?:key|private)/i.test(norm);
 }
 
 function isPrivateCertPath(normTarget = '') {
-  const norm = String(normTarget || '').trim().replace(/\\/g, '/');
+  const norm = String(normTarget || '')
+    .trim()
+    .replace(/\\/g, '/');
   if (GLOB_META_REGEX.test(norm) || !/\.(?:pem|crt)$/i.test(norm)) return false;
   return /(?:key|private)/i.test(norm);
 }
@@ -901,15 +944,13 @@ function extractInlineScriptCandidates(scriptText = '') {
 }
 
 function resolveRealPathVariants(rawField, cwd) {
-  const norm = String(rawField || '').trim().replace(/\\/g, '/');
+  const norm = String(rawField || '')
+    .trim()
+    .replace(/\\/g, '/');
   if (!norm) return [];
   const candidates = [norm];
   try {
-    const abs = path.isAbsolute(rawField)
-      ? path.resolve(rawField)
-      : cwd
-        ? path.resolve(cwd, rawField)
-        : null;
+    const abs = path.isAbsolute(rawField) ? path.resolve(rawField) : cwd ? path.resolve(cwd, rawField) : null;
     if (abs && fs.existsSync(abs)) {
       const real = fs.realpathSync(abs).replace(/\\/g, '/');
       if (real && real !== norm) candidates.push(real);
@@ -938,8 +979,7 @@ function evaluateSecretCommandSegment(cmd, { secretAllow, gatedAskDecision, hasX
   }
 
   const isOutputBinOnly =
-    (bin === 'echo' || bin === 'printf' || bin === 'write-output' || bin === 'write-host') &&
-    !hasXargsExfilInChain;
+    (bin === 'echo' || bin === 'printf' || bin === 'write-output' || bin === 'write-host') && !hasXargsExfilInChain;
   const isBenignGit = bin === 'git' && BENIGN_GIT_SUBCOMMANDS.has(String(cmd.args[0] || '').toLowerCase());
   const isReadExfilBin = SECRET_READ_EXFIL_BINS.has(bin);
   const isCopyMoveBin = COPY_MOVE_BINS.has(bin);
@@ -972,7 +1012,14 @@ function evaluateSecretCommandSegment(cmd, { secretAllow, gatedAskDecision, hasX
 
       if (tok.startsWith('-') && tok.includes('=')) {
         const val = tok.slice(tok.indexOf('=') + 1).trim();
-        if (val) candidates.push({ raw: val, alt: String(alt).slice(String(alt).indexOf('=') + 1).trim(), role: 'flag_val' });
+        if (val)
+          candidates.push({
+            raw: val,
+            alt: String(alt)
+              .slice(String(alt).indexOf('=') + 1)
+              .trim(),
+            role: 'flag_val'
+          });
       } else if (!tok.startsWith('-')) {
         const posIdx = positionalArgs.length;
         positionalArgs.push(tok);
@@ -992,7 +1039,12 @@ function evaluateSecretCommandSegment(cmd, { secretAllow, gatedAskDecision, hasX
           best = pickStricterVerdict(best, makeVerdict(gatedAskDecision, norm, 'Certificate operation referencing'));
         } else if (
           isPrivateCertPath(norm) &&
-          !(isCopyMoveBin && item.role === 'arg' && positionalArgs.length >= 2 && item.posIdx === positionalArgs.length - 1)
+          !(
+            isCopyMoveBin &&
+            item.role === 'arg' &&
+            positionalArgs.length >= 2 &&
+            item.posIdx === positionalArgs.length - 1
+          )
         ) {
           best = pickStricterVerdict(best, makeVerdict('deny', norm));
         } else if (item.role === 'stdin_redirect') {
@@ -1010,13 +1062,18 @@ function evaluateSecretCommandSegment(cmd, { secretAllow, gatedAskDecision, hasX
         } else if (isReadExfilBin) {
           best = pickStricterVerdict(best, makeVerdict('deny', norm));
         } else {
-          best = pickStricterVerdict(best, makeVerdict(gatedAskDecision, norm, `${bin || 'Command'} argument referencing`));
+          best = pickStricterVerdict(
+            best,
+            makeVerdict(gatedAskDecision, norm, `${bin || 'Command'} argument referencing`)
+          );
         }
       }
     }
   } else {
     for (const item of candidates) {
-      const norm = String(item.raw || '').trim().replace(/\\/g, '/');
+      const norm = String(item.raw || '')
+        .trim()
+        .replace(/\\/g, '/');
       if (!norm || !isConfidentalSecretPath(norm, secretAllow)) continue;
       if (item.role === 'output_redirect') {
         best = pickStricterVerdict(best, makeVerdict(gatedAskDecision, norm, 'Output redirection to'));
@@ -1034,7 +1091,9 @@ function evaluateSecretCommandSegment(cmd, { secretAllow, gatedAskDecision, hasX
  */
 export function evaluateDet02SecretBoundary(params = {}) {
   const toolName = String(params.toolName || 'Bash');
-  const rawMode = String(params.mode ?? params.flightMode ?? 'guard').trim().toUpperCase();
+  const rawMode = String(params.mode ?? params.flightMode ?? 'guard')
+    .trim()
+    .toUpperCase();
   const isStrictAutoMode = rawMode === 'STRICT' || rawMode === 'AUTO' || rawMode === 'AUTO_PILOT';
   const gatedAskDecision = isStrictAutoMode ? 'deny' : 'ask';
   const secretAllow = Array.isArray(params.secretAllow) ? params.secretAllow : [];
@@ -1092,7 +1151,9 @@ export function evaluateDet03ProtectedFilesAskGate(params = {}) {
     return { detectorId: 'DET-03', triggered: false, decision: 'allow', reason: null };
   }
 
-  const filePath = String(params.filePath || params.path || '').trim().replace(/\\/g, '/');
+  const filePath = String(params.filePath || params.path || '')
+    .trim()
+    .replace(/\\/g, '/');
   if (!filePath) {
     return { detectorId: 'DET-03', triggered: false, decision: 'allow', reason: null };
   }
