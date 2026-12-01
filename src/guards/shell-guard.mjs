@@ -986,8 +986,13 @@ function evaluateSecretCommandSegment(cmd, { secretAllow, gatedAskDecision, hasX
   if (!isOutputBinOnly && !isBenignGit) {
     const positionalArgs = [];
     let pendingPatternFlag = false;
-    const patternFilterFlagRe = /^(?:--grep|--test-name-pattern|--filter|--match|-k)$/i;
-    const patternFilterEqRe = /^(?:--grep|--test-name-pattern|--filter|--match)=/i;
+    const isGitCommit = bin === 'git' && String(cmd.args[0] || '').toLowerCase() === 'commit';
+    const patternFilterFlagRe = isGitCommit
+      ? /^(?:--grep|--test-name-pattern|--filter|--match|-k|-m|--message)$/i
+      : /^(?:--grep|--test-name-pattern|--filter|--match|-k)$/i;
+    const patternFilterEqRe = isGitCommit
+      ? /^(?:--grep|--test-name-pattern|--filter|--match|--message)=/i
+      : /^(?:--grep|--test-name-pattern|--filter|--match)=/i;
     const argPairs = cmd.args.map((raw, i) => ({ raw, alt: cmd.altArgs?.[i] ?? raw }));
 
     for (const { raw, alt } of argPairs) {

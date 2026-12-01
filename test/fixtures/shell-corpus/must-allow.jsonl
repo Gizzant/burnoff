@@ -19,6 +19,7 @@
 {"command":"echo 'git push --force'","tool":"Bash","rule":"DET-01","note":"single-quoted echo mention of git push --force"}
 {"command":"printf '%s\\n' '.env'","tool":"Bash","rule":"DET-02","note":"printf literal .env string"}
 {"command":"git commit -m \"avoid rm -rf .git and cat .env\"","tool":"Bash","rule":"DET-01","note":"commit message mentioning destructive/secret strings"}
+{"command":"git commit -m \"docs: mention ~/.ssh/id_rsa\"","tool":"Bash","rule":"DET-02","note":"commit message mentioning ~/.ssh/id_rsa allowed"}
 {"command":"git status","tool":"Bash","rule":"DET-01","note":"benign git status"}
 {"command":"git status .env","tool":"Bash","rule":"DET-02","note":"benign git status regression pin"}
 {"command":"git diff --stat","tool":"Bash","rule":"DET-01","note":"benign git diff --stat"}

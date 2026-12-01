@@ -1,0 +1,31 @@
+name: Nightly Shell Fuzz
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install devDependencies
+        run: npm ci
+
+      - name: Run randomized shell parser property fuzzing (5,000 runs/property)
+        env:
+          BURNOFF_FUZZ_SEED: random
+          BURNOFF_FUZZ_RUNS: '5000'
+        run: node --test test/shell-walker-fuzz.test.mjs
