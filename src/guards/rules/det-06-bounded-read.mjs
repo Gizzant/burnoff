@@ -66,6 +66,56 @@ function resolveRequestEndLine(totalFileLines, sliceSpec) {
   return totalFileLines;
 }
 
+function buildIntervalTrimOutcome(trimRes, reqStart, reqEnd, totalFileLines, absPath, normKey, stInt, sliceSpec) {
+  const avgBytesPerLine = totalFileLines > 0 ? stInt.size / totalFileLines : 40;
+  if (trimRes.status === 'fully_covered') {
+    const savedTokens = Math.max(
+      10,
+      Math.round(((trimRes.savedLines - (trimRes.anchorLimit || 0)) * avgBytesPerLine) / 4)
+    );
+    return {
+      trimmedByInterval: null,
+      offset: sliceSpec.offset,
+      limit: sliceSpec.limit,
+      fullCoverByInterval: {
+        reqStart,
+        reqEnd,
+        offset: trimRes.anchorOffset || reqStart,
+        limit: trimRes.anchorLimit || Math.min(15, Math.max(1, totalFileLines - reqStart + 1)),
+        savedTokens,
+        absPath
+      }
+    };
+  }
+
+  if (sliceSpec.hasExplicitLineSlice && trimRes.status === 'trimmed') {
+    const savedTokens = Math.max(10, Math.round((trimRes.savedLines * avgBytesPerLine) / 4));
+    return {
+      fullCoverByInterval: null,
+      offset: trimRes.offset,
+      limit: trimRes.limit,
+      trimmedByInterval: {
+        reqStart,
+        reqEnd,
+        offset: trimRes.offset,
+        limit: trimRes.limit,
+        savedTokens,
+        absPath,
+        normKey,
+        statObj: stInt
+      }
+    };
+  }
+
+  return null;
+}
+
+function canCheckReadInterval(ctx) {
+  return Boolean(
+    !ctx.softPause?.active && !ctx.isSubagent && ctx.client !== 'antigravity' && ctx.shouldPersistState && ctx.rawCwd
+  );
+}
+
 function lookupReadIntervalOverlap(ctx, sliceSpec, intervalCfg) {
   const empty = {
     fullCoverByInterval: null,
@@ -73,15 +123,7 @@ function lookupReadIntervalOverlap(ctx, sliceSpec, intervalCfg) {
     offset: sliceSpec.offset,
     limit: sliceSpec.limit
   };
-  if (
-    ctx.softPause?.active ||
-    ctx.isSubagent ||
-    ctx.client === 'antigravity' ||
-    !ctx.shouldPersistState ||
-    !ctx.rawCwd
-  ) {
-    return empty;
-  }
+  if (!canCheckReadInterval(ctx)) return empty;
 
   try {
     const absPath = path.isAbsolute(ctx.rawPath) ? path.resolve(ctx.rawPath) : path.resolve(ctx.baseCwd, ctx.rawPath);
@@ -113,44 +155,9 @@ function lookupReadIntervalOverlap(ctx, sliceSpec, intervalCfg) {
     const reqStart = sliceSpec.offset || 1;
     const reqEnd = resolveRequestEndLine(totalFileLines, sliceSpec);
     const trimRes = trimRequestedRangeAgainstIntervals(reqStart, reqEnd, entry.intervals, { detectFullCover: true });
-    const avgBytesPerLine = totalFileLines > 0 ? stInt.size / totalFileLines : 40;
-
-    if (trimRes.status === 'fully_covered') {
-      const savedTokens = Math.max(
-        10,
-        Math.round(((trimRes.savedLines - (trimRes.anchorLimit || 0)) * avgBytesPerLine) / 4)
-      );
-      return {
-        ...empty,
-        fullCoverByInterval: {
-          reqStart,
-          reqEnd,
-          offset: trimRes.anchorOffset || reqStart,
-          limit: trimRes.anchorLimit || Math.min(15, Math.max(1, totalFileLines - reqStart + 1)),
-          savedTokens,
-          absPath
-        }
-      };
-    }
-
-    if (sliceSpec.hasExplicitLineSlice && trimRes.status === 'trimmed') {
-      const savedTokens = Math.max(10, Math.round((trimRes.savedLines * avgBytesPerLine) / 4));
-      return {
-        fullCoverByInterval: null,
-        offset: trimRes.offset,
-        limit: trimRes.limit,
-        trimmedByInterval: {
-          reqStart,
-          reqEnd,
-          offset: trimRes.offset,
-          limit: trimRes.limit,
-          savedTokens,
-          absPath,
-          normKey,
-          statObj: stInt
-        }
-      };
-    }
+    return (
+      buildIntervalTrimOutcome(trimRes, reqStart, reqEnd, totalFileLines, absPath, normKey, stInt, sliceSpec) || empty
+    );
   } catch (intErr) {
     noteSuppressed('guards:pre_tool_read_interval_lookup', intErr);
   }

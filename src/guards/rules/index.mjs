@@ -4,18 +4,11 @@
  */
 
 import { recordSavingsReceipt } from '../../storage/ledger.mjs';
-import det20ScopeLock from './det-20-scope-lock.mjs';
-import det01Destructive from './det-01-destructive.mjs';
-import det02Secrets from './det-02-secrets.mjs';
-import boSec09SelfTranscript from './bo-sec-09-self-transcript.mjs';
-import det03ProtectedFiles from './det-03-protected-files.mjs';
-import det04RetryLoop from './det-04-retry-loop.mjs';
-import det05SubagentFanout from './det-05-subagent-fanout.mjs';
-import det07StdoutFlood from './det-07-stdout-flood.mjs';
-import det08TestIntegrity from './det-08-test-integrity.mjs';
-import det10FullRewrite from './det-10-full-rewrite.mjs';
-import det09EditThrash from './det-09-edit-thrash.mjs';
+import { HARD_SAFETY_RULES } from './hard-safety.mjs';
+import { LOOP_AND_EDIT_RULES } from './loop-and-edit.mjs';
+import { TELEMETRY_AND_HABITS_RULES } from './telemetry-and-habits.mjs';
 import det06BoundedRead from './det-06-bounded-read.mjs';
+import { persistTelemetryState, prepareTelemetryState } from './telemetry-state.mjs';
 
 export const PRE_TOOL_STAGE_ORDER = Object.freeze([
   'hard_safety',
@@ -33,17 +26,9 @@ export const VERDICT_PRECEDENCE = Object.freeze({
 
 /** @type {readonly import('../../types.mjs').Rule[]} */
 export const PRE_TOOL_RULES = Object.freeze([
-  det20ScopeLock,
-  det01Destructive,
-  det02Secrets,
-  boSec09SelfTranscript,
-  det03ProtectedFiles,
-  det04RetryLoop,
-  det05SubagentFanout,
-  det07StdoutFlood,
-  det08TestIntegrity,
-  det10FullRewrite,
-  det09EditThrash,
+  ...HARD_SAFETY_RULES,
+  ...LOOP_AND_EDIT_RULES,
+  ...TELEMETRY_AND_HABITS_RULES,
   det06BoundedRead
 ]);
 
@@ -171,6 +156,7 @@ export function runPreToolRules(ctx, options = {}) {
 
   for (const stage of PRE_TOOL_STAGE_ORDER) {
     if (stageSet && !stageSet.has(stage)) continue;
+    if (stage === 'telemetry_and_habits') prepareTelemetryState(ctx);
     for (const rule of rules) {
       if (!rule || rule.hook !== hookName || rule.stage !== stage) continue;
       if (!matchesRuleTools(rule.tools, ctx.toolName)) continue;
@@ -180,6 +166,7 @@ export function runPreToolRules(ctx, options = {}) {
       const terminal = dispatchEvaluatedRule(ctx, rule, evalResult);
       if (terminal) return terminal;
     }
+    if (stage === 'telemetry_and_habits') persistTelemetryState(ctx);
   }
   return null;
 }
