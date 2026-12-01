@@ -864,25 +864,12 @@
         "write1h": 2,
         "read": 0.1
       },
-      "source": "OpenRouter /api/v1/models",
-      "dateRead": "2026-11-15",
+      "source": "Anthropic Models Docs & OpenRouter /api/v1/models (flat 1M GA pricing)",
+      "dateRead": "2026-12-01",
       "minCacheableTokens": 2048,
       "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
       "minCacheableCheckedOn": "2026-11-28",
-      "pricingCliff": {
-        "thresholdTokens": 200000,
-        "preCliffWarningTokens": 180000,
-        "multiplier": 2,
-        "cachedReadMultiplier": 2,
-        "outputMultiplier": 1.5,
-        "ratesPer1MAboveCliff": {
-          "input": 10,
-          "output": 37.5,
-          "write5m": 12.5,
-          "write1h": 20,
-          "read": 1
-        }
-      }
+      "pricingCliff": null
     },
     "claude-opus-4-6": {
       "id": "claude-opus-4-6",
@@ -904,25 +891,12 @@
         "write1h": 2,
         "read": 0.1
       },
-      "source": "OpenRouter /api/v1/models",
-      "dateRead": "2026-11-15",
+      "source": "Anthropic Models Docs & OpenRouter /api/v1/models (flat 1M GA pricing)",
+      "dateRead": "2026-12-01",
       "minCacheableTokens": 4096,
       "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
       "minCacheableCheckedOn": "2026-11-28",
-      "pricingCliff": {
-        "thresholdTokens": 200000,
-        "preCliffWarningTokens": 180000,
-        "multiplier": 2,
-        "cachedReadMultiplier": 2,
-        "outputMultiplier": 1.5,
-        "ratesPer1MAboveCliff": {
-          "input": 10,
-          "output": 37.5,
-          "write5m": 12.5,
-          "write1h": 20,
-          "read": 1
-        }
-      }
+      "pricingCliff": null
     },
     "claude-opus-4-5": {
       "id": "claude-opus-4-5",
@@ -1025,25 +999,12 @@
         "write1h": 2,
         "read": 0.1
       },
-      "source": "OpenRouter /api/v1/models",
-      "dateRead": "2026-11-15",
+      "source": "Anthropic Models Docs & OpenRouter /api/v1/models (flat 1M GA pricing)",
+      "dateRead": "2026-12-01",
       "minCacheableTokens": 1024,
       "minCacheableSourceUrl": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
       "minCacheableCheckedOn": "2026-11-28",
-      "pricingCliff": {
-        "thresholdTokens": 200000,
-        "preCliffWarningTokens": 180000,
-        "multiplier": 2,
-        "cachedReadMultiplier": 2,
-        "outputMultiplier": 1.5,
-        "ratesPer1MAboveCliff": {
-          "input": 6,
-          "output": 22.5,
-          "write5m": 7.5,
-          "write1h": 12,
-          "read": 0.6
-        }
-      }
+      "pricingCliff": null
     },
     "claude-sonnet-4-5": {
       "id": "claude-sonnet-4-5",

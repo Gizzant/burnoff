@@ -301,7 +301,7 @@ test('Phase 4 Step 2: DET-06 & DET-07 allow <=48 KB / <=500-line .md/.txt off-cl
       cwd: tmpDir,
       sessionId: 'p4-doc-3',
       currentPromptTokens: 190_000,
-      modelId: 'claude-sonnet-4-6',
+      modelId: 'claude-opus-4-8',
       hasSliceBounds: false,
       recordLedger: false
     });

@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { resolveEffectiveRates } from '../config/loader.mjs';
+import { resolveModelRateCard } from '../config/pricing.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { getWorkspaceStateDir } from '../config/paths.mjs';
 import { withFileLockSync } from '../storage/file-lock.mjs';
@@ -353,7 +353,8 @@ export function evaluateShieldReadGuard({
   );
 
   const promptTok = Math.max(0, Number(currentPromptTokens) || 0);
-  const baseRates = promptTok > 0 ? resolveEffectiveRates(modelId, promptTok, { cwd: baseCwd, homeDir }) : null;
+  const baseRates =
+    promptTok > 0 ? resolveModelRateCard({ model: modelId, promptTokens: promptTok, cwd: baseCwd, homeDir }) : null;
   const cliffTokens = baseRates?.cliffThresholdTokens ? Number(baseRates.cliffThresholdTokens) : 0;
   const nearCliff = cliffTokens > 0 && promptTok >= Math.floor(cliffTokens * 0.9);
 
@@ -446,10 +447,10 @@ export function evaluateShieldReadGuard({
     const realizedFactor = isCode ? codeRealizationFactor : 1 - MEASURED_REREAD_P_DOC;
     const realizedClampSavedTokens = Math.max(0, Math.round(clampSavedTokens * realizedFactor));
     const rates = recordLedger
-      ? baseRates || resolveEffectiveRates(modelId, promptTok, { cwd: baseCwd, homeDir })
+      ? baseRates || resolveModelRateCard({ model: modelId, promptTokens: promptTok, cwd: baseCwd, homeDir })
       : null;
     const clampSavedUSD =
-      rates && !rates.unknownModel && Number.isFinite(rates.inputPer1M)
+      rates && !rates.unmappedModel && Number.isFinite(rates.inputPer1M)
         ? Number(((realizedClampSavedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
         : 0;
     const clampEnd = reqOffset + clampLimit - 1;
@@ -534,10 +535,10 @@ export function evaluateShieldReadGuard({
     const displayFile = !relFile.startsWith('..') && !path.isAbsolute(relFile) ? relFile : path.basename(absFile);
     const savedTokens = Math.max(0, Math.ceil(targetBytes / 4));
     const rates = recordLedger
-      ? baseRates || resolveEffectiveRates(modelId, promptTok, { cwd: baseCwd, homeDir })
+      ? baseRates || resolveModelRateCard({ model: modelId, promptTokens: promptTok, cwd: baseCwd, homeDir })
       : null;
     const savedUSD =
-      rates && !rates.unknownModel && Number.isFinite(rates.inputPer1M)
+      rates && !rates.unmappedModel && Number.isFinite(rates.inputPer1M)
         ? Number(((savedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
         : 0;
     if (recordLedger) {
@@ -585,10 +586,10 @@ export function evaluateShieldReadGuard({
     const clampedBytes = Buffer.byteLength(targetSliceLines.slice(0, clampLimit).join('\n'), 'utf8');
     const savedTokens = Math.max(0, Math.ceil((targetBytes - clampedBytes) / 4));
     const rates = recordLedger
-      ? baseRates || resolveEffectiveRates(modelId, promptTok, { cwd: baseCwd, homeDir })
+      ? baseRates || resolveModelRateCard({ model: modelId, promptTokens: promptTok, cwd: baseCwd, homeDir })
       : null;
     const savedUSD =
-      rates && !rates.unknownModel && Number.isFinite(rates.inputPer1M)
+      rates && !rates.unmappedModel && Number.isFinite(rates.inputPer1M)
         ? Number(((savedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
         : 0;
     if (recordLedger) {
@@ -717,13 +718,13 @@ export function evaluateShieldReadGuard({
   const clampEnd = reqOffset + clampLimit - 1;
   const compactLandmarks = buildCompactClampLandmarks(rawLines, reqOffset, clampEnd, 900);
   const clampSavedTokens = Math.max(0, Math.ceil((targetBytes - clampedBytes - compactLandmarks.length) / 4));
-  const rates = resolveEffectiveRates(modelId, promptTok + clampSavedTokens, { cwd: baseCwd });
+  const rates = resolveModelRateCard({ model: modelId, promptTokens: promptTok + clampSavedTokens, cwd: baseCwd });
   const clampEv = evaluateClampExpectedValue({
     clampSavedTokens,
     filePath: absFile,
     nearCliff: nearCliff || (!neverClampCodeOffCliff && sightseeingMode),
     promptTokens: promptTok,
-    rates: rates && !rates.unknownModel ? rates : {}
+    rates: rates && !rates.unmappedModel ? rates : {}
   });
   if (!clampEv.netPositive) {
     return { action: 'allow', evBypassed: true, ev: clampEv };
@@ -733,7 +734,7 @@ export function evaluateShieldReadGuard({
   const realizedFactor = isCode ? codeRealizationFactor : 1 - MEASURED_REREAD_P_DOC;
   const realizedClampSavedTokens = Math.max(0, Math.round(clampSavedTokens * realizedFactor));
   const clampSavedUSD =
-    rates && !rates.unknownModel && Number.isFinite(rates.inputPer1M)
+    rates && !rates.unmappedModel && Number.isFinite(rates.inputPer1M)
       ? Number(((realizedClampSavedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
       : 0;
 

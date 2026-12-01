@@ -12,7 +12,8 @@ import crypto from 'node:crypto';
 import { getClientAdapter, normalizeHookEvent } from '../clients/detect.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { getBurnoffCacheDir, getHomeDir } from '../config/paths.mjs';
-import { computeTotalPromptTokens, resolveEffectiveRates } from '../config/loader.mjs';
+import { computeTotalPromptTokens } from '../config/loader.mjs';
+import { resolveModelRateCard } from '../config/pricing.mjs';
 import { atomicWriteFileSync } from '../storage/atomic-io.mjs';
 import {
   compressCliOutputFts5Sync,
@@ -1339,12 +1340,17 @@ export function runPostToolUseHook(event = {}, options = {}) {
     const modelId = rawEventModel || 'claude-sonnet-5-5';
     const usageSource = event.usage || event.context_window?.current_usage || {};
     const totalPromptTokens = computeTotalPromptTokens(usageSource);
-    const rates = resolveEffectiveRates(modelId, totalPromptTokens, cwdOptions);
+    const rates = resolveModelRateCard({
+      model: modelId,
+      promptTokens: totalPromptTokens,
+      cwd: baseCwd,
+      homeDir: options.homeDir || null
+    });
     const computedSavedUSD =
-      rates && !rates.unknownModel && Number.isFinite(rates.inputPer1M)
+      rates && !rates.unmappedModel && Number.isFinite(rates.inputPer1M)
         ? Number(((totalSavedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
         : 0;
-    const writeRatePer1M = rates && !rates.unknownModel ? (rates.write5mPer1M ?? rates.inputPer1M) : 0;
+    const writeRatePer1M = rates && !rates.unmappedModel ? (rates.write5mPer1M ?? rates.inputPer1M) : 0;
     const writeRateUSD =
       Number.isFinite(writeRatePer1M) && writeRatePer1M > 0
         ? Number(((totalSavedTokens / 1_000_000) * writeRatePer1M).toFixed(6))
@@ -1354,7 +1360,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
       {
         sessionId,
         cwd: baseCwd,
-        modelId: rates.unknownModel ? rates.rawModelId || modelId : rates.modelId,
+        modelId: rates.unmappedModel ? rates.rawModel || modelId : rates.modelId,
         ledgerBucket: LEDGER_BUCKETS.AVOIDED_WRITE,
         category: sanitized.offloaded
           ? 'ARTIFACT_OFFLOAD_4K'

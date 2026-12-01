@@ -377,6 +377,16 @@ export function estimateTokensFromChars(charCount = 0) {
   return Math.ceil(n / 4);
 }
 
+function readNonNegTokenCount(usage, keys) {
+  for (const key of keys) {
+    if (usage[key] !== undefined && usage[key] !== null) {
+      const n = Number(usage[key]);
+      if (Number.isFinite(n)) return Math.max(0, n);
+    }
+  }
+  return 0;
+}
+
 /**
  * @param {Record<string, any>} [usage]
  */
@@ -396,34 +406,42 @@ export function extractNormalizedTokenBreakdown(usage = {}) {
     };
   }
 
-  const uncachedInputTokens = Math.max(
-    0,
-    Number(usage.uncachedInputTokens ?? usage.freshInputTokens ?? usage.inputTokens ?? usage.input_tokens ?? 0)
-  );
-  const cacheReadTokens = Math.max(
-    0,
-    Number(usage.cacheReadTokens ?? usage.cacheReadInputTokens ?? usage.cache_read_input_tokens ?? 0)
-  );
+  const uncachedInputTokens = readNonNegTokenCount(usage, [
+    'uncachedTokens',
+    'uncached',
+    'uncachedInputTokens',
+    'freshInputTokens',
+    'inputTokens',
+    'input_tokens'
+  ]);
+  const cacheReadTokens = readNonNegTokenCount(usage, [
+    'cachedTokens',
+    'cacheRead',
+    'cacheReadTokens',
+    'cacheReadInputTokens',
+    'cache_read_input_tokens'
+  ]);
   const nestedCreation = usage.cache_creation && typeof usage.cache_creation === 'object' ? usage.cache_creation : null;
 
-  const write5mTokens = Math.max(
-    0,
-    Number(usage.cacheWrite5mTokens ?? usage.cache_write_5m_tokens ?? nestedCreation?.ephemeral_5m_input_tokens ?? 0)
-  );
-  const write1hTokens = Math.max(
-    0,
-    Number(usage.cacheWrite1hTokens ?? usage.cache_write_1h_tokens ?? nestedCreation?.ephemeral_1h_input_tokens ?? 0)
-  );
-  const genericWriteTokens = Math.max(
-    0,
-    Number(
-      usage.cacheWriteTokens ??
-        usage.cacheCreationInputTokens ??
-        usage.cache_creation_input_tokens ??
-        usage.lastWriteTokens ??
-        0
-    )
-  );
+  const write5mTokens = readNonNegTokenCount({ ...usage, _nested5m: nestedCreation?.ephemeral_5m_input_tokens }, [
+    'cacheWrite5mTokens',
+    'write5mTokens',
+    'cache_write_5m_tokens',
+    '_nested5m'
+  ]);
+  const write1hTokens = readNonNegTokenCount({ ...usage, _nested1h: nestedCreation?.ephemeral_1h_input_tokens }, [
+    'cacheWrite1hTokens',
+    'write1hTokens',
+    'cache_write_1h_tokens',
+    '_nested1h'
+  ]);
+  const genericWriteTokens = readNonNegTokenCount(usage, [
+    'cacheCreationTokens',
+    'cacheWriteTokens',
+    'cacheCreationInputTokens',
+    'cache_creation_input_tokens',
+    'lastWriteTokens'
+  ]);
 
   const remainingGenericWriteTokens = Math.max(0, genericWriteTokens - (write5mTokens + write1hTokens));
   const defaultTier = usage.cacheTtlTier === '1h' || usage.ttlTier === '1h' ? '1h' : '5m';
@@ -431,20 +449,25 @@ export function extractNormalizedTokenBreakdown(usage = {}) {
   const effectiveWrite1hTokens = write1hTokens + (defaultTier === '1h' ? remainingGenericWriteTokens : 0);
   const totalCacheWriteTokens = effectiveWrite5mTokens + effectiveWrite1hTokens;
 
-  const outputTokens = Math.max(0, Number(usage.outputTokens ?? usage.output_tokens ?? usage.lastOutputTokens ?? 0));
-  const thinkingTokens = Math.max(
-    0,
-    Number(
-      usage.thinkingTokens ??
-        usage.thinking_tokens ??
-        usage.output_tokens_details?.thinking_tokens ??
-        usage.output_tokens_details?.reasoning_tokens ??
-        usage.completion_tokens_details?.reasoning_tokens ??
-        usage.reasoning_tokens ??
-        nestedCreation?.thinking_tokens ??
-        usage.lastThinkingTokens ??
-        0
-    )
+  const outputTokens = readNonNegTokenCount(usage, ['outputTokens', 'output', 'output_tokens', 'lastOutputTokens']);
+  const thinkingTokens = readNonNegTokenCount(
+    {
+      ...usage,
+      _outDetailsThink: usage.output_tokens_details?.thinking_tokens,
+      _outDetailsReason: usage.output_tokens_details?.reasoning_tokens,
+      _compDetailsReason: usage.completion_tokens_details?.reasoning_tokens,
+      _nestedThink: nestedCreation?.thinking_tokens
+    },
+    [
+      'thinkingTokens',
+      'thinking_tokens',
+      '_outDetailsThink',
+      '_outDetailsReason',
+      '_compDetailsReason',
+      'reasoning_tokens',
+      '_nestedThink',
+      'lastThinkingTokens'
+    ]
   );
 
   return {
@@ -475,17 +498,21 @@ export function computeTotalPromptTokens(usage = {}) {
 
   const breakdown = extractNormalizedTokenBreakdown(usage);
   const hasExplicitCacheRead =
+    usage.cachedTokens !== undefined ||
+    usage.cacheRead !== undefined ||
     usage.cacheReadTokens !== undefined ||
     usage.cacheReadInputTokens !== undefined ||
     usage.cache_read_input_tokens !== undefined;
   const unattributedCached = !hasExplicitCacheRead
-    ? Math.max(0, Number(usage.cachedTokens ?? usage.cached_tokens ?? 0) - breakdown.totalCacheWriteTokens)
+    ? Math.max(0, Number(usage.cached_tokens ?? 0) - breakdown.totalCacheWriteTokens)
     : 0;
 
   const computedPromptTokens =
     breakdown.uncachedInputTokens + breakdown.cacheReadTokens + breakdown.totalCacheWriteTokens + unattributedCached;
 
   const hasExplicitUncached =
+    usage.uncachedTokens !== undefined ||
+    usage.uncached !== undefined ||
     usage.uncachedInputTokens !== undefined ||
     usage.freshInputTokens !== undefined ||
     usage.inputTokens !== undefined ||
@@ -497,237 +524,11 @@ export function computeTotalPromptTokens(usage = {}) {
 
   const explicitSingleTurnTotal = Math.max(
     0,
-    Number(usage.totalPromptTokens ?? usage.totalInputTokens ?? usage.total_input_tokens ?? 0)
+    Number(usage.promptTokens ?? usage.totalPromptTokens ?? usage.totalInputTokens ?? usage.total_input_tokens ?? 0)
   );
 
   return Math.max(computedPromptTokens, explicitSingleTurnTotal);
 }
-
-function parseScheduleTimestampMs(rawTs) {
-  if (typeof rawTs === 'number' && Number.isFinite(rawTs)) {
-    return rawTs > 0 && rawTs < 1e12 ? rawTs * 1000 : rawTs;
-  }
-  if (rawTs instanceof Date) {
-    const ms = rawTs.getTime();
-    return Number.isFinite(ms) ? ms : Date.now();
-  }
-  if (typeof rawTs === 'string' && rawTs.trim()) {
-    const parsed = Date.parse(rawTs.trim());
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return Date.now();
-}
-
-function isWithinRateSchedule(tsMs, sched) {
-  if (!sched || typeof sched !== 'object') return false;
-  if (sched.effectiveFrom) {
-    const fromMs = Date.parse(sched.effectiveFrom);
-    if (Number.isFinite(fromMs) && tsMs < fromMs) return false;
-  }
-  if (sched.effectiveUntil) {
-    const untilStr = String(sched.effectiveUntil).trim();
-    const untilMs = Date.parse(untilStr);
-    if (Number.isFinite(untilMs)) {
-      if (untilStr.endsWith('00:00:00Z')) {
-        if (tsMs >= untilMs) return false;
-      } else if (tsMs > untilMs + 999) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
-export function resolveEffectiveRates(modelId = 'claude-sonnet-5-5', totalPromptTokens = 0, options = {}) {
-  const spec = getModelSpec(modelId, options);
-  const promptTokens = Math.max(0, Number(totalPromptTokens || 0));
-
-  if (spec.unknownModel) {
-    return {
-      modelId: UNKNOWN_MODEL_ID,
-      rawModelId: spec.rawModelId || String(modelId || '').trim(),
-      unknownModel: true,
-      unmappedModel: true,
-      unmapped_model: true,
-      cachedReadWeight: 0.05,
-      label: spec.label,
-      shortLabel: spec.shortLabel || 'Unknown Model',
-      family: 'unknown',
-      contextCeiling: spec.contextCeiling,
-      operationalSoftCeiling: spec.operationalSoftCeiling,
-      inputPer1M: null,
-      outputPer1M: null,
-      write5mPer1M: null,
-      write1hPer1M: null,
-      readPer1M: null,
-      multipliers: null,
-      source: null,
-      dateRead: null,
-      cliffTriggered: false,
-      preCliffWarningTriggered: false,
-      cliffThresholdTokens: null,
-      cliffMultiplier: 1.0,
-      outputIncludesThinking: true,
-      advisory: spec.advisory || formatUnknownModelAdvisory(modelId)
-    };
-  }
-
-  const isPriorityTier =
-    String(options.serviceTier || 'standard')
-      .toLowerCase()
-      .trim() === 'priority';
-  let baseRates = isPriorityTier && spec.priorityRatesPer1M ? spec.priorityRatesPer1M : spec.ratesPer1M;
-  let scheduleWindow = 'standard';
-  if (Array.isArray(spec.rateSchedules) && spec.rateSchedules.length > 0) {
-    const tsMs = parseScheduleTimestampMs(
-      options.eventTimestampUtc ?? options.timestampMs ?? options.timestamp ?? null
-    );
-    const matched =
-      spec.rateSchedules.find((s) => isWithinRateSchedule(tsMs, s)) ||
-      spec.rateSchedules[spec.rateSchedules.length - 1];
-    if (matched?.ratesPer1M) {
-      baseRates = isPriorityTier && matched.priorityRatesPer1M ? matched.priorityRatesPer1M : matched.ratesPer1M;
-      scheduleWindow = matched.window || 'standard';
-    }
-  }
-
-  const cliff = spec.pricingCliff || null;
-  const cliffTriggered = Boolean(cliff && promptTokens > cliff.thresholdTokens);
-  const preCliffWarningTriggered = Boolean(
-    cliff && promptTokens >= (cliff.preCliffWarningTokens || cliff.thresholdTokens * 0.9)
-  );
-
-  const activeRates = cliffTriggered && cliff.ratesPer1MAboveCliff ? cliff.ratesPer1MAboveCliff : baseRates;
-
-  return {
-    modelId: spec.id,
-    unknownModel: false,
-    unmappedModel: false,
-    unmapped_model: false,
-    label: spec.label,
-    shortLabel: spec.shortLabel || spec.label,
-    family: spec.family,
-    pricingWindow: cliffTriggered ? 'above_cliff' : scheduleWindow,
-    contextCeiling: spec.contextCeiling,
-    operationalSoftCeiling: spec.operationalSoftCeiling,
-    inputPer1M: activeRates.input,
-    outputPer1M: activeRates.output,
-    write5mPer1M: activeRates.write5m,
-    write1hPer1M: activeRates.write1h,
-    readPer1M: activeRates.read,
-    multipliers: { ...spec.multipliers },
-    source: spec.source || null,
-    dateRead: spec.dateRead || null,
-    cliffTriggered,
-    preCliffWarningTriggered,
-    cliffThresholdTokens: cliff ? cliff.thresholdTokens : null,
-    cliffMultiplier: cliffTriggered ? cliff.multiplier : 1.0,
-    cliffCachedReadMultiplier: cliffTriggered ? (cliff.cachedReadMultiplier ?? cliff.multiplier) : 1.0,
-    cliffOutputMultiplier: cliffTriggered ? (cliff.outputMultiplier ?? cliff.multiplier) : 1.0,
-    outputIncludesThinking: spec.outputIncludesThinking !== false
-  };
-}
-
-export function calculateTurnCostUSD(usage = {}, options = {}) {
-  const breakdown = extractNormalizedTokenBreakdown(usage);
-  const uncachedInput = breakdown.uncachedInputTokens;
-  const outputTokens = breakdown.outputTokens;
-  const thinkingTokens = breakdown.thinkingTokens;
-  const cacheReadTokens = breakdown.cacheReadTokens;
-  const write5mTokens = breakdown.effectiveWrite5mTokens;
-  const write1hTokens = breakdown.effectiveWrite1hTokens;
-  const totalCacheWriteTokens = breakdown.totalCacheWriteTokens;
-  const totalPromptTokens = computeTotalPromptTokens(usage);
-
-  const rawModel = usage.model || usage.modelId || 'claude-sonnet-5-5';
-  const rates = resolveEffectiveRates(rawModel, totalPromptTokens, options);
-  const includesThinking =
-    usage.outputIncludesThinking !== undefined
-      ? Boolean(usage.outputIncludesThinking)
-      : rates.outputIncludesThinking !== false;
-  const billedOutputTokens = includesThinking ? outputTokens : outputTokens + thinkingTokens;
-
-  if (rates.unknownModel) {
-    return {
-      modelId: UNKNOWN_MODEL_ID,
-      rawModelId: rates.rawModelId || String(rawModel),
-      unknownModel: true,
-      advisory: rates.advisory,
-      rates,
-      tokens: {
-        uncachedInput,
-        cacheWrite5m: write5mTokens,
-        cacheWrite1h: write1hTokens,
-        totalCacheWrite: totalCacheWriteTokens,
-        cacheRead: cacheReadTokens,
-        totalPrompt: totalPromptTokens,
-        output: outputTokens,
-        thinking: thinkingTokens,
-        totalOutput: billedOutputTokens
-      },
-      costsUSD: {
-        uncachedInput: null,
-        write5m: null,
-        write1h: null,
-        cacheRead: null,
-        output: null,
-        actualCacheSpendUSD: null,
-        uncachedCacheEquivalentUSD: null,
-        totalActualSpendUSD: null,
-        totalUncachedEquivalentUSD: null,
-        netCacheSavingsUSD: null
-      },
-      cliffTriggered: false,
-      preCliffWarningTriggered: false
-    };
-  }
-
-  const inputCostUSD = (uncachedInput / 1_000_000) * rates.inputPer1M;
-  const write5mCostUSD = (write5mTokens / 1_000_000) * rates.write5mPer1M;
-  const write1hCostUSD = (write1hTokens / 1_000_000) * rates.write1hPer1M;
-  const readCostUSD = (cacheReadTokens / 1_000_000) * rates.readPer1M;
-  const outputCostUSD = (billedOutputTokens / 1_000_000) * rates.outputPer1M;
-
-  const actualCacheSpendUSD = write5mCostUSD + write1hCostUSD + readCostUSD;
-  const uncachedCacheEquivalentUSD = ((totalCacheWriteTokens + cacheReadTokens) / 1_000_000) * rates.inputPer1M;
-
-  const totalActualSpendUSD = inputCostUSD + actualCacheSpendUSD + outputCostUSD;
-  const totalUncachedEquivalentUSD = inputCostUSD + uncachedCacheEquivalentUSD + outputCostUSD;
-  const netCacheSavingsUSD = totalUncachedEquivalentUSD - totalActualSpendUSD;
-
-  return {
-    modelId: rates.modelId,
-    unknownModel: false,
-    rates,
-    tokens: {
-      uncachedInput,
-      cacheWrite5m: write5mTokens,
-      cacheWrite1h: write1hTokens,
-      totalCacheWrite: totalCacheWriteTokens,
-      cacheRead: cacheReadTokens,
-      totalPrompt: totalPromptTokens,
-      output: outputTokens,
-      thinking: thinkingTokens,
-      totalOutput: billedOutputTokens
-    },
-    costsUSD: {
-      uncachedInput: Number(inputCostUSD.toFixed(6)),
-      write5m: Number(write5mCostUSD.toFixed(6)),
-      write1h: Number(write1hCostUSD.toFixed(6)),
-      cacheRead: Number(readCostUSD.toFixed(6)),
-      output: Number(outputCostUSD.toFixed(6)),
-      actualCacheSpendUSD: Number(actualCacheSpendUSD.toFixed(6)),
-      uncachedCacheEquivalentUSD: Number(uncachedCacheEquivalentUSD.toFixed(6)),
-      totalActualSpendUSD: Number(totalActualSpendUSD.toFixed(6)),
-      totalUncachedEquivalentUSD: Number(totalUncachedEquivalentUSD.toFixed(6)),
-      netCacheSavingsUSD: Number(netCacheSavingsUSD.toFixed(6))
-    },
-    cliffTriggered: rates.cliffTriggered,
-    preCliffWarningTriggered: rates.preCliffWarningTriggered
-  };
-}
-
-export const computeTokenCostUsd = calculateTurnCostUSD;
 
 export default {
   UNKNOWN_MODEL_ID,
@@ -743,8 +544,5 @@ export default {
   getModelPricingCliff,
   estimateTokensFromChars,
   extractNormalizedTokenBreakdown,
-  computeTotalPromptTokens,
-  resolveEffectiveRates,
-  calculateTurnCostUSD,
-  computeTokenCostUsd
+  computeTotalPromptTokens
 };

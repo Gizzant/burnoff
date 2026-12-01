@@ -16,7 +16,7 @@ import { atomicWriteFileSync, atomicWriteJsonSync } from './atomic-io.mjs';
 import { withFileLockSync } from './file-lock.mjs';
 import { noteSuppressed } from './diagnostics.mjs';
 import { getBurnoffLedgerDir, getHomeDir, ensureDirSync } from '../config/paths.mjs';
-import { calculateTurnCostUSD } from '../config/loader.mjs';
+import { valuateCall } from '../config/pricing.mjs';
 
 export const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 export const CONSERVATIVE_OUTPUT_TOKENS_PER_SEC = 65;
@@ -542,8 +542,14 @@ export function recordInterventionSavings(params = {}, options = {}) {
   }
 
   if (savedUSD <= 0 && savedTokens > 0) {
-    const turnCost = calculateTurnCostUSD({ model: modelId, inputTokens: savedTokens }, options);
-    savedUSD = Math.max(0, Number(turnCost.costsUSD.totalActualSpendUSD || 0));
+    const val = valuateCall({
+      model: modelId,
+      inputTokens: savedTokens,
+      cwd: options.cwd ?? null,
+      homeDir: options.homeDir ?? null,
+      timestampMs: options.nowMs ?? null
+    });
+    savedUSD = Math.max(0, Number(val.totalEstimatedUsd || 0));
   }
 
   const ledgerPath = getLedgerFilePath(options);
@@ -736,6 +742,36 @@ export function recordRealizedPromptBillSavings(params = {}, options = {}) {
   return { recorded: res.ok, deduplicated: false, exPost, receipt: res.entry };
 }
 
+/**
+ * Evaluates a single turn usage payload via `valuateCall` and exposes the ledger turnCost view.
+ * @param {Record<string, any>} usage
+ * @param {Record<string, any>} [options]
+ */
+function valuateTurnForLedger(usage = {}, options = {}) {
+  const val = valuateCall({
+    ...usage,
+    cwd: options.cwd ?? usage.cwd ?? null,
+    homeDir: options.homeDir ?? usage.homeDir ?? null,
+    timestampMs: options.timestampMs ?? options.nowMs ?? usage.timestampMs ?? null,
+    serviceTier: options.serviceTier ?? usage.serviceTier ?? 'standard'
+  });
+  return {
+    modelId: val.card.modelId,
+    unknownModel: val.card.unmappedModel,
+    tokens: {
+      cacheRead: val.cachedTokens,
+      totalPrompt: val.promptTokens,
+      output: val.outputTokens,
+      thinking: val.thinkingTokens
+    },
+    costsUSD: {
+      totalActualSpendUSD: val.totalEstimatedUsd === null ? null : Number(val.totalEstimatedUsd.toFixed(6)),
+      netCacheSavingsUSD: val.netCacheSavingsUsd === null ? null : Number(val.netCacheSavingsUsd.toFixed(6))
+    },
+    cliffTriggered: val.card.cliffTriggered
+  };
+}
+
 export function recordTurnCacheSavings(usage = {}, options = {}) {
   const sessionId = String(usage.sessionId || options.sessionId || 'default');
   const turnId =
@@ -744,18 +780,18 @@ export function recordTurnCacheSavings(usage = {}, options = {}) {
   const dedupeKey = turnId ? `${getLedgerFilePath(options)}::${sessionId}::${turnId}` : null;
   if (dedupeKey) {
     if (recordedTurnSavingsKeys.has(dedupeKey)) {
-      const turnCost = calculateTurnCostUSD(usage, options);
+      const turnCost = valuateTurnForLedger(usage, options);
       return { recorded: false, deduplicated: true, turnCost, receipt: null };
     }
     const existing = readLedgerEntries(options);
     if (existing.some((e) => e.sessionId === sessionId && e.turnId === String(turnId))) {
       recordedTurnSavingsKeys.add(dedupeKey);
-      const turnCost = calculateTurnCostUSD(usage, options);
+      const turnCost = valuateTurnForLedger(usage, options);
       return { recorded: false, deduplicated: true, turnCost, receipt: null };
     }
   }
 
-  const turnCost = calculateTurnCostUSD(usage, options);
+  const turnCost = valuateTurnForLedger(usage, options);
   const savedUSD = Math.max(0, Number(turnCost.costsUSD.netCacheSavingsUSD || 0));
   const savedTokens = Math.max(0, Number(turnCost.tokens.cacheRead || 0));
 

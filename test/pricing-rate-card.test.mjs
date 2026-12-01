@@ -11,27 +11,55 @@ import {
   valuateCall,
   valuateBatch
 } from '../src/config/pricing.mjs';
-import { resolveEffectiveRates, calculateTurnCostUSD, isKnownCatalogModel } from '../src/config/loader.mjs';
+import { isKnownCatalogModel } from '../src/config/loader.mjs';
 import { auditClaudeSessions } from '../src/cli/audit.mjs';
 import { parseClaudeCodeJsonl } from '../src/storage/jsonl-parser.mjs';
 import { buildPrCostAttribution } from '../src/ci/pr-cost.mjs';
 
-test('burnoff pricing engine enforces 0.05x weights, Dec 1 / Jan 1 step-ups, and unmapped fallback', () => {
+test('burnoff pricing engine enforces 0.05x weights, Dec 1 / Jan 1 step-ups, flat 1M Claude rates, and unmapped fallback', () => {
   assert.equal(DEFAULT_UNMAPPED_CACHED_WEIGHT, 0.05);
 
-  const carbonNov = resolveEffectiveRates('gemini-4-carbon', 50_000, {
+  const carbonNov = resolveModelRateCard({
+    model: 'gemini-4-carbon',
+    promptTokens: 50_000,
     eventTimestampUtc: '2026-11-30T23:59:59Z'
   });
   assert.equal(carbonNov.inputPer1M, 2);
-  assert.equal(carbonNov.readPer1M, 0.1);
+  assert.equal(carbonNov.cachedReadPer1M, 0.1);
   assert.equal(carbonNov.outputPer1M, 10);
 
-  const carbonDec = resolveEffectiveRates('gemini-4-carbon', 50_000, {
+  const carbonDec = resolveModelRateCard({
+    model: 'gemini-4-carbon',
+    promptTokens: 50_000,
     eventTimestampUtc: '2026-12-01T00:00:00Z'
   });
   assert.equal(carbonDec.inputPer1M, 4);
-  assert.equal(carbonDec.readPer1M, 0.2);
+  assert.equal(carbonDec.cachedReadPer1M, 0.2);
   assert.equal(carbonDec.outputPer1M, 20);
+
+  // Anthropic 1M GA flat pricing: Opus 4.6/4.7 and Sonnet 4.6 apply no >200k surcharge
+  const opus46Large = valuateCall({
+    model: 'claude-opus-4-6',
+    uncachedTokens: 400_000,
+    outputTokens: 100_000
+  });
+  assert.equal(opus46Large.card.inLongContextCliff, false);
+  assert.equal(opus46Large.cliffSurchargeUsd, 0);
+  assert.ok(Math.abs(opus46Large.totalEstimatedUsd - 4.5) < 1e-9);
+
+  const sonnet46Large = resolveModelRateCard({ model: 'claude-sonnet-4-6', promptTokens: 400_000 });
+  assert.equal(sonnet46Large.hasLongContextCliff, false);
+  assert.equal(sonnet46Large.inputPer1M, 3);
+  assert.equal(sonnet46Large.outputPer1M, 15);
+
+  const opus47Large = resolveModelRateCard({ model: 'claude-opus-4-7', promptTokens: 400_000 });
+  assert.equal(opus47Large.hasLongContextCliff, false);
+  assert.equal(opus47Large.inputPer1M, 5);
+  assert.equal(opus47Large.outputPer1M, 25);
+
+  const haikuCliff = resolveModelRateCard({ model: 'claude-haiku-5-5', promptTokens: 120_000 });
+  assert.equal(haikuCliff.cliffTriggered, true);
+  assert.equal(haikuCliff.inputPer1M, 0.5);
 
   const gpt6Sol = resolveModelRateCard({ model: 'gpt-6.1-sol', promptTokens: 300_000 });
   assert.equal(gpt6Sol.unmappedModel, false);
@@ -153,16 +181,15 @@ test('BUG-10: outputIncludesThinking: true prevents double-counting thinking tok
   assert.equal(valSeparate.outputTokens, 1400);
   assert.ok(Math.abs(valSeparate.outputUsd - 0.021) < 1e-9);
 
-  const turnCost = calculateTurnCostUSD({
+  const snakeCall = valuateCall({
     model: 'claude-sonnet-4-6',
-    inputTokens: 0,
-    outputTokens: 1000,
-    thinkingTokens: 400
+    input_tokens: 0,
+    output_tokens: 1000,
+    thinking_tokens: 400
   });
-  assert.equal(turnCost.tokens.output, 1000);
-  assert.equal(turnCost.tokens.thinking, 400);
-  assert.equal(turnCost.tokens.totalOutput, 1000);
-  assert.ok(Math.abs(turnCost.costsUSD.output - 0.015) < 1e-9);
+  assert.equal(snakeCall.outputTokens, 1000);
+  assert.equal(snakeCall.thinkingTokens, 400);
+  assert.ok(Math.abs(snakeCall.outputUsd - 0.015) < 1e-9);
 
   const jsonl = JSON.stringify({
     type: 'assistant',

@@ -13,7 +13,6 @@ import { runPostToolUseHook } from '../src/guards/post-tool-engine.mjs';
 import { evaluateDet04ConsecutiveFailures, recordToolOutcomeAtomicSync } from '../src/guards/loop-breaker.mjs';
 import { evaluateDet01GitAndShellSafety, evaluateDet02SecretBoundary } from '../src/guards/shell-guard.mjs';
 import { loadBurnoffPolicy, clearBurnoffPolicyCache } from '../src/config/policy.mjs';
-import { calculateTurnCostUSD } from '../src/config/loader.mjs';
 import { valuateCall } from '../src/config/pricing.mjs';
 import { loadCiBudgetPolicy } from '../src/ci/ci-gate.mjs';
 import { buildPrCostAttribution } from '../src/ci/pr-cost.mjs';
@@ -331,28 +330,33 @@ test('BUG-08, BUG-09, BUG-10, BUG-15, BUG-16: cwd filtering, policy defaults, un
     assert.equal(ciPolicy.maxPrCostUsd, 15);
     assert.equal(ciPolicy.minCacheHitPct, 50);
 
-    // BUG-10: loader.mjs and pricing.mjs agree on claude-sonnet-4-6 >200k cliff (0% delta)
-    const usage = { model: 'claude-sonnet-4-6', input_tokens: 250_000, output_tokens: 1_000 };
-    const turnA = calculateTurnCostUSD(usage, { timestampMs: Date.parse('2026-11-27T12:00:00Z') });
-    const valB = valuateCall({
+    // claude-sonnet-4-6 uses flat 1M GA pricing (no >200k surcharge), while claude-opus-4-8 triggers >200k cliff
+    const flatSonnet = valuateCall({
       model: 'claude-sonnet-4-6',
+      input_tokens: 250_000,
+      output_tokens: 1_000,
+      timestampMs: Date.parse('2026-11-27T12:00:00Z')
+    });
+    assert.equal(flatSonnet.card.inLongContextCliff, false);
+    assert.equal(flatSonnet.cliffSurchargeUsd, 0);
+
+    const opusCliff = valuateCall({
+      model: 'claude-opus-4-8',
       uncachedTokens: 250_000,
       outputTokens: 1_000,
       timestampMs: Date.parse('2026-11-27T12:00:00Z')
     });
-    assert.equal(turnA.cliffTriggered, true);
-    assert.equal(valB.card.inLongContextCliff, true);
-    assert.ok(Math.abs(turnA.costsUSD.totalActualSpendUSD - valB.totalEstimatedUsd) < 1e-6);
+    assert.equal(opusCliff.card.inLongContextCliff, true);
 
-    // BUG-16: cliffSurchargeUsd includes base write5m/write1h costs (0.7875 delta, not 0.9750)
+    // BUG-16: cliffSurchargeUsd includes base write5m/write1h costs (1.3125 delta on 200k uncached + 50k write5m)
     const cliffWrite = valuateCall({
-      model: 'claude-sonnet-4-6',
+      model: 'claude-opus-4-8',
       uncachedTokens: 200_000,
       cacheWrite5mTokens: 50_000,
       outputTokens: 0,
       timestampMs: Date.parse('2026-11-27T12:00:00Z')
     });
-    assert.ok(Math.abs(cliffWrite.cliffSurchargeUsd - 0.7875) < 1e-6);
+    assert.ok(Math.abs(cliffWrite.cliffSurchargeUsd - 1.3125) < 1e-6);
 
     // BUG-15: pr-cost bills cacheCreationTokens at 1.25x (5m) rather than 1.0x uncached
     const prAttr = buildPrCostAttribution({

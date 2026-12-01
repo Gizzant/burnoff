@@ -1,9 +1,9 @@
 {
   "version": 1,
-  "total": 358,
+  "total": 355,
   "rules": {
-    "complexity": 162,
-    "max-lines": 22,
+    "complexity": 160,
+    "max-lines": 21,
     "max-lines-per-function": 112,
     "no-constant-binary-expression": 1,
     "no-control-regex": 1,

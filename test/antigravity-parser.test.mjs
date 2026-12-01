@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveEffectiveRates } from '../src/config/loader.mjs';
 import { resolveModelRateCard } from '../src/config/pricing.mjs';
 import {
   discoverAntigravityTranscripts,
@@ -13,7 +12,7 @@ import {
 import { auditClaudeSessions } from '../src/cli/audit.mjs';
 import { buildPrCostAttribution } from '../src/ci/pr-cost.mjs';
 
-test('Gemini model IDs and Antigravity effort-suffixed names reconcile across loader.mjs and pricing.mjs', () => {
+test('Gemini model IDs and Antigravity effort-suffixed names resolve accurately via resolveModelRateCard', () => {
   const cases = [
     ['gemini-4-carbon-medium', 50_000, 2.0, 10.0, 0.1],
     ['gemini-4-neon-high', 50_000, 3.0, 15.0, 0.15],
@@ -24,15 +23,10 @@ test('Gemini model IDs and Antigravity effort-suffixed names reconcile across lo
 
   for (const [modelId, promptTokens, expIn, expOut, expRead] of cases) {
     const tsMs = Date.parse('2026-11-27T12:00:00Z');
-    const loaderRates = resolveEffectiveRates(modelId, promptTokens, { timestampMs: tsMs });
     const cardRates = resolveModelRateCard({ model: modelId, promptTokens, timestampMs: tsMs });
-    assert.equal(loaderRates.unknownModel, false, `loader unknownModel for ${modelId}`);
     assert.equal(cardRates.unmappedModel, false, `pricing unmappedModel for ${modelId}`);
-    assert.equal(loaderRates.inputPer1M, expIn);
     assert.equal(cardRates.inputPer1M, expIn);
-    assert.equal(loaderRates.outputPer1M, expOut);
     assert.equal(cardRates.outputPer1M, expOut);
-    assert.equal(loaderRates.readPer1M, expRead);
     assert.equal(cardRates.cachedReadPer1M, expRead);
   }
 });

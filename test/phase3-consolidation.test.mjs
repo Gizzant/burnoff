@@ -7,7 +7,6 @@ import path from 'node:path';
 import { resolveGitDir } from '../src/config/paths.mjs';
 import { compileGlobRegExp } from '../src/config/glob.mjs';
 import { RATE_CARD_MODELS, resolveModelRateCard, valuateBatch } from '../src/config/pricing.mjs';
-import { resolveEffectiveRates } from '../src/config/loader.mjs';
 import { getRuleMeta, isRegisteredRuleId, listRulesByDomain } from '../src/config/rule-registry.mjs';
 import { attributeUncachedTokens } from '../src/config/uncached-attribution.mjs';
 import { inspectJsoncSyntax, parseJsoncString } from '../src/cli/startup-audit/jsonc.mjs';
@@ -29,14 +28,11 @@ test('Phase 3.1: RATE_CARD_MODELS derives from catalog.json, supports priority t
     assert.ok(RATE_CARD_MODELS[id], `Missing ${id} in catalog-derived RATE_CARD_MODELS`);
     const stdCard = resolveModelRateCard({ model: id, serviceTier: 'standard', timestampMs: preRerouteMs });
     const priCard = resolveModelRateCard({ model: id, serviceTier: 'priority', timestampMs: preRerouteMs });
-    const stdLoader = resolveEffectiveRates(id, 10_000, { serviceTier: 'standard', timestampMs: preRerouteMs });
-    const priLoader = resolveEffectiveRates(id, 10_000, { serviceTier: 'priority', timestampMs: preRerouteMs });
 
-    assert.equal(stdCard.inputPer1M, stdLoader.inputPer1M);
-    assert.equal(stdCard.outputPer1M, stdLoader.outputPer1M);
-    assert.equal(priCard.inputPer1M, priLoader.inputPer1M);
-    assert.equal(priCard.outputPer1M, priLoader.outputPer1M);
+    assert.equal(stdCard.unmappedModel, false);
+    assert.equal(priCard.unmappedModel, false);
     assert.ok(priCard.inputPer1M > stdCard.inputPer1M);
+    assert.ok(priCard.outputPer1M > stdCard.outputPer1M);
   }
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-p3-audit-'));

@@ -111,13 +111,22 @@
 /**
  * @typedef {Object} Usage
  * @property {number} [inputTokens]
+ * @property {number} [uncachedTokens]
+ * @property {number} [uncached]
  * @property {number} [outputTokens]
+ * @property {number} [output]
+ * @property {number} [thinkingTokens]
  * @property {number} [cacheReadTokens]
+ * @property {number} [cachedTokens]
+ * @property {number} [cacheRead]
  * @property {number} [cacheWriteTokens]
+ * @property {number} [cacheCreationTokens]
  * @property {number} [cacheWrite5mTokens]
  * @property {number} [cacheWrite1hTokens]
  * @property {number} [totalPromptTokens]
+ * @property {number} [promptTokens]
  * @property {string} [model]
+ * @property {string} [modelId]
  * @property {string} [serviceTier]
  * @property {number | null} [timestampMs]
  */
@@ -129,17 +138,38 @@
  * @property {string | null} label
  * @property {boolean} unmappedModel
  * @property {boolean} [unmapped_model]
+ * @property {boolean} [unknownModel]
  * @property {number} cachedReadWeight
- * @property {number} inputPer1M
- * @property {number} cachedReadPer1M
- * @property {number} write5mPer1M
- * @property {number} write1hPer1M
- * @property {number} outputPer1M
+ * @property {number | null} inputPer1M
+ * @property {number | null} cachedReadPer1M
+ * @property {number | null} [readPer1M]
+ * @property {number | null} write5mPer1M
+ * @property {number | null} write1hPer1M
+ * @property {number | null} outputPer1M
+ * @property {number | null} [baseInputPer1M]
+ * @property {number | null} [baseCachedReadPer1M]
+ * @property {number | null} [baseWrite5mPer1M]
+ * @property {number | null} [baseWrite1hPer1M]
+ * @property {number | null} [baseOutputPer1M]
+ * @property {boolean} [hasLongContextCliff]
  * @property {number | null} [cliffThresholdTokens]
+ * @property {boolean} [inLongContextCliff]
+ * @property {boolean} [cliffTriggered]
+ * @property {boolean} [preCliffWarningTriggered]
  * @property {boolean} [aboveCliff]
+ * @property {number | null} [contextCeiling]
+ * @property {number | null} [operationalSoftCeiling]
  * @property {string} [serviceTier]
  * @property {string | null} [scheduleId]
  * @property {number | null} [minCacheableTokens]
+ * @property {string | null} [minCacheableSourceUrl]
+ * @property {string | null} [minCacheableCheckedOn]
+ * @property {number | null} [sharedPoolCeiling]
+ * @property {boolean} [outputIncludesThinking]
+ * @property {Record<string, any> | null} [upcomingChange]
+ * @property {string | null} [reroutedFrom]
+ * @property {string | null} [rerouteEffectiveFromUtc]
+ * @property {string | null} [assumedModel]
  */
 
 export {};

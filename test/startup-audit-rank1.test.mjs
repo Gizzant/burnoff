@@ -14,7 +14,7 @@ import {
   RETIRED_MODELS_SPEC
 } from '../src/cli/startup-audit.mjs';
 import { auditClaudeSessions } from '../src/cli/audit.mjs';
-import { resolveEffectiveRates } from '../src/config/loader.mjs';
+import { resolveModelRateCard } from '../src/config/pricing.mjs';
 
 function makeTmp(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -289,8 +289,12 @@ test('P0 Dec 1 Carbon/Argon valuation: audit.mjs uses step.createdAt instead of 
     });
     assert.equal(audit.totals.estimatedCostUsd, 4);
 
-    // Synced loader.mjs alias resolves m427 -> gemini-4-carbon
-    const aliasRate = resolveEffectiveRates('m427', 1000, { eventTimestampUtc: '2026-11-27T12:00:00Z' });
+    // Synced pricing.mjs alias resolves m427 -> gemini-4-carbon
+    const aliasRate = resolveModelRateCard({
+      model: 'm427',
+      promptTokens: 1000,
+      eventTimestampUtc: '2026-11-27T12:00:00Z'
+    });
     assert.equal(aliasRate.modelId, 'gemini-4-carbon');
     assert.equal(aliasRate.inputPer1M, 2);
   } finally {
