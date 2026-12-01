@@ -40,7 +40,15 @@ export function runPostToolUseHook(event = {}, options = {}) {
   return _engineMod.runPostToolUseHook(event, options);
 }
 
-function emitPostToolResult(res, payload, traceBase, pathLabel, ioOverride) {
+async function emitPostToolResult(res, payload, traceBase, pathLabel, ioOverride, hookOptions = {}) {
+  if (res && res.stdout && pathLabel !== 'tier1_fast') {
+    try {
+      const { recordHookFire } = await import('../src/storage/fire-log.mjs');
+      recordHookFire('PostToolUse', res, payload, hookOptions);
+    } catch {
+      // ignore: fire-log write failure must never affect hook outcome
+    }
+  }
   if (res.stdout) {
     recordHookTrace('PostToolUse', payload, { ...traceBase, outcome: 'stdout_json', path: pathLabel, exitCode: 0 });
     exitWithStdoutJson(res.stdout, ioOverride);
@@ -64,7 +72,7 @@ export async function executePostToolUseCli(cliOptions = {}) {
 
     if (cliOptions.runHook) {
       const res = cliOptions.runHook(payload, { persistState: true, ...(cliOptions.hookOptions || {}) });
-      emitPostToolResult(res, payload, traceBase, 'custom', ioOverride);
+      await emitPostToolResult(res, payload, traceBase, 'custom', ioOverride, cliOptions.hookOptions);
       return;
     }
 
@@ -72,7 +80,7 @@ export async function executePostToolUseCli(cliOptions = {}) {
       const tier1 = tryTier1PostToolFastPath(canonical);
       if (tier1) {
         const rendered = client === 'antigravity' ? adapter.renderPost(tier1) : tier1;
-        emitPostToolResult(rendered, payload, traceBase, 'tier1_fast', ioOverride);
+        await emitPostToolResult(rendered, payload, traceBase, 'tier1_fast', ioOverride);
         return;
       }
 
@@ -82,14 +90,14 @@ export async function executePostToolUseCli(cliOptions = {}) {
         { ipcPath: cliOptions.ipcPath, cwd: canonical.cwd }
       );
       if (ipcRes && ipcRes.fullVerdict === true) {
-        emitPostToolResult(ipcRes, payload, traceBase, 'daemon_ipc', ioOverride);
+        await emitPostToolResult(ipcRes, payload, traceBase, 'daemon_ipc', ioOverride);
         return;
       }
     }
 
     const { runPostToolUseHook: runCore } = await import('../src/guards/post-tool-engine.mjs');
     const res = runCore(payload, { persistState: true, ...(cliOptions.hookOptions || {}) });
-    emitPostToolResult(res, payload, traceBase, 'core', ioOverride);
+    await emitPostToolResult(res, payload, traceBase, 'core', ioOverride, cliOptions.hookOptions);
   } catch (err) {
     recordHookTrace('PostToolUse', payload, {
       tracePath: cliOptions.tracePath,

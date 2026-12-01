@@ -20,6 +20,7 @@ import {
   getDefaultToolLogsDbPath
 } from '../storage/fts5-archive.mjs';
 import { recordSavingsReceipt, rotateMonthlyLedger, LEDGER_BUCKETS } from '../storage/ledger.mjs';
+import { pruneFireLog } from '../storage/fire-log.mjs';
 import {
   SUBAGENT_TOOL_REGEX,
   readBreakerStateSnapshot,
@@ -474,6 +475,14 @@ export function runOpportunisticPostToolGc({
     ? enforceArtifactDirCap(artifactsDir, { maxFiles: artifactMaxFiles, maxTotalBytes: artifactMaxBytes })
     : { removedFiles: 0, reclaimedBytes: 0 };
   const ledgerRotation = rotateMonthlyLedger({ homeDir, nowMs, onTimeout: 'skip' });
+  let fireLogPruned = { ok: true, prunedCount: 0, remainingCount: 0 };
+  if (baseCwd) {
+    try {
+      fireLogPruned = pruneFireLog(baseCwd, { homeDir, nowMs, maxAgeDays: 30 });
+    } catch {
+      // ignore: fire log prune failure does not fail GC
+    }
+  }
 
   return {
     skipped: false,
@@ -482,7 +491,8 @@ export function runOpportunisticPostToolGc({
     reclaimedBytes:
       homeReap.reclaimedBytes + wsCacheReap.reclaimedBytes + wsArtifactsReap.reclaimedBytes + cappedArtifacts.reclaimedBytes,
     cappedArtifacts,
-    ledgerRotation
+    ledgerRotation,
+    fireLogPruned
   };
 }
 
@@ -1325,6 +1335,8 @@ function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
         exitCode: 0,
         stdout: JSON.stringify({ hookSpecificOutput }),
         stderr: '',
+        detectorId: 'BO-TTL-04',
+        subType: 'SUBAGENT_WAIT_PARENT_COLD',
         sanitized,
         subagentParentCacheCold,
         hookSpecificOutput
@@ -1407,6 +1419,7 @@ function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
     exitCode: 0,
     stdout: JSON.stringify({ hookSpecificOutput }),
     stderr: '',
+    ...(boTtl04Notice ? { detectorId: 'BO-TTL-04', subType: 'SUBAGENT_WAIT_PARENT_COLD' } : {}),
     sanitized,
     ...(subagentParentCacheCold ? { subagentParentCacheCold } : {}),
     hookSpecificOutput

@@ -117,6 +117,7 @@ Every single file path read or written by Burnoff in production (`src/config/loc
 | `<repo>/.claude/cache/artifacts/` | Workspace (read-write) | Credential-scrubbed offloaded tool outputs (`200 files / 50 MB cap`, LRU-pruned, git-excluded) |
 | `<repo>/.claude/locks/active_scopes.json` | Workspace (read-write) | Concurrent subagent scope locks (`DET-20`, `120s` TTL, released on `PostToolUse` / `PostToolUseFailure` / `SubagentStop` / `PermissionDenied` / `Stop`) |
 | `~/.burnoff/state/<hash>/` | User home (read-write) | Antigravity workspace state (`burnoff_breaker_state_*`, `read_snapshots_*`, `active_scopes.json`, `burnoff_snoozes.json`) |
+| `~/.burnoff/state/<hash>/fires.jsonl` | User home (read-write) | Local rule-fire log (`0600`, 512 KB rotation to `fires.1.jsonl`, 30-day prune; `guards.fireLog: "off"` to disable) |
 | `~/.burnoff/run/*.sock` | User home / IPC (auto-daemon) | Warm daemon socket (`/tmp/bo-*.sock` `0600` or `\\.\pipe\burnoff-*`), `15m` idle auto-reap |
 | `~/.burnoff/run/daemon-*.pid` | User home / IPC | Daemon PID marker & `daemon-spawn-*.lock` throttle; reaped on daemon close |
 | `~/.burnoff/bin/hook-shim.mjs` | User home / workspace | Space-free Antigravity shim when package path contains spaces (or `.burnoff/hook-shim.mjs`) |
@@ -170,6 +171,7 @@ guards:
   det09Action: advisory
   promptCoachEnabled: false
   sightseeingClampEnabled: false
+  fireLog: on # set to "off" to disable local fires.jsonl logging
 readClamp:
   enabled: true
   maxLines: 250

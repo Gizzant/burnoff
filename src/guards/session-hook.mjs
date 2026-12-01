@@ -11,6 +11,7 @@ import { getHomeDir } from '../config/paths.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { auditRulesFiles } from '../cli/startup-audit.mjs';
 import { classifyLedgerBucket, LEDGER_BUCKETS, readLedgerEntries } from '../storage/ledger.mjs';
+import { appendFireLogEntry, classifyOpClass, sanitizeFireTarget } from '../storage/fire-log.mjs';
 import { readBreakerStateSnapshot, releaseScopeLock, updateBreakerStateAtomicSync } from './loop-breaker.mjs';
 import { getReadSnapFilePath } from './read-clamp.mjs';
 import { writeCompactionBatonAtomicSync, consumeCompactionBatonSync } from './compaction-baton.mjs';
@@ -210,6 +211,32 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
       released = Boolean(releaseRes?.released);
     } catch {
       // ignore: best-effort scope lock cleanup on termination/permission denial
+    }
+    if (/^PermissionDenied$/i.test(hookEventName)) {
+      try {
+        const toolName = String(event.tool_name || event.toolName || '');
+        const tIn = event.tool_input || event.toolInput || {};
+        const command = String(tIn.command ?? tIn.CommandLine ?? tIn.cmd ?? event.command ?? '');
+        const filePath = String(
+          tIn.file_path ?? tIn.filePath ?? tIn.notebook_path ?? tIn.path ?? tIn.Path ?? tIn.TargetFile ?? event.filePath ?? event.file_path ?? ''
+        );
+        const agentId = String(event.agent_id || event.agentId || event.subagent_id || event.subagentId || '').trim();
+        appendFireLogEntry(
+          {
+            ts: options.nowMs ?? Date.now(),
+            sessionId,
+            ...(agentId ? { agentId } : {}),
+            ruleId: 'permission',
+            action: 'block',
+            tool: toolName,
+            target: sanitizeFireTarget({ toolInput: tIn, command, filePath, cwd }),
+            opClass: classifyOpClass({ ruleId: 'permission', tool: toolName, command, filePath })
+          },
+          { ...options, cwd }
+        );
+      } catch {
+        // ignore: fail-open permission denial fire log
+      }
     }
     return {
       exitCode: 0,

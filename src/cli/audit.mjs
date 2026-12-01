@@ -17,6 +17,7 @@ import {
   parseAntigravityTranscript
 } from '../storage/antigravity-parser.mjs';
 import { getSavedQuotaReceiptSummary } from '../storage/ledger.mjs';
+import { readFireLogEntries, summarizeGuardrailPressure } from '../storage/fire-log.mjs';
 import { attributeUncachedTokens, normalizeCacheTokenAccounting } from '../config/uncached-attribution.mjs';
 import { detectHarnessQuirks } from '../config/harness-quirks.mjs';
 import { valuateCall, valuateBatch } from '../config/pricing.mjs';
@@ -311,6 +312,24 @@ function summarizeParsedSession(meta, parsed, options = {}) {
     avgPromptTokensPerCall,
     estimatedCostPerCallUsd,
     _sumPromptTokens: sumPromptTokens,
+    _workspacePath: String(parsed?.workspacePath || meta?.workspacePath || '').trim(),
+    _toolCallSeq: steps.flatMap((step) => {
+      const stepToolCalls = Array.isArray(step?.toolCalls) ? step.toolCalls : [];
+      const stepTs = step?.createdAt || step?.timestamp || null;
+      return stepToolCalls
+        .filter((tc) => tc && typeof tc === 'object')
+        .map((tc) => {
+          const args = tc.args && typeof tc.args === 'object' ? tc.args : {};
+          return {
+            ts: stepTs,
+            tool: String(tc.name || ''),
+            command: String(args.command ?? args.CommandLine ?? args.cmd ?? ''),
+            filePath: String(
+              args.file_path ?? args.filePath ?? args.notebook_path ?? args.path ?? args.Path ?? args.TargetFile ?? ''
+            )
+          };
+        });
+    }),
     entrypoint,
     mtimeMs: meta.mtimeMs || 0,
     telemetry: {
@@ -965,6 +984,47 @@ export function auditClaudeSessions(options = {}) {
     note: 'Edited file counts reflect edit/write tool calls; edits made via Bash may be undercounted.'
   };
 
+  const inScopeSessionIds = new Set(sessions.map((s) => String(s.sessionId || '')).filter(Boolean));
+  const sessionToolCallsBySession = new Map();
+  const workspaceSet = new Set();
+  if (options.cwd) {
+    workspaceSet.add(path.resolve(String(options.cwd)));
+  }
+  for (const s of sessions) {
+    if (s.sessionId) {
+      sessionToolCallsBySession.set(s.sessionId, s._toolCallSeq || []);
+    }
+    if (s._workspacePath) {
+      workspaceSet.add(path.resolve(s._workspacePath));
+    }
+  }
+  let fireEntries = [];
+  if (options.fireLogPath) {
+    fireEntries = readFireLogEntries(options.cwd || process.cwd(), {
+      homeDir: explicitHomeDir,
+      fireLogPath: options.fireLogPath,
+      sessionIds: inScopeSessionIds
+    });
+  } else if (workspaceSet.size > 0 && inScopeSessionIds.size > 0) {
+    const seenFires = new Set();
+    for (const ws of workspaceSet) {
+      const entries = readFireLogEntries(ws, {
+        homeDir: explicitHomeDir,
+        sessionIds: inScopeSessionIds
+      });
+      for (const e of entries) {
+        const key = `${e.ts}|${e.sessionId}|${e.ruleId}|${e.action}|${e.target}`;
+        if (seenFires.has(key)) continue;
+        seenFires.add(key);
+        fireEntries.push(e);
+      }
+    }
+  }
+  const guardrailPressure = summarizeGuardrailPressure({
+    fireEntries,
+    sessionToolCallsBySession
+  });
+
   const cleanSessions = sessions.map(
     ({
       attributionCalls: _calls,
@@ -972,6 +1032,8 @@ export function auditClaudeSessions(options = {}) {
       _steps: _rawSteps,
       _subagentSpawnWrites: _spawnWrites,
       _sumPromptTokens: _sumPrompt,
+      _workspacePath: _wsPath,
+      _toolCallSeq: _tcSeq,
       ...rest
     }) => rest
   );
@@ -988,6 +1050,7 @@ export function auditClaudeSessions(options = {}) {
     cacheReadSummary,
     subagentSpawnCache,
     roundTripSummary,
+    guardrailPressure,
     truncationLoops: uncachedAttribution.truncationLoops,
     gemini4GapHitRates,
     telemetry,
@@ -1257,6 +1320,39 @@ export function formatAuditReport(report = {}) {
     }
     if (driverLines.length > 0) {
       lines.push('', '  Uncached Drivers:', ...driverLines);
+    }
+  }
+  const gp = report.guardrailPressure;
+  if (gp && Number(gp.totalFires || 0) > 0) {
+    lines.push('', `  Guardrail Pressure (${gp.totalFires} fires, from the local fire log):`);
+    if (Array.isArray(gp.topRules) && gp.topRules.length > 0) {
+      const ruleText = gp.topRules
+        .map((r) => `${r.ruleId}=${r.fires} (${r.sessions} sess)`)
+        .join(', ');
+      lines.push(`    Top Rules    : ${ruleText}`);
+    }
+    if (Array.isArray(gp.topTargets) && gp.topTargets.length > 0) {
+      const targetText = gp.topTargets
+        .map((tgt) => `${tgt.target} (${tgt.fires})`)
+        .join(', ');
+      lines.push(`    Top Targets  : ${targetText}`);
+    }
+    const retries = gp.retriesAfterBlock;
+    if (retries) {
+      lines.push(`    Retries/Block: ${retries.count || 0}`);
+      if (Array.isArray(retries.examples) && retries.examples.length > 0) {
+        for (const ex of retries.examples.slice(0, 3)) {
+          lines.push(
+            `      - [${ex.ruleId}] "${String(ex.blockedCommand || '').slice(0, 80)}" -> "${String(ex.retriedCommand || '').slice(0, 80)}"`
+          );
+        }
+      }
+    }
+    if (Array.isArray(gp.topSessions) && gp.topSessions.length > 0) {
+      const sessText = gp.topSessions
+        .map((s) => `${String(s.sessionId || '').slice(0, 12)}=${s.fires}`)
+        .join(', ');
+      lines.push(`    Top Sessions : ${sessText}`);
     }
   }
   if (Array.isArray(report.sessions) && report.sessions.length > 0) {

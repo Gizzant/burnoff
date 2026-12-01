@@ -114,6 +114,12 @@ export const BURNOFF_LOCAL_PATHS_MANIFEST = Object.freeze([
     retention: 'Antigravity workspace state (`burnoff_breaker_state_*`, `read_snapshots_*`, `active_scopes.json`, `burnoff_snoozes.json`)'
   },
   {
+    path: '~/.burnoff/state/<hash>/fires.jsonl',
+    scope: 'user-home',
+    access: 'read-write',
+    retention: 'Local rule-fire log (`0600`); 512 KB rotation to `fires.1.jsonl`, 30-day TTL prune via opportunistic GC (`guards.fireLog: "off"` to disable)'
+  },
+  {
     path: '~/.burnoff/bin/hook-shim.mjs',
     scope: 'user-home / workspace',
     access: 'read-write (when package path has spaces)',

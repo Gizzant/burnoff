@@ -52,7 +52,8 @@ export const DEFAULT_POLICY = Object.freeze({
     openaiTpmWarnThreshold: 150000,
     openaiMaxBurstCount: 2,
     thinkingSpendWarnShare: 0.45,
-    thinkingTokensTurnWarn: 4000
+    thinkingTokensTurnWarn: 4000,
+    fireLog: 'on'
   }),
   readClamp: Object.freeze({
     enabled: true,

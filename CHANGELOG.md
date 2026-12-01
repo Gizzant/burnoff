@@ -2,6 +2,9 @@
 
 ## [2.4.0] - Unreleased
 
+### Added
+- **Local Rule-Fire Log & Guardrail Pressure Audit (`src/storage/fire-log.mjs`, `src/cli/audit.mjs`, `hooks/pre-tool-use.mjs`, `hooks/post-tool-use.mjs`, `src/guards/session-hook.mjs`):** Records rule fires (`PreToolUse`, `PostToolUse`, `PermissionDenied`) to `<workspaceStateDir>/fires.jsonl` (`0600`, 512 KB rotation to `fires.1.jsonl`, 30-day GC pruning, secret-scrubbed targets, fail-open, `guards.fireLog: "off"` opt-out) and surfaces a `Guardrail Pressure` section (top rules, top targets, retries after a block, top sessions) in `burnoff audit`.
+
 ### Breaking Changes
 - **CI Spend Gate Honesty & Exit Codes (`src/ci/ci-gate.mjs`, `src/ci/pr-cost.mjs`, `src/ci/pr-summary.mjs`, `src/config/policy.mjs`):**
   - Unknown/unpriced models now fail `ci-gate --strict` / `mode: enforce` with `UNPRICED_USAGE` when `maxPrCostUsd` is set (unless `unknownModelRateUsdPer1M` is configured). Bare tier aliases (`opus`, `sonnet`, `haiku`) and missing model IDs are reported in `unpricedModels` with `assumedModel`.

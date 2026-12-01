@@ -85,7 +85,16 @@ function exitOnInternalFault(err, ioOverride = {}, client = 'claude-code') {
   exitDiagnosticZero(`internal error, tool call allowed (fail-open): ${msg}`, 'PreToolUse', ioOverride);
 }
 
-function emitPreToolResult(res, payload, traceBase, pathLabel, ioOverride) {
+async function emitPreToolResult(res, payload, traceBase, pathLabel, ioOverride, hookOptions = {}) {
+  const isFastAllowPath = pathLabel === 'tier1_fast' || pathLabel === 'bounded_read_fast';
+  if (res && (res.exitCode === 2 || (res.stdout && !isFastAllowPath))) {
+    try {
+      const { recordHookFire } = await import('../src/storage/fire-log.mjs');
+      recordHookFire('PreToolUse', res, payload, hookOptions);
+    } catch {
+      // ignore: fire-log write failure must never affect hook outcome
+    }
+  }
   if (res.exitCode === 2) {
     recordHookTrace('PreToolUse', payload, { ...traceBase, outcome: 'block', path: pathLabel, exitCode: 2 });
     exitHardBlockStderr(res.stderr, 'PreToolUse', ioOverride);
@@ -108,7 +117,14 @@ export async function executePreToolUseCli(cliOptions = {}) {
     if (isUserPromptSubmitEvent(payload)) {
       const { runUserPromptSubmitHook } = await import('../src/guards/prompt-guard.mjs');
       const promptRes = runUserPromptSubmitHook(payload, { persistState: true, ...(cliOptions.hookOptions || {}) });
-      emitPreToolResult(promptRes, payload, { tracePath: cliOptions.tracePath }, 'prompt_delegate', ioOverride);
+      await emitPreToolResult(
+        promptRes,
+        payload,
+        { tracePath: cliOptions.tracePath },
+        'prompt_delegate',
+        ioOverride,
+        cliOptions.hookOptions
+      );
       return;
     }
     const { client, adapter, canonical } = normalizeHookEvent(payload, cliOptions.hookOptions);
@@ -118,7 +134,7 @@ export async function executePreToolUseCli(cliOptions = {}) {
 
     if (cliOptions.runHook) {
       const res = cliOptions.runHook(payload, { persistState: true, ...(cliOptions.hookOptions || {}) });
-      emitPreToolResult(res, payload, traceBase, 'custom', ioOverride);
+      await emitPreToolResult(res, payload, traceBase, 'custom', ioOverride, cliOptions.hookOptions);
       return;
     }
 
@@ -126,7 +142,7 @@ export async function executePreToolUseCli(cliOptions = {}) {
       const tier1 = tryTier1PreToolFastPath(canonical);
       if (tier1) {
         const rendered = client === 'antigravity' ? adapter.renderPre(tier1) : tier1;
-        emitPreToolResult(rendered, payload, traceBase, 'tier1_fast', ioOverride);
+        await emitPreToolResult(rendered, payload, traceBase, 'tier1_fast', ioOverride);
         return;
       }
 
@@ -136,7 +152,7 @@ export async function executePreToolUseCli(cliOptions = {}) {
         { ipcPath: cliOptions.ipcPath, cwd: canonical.cwd }
       );
       if (ipcRes && ipcRes.fullVerdict === true) {
-        emitPreToolResult(ipcRes, payload, traceBase, 'daemon_ipc', ioOverride);
+        await emitPreToolResult(ipcRes, payload, traceBase, 'daemon_ipc', ioOverride);
         return;
       }
 
@@ -151,14 +167,14 @@ export async function executePreToolUseCli(cliOptions = {}) {
       if (canFastAllowBoundedRead(payload, { cwd: canonical.cwd })) {
         recordFastBoundedReadSnapshot(payload, { cwd: canonical.cwd, client });
         const fastRes = client === 'antigravity' ? adapter.renderPre({ exitCode: 0, stdout: '', stderr: '', verdict: { decision: 'allow' } }) : { exitCode: 0, stdout: '', stderr: '' };
-        emitPreToolResult(fastRes, payload, traceBase, 'bounded_read_fast', ioOverride);
+        await emitPreToolResult(fastRes, payload, traceBase, 'bounded_read_fast', ioOverride);
         return;
       }
     }
 
     const { runPreToolUseHook: runCore } = await import('../src/guards/pre-tool-engine.mjs');
     const res = runCore(payload, { persistState: true, ...(cliOptions.hookOptions || {}) });
-    emitPreToolResult(res, payload, traceBase, 'core', ioOverride);
+    await emitPreToolResult(res, payload, traceBase, 'core', ioOverride, cliOptions.hookOptions);
   } catch (err) {
     // Claude fail-closed exits 2; Antigravity fail-closed emits a JSON deny with exit 0.
     const strictClaude =
