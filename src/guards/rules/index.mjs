@@ -15,6 +15,7 @@ import det07StdoutFlood from './det-07-stdout-flood.mjs';
 import det08TestIntegrity from './det-08-test-integrity.mjs';
 import det10FullRewrite from './det-10-full-rewrite.mjs';
 import det09EditThrash from './det-09-edit-thrash.mjs';
+import det06BoundedRead from './det-06-bounded-read.mjs';
 
 export const PRE_TOOL_STAGE_ORDER = Object.freeze([
   'hard_safety',
@@ -42,7 +43,8 @@ export const PRE_TOOL_RULES = Object.freeze([
   det07StdoutFlood,
   det08TestIntegrity,
   det10FullRewrite,
-  det09EditThrash
+  det09EditThrash,
+  det06BoundedRead
 ]);
 
 /**
