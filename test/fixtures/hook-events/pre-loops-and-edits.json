@@ -1,0 +1,155 @@
+{
+  "suite": "pre-loops-and-edits",
+  "scenarios": [
+    {
+      "id": "det04-claude-retry-breaker",
+      "client": "claude-code",
+      "steps": [
+        { "id": "fail-1", "hook": "PostToolUseFailure", "stepOffsetMs": 0, "event": { "hook_event_name": "PostToolUseFailure", "session_id": "g-l4", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "npm test" }, "error": "Exit code 1" } },
+        { "id": "fail-2", "hook": "PostToolUseFailure", "stepOffsetMs": 1000, "event": { "hook_event_name": "PostToolUseFailure", "session_id": "g-l4", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "npm test" }, "error": "Exit code 1" } },
+        { "id": "fail-3", "hook": "PostToolUseFailure", "stepOffsetMs": 2000, "event": { "hook_event_name": "PostToolUseFailure", "session_id": "g-l4", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "npm test" }, "error": "Exit code 1" } },
+        { "id": "pre-4-blocked-ask", "hook": "PreToolUse", "stepOffsetMs": 3000, "event": { "session_id": "g-l4", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "npm test" } } },
+        { "id": "git-stash-reset", "hook": "PostToolUse", "stepOffsetMs": 4000, "event": { "session_id": "g-l4", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "git stash" }, "tool_response": "Saved working directory" } },
+        { "id": "pre-after-stash-allow", "hook": "PreToolUse", "stepOffsetMs": 5000, "event": { "session_id": "g-l4", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "npm test" } } }
+      ]
+    },
+    {
+      "id": "det04-antigravity-retry-breaker",
+      "client": "antigravity",
+      "steps": [
+        { "id": "ag-fail-1", "hook": "PostToolUse", "stepOffsetMs": 0, "event": { "conversationId": "conv-g-l4", "workspacePaths": ["__CWD__"], "toolCall": { "id": "tc-4-1", "name": "run_command", "args": { "CommandLine": "npm test" } }, "error": "Command exited with code 1" } },
+        { "id": "ag-fail-2", "hook": "PostToolUse", "stepOffsetMs": 1000, "event": { "conversationId": "conv-g-l4", "workspacePaths": ["__CWD__"], "toolCall": { "id": "tc-4-2", "name": "run_command", "args": { "CommandLine": "npm test" } }, "error": "Command exited with code 1" } },
+        { "id": "ag-fail-3", "hook": "PostToolUse", "stepOffsetMs": 2000, "event": { "conversationId": "conv-g-l4", "workspacePaths": ["__CWD__"], "toolCall": { "id": "tc-4-3", "name": "run_command", "args": { "CommandLine": "npm test" } }, "error": "Command exited with code 1" } },
+        { "id": "ag-pre-4-ask", "hook": "PreToolUse", "stepOffsetMs": 3000, "event": { "conversationId": "conv-g-l4", "workspacePaths": ["__CWD__"], "toolCall": { "id": "tc-4-4", "name": "run_command", "args": { "CommandLine": "npm test" } } } }
+      ]
+    },
+    {
+      "id": "det05-subagent-fanout-and-inherit",
+      "client": "claude-code",
+      "steps": [
+        { "id": "spawn-1", "hook": "PreToolUse", "stepOffsetMs": 0, "event": { "session_id": "g-l5", "cwd": "__CWD__", "tool_name": "Agent", "tool_input": { "description": "s1", "prompt": "Find routes" } } },
+        { "id": "spawn-2", "hook": "PreToolUse", "stepOffsetMs": 1000, "event": { "session_id": "g-l5", "cwd": "__CWD__", "tool_name": "Agent", "tool_input": { "description": "s2", "prompt": "Find models" } } },
+        { "id": "spawn-3", "hook": "PreToolUse", "stepOffsetMs": 2000, "event": { "session_id": "g-l5", "cwd": "__CWD__", "tool_name": "Agent", "tool_input": { "description": "s3", "prompt": "Find tests" } } },
+        { "id": "spawn-4", "hook": "PreToolUse", "stepOffsetMs": 3000, "event": { "session_id": "g-l5", "cwd": "__CWD__", "tool_name": "Agent", "tool_input": { "description": "s4", "prompt": "Find docs" } } },
+        { "id": "spawn-5-burst-advisory", "hook": "PreToolUse", "stepOffsetMs": 4000, "event": { "session_id": "g-l5", "cwd": "__CWD__", "tool_name": "Agent", "tool_input": { "description": "s5", "prompt": "Find configs" } } }
+      ]
+    },
+    {
+      "id": "det05-antigravity-inherit-advisory",
+      "client": "antigravity",
+      "steps": [
+        { "id": "ag-inherit-spawn", "hook": "PreToolUse", "event": { "conversationId": "conv-g-l5", "workspacePaths": ["__CWD__"], "modelName": "gemini-4-carbon-high", "toolCall": { "id": "tc-5-1", "name": "invoke_subagent", "args": { "Role": "Codebase Researcher", "TypeName": "research", "Prompt": "Search files for config" } } } },
+        { "id": "ag-pinned-flash-allow", "hook": "PreToolUse", "event": { "conversationId": "conv-g-l5", "workspacePaths": ["__CWD__"], "modelName": "gemini-4-carbon-high", "toolCall": { "id": "tc-5-2", "name": "invoke_subagent", "args": { "Role": "Codebase Researcher", "TypeName": "research", "Model": "flash", "Prompt": "Search files for config" } } } }
+      ]
+    },
+    {
+      "id": "det08-test-integrity",
+      "client": "claude-code",
+      "steps": [
+        { "id": "test-skip-ask", "hook": "PreToolUse", "event": { "session_id": "g-l8", "cwd": "__CWD__", "tool_name": "Edit", "tool_input": { "file_path": "__TEST_FILE__", "old_string": "test('works', () => { assert.equal(1, 1); });", "new_string": "test.skip('works', () => { assert.equal(1, 1); });" } } },
+        { "id": "test-only-ask", "hook": "PreToolUse", "event": { "session_id": "g-l8", "cwd": "__CWD__", "tool_name": "Edit", "tool_input": { "file_path": "__TEST_FILE__", "old_string": "test('works', () => { assert.equal(1, 1); });", "new_string": "test.only('works', () => { assert.equal(1, 1); });" } } },
+        { "id": "assertion-drop-advisory", "hook": "PreToolUse", "event": { "session_id": "g-l8", "cwd": "__CWD__", "tool_name": "Edit", "tool_input": { "file_path": "__TEST_FILE__", "old_string": "assert.equal(a, 1);\nassert.equal(b, 2);", "new_string": "const ok = true;" } } },
+        { "id": "empty-catch-ask", "hook": "PreToolUse", "event": { "session_id": "g-l8", "cwd": "__CWD__", "tool_name": "Edit", "tool_input": { "file_path": "__APP_FILE__", "old_string": "run();", "new_string": "try { run(); } catch (e) {}" } } },
+        { "id": "clean-test-edit-allow", "hook": "PreToolUse", "event": { "session_id": "g-l8", "cwd": "__CWD__", "tool_name": "Edit", "tool_input": { "file_path": "__TEST_FILE__", "old_string": "assert.equal(1, 1);", "new_string": "assert.equal(1 + 1, 2);" } } }
+      ]
+    },
+    {
+      "id": "det08-antigravity-test-integrity",
+      "client": "antigravity",
+      "steps": [
+        { "id": "ag-test-skip-ask", "hook": "PreToolUse", "event": { "conversationId": "conv-g-l8", "workspacePaths": ["__CWD__"], "toolCall": { "id": "tc-8-1", "name": "edit_file", "args": { "Path": "__TEST_FILE__", "Target": "test('works', () => { assert.equal(1, 1); });", "Replacement": "test.skip('works', () => { assert.equal(1, 1); });" } } } }
+      ]
+    },
+    {
+      "id": "det09-edit-thrash",
+      "client": "claude-code",
+      "steps": [
+        { "id": "thrash-edit-1", "hook": "PostToolUse", "stepOffsetMs": 0, "event": { "session_id": "g-l9", "cwd": "__CWD__", "tool_name": "Edit", "tool_input": { "file_path": "__APP_FILE__", "old_string": "a = 1", "new_string": "a = 2" }, "tool_response": "Updated" } },
+        { "id": "thrash-edit-2", "hook": "PostToolUse", "stepOffsetMs": 1000, "event": { "session_id": "g-l9", "cwd": "__CWD__", "tool_name": "Edit", "tool_input": { "file_path": "__APP_FILE__", "old_string": "a = 2", "new_string": "a = 3" }, "tool_response": "Updated" } },
+        { "id": "thrash-edit-3", "hook": "PostToolUse", "stepOffsetMs": 2000, "event": { "session_id": "g-l9", "cwd": "__CWD__", "tool_name": "Edit", "tool_input": { "file_path": "__APP_FILE__", "old_string": "a = 3", "new_string": "a = 4" }, "tool_response": "Updated" } },
+        { "id": "thrash-edit-4", "hook": "PostToolUse", "stepOffsetMs": 3000, "event": { "session_id": "g-l9", "cwd": "__CWD__", "tool_name": "Edit", "tool_input": { "file_path": "__APP_FILE__", "old_string": "a = 4", "new_string": "a = 5" }, "tool_response": "Updated" } },
+        { "id": "thrash-edit-5", "hook": "PostToolUse", "stepOffsetMs": 4000, "event": { "session_id": "g-l9", "cwd": "__CWD__", "tool_name": "Edit", "tool_input": { "file_path": "__APP_FILE__", "old_string": "a = 5", "new_string": "a = 6" }, "tool_response": "Updated" } },
+        { "id": "thrash-edit-6-trips", "hook": "PreToolUse", "stepOffsetMs": 5000, "event": { "session_id": "g-l9", "cwd": "__CWD__", "tool_name": "Edit", "tool_input": { "file_path": "__APP_FILE__", "old_string": "a = 6", "new_string": "a = 7" } } }
+      ]
+    },
+    {
+      "id": "det10-full-rewrite",
+      "client": "claude-code",
+      "steps": [
+        { "id": "write-large-existing-ask", "hook": "PreToolUse", "event": { "session_id": "g-l10", "cwd": "__CWD__", "tool_name": "Write", "tool_input": { "file_path": "__LARGE_FILE__", "content": "__LARGE_WRITE_PAYLOAD__" } } },
+        { "id": "write-new-file-allow", "hook": "PreToolUse", "event": { "session_id": "g-l10", "cwd": "__CWD__", "tool_name": "Write", "tool_input": { "file_path": "src/brand-new.mjs", "content": "export const created = true;\n" } } }
+      ]
+    },
+    {
+      "id": "det10-antigravity-full-rewrite",
+      "client": "antigravity",
+      "steps": [
+        { "id": "ag-write-large-ask", "hook": "PreToolUse", "event": { "conversationId": "conv-g-l10", "workspacePaths": ["__CWD__"], "toolCall": { "id": "tc-10-1", "name": "write_file", "args": { "Path": "__LARGE_FILE__", "Content": "__LARGE_WRITE_PAYLOAD__" } } } }
+      ]
+    },
+    {
+      "id": "det15-exploration-budget",
+      "client": "claude-code",
+      "policy": { "guards": { "explorationBudgetCalls": 3 } },
+      "steps": [
+        { "id": "disc-1", "hook": "PreToolUse", "stepOffsetMs": 0, "event": { "session_id": "g-l15", "cwd": "__CWD__", "tool_name": "Grep", "tool_input": { "pattern": "foo" } } },
+        { "id": "disc-2", "hook": "PreToolUse", "stepOffsetMs": 1000, "event": { "session_id": "g-l15", "cwd": "__CWD__", "tool_name": "Glob", "tool_input": { "pattern": "**/*.mjs" } } },
+        { "id": "disc-3-trips", "hook": "PreToolUse", "stepOffsetMs": 2000, "event": { "session_id": "g-l15", "cwd": "__CWD__", "tool_name": "Read", "tool_input": { "file_path": "__SMALL_FILE__" } } }
+      ]
+    },
+    {
+      "id": "det17-blind-multi-file-edit",
+      "client": "claude-code",
+      "steps": [
+        { "id": "vague-prompt", "hook": "UserPromptSubmit", "stepOffsetMs": 0, "event": { "session_id": "g-l17", "cwd": "__CWD__", "prompt": "Refactor the entire app architecture" } },
+        { "id": "blind-edit-1", "hook": "PreToolUse", "stepOffsetMs": 1000, "event": { "session_id": "g-l17", "cwd": "__CWD__", "tool_name": "Edit", "tool_input": { "file_path": "__APP_FILE__", "old_string": "a = 1", "new_string": "a = 2" } } },
+        { "id": "blind-edit-2-ask", "hook": "PreToolUse", "stepOffsetMs": 2000, "event": { "session_id": "g-l17", "cwd": "__CWD__", "tool_name": "Edit", "tool_input": { "file_path": "__OTHER_FILE__", "old_string": "b = 1", "new_string": "b = 2" } } }
+      ]
+    },
+    {
+      "id": "det18-media-eviction",
+      "client": "claude-code",
+      "steps": [
+        { "id": "image-1-allow", "hook": "PreToolUse", "stepOffsetMs": 0, "event": { "session_id": "g-l18", "cwd": "__CWD__", "tool_name": "Read", "tool_input": { "file_path": "__IMAGE_FILE__" } } },
+        { "id": "image-2-vision-advisory", "hook": "PreToolUse", "stepOffsetMs": 1000, "event": { "session_id": "g-l18", "cwd": "__CWD__", "tool_name": "Read", "tool_input": { "file_path": "__IMAGE_FILE__" } } },
+        { "id": "pdf-1-large-advisory", "hook": "PreToolUse", "stepOffsetMs": 2000, "event": { "session_id": "g-l18", "cwd": "__CWD__", "tool_name": "Read", "tool_input": { "file_path": "__PDF_FILE__" }, "mediaBytes": 1200000 } }
+      ]
+    },
+    {
+      "id": "det19-thread-rot-after-commit",
+      "client": "claude-code",
+      "steps": [
+        { "id": "pre-commit-edit-mod-a", "hook": "PreToolUse", "stepOffsetMs": 0, "event": { "session_id": "g-l19", "cwd": "__CWD__", "tool_name": "Edit", "tool_input": { "file_path": "src/auth/login.mjs", "old_string": "1", "new_string": "2" } } },
+        { "id": "git-commit-post", "hook": "PostToolUse", "stepOffsetMs": 1000, "event": { "session_id": "g-l19", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "git commit -m 'finish auth'" }, "tool_response": "[main abc1234] finish auth" } },
+        { "id": "new-module-edit-advisory", "hook": "PreToolUse", "stepOffsetMs": 2000, "event": { "session_id": "g-l19", "cwd": "__CWD__", "tool_name": "Edit", "tool_input": { "file_path": "src/billing/invoice.mjs", "old_string": "1", "new_string": "2" } } }
+      ]
+    },
+    {
+      "id": "det20-concurrent-scope-lock",
+      "client": "claude-code",
+      "steps": [
+        { "id": "worker-a-acquires", "hook": "PreToolUse", "stepOffsetMs": 0, "event": { "session_id": "g-l20", "cwd": "__CWD__", "agent_id": "worker-a", "tool_name": "Edit", "tool_input": { "file_path": "__APP_FILE__", "old_string": "a", "new_string": "b" } } },
+        { "id": "worker-b-conflict-ask", "hook": "PreToolUse", "stepOffsetMs": 1000, "event": { "session_id": "g-l20", "cwd": "__CWD__", "agent_id": "worker-b", "tool_name": "Edit", "tool_input": { "file_path": "__APP_FILE__", "old_string": "a", "new_string": "c" } } },
+        { "id": "worker-b-strict-deny", "hook": "PreToolUse", "stepOffsetMs": 2000, "options": { "scopeLockStrictDeny": true }, "event": { "session_id": "g-l20", "cwd": "__CWD__", "agent_id": "worker-b", "tool_name": "Edit", "tool_input": { "file_path": "__APP_FILE__", "old_string": "a", "new_string": "c" } } }
+      ]
+    },
+    {
+      "id": "round-trip-and-opus-habits",
+      "client": "claude-code",
+      "steps": [
+        { "id": "bo-exit-01-pipe-mask", "hook": "PreToolUse", "stepOffsetMs": 0, "event": { "session_id": "g-rt1", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "npm test | tail -n 10" } } },
+        { "id": "bo-exit-01-or-true", "hook": "PreToolUse", "stepOffsetMs": 1000, "event": { "session_id": "g-rt1", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "npm test || true" } } },
+        { "id": "bo-ttl-05-long-sleep", "hook": "PreToolUse", "stepOffsetMs": 2000, "event": { "session_id": "g-rt1", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "sleep 360 && echo done" } } },
+        { "id": "bo-pol-01-poll-1", "hook": "PreToolUse", "stepOffsetMs": 3000, "event": { "session_id": "g-rt1", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "sleep 15 && curl -s http://localhost:3000/health" } } },
+        { "id": "bo-pol-01-poll-2", "hook": "PreToolUse", "stepOffsetMs": 4000, "event": { "session_id": "g-rt1", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "sleep 15 && curl -s http://localhost:3000/health" } } },
+        { "id": "bo-pol-01-poll-3-trips", "hook": "PreToolUse", "stepOffsetMs": 5000, "event": { "session_id": "g-rt1", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "sleep 15 && curl -s http://localhost:3000/health" } } },
+        { "id": "bo-cmd-01-refilter-1", "hook": "PreToolUse", "stepOffsetMs": 6000, "event": { "session_id": "g-rt2", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "git diff | grep foo" } } },
+        { "id": "bo-cmd-01-refilter-2", "hook": "PreToolUse", "stepOffsetMs": 7000, "event": { "session_id": "g-rt2", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "git diff | grep bar" } } },
+        { "id": "bo-cmd-01-refilter-3-trips", "hook": "PreToolUse", "stepOffsetMs": 8000, "event": { "session_id": "g-rt2", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "git diff | grep baz" } } },
+        { "id": "bo-mod-01-trivial-1", "hook": "PreToolUse", "stepOffsetMs": 9000, "event": { "session_id": "g-rt3", "cwd": "__CWD__", "model": "claude-opus-5-5", "effort": "high", "tool_name": "Edit", "tool_input": { "file_path": "__SMALL_FILE__", "old_string": "a = 1", "new_string": "a = 2" } } },
+        { "id": "bo-mod-01-trivial-2", "hook": "PreToolUse", "stepOffsetMs": 10000, "event": { "session_id": "g-rt3", "cwd": "__CWD__", "model": "claude-opus-5-5", "effort": "high", "tool_name": "Edit", "tool_input": { "file_path": "__SMALL_FILE__", "old_string": "a = 2", "new_string": "a = 3" } } },
+        { "id": "bo-mod-01-trivial-3-trips", "hook": "PreToolUse", "stepOffsetMs": 11000, "event": { "session_id": "g-rt3", "cwd": "__CWD__", "model": "claude-opus-5-5", "effort": "high", "tool_name": "Edit", "tool_input": { "file_path": "__SMALL_FILE__", "old_string": "a = 3", "new_string": "a = 4" } } }
+      ]
+    }
+  ]
+}

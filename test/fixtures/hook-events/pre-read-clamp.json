@@ -1,0 +1,82 @@
+{
+  "suite": "pre-read-clamp",
+  "scenarios": [
+    {
+      "id": "det06-claude-read-clamp-and-intervals",
+      "client": "claude-code",
+      "steps": [
+        { "id": "small-file-allow", "hook": "PreToolUse", "stepOffsetMs": 0, "event": { "session_id": "g-rc1", "cwd": "__CWD__", "tool_name": "Read", "tool_input": { "file_path": "__SMALL_FILE__" } } },
+        { "id": "large-code-unsliced-clamp", "hook": "PreToolUse", "stepOffsetMs": 1000, "event": { "session_id": "g-rc1", "cwd": "__CWD__", "tool_name": "Read", "tool_input": { "file_path": "__LARGE_FILE__" } } },
+        { "id": "large-code-reread-dedup", "hook": "PreToolUse", "stepOffsetMs": 2000, "event": { "session_id": "g-rc1", "cwd": "__CWD__", "tool_name": "Read", "tool_input": { "file_path": "__LARGE_FILE__", "offset": 1, "limit": 80 } } },
+        { "id": "large-code-overlap-trim", "hook": "PreToolUse", "stepOffsetMs": 3000, "event": { "session_id": "g-rc1", "cwd": "__CWD__", "tool_name": "Read", "tool_input": { "file_path": "__LARGE_FILE__", "offset": 50, "limit": 200 } } },
+        { "id": "large-code-clean-slice-allow", "hook": "PreToolUse", "stepOffsetMs": 4000, "event": { "session_id": "g-rc1", "cwd": "__CWD__", "tool_name": "Read", "tool_input": { "file_path": "__LARGE_FILE__", "offset": 500, "limit": 100 } } },
+        { "id": "large-markdown-unsliced-clamp", "hook": "PreToolUse", "stepOffsetMs": 5000, "event": { "session_id": "g-rc1", "cwd": "__CWD__", "tool_name": "Read", "tool_input": { "file_path": "__MARKDOWN_FILE__" } } },
+        { "id": "offset-only-read-allow", "hook": "PreToolUse", "stepOffsetMs": 6000, "event": { "session_id": "g-rc1", "cwd": "__CWD__", "tool_name": "Read", "tool_input": { "file_path": "__LARGE_FILE__", "offset": 1000 } } },
+        { "id": "medium-code-off-cliff-allow", "hook": "PreToolUse", "stepOffsetMs": 7000, "event": { "session_id": "g-rc1", "cwd": "__CWD__", "tool_name": "Read", "tool_input": { "file_path": "__MEDIUM_FILE__" } } }
+      ]
+    },
+    {
+      "id": "det06-antigravity-read-clamp",
+      "client": "antigravity",
+      "steps": [
+        { "id": "ag-small-allow", "hook": "PreToolUse", "stepOffsetMs": 0, "event": { "conversationId": "conv-g-rc1", "workspacePaths": ["__CWD__"], "modelName": "gemini-4-carbon-medium", "toolCall": { "id": "tc-rc-1", "name": "read_file", "args": { "Path": "__SMALL_FILE__", "StartLine": 1, "EndLine": 15 } } } },
+        { "id": "ag-large-read-clamp", "hook": "PreToolUse", "stepOffsetMs": 1000, "event": { "conversationId": "conv-g-rc1", "workspacePaths": ["__CWD__"], "modelName": "gemini-4-carbon-medium", "toolCall": { "id": "tc-rc-2", "name": "read_file", "args": { "Path": "__LARGE_FILE__" } } } },
+        { "id": "ag-ide-v1-view-clamp", "hook": "PreToolUse", "stepOffsetMs": 2000, "event": { "conversationId": "conv-g-rc1", "cwd": "__CWD__", "modelName": "gemini-4-carbon-medium", "toolCall": { "id": "tc-rc-3", "name": "view_file", "args": { "AbsolutePath": "__LARGE_FILE__", "StartLine": 1, "EndLine": 900 } } } },
+        { "id": "ag-reread-skips-overlap-trim", "hook": "PreToolUse", "stepOffsetMs": 3000, "event": { "conversationId": "conv-g-rc1", "workspacePaths": ["__CWD__"], "modelName": "gemini-4-carbon-medium", "toolCall": { "id": "tc-rc-4", "name": "read_file", "args": { "Path": "__LARGE_FILE__", "StartLine": 1, "EndLine": 80 } } } }
+      ]
+    },
+    {
+      "id": "det11-huge-file-head-probe",
+      "client": "claude-code",
+      "steps": [
+        { "id": "claude-huge-unsliced", "hook": "PreToolUse", "event": { "session_id": "g-rc11", "cwd": "__CWD__", "tool_name": "Read", "tool_input": { "file_path": "__HUGE_FILE__" } } },
+        { "id": "claude-huge-bounded-slice-allow", "hook": "PreToolUse", "event": { "session_id": "g-rc11", "cwd": "__CWD__", "tool_name": "Read", "tool_input": { "file_path": "__HUGE_FILE__", "offset": 50, "limit": 50 } } }
+      ]
+    },
+    {
+      "id": "det11-antigravity-huge-file",
+      "client": "antigravity",
+      "steps": [
+        { "id": "ag-huge-unsliced", "hook": "PreToolUse", "event": { "conversationId": "conv-g-rc11", "workspacePaths": ["__CWD__"], "modelName": "gemini-4-carbon-medium", "toolCall": { "id": "tc-11-1", "name": "read_file", "args": { "Path": "__HUGE_FILE__" } } } }
+      ]
+    },
+    {
+      "id": "det12-cliff-shield",
+      "client": "claude-code",
+      "steps": [
+        { "id": "claude-medium-near-cliff-clamp", "hook": "PreToolUse", "event": { "session_id": "g-rc12", "cwd": "__CWD__", "model": "claude-opus-4-8", "usage": { "input_tokens": 185000 }, "tool_name": "Read", "tool_input": { "file_path": "__MEDIUM_FILE__" } } },
+        { "id": "claude-large-near-cliff-clamp", "hook": "PreToolUse", "event": { "session_id": "g-rc12", "cwd": "__CWD__", "model": "claude-opus-4-8", "usage": { "input_tokens": 185000 }, "tool_name": "Read", "tool_input": { "file_path": "__LARGE_FILE__", "offset": 500, "limit": 300 } } },
+        { "id": "claude-huge-near-cliff-clamp", "hook": "PreToolUse", "event": { "session_id": "g-rc12", "cwd": "__CWD__", "model": "claude-opus-4-8", "usage": { "input_tokens": 185000 }, "tool_name": "Read", "tool_input": { "file_path": "__HUGE_FILE__" } } }
+      ]
+    },
+    {
+      "id": "det12-antigravity-cliff-shield",
+      "client": "antigravity",
+      "steps": [
+        { "id": "ag-medium-near-cliff-clamp", "hook": "PreToolUse", "event": { "conversationId": "conv-g-rc12", "workspacePaths": ["__CWD__"], "modelName": "gemini-2.5-pro", "usage": { "input_tokens": 185000 }, "toolCall": { "id": "tc-12-1", "name": "read_file", "args": { "Path": "__MEDIUM_FILE__" } } } }
+      ]
+    },
+    {
+      "id": "det07-stdout-flood-and-read-bypass",
+      "client": "claude-code",
+      "steps": [
+        { "id": "cat-large-file-ask", "hook": "PreToolUse", "event": { "session_id": "g-rc7", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "cat __LARGE_FILE__" } } },
+        { "id": "cat-small-file-allow", "hook": "PreToolUse", "event": { "session_id": "g-rc7", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "cat __SMALL_FILE__" } } },
+        { "id": "find-root-flood-ask", "hook": "PreToolUse", "event": { "session_id": "g-rc7", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "find / -type f" } } },
+        { "id": "head-bounded-allow", "hook": "PreToolUse", "event": { "session_id": "g-rc7", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "head -n 20 __LARGE_FILE__" } } },
+        { "id": "cat-piped-tail-allow", "hook": "PreToolUse", "event": { "session_id": "g-rc7", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "cat __LARGE_FILE__ | head -n 30" } } },
+        { "id": "git-log-unbounded-ask", "hook": "PreToolUse", "event": { "session_id": "g-rc7", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "git log -p" } } },
+        { "id": "git-log-bounded-allow", "hook": "PreToolUse", "event": { "session_id": "g-rc7", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "git log -n 5 --oneline" } } }
+      ]
+    },
+    {
+      "id": "det07-antigravity-stdout-flood",
+      "client": "antigravity",
+      "steps": [
+        { "id": "ag-cat-large-ask", "hook": "PreToolUse", "event": { "conversationId": "conv-g-rc7", "workspacePaths": ["__CWD__"], "toolCall": { "id": "tc-7-1", "name": "run_command", "args": { "CommandLine": "cat __LARGE_FILE__" } } } },
+        { "id": "ag-find-flood-ask", "hook": "PreToolUse", "event": { "conversationId": "conv-g-rc7", "workspacePaths": ["__CWD__"], "toolCall": { "id": "tc-7-2", "name": "run_command", "args": { "CommandLine": "find . -name '*.mjs' -exec cat {} +" } } } },
+        { "id": "ag-bounded-head-allow", "hook": "PreToolUse", "event": { "conversationId": "conv-g-rc7", "workspacePaths": ["__CWD__"], "toolCall": { "id": "tc-7-3", "name": "run_command", "args": { "CommandLine": "head -n 20 __LARGE_FILE__" } } } }
+      ]
+    }
+  ]
+}

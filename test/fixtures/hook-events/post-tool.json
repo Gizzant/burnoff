@@ -1,0 +1,40 @@
+{
+  "suite": "post-tool",
+  "scenarios": [
+    {
+      "id": "post-claude-sanitizers-and-offload",
+      "client": "claude-code",
+      "steps": [
+        { "id": "small-read-passthrough", "hook": "PostToolUse", "event": { "session_id": "g-post1", "cwd": "__CWD__", "tool_name": "Read", "tool_input": { "file_path": "__SMALL_FILE__" }, "tool_response": "export const small = 1;\n" } },
+        { "id": "bash-ansi-spinner-strip", "hook": "PostToolUse", "event": { "session_id": "g-post1", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "npm run build" }, "tool_response": "\u001b[32mOK\u001b[0m\n- building\r\\ building\rDone in 1.2s\n" } },
+        { "id": "bash-secret-scrub", "hook": "PostToolUse", "event": { "session_id": "g-post1", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "env" }, "tool_response": "ANTHROPIC_API_KEY=sk-ant-api03-secretvalue1234567890abcdef\nNODE_ENV=test\n" } },
+        { "id": "bash-large-offload-preserves-errors", "hook": "PostToolUse", "event": { "session_id": "g-post1", "cwd": "__CWD__", "tool_use_id": "tu-offload-1", "tool_name": "Bash", "tool_input": { "command": "node scripts/run-all.mjs" }, "tool_response": "__HUGE_POST_OUTPUT__" } },
+        { "id": "webfetch-html-strip", "hook": "PostToolUse", "event": { "session_id": "g-post1", "cwd": "__CWD__", "tool_name": "WebFetch", "tool_input": { "url": "https://example.com" }, "tool_response": "<html><nav>Menu</nav><script>alert(1)</script><main><p>Core documentation content.</p></main><footer>Copyright</footer></html>" } },
+        { "id": "cli-pytest-filter", "hook": "PostToolUse", "event": { "session_id": "g-post1", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "pytest -v" }, "tool_response": "__PYTEST_VERBOSE_OUTPUT__" } },
+        { "id": "edit-mixed-indent-bo-fmt-01", "hook": "PostToolUse", "event": { "session_id": "g-post1", "cwd": "__CWD__", "tool_name": "Edit", "tool_input": { "file_path": "__MIXED_INDENT_FILE__", "old_string": "a", "new_string": "b" }, "tool_response": "Updated" } },
+        { "id": "git-status-clean-passthrough", "hook": "PostToolUse", "event": { "session_id": "g-post1", "cwd": "__CWD__", "tool_name": "Bash", "tool_input": { "command": "git status" }, "tool_response": "On branch main\nnothing to commit\n" } }
+      ]
+    },
+    {
+      "id": "post-claude-bo-ttl-04-subagent-wait",
+      "client": "claude-code",
+      "steps": [
+        { "id": "parent-pre-baseline", "hook": "PreToolUse", "stepOffsetMs": 0, "event": { "session_id": "g-post-ttl4", "cwd": "__CWD__", "tool_name": "Read", "tool_input": { "file_path": "__SMALL_FILE__" } } },
+        { "id": "subagent-spawn-start", "hook": "PreToolUse", "stepOffsetMs": 1000, "event": { "session_id": "g-post-ttl4", "cwd": "__CWD__", "tool_use_id": "tu-sub-ttl4", "tool_name": "Agent", "tool_input": { "description": "slow-worker", "prompt": "Audit logs" } } },
+        { "id": "subagent-returns-after-7m", "hook": "PostToolUse", "stepOffsetMs": 421000, "event": { "session_id": "g-post-ttl4", "cwd": "__CWD__", "tool_use_id": "tu-sub-ttl4", "tool_name": "Agent", "tool_input": { "description": "slow-worker", "prompt": "Audit logs" }, "tool_response": "Audit complete" } }
+      ]
+    },
+    {
+      "id": "post-antigravity-events",
+      "client": "antigravity",
+      "steps": [
+        { "id": "ag-post-read-ok", "hook": "PostToolUse", "event": { "conversationId": "conv-g-post", "workspacePaths": ["__CWD__"], "toolCall": { "id": "tc-p1", "name": "read_file", "args": { "Path": "__SMALL_FILE__", "StartLine": 1, "EndLine": 15 } }, "result": "export const ok = true;\n", "isError": false } },
+        { "id": "ag-post-cmd-fail", "hook": "PostToolUse", "event": { "conversationId": "conv-g-post", "workspacePaths": ["__CWD__"], "toolCall": { "id": "tc-p2", "name": "run_command", "args": { "CommandLine": "npm test" } }, "error": "Command exited with code 1" } },
+        { "id": "ag-post-cmd-secret", "hook": "PostToolUse", "event": { "conversationId": "conv-g-post", "workspacePaths": ["__CWD__"], "toolCall": { "id": "tc-p3", "name": "run_command", "args": { "CommandLine": "env" } }, "result": "GITHUB_TOKEN=ghp_1234567890abcdef1234567890abcdef1234\n", "isError": false } },
+        { "id": "ag-post-cmd-ansi", "hook": "PostToolUse", "event": { "conversationId": "conv-g-post", "workspacePaths": ["__CWD__"], "toolCall": { "id": "tc-p4", "name": "run_command", "args": { "CommandLine": "npm run build" } }, "result": "\u001b[36mCompiled\u001b[0m\n", "isError": false } },
+        { "id": "ag-post-large-offload", "hook": "PostToolUse", "event": { "conversationId": "conv-g-post", "workspacePaths": ["__CWD__"], "toolCall": { "id": "tc-p5", "name": "run_command", "args": { "CommandLine": "node scripts/run-all.mjs" } }, "result": "__HUGE_POST_OUTPUT__", "isError": false } },
+        { "id": "ag-post-edit-mixed-indent", "hook": "PostToolUse", "event": { "conversationId": "conv-g-post", "workspacePaths": ["__CWD__"], "toolCall": { "id": "tc-p6", "name": "edit_file", "args": { "Path": "__MIXED_INDENT_FILE__" } }, "result": "ok", "isError": false } }
+      ]
+    }
+  ]
+}
