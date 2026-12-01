@@ -68,6 +68,106 @@ function runColdHookSpawn(hookScript, payloadJson, env, cwd) {
   return elapsedMs;
 }
 
+function buildColdHookScenarios(wsDir, baseEnv, agEnv) {
+  return [
+    {
+      id: 'pre_claude_bash',
+      label: '`PreToolUse` (Claude `Bash`)',
+      hook: PRE_TOOL_HOOK,
+      env: baseEnv,
+      payload: JSON.stringify({
+        session_id: 'bench-claude-bash',
+        cwd: wsDir,
+        tool_name: 'Bash',
+        tool_input: { command: 'git status --short' }
+      })
+    },
+    {
+      id: 'pre_claude_read_bounded',
+      label: '`PreToolUse` (Claude `Read` bounded)',
+      hook: PRE_TOOL_HOOK,
+      env: baseEnv,
+      payload: JSON.stringify({
+        session_id: 'bench-claude-read',
+        cwd: wsDir,
+        tool_name: 'Read',
+        tool_input: { file_path: 'src/sample.mjs', offset: 1, limit: 80 }
+      })
+    },
+    {
+      id: 'pre_claude_grep_fast',
+      label: '`PreToolUse` (Claude `Grep` Tier-1 fast allow)',
+      hook: PRE_TOOL_HOOK,
+      env: baseEnv,
+      payload: JSON.stringify({
+        session_id: 'bench-claude-grep',
+        cwd: wsDir,
+        tool_name: 'Grep',
+        tool_input: { pattern: 'line_', path: 'src' }
+      })
+    },
+    {
+      id: 'pre_ag_run_command',
+      label: '`PreToolUse` (Antigravity `run_command`)',
+      hook: PRE_TOOL_HOOK,
+      env: agEnv,
+      payload: JSON.stringify({
+        conversationId: 'bench-ag-cmd',
+        workspacePaths: [wsDir],
+        toolCall: {
+          name: 'run_command',
+          args: { CommandLine: 'git status --short', Cwd: wsDir }
+        }
+      })
+    },
+    {
+      id: 'post_claude_bash',
+      label: '`PostToolUse` (Claude `Bash`)',
+      hook: POST_TOOL_HOOK,
+      env: baseEnv,
+      payload: JSON.stringify({
+        session_id: 'bench-post-bash',
+        cwd: wsDir,
+        tool_name: 'Bash',
+        tool_input: { command: 'git status --short' },
+        tool_response: { stdout: 'M src/sample.mjs\n', stderr: '' }
+      })
+    },
+    {
+      id: 'session_start_claude',
+      label: '`SessionStart` (Claude)',
+      hook: SESSION_HOOK,
+      env: baseEnv,
+      payload: JSON.stringify({
+        hook_event_name: 'SessionStart',
+        session_id: 'bench-session-start',
+        cwd: wsDir
+      })
+    }
+  ];
+}
+
+async function runWarmDaemonRpcBenchmark(wsDir, warmIpcPath, runs) {
+  const warmRpcSamples = [];
+  const warmPayload = {
+    session_id: 'bench-warm-rpc',
+    cwd: wsDir,
+    tool_name: 'Bash',
+    tool_input: { command: 'git status --short' }
+  };
+  await tryFastDaemonRpc('hook.claude.preToolUse', { event: warmPayload }, { ipcPath: warmIpcPath, cwd: wsDir });
+  for (let i = 0; i < runs; i += 1) {
+    const t0 = performance.now();
+    await tryFastDaemonRpc('hook.claude.preToolUse', { event: warmPayload }, { ipcPath: warmIpcPath, cwd: wsDir });
+    warmRpcSamples.push(performance.now() - t0);
+  }
+  return {
+    id: 'warm_daemon_rpc_pre_bash',
+    label: 'Warm Auto-Daemon IPC (`PreToolUse` `Bash`)',
+    stats: summarizeDurationsMs(warmRpcSamples)
+  };
+}
+
 /**
  * Runs cold-spawn hook latency benchmarks in an isolated temporary workspace + home directory.
  *
@@ -102,87 +202,8 @@ export async function runHookBenchmarks(options = {}) {
     delete baseEnv.BURNOFF_CLIENT;
     delete baseEnv.BURNOFF_INSPECT_READONLY_TOOLS;
 
-    const agEnv = {
-      ...baseEnv,
-      BURNOFF_CLIENT: 'antigravity'
-    };
-
-    const scenarios = [
-      {
-        id: 'pre_claude_bash',
-        label: '`PreToolUse` (Claude `Bash`)',
-        hook: PRE_TOOL_HOOK,
-        env: baseEnv,
-        payload: JSON.stringify({
-          session_id: 'bench-claude-bash',
-          cwd: wsDir,
-          tool_name: 'Bash',
-          tool_input: { command: 'git status --short' }
-        })
-      },
-      {
-        id: 'pre_claude_read_bounded',
-        label: '`PreToolUse` (Claude `Read` bounded)',
-        hook: PRE_TOOL_HOOK,
-        env: baseEnv,
-        payload: JSON.stringify({
-          session_id: 'bench-claude-read',
-          cwd: wsDir,
-          tool_name: 'Read',
-          tool_input: { file_path: 'src/sample.mjs', offset: 1, limit: 80 }
-        })
-      },
-      {
-        id: 'pre_claude_grep_fast',
-        label: '`PreToolUse` (Claude `Grep` Tier-1 fast allow)',
-        hook: PRE_TOOL_HOOK,
-        env: baseEnv,
-        payload: JSON.stringify({
-          session_id: 'bench-claude-grep',
-          cwd: wsDir,
-          tool_name: 'Grep',
-          tool_input: { pattern: 'line_', path: 'src' }
-        })
-      },
-      {
-        id: 'pre_ag_run_command',
-        label: '`PreToolUse` (Antigravity `run_command`)',
-        hook: PRE_TOOL_HOOK,
-        env: agEnv,
-        payload: JSON.stringify({
-          conversationId: 'bench-ag-cmd',
-          workspacePaths: [wsDir],
-          toolCall: {
-            name: 'run_command',
-            args: { CommandLine: 'git status --short', Cwd: wsDir }
-          }
-        })
-      },
-      {
-        id: 'post_claude_bash',
-        label: '`PostToolUse` (Claude `Bash`)',
-        hook: POST_TOOL_HOOK,
-        env: baseEnv,
-        payload: JSON.stringify({
-          session_id: 'bench-post-bash',
-          cwd: wsDir,
-          tool_name: 'Bash',
-          tool_input: { command: 'git status --short' },
-          tool_response: { stdout: 'M src/sample.mjs\n', stderr: '' }
-        })
-      },
-      {
-        id: 'session_start_claude',
-        label: '`SessionStart` (Claude)',
-        hook: SESSION_HOOK,
-        env: baseEnv,
-        payload: JSON.stringify({
-          hook_event_name: 'SessionStart',
-          session_id: 'bench-session-start',
-          cwd: wsDir
-        })
-      }
-    ];
+    const agEnv = { ...baseEnv, BURNOFF_CLIENT: 'antigravity' };
+    const scenarios = buildColdHookScenarios(wsDir, baseEnv, agEnv);
 
     const results = scenarios.map((scenario) => {
       // 1 untimed warmup spawn per hook scenario to settle filesystem cache
@@ -198,25 +219,7 @@ export async function runHookBenchmarks(options = {}) {
       };
     });
 
-    // Warm IPC daemon RPC benchmarks (what Turn 2+ hits after auto-daemon start)
-    const warmRpcSamples = [];
-    const warmPayload = {
-      session_id: 'bench-warm-rpc',
-      cwd: wsDir,
-      tool_name: 'Bash',
-      tool_input: { command: 'git status --short' }
-    };
-    await tryFastDaemonRpc('hook.claude.preToolUse', { event: warmPayload }, { ipcPath: warmIpcPath, cwd: wsDir });
-    for (let i = 0; i < runs; i += 1) {
-      const t0 = performance.now();
-      await tryFastDaemonRpc('hook.claude.preToolUse', { event: warmPayload }, { ipcPath: warmIpcPath, cwd: wsDir });
-      warmRpcSamples.push(performance.now() - t0);
-    }
-    results.push({
-      id: 'warm_daemon_rpc_pre_bash',
-      label: 'Warm Auto-Daemon IPC (`PreToolUse` `Bash`)',
-      stats: summarizeDurationsMs(warmRpcSamples)
-    });
+    results.push(await runWarmDaemonRpcBenchmark(wsDir, warmIpcPath, runs));
 
     const cpus = os.cpus();
     return {

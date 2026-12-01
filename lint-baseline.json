@@ -1,14 +1,14 @@
 {
   "version": 1,
-  "total": 261,
+  "total": 218,
   "rules": {
-    "complexity": 119,
+    "complexity": 117,
     "max-lines": 19,
-    "max-lines-per-function": 71,
+    "max-lines-per-function": 32,
     "no-control-regex": 1,
     "no-regex-spaces": 1,
-    "no-unused-vars": 14,
-    "no-useless-assignment": 34,
+    "no-unused-vars": 13,
+    "no-useless-assignment": 33,
     "no-useless-escape": 2
   }
 }

@@ -66,5 +66,11 @@ export default [
       'max-lines': ['warn', { max: 800, skipBlankLines: true, skipComments: true }],
       complexity: ['warn', 25]
     }
+  },
+  {
+    files: ['src/**/*.mjs', 'bin/**/*.mjs', 'hooks/**/*.mjs', 'scripts/**/*.mjs', 'packages/burnoff-proxy/**/*.mjs'],
+    rules: {
+      'max-lines-per-function': ['error', { max: 150, skipBlankLines: true, skipComments: true }]
+    }
   }
 ];

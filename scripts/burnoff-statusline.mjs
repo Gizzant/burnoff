@@ -28,14 +28,7 @@ function formatUsd(usd = 0) {
   return `$${n.toFixed(2)}`;
 }
 
-/**
- * Renders a single compact terminal status line from Claude Code stdin JSON + Burnoff ledger.
- */
-export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
-  const payload = inputJson && typeof inputJson === 'object' ? inputJson : {};
-  const cwd = options.cwd || payload.workspace?.current_dir || payload.cwd || process.cwd();
-  const homeDir = options.homeDir;
-
+function readLedgerSegment(cwd, homeDir, options) {
   let summary = null;
   try {
     summary = readLedgerSummary({
@@ -44,10 +37,9 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
       windowDays: options.windowDays ?? 7,
       nowMs: options.nowMs
     });
-  } catch {
-    summary = null; // ignore: unreadable ledger fails silent on statusLine
+  } catch (err) {
+    noteSuppressed('scripts:statusline_ledger_summary', err);
   }
-
   const savedTokens = Number(summary?.totalSavedTokens || 0);
   const savedUsd = Number(summary?.totalSavedUSD || 0);
   const guardCount = Number(summary?.categories?.loopAndReadGuarded?.count || 0);
@@ -55,53 +47,64 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
     savedUsd >= 0.1
       ? `7d saved: ${formatCompactTokens(savedTokens)} tok (${formatUsd(savedUsd)})`
       : `7d saved: ${formatCompactTokens(savedTokens)} tok`;
+  return { savedSeg, guardCount };
+}
 
-  const parts = [`burnoff`, savedSeg, `guards: ${guardCount}`];
+function firstDefined(values) {
+  return values.find((v) => v !== null && v !== undefined);
+}
 
+function extractUsageAndContext(payload, telemetryOpt, options) {
   const usedPct = Number(payload.context_window?.used_percentage);
-  if (Number.isFinite(usedPct) && usedPct >= 0) {
-    parts.push(`ctx: ${Math.round(usedPct)}%`);
-  }
-
-  const telemetryOpt = options.telemetry || payload.telemetry || payload.metrics || {};
-  const modelId = String(payload.model?.id || payload.model?.display_name || payload.model || telemetryOpt.model || '');
+  const modelId = String(
+    firstDefined([payload.model?.id, payload.model?.display_name, payload.model, telemetryOpt.model, ''])
+  );
   const usageObj =
-    payload.context_window?.current_usage || payload.usage || payload.token_usage || telemetryOpt.usage || null;
+    firstDefined([payload.context_window?.current_usage, payload.usage, payload.token_usage, telemetryOpt.usage]) ||
+    null;
   const acct = usageObj && typeof usageObj === 'object' ? normalizeCacheTokenAccounting(usageObj, modelId) : null;
-  if (acct && acct.hitRate !== null && acct.totalPrompt > 0) {
-    parts.push(`hit: ${Math.round(acct.hitRate * 100)}%`);
-  } else {
-    const rawHitPct = telemetryOpt.cacheHitPct ?? payload.cache_hit_pct ?? payload.cacheHitPct;
-    const hitPct = rawHitPct === null || rawHitPct === undefined ? NaN : Number(rawHitPct);
-    if (Number.isFinite(hitPct) && hitPct >= 0 && hitPct <= 100) {
-      parts.push(`hit: ${Math.round(hitPct)}%`);
-    }
-  }
-
   const isGemini4 = /gemini[-\s]?4/i.test(modelId);
+  const explicitClient = String(firstDefined([options.client, payload.client, payload.harness, ''])).toLowerCase();
   const isAntigravity =
-    String(options.client || payload.client || payload.harness || '').toLowerCase() === 'antigravity' ||
+    explicitClient === 'antigravity' ||
     Boolean(payload.antigravity) ||
     Number(payload.context_window?.binary_clamp_tokens) === HARNESS_QUIRK_CONSTANTS.ANTIGRAVITY_BINARY_CLAMP_TOKENS ||
     (isGemini4 && acct?.accounting === 'gemini_inclusive');
-  const explicitUsagePromptTokens = Number(
-    usageObj?.promptTokens ?? usageObj?.prompt_tokens ?? usageObj?.totalPromptTokens ?? 0
+  const explicitPrompt = Number(
+    firstDefined([usageObj?.promptTokens, usageObj?.prompt_tokens, usageObj?.totalPromptTokens, 0])
+  );
+  const acctOrExplicit = Math.max(
+    Number(acct?.totalPrompt || 0),
+    Number.isFinite(explicitPrompt) && explicitPrompt > 0 ? explicitPrompt : 0
   );
   const contextTokens =
-    Math.max(
-      Number(acct?.totalPrompt || 0),
-      Number.isFinite(explicitUsagePromptTokens) && explicitUsagePromptTokens > 0 ? explicitUsagePromptTokens : 0
-    ) ||
+    acctOrExplicit ||
     Number(
-      payload.context_window?.current_tokens ?? payload.context_window?.used_tokens ?? telemetryOpt.contextTokens ?? 0
+      firstDefined([
+        payload.context_window?.current_tokens,
+        payload.context_window?.used_tokens,
+        telemetryOpt.contextTokens,
+        0
+      ])
     );
-  if (
-    isGemini4 &&
-    isAntigravity &&
-    Number.isFinite(contextTokens) &&
-    contextTokens >=
-      HARNESS_QUIRK_CONSTANTS.ANTIGRAVITY_BINARY_CLAMP_TOKENS * HARNESS_QUIRK_CONSTANTS.ANTIGRAVITY_CLAMP_WARN_PCT
-  ) {
+  return { usedPct, modelId, usageObj, acct, isGemini4, isAntigravity, contextTokens };
+}
+
+function appendCacheAndCliffSegments(parts, payload, telemetryOpt, ctx) {
+  const { usedPct, modelId, acct, isGemini4, isAntigravity, contextTokens } = ctx;
+  if (Number.isFinite(usedPct) && usedPct >= 0) parts.push(`ctx: ${Math.round(usedPct)}%`);
+
+  if (acct && acct.hitRate !== null && acct.totalPrompt > 0) {
+    parts.push(`hit: ${Math.round(acct.hitRate * 100)}%`);
+  } else {
+    const rawHitPct = firstDefined([telemetryOpt.cacheHitPct, payload.cache_hit_pct, payload.cacheHitPct]);
+    const hitPct = rawHitPct === undefined ? NaN : Number(rawHitPct);
+    if (Number.isFinite(hitPct) && hitPct >= 0 && hitPct <= 100) parts.push(`hit: ${Math.round(hitPct)}%`);
+  }
+
+  const clampThreshold =
+    HARNESS_QUIRK_CONSTANTS.ANTIGRAVITY_BINARY_CLAMP_TOKENS * HARNESS_QUIRK_CONSTANTS.ANTIGRAVITY_CLAMP_WARN_PCT;
+  if (isGemini4 && isAntigravity && Number.isFinite(contextTokens) && contextTokens >= clampThreshold) {
     parts.push(`clamp: ${Math.round(contextTokens / 1000)}k/256k`);
   }
 
@@ -114,12 +117,18 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
   }
 
   const sessionCost = Number(payload.cost?.total_cost_usd);
-  if (Number.isFinite(sessionCost) && sessionCost > 0) {
-    parts.push(`sess: ${formatUsd(sessionCost)}`);
-  }
+  if (Number.isFinite(sessionCost) && sessionCost > 0) parts.push(`sess: ${formatUsd(sessionCost)}`);
+}
 
+function appendPerfSegments(parts, telemetryOpt, payload) {
   const ttftMs = Number(
-    telemetryOpt.medianTtftMs ?? telemetryOpt.ttftMs ?? telemetryOpt.ttft_ms ?? payload.ttft_ms ?? payload.ttftMs
+    firstDefined([
+      telemetryOpt.medianTtftMs,
+      telemetryOpt.ttftMs,
+      telemetryOpt.ttft_ms,
+      payload.ttft_ms,
+      payload.ttftMs
+    ])
   );
   if (Number.isFinite(ttftMs) && ttftMs > 0) {
     const ttftLabel = ttftMs >= 1000 ? `${(ttftMs / 1000).toFixed(1)}s` : `${Math.round(ttftMs)}ms`;
@@ -127,15 +136,92 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
   }
 
   const tokensPerSec = Number(
-    telemetryOpt.medianTokensPerSec ??
-      telemetryOpt.tokensPerSec ??
-      telemetryOpt.tokens_per_sec ??
-      payload.tokens_per_sec ??
+    firstDefined([
+      telemetryOpt.medianTokensPerSec,
+      telemetryOpt.tokensPerSec,
+      telemetryOpt.tokens_per_sec,
+      payload.tokens_per_sec,
       payload.tokensPerSec
+    ])
   );
   if (Number.isFinite(tokensPerSec) && tokensPerSec > 0) {
     parts.push(`${tokensPerSec.toFixed(1)} tok/s`);
   }
+}
+
+function appendBreakerSegments(parts, snap, ctx, options, payload, nowMs) {
+  const lastTurnAtMs = Number(snap.lastTurnAtMs || 0);
+  if (Number.isFinite(lastTurnAtMs) && lastTurnAtMs > 0) {
+    const ttlTier = String(options.cacheTtlTier || payload.cacheTtlTier || snap.cacheTtlTier || '5m').toLowerCase();
+    const effectiveTtlMs = ttlTier === '1h' ? 60 * 60 * 1000 : 5 * 60 * 1000;
+    const remMs = effectiveTtlMs - Math.max(0, nowMs - lastTurnAtMs);
+    if (remMs <= 0) {
+      parts.push('ttl: COLD');
+    } else {
+      const totalSec = Math.ceil(remMs / 1000);
+      parts.push(`ttl: ${Math.floor(totalSec / 60)}m${String(totalSec % 60).padStart(2, '0')}s`);
+    }
+  }
+  if (Number(snap.mcpCallsTotal || 0) === 0 && Number(snap.nonMcpTurnCount || 0) >= 5) {
+    parts.push('mcp: idle');
+  }
+  if (isOpenAiModel(ctx.modelId) && Array.isArray(snap.recentOpenAiInputEvents)) {
+    const rollingTpm = snap.recentOpenAiInputEvents
+      .filter((e) => e && Number.isFinite(Number(e.ts)) && nowMs - Number(e.ts) <= 60_000)
+      .reduce((sum, e) => sum + Math.max(0, Number(e.tokens || 0)), 0);
+    if (rollingTpm >= 150_000) parts.push(`tpm: ${Math.round(rollingTpm / 1000)}k/m!`);
+  }
+  const totalInTok = Number(payload.context_window?.total_input_tokens ?? ctx.contextTokens ?? 0);
+  if (
+    Number(snap.lastGitCommitAtMs || 0) > 0 &&
+    ((Number.isFinite(ctx.usedPct) && ctx.usedPct >= 20) || totalInTok >= 25_000)
+  ) {
+    parts.push('hint: /clear');
+  }
+}
+
+function appendThinkingAndPauseSegments(parts, usageObj, telemetryOpt, snap, ctxMeta) {
+  const thinkTok = Number(
+    firstDefined([
+      usageObj?.thinking_tokens,
+      usageObj?.thinkingTokens,
+      usageObj?.reasoning_tokens,
+      usageObj?.reasoningTokens,
+      telemetryOpt.thinkingTokens,
+      snap?.lastThinkingTokens,
+      0
+    ])
+  );
+  if (Number.isFinite(thinkTok) && thinkTok >= 4000) {
+    parts.push(`think: ${formatCompactTokens(thinkTok)}`);
+  }
+  try {
+    const pause = getWorkspacePauseStatus(
+      { nowMs: ctxMeta.nowMs },
+      { cwd: ctxMeta.cwd, homeDir: ctxMeta.homeDir, client: ctxMeta.client }
+    );
+    if (pause?.active && pause.remainingMs > 0) {
+      parts.push(`PAUSED ${Math.max(1, Math.ceil(pause.remainingMs / 60000))}m`);
+    }
+  } catch (err) {
+    noteSuppressed('scripts:statusline_pause_status', err);
+  }
+}
+
+/**
+ * Renders a single compact terminal status line from Claude Code stdin JSON + Burnoff ledger.
+ */
+export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
+  const payload = inputJson && typeof inputJson === 'object' ? inputJson : {};
+  const cwd = options.cwd || payload.workspace?.current_dir || payload.cwd || process.cwd();
+  const homeDir = options.homeDir;
+  const { savedSeg, guardCount } = readLedgerSegment(cwd, homeDir, options);
+  const parts = [`burnoff`, savedSeg, `guards: ${guardCount}`];
+
+  const telemetryOpt = options.telemetry || payload.telemetry || payload.metrics || {};
+  const ctx = extractUsageAndContext(payload, telemetryOpt, options);
+  appendCacheAndCliffSegments(parts, payload, telemetryOpt, ctx);
+  appendPerfSegments(parts, telemetryOpt, payload);
 
   const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
   let snap = null;
@@ -146,64 +232,15 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
     } catch {
       snap = null; // ignore: missing/unreadable breaker snapshot omits runtime badges
     }
-    if (snap && typeof snap === 'object') {
-      const lastTurnAtMs = Number(snap.lastTurnAtMs || 0);
-      if (Number.isFinite(lastTurnAtMs) && lastTurnAtMs > 0) {
-        const ttlTier = String(options.cacheTtlTier || payload.cacheTtlTier || snap.cacheTtlTier || '5m').toLowerCase();
-        const effectiveTtlMs = ttlTier === '1h' ? 60 * 60 * 1000 : 5 * 60 * 1000;
-        const remMs = effectiveTtlMs - Math.max(0, nowMs - lastTurnAtMs);
-        if (remMs <= 0) {
-          parts.push('ttl: COLD');
-        } else {
-          const totalSec = Math.ceil(remMs / 1000);
-          const mins = Math.floor(totalSec / 60);
-          const secs = String(totalSec % 60).padStart(2, '0');
-          parts.push(`ttl: ${mins}m${secs}s`);
-        }
-      }
-      if (Number(snap.mcpCallsTotal || 0) === 0 && Number(snap.nonMcpTurnCount || 0) >= 5) {
-        parts.push('mcp: idle');
-      }
-      if (isOpenAiModel(modelId) && Array.isArray(snap.recentOpenAiInputEvents)) {
-        const rollingTpm = snap.recentOpenAiInputEvents
-          .filter((e) => e && Number.isFinite(Number(e.ts)) && nowMs - Number(e.ts) <= 60_000)
-          .reduce((sum, e) => sum + Math.max(0, Number(e.tokens || 0)), 0);
-        if (rollingTpm >= 150_000) {
-          parts.push(`tpm: ${Math.round(rollingTpm / 1000)}k/m!`);
-        }
-      }
-      const totalInTok = Number(payload.context_window?.total_input_tokens ?? contextTokens ?? 0);
-      if (
-        Number(snap.lastGitCommitAtMs || 0) > 0 &&
-        ((Number.isFinite(usedPct) && usedPct >= 20) || totalInTok >= 25_000)
-      ) {
-        parts.push('hint: /clear');
-      }
-    }
+    if (snap && typeof snap === 'object') appendBreakerSegments(parts, snap, ctx, options, payload, nowMs);
   }
 
-  const thinkTok = Number(
-    usageObj?.thinking_tokens ??
-      usageObj?.thinkingTokens ??
-      usageObj?.reasoning_tokens ??
-      usageObj?.reasoningTokens ??
-      telemetryOpt.thinkingTokens ??
-      snap?.lastThinkingTokens ??
-      0
-  );
-  if (Number.isFinite(thinkTok) && thinkTok >= 4000) {
-    parts.push(`think: ${formatCompactTokens(thinkTok)}`);
-  }
-
-  try {
-    const pause = getWorkspacePauseStatus({ nowMs }, { cwd, homeDir, client: options.client });
-    if (pause?.active && pause.remainingMs > 0) {
-      parts.push(`PAUSED ${Math.max(1, Math.ceil(pause.remainingMs / 60000))}m`);
-    }
-  } catch (err) {
-    noteSuppressed('scripts:statusline_pause_status', err);
-  }
-
+  appendThinkingAndPauseSegments(parts, ctx.usageObj, telemetryOpt, snap, {
+    nowMs,
+    cwd,
+    homeDir,
+    client: options.client
+  });
   return parts.join(' | ');
 }
 
