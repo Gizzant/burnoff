@@ -255,7 +255,7 @@ export function grantAskSnoozeAtomicSync(
         maxRetries: Math.max(10, Number(options?.maxRetries || 10))
       });
     },
-    options
+    { onTimeout: 'throw', ...options }
   );
 
   return {
@@ -321,7 +321,7 @@ export function clearAskSnoozesAtomicSync({ sessionId = null, detectorId = null 
           );
         }
       },
-      options
+      { onTimeout: 'throw', ...options }
     );
   }
 
@@ -474,7 +474,7 @@ export function setWorkspacePauseAtomicSync(
         { ...options, maxRetries: Math.max(10, Number(options?.maxRetries || 10)) }
       );
     },
-    options
+    { onTimeout: 'throw', ...options }
   );
 
   return { ok: true, path: targetPath, pause: pauseRecord };
@@ -525,7 +525,7 @@ export function clearWorkspacePauseAtomicSync(options = {}) {
         maxRetries: Math.max(10, Number(options?.maxRetries || 10))
       });
     },
-    options
+    { onTimeout: 'throw', ...options }
   );
   return { ok: true, cleared, path: targetPath };
 }

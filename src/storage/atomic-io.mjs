@@ -7,6 +7,9 @@ const MAX_RENAME_ATTEMPTS = 8;
 const atomicIoMetrics = {
   renameRetries: 0,
   renameExhausted: 0,
+  lockTimeouts: 0,
+  lockTimeoutSkips: 0,
+  lastLockTimeoutPath: null,
   lastErrorCode: null,
   lastErrorPath: null
 };
@@ -18,8 +21,21 @@ export function getAtomicIoMetrics() {
 export function resetAtomicIoMetrics() {
   atomicIoMetrics.renameRetries = 0;
   atomicIoMetrics.renameExhausted = 0;
+  atomicIoMetrics.lockTimeouts = 0;
+  atomicIoMetrics.lockTimeoutSkips = 0;
+  atomicIoMetrics.lastLockTimeoutPath = null;
   atomicIoMetrics.lastErrorCode = null;
   atomicIoMetrics.lastErrorPath = null;
+}
+
+export function recordLockTimeout({ targetPath = null, mode = 'skip' } = {}) {
+  atomicIoMetrics.lockTimeouts += 1;
+  if (mode === 'skip') {
+    atomicIoMetrics.lockTimeoutSkips += 1;
+  }
+  if (targetPath) {
+    atomicIoMetrics.lastLockTimeoutPath = String(targetPath);
+  }
 }
 
 export function sleepSync(ms) {

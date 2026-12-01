@@ -395,9 +395,14 @@ export class JsonlFallbackDatabaseSync {
   _flush() {
     if (this.isMemory || this.readOnly) return;
     try {
-      withFileLockSync(this.storagePath, () => {
-        this._flushUnlocked();
-      });
+      withFileLockSync(
+        this.storagePath,
+        (lockCtx) => {
+          lockCtx?.refreshLock?.();
+          this._flushUnlocked();
+        },
+        { onTimeout: 'throw' }
+      );
     } catch {
       // ignore: best-effort persistence in fallback mode
     }
@@ -408,11 +413,16 @@ export class JsonlFallbackDatabaseSync {
       return mutatorFn();
     }
     let result;
-    withFileLockSync(this.storagePath, () => {
-      this._load();
-      result = mutatorFn();
-      this._flushUnlocked();
-    });
+    withFileLockSync(
+      this.storagePath,
+      (lockCtx) => {
+        lockCtx?.refreshLock?.();
+        this._load();
+        result = mutatorFn();
+        this._flushUnlocked();
+      },
+      { onTimeout: 'throw' }
+    );
     return result;
   }
 

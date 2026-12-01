@@ -473,7 +473,7 @@ export function runOpportunisticPostToolGc({
   const cappedArtifacts = artifactsDir
     ? enforceArtifactDirCap(artifactsDir, { maxFiles: artifactMaxFiles, maxTotalBytes: artifactMaxBytes })
     : { removedFiles: 0, reclaimedBytes: 0 };
-  const ledgerRotation = rotateMonthlyLedger({ homeDir, nowMs });
+  const ledgerRotation = rotateMonthlyLedger({ homeDir, nowMs, onTimeout: 'skip' });
 
   return {
     skipped: false,

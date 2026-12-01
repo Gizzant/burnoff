@@ -255,7 +255,7 @@ export function rotateMonthlyLedger(options = {}) {
   let result = { rotatedCount: 0, closedMonths: [], currentCount: 0, rollupPath: shards.rollupPath };
   withFileLockSync(
     filePath,
-    () => {
+    (lockCtx) => {
       const raw = safeReadText(filePath);
       const entries = parseLedgerJsonlText(raw);
       const currentEntries = [];
@@ -285,6 +285,7 @@ export function rotateMonthlyLedger(options = {}) {
       let rotatedCount = 0;
       const closedMonths = [];
       for (const [ym, movedEntries] of closedByMonth.entries()) {
+        lockCtx?.refreshLock?.();
         const shardPath = shards.forMonth(ym);
         const existingShard = parseLedgerJsonlText(safeReadText(shardPath));
         const combined = [...existingShard];
@@ -352,7 +353,7 @@ export function rotateMonthlyLedger(options = {}) {
         rollupPath: shards.rollupPath
       };
     },
-    options
+    { onTimeout: 'throw', ...options }
   );
   return result;
 }
@@ -535,6 +536,7 @@ export function recordInterventionSavings(params = {}, options = {}) {
   const dedupeIndexPath = `${ledgerPath}.dedupe.json`;
   const nowMs = Number(options.nowMs ?? Date.now());
   const writeUnderLock = () => {
+    let prunedEntries = null;
     if (dedupeShortKey) {
       if (recordedInterventionKeys.has(dedupeMemKey)) {
         return { recorded: false, deduplicated: true, receipt: null };
@@ -548,15 +550,13 @@ export function recordInterventionSavings(params = {}, options = {}) {
         return { recorded: false, deduplicated: true, receipt: null };
       }
 
-      const prunedEntries = Object.entries(rawKeys)
+      prunedEntries = Object.entries(rawKeys)
         .filter(([, ts]) => Number.isFinite(Number(ts)) && nowMs - Number(ts) <= THIRTY_DAYS_MS);
       prunedEntries.push([dedupeShortKey, nowMs]);
       if (prunedEntries.length > 10_000) {
         prunedEntries.sort((a, b) => Number(b[1]) - Number(a[1]));
         prunedEntries.length = 10_000;
       }
-      atomicWriteJsonSync(dedupeIndexPath, { schemaRev: 1, keys: Object.fromEntries(prunedEntries) });
-      recordedInterventionKeys.add(dedupeMemKey);
     }
 
     const res = recordSavingsReceipt(
@@ -586,6 +586,11 @@ export function recordInterventionSavings(params = {}, options = {}) {
       },
       options
     );
+
+    if (res.ok && dedupeShortKey && prunedEntries) {
+      atomicWriteJsonSync(dedupeIndexPath, { schemaRev: 1, keys: Object.fromEntries(prunedEntries) });
+      recordedInterventionKeys.add(dedupeMemKey);
+    }
 
     return { recorded: res.ok, deduplicated: false, receipt: res.entry };
   };
@@ -677,11 +682,8 @@ export function recordRealizedPromptBillSavings(params = {}, options = {}) {
   const dedupeKey = dedupeToken
     ? `${getLedgerFilePath(options)}::${sessionId}::REALIZED_PROMPT_BILL_SAVINGS::${dedupeToken}`
     : null;
-  if (dedupeKey) {
-    if (recordedInterventionKeys.has(dedupeKey)) {
-      return { recorded: false, deduplicated: true, exPost, receipt: null };
-    }
-    recordedInterventionKeys.add(dedupeKey);
+  if (dedupeKey && recordedInterventionKeys.has(dedupeKey)) {
+    return { recorded: false, deduplicated: true, exPost, receipt: null };
   }
 
   const signTok = exPost.realizedPromptBillTokens >= 0 ? '+' : '';
@@ -702,6 +704,10 @@ export function recordRealizedPromptBillSavings(params = {}, options = {}) {
     },
     options
   );
+
+  if (dedupeKey && res.ok) {
+    recordedInterventionKeys.add(dedupeKey);
+  }
 
   return { recorded: res.ok, deduplicated: false, exPost, receipt: res.entry };
 }
@@ -753,7 +759,7 @@ export function recordTurnCacheSavings(usage = {}, options = {}) {
     options
   );
 
-  if (dedupeKey) {
+  if (dedupeKey && receipt.ok) {
     recordedTurnSavingsKeys.add(dedupeKey);
   }
 

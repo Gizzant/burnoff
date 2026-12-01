@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { sleepSync } from './atomic-io.mjs';
+import { recordLockTimeout, sleepSync } from './atomic-io.mjs';
 
 /**
  * Global Lock Acquisition Order (Deadlock Prevention):
@@ -9,18 +9,21 @@ import { sleepSync } from './atomic-io.mjs';
  *   2. read_snapshots_<sid>.json
  *   3. <sid>.sidecar.json
  *   4. ledger.jsonl.dedupe.json
+ *   5. ledger.jsonl
  * Never acquire an outer lock while holding a higher-indexed lock.
  */
 export const LOCK_ORDER_DOC = Object.freeze([
   'breaker_state',
   'read_snapshots',
   'sidecar',
-  'ledger_dedupe'
+  'ledger_dedupe',
+  'ledger'
 ]);
 
 const DEFAULT_MAX_WAIT_MS = 2500;
 const DEFAULT_STALE_MS = 5000;
 const MIN_STALE_MS = 5000;
+const HARD_STALE_MS = 60_000;
 // A holder whose PID is gone is only reaped once the lock is older than this grace window. Without it a
 // waiter can read a live holder's lock, lose the race to the holder's release+exit, see a dead PID, and
 // then reap the NEXT holder's fresh lock (two writers in the critical section => lost updates).
@@ -38,19 +41,26 @@ function isPidAlive(pid) {
   }
 }
 
-function inspectLockFile(lockPath, staleMs, fsMod) {
+function inspectLockFile(lockPath, staleMs, fsMod, hardStaleMs = HARD_STALE_MS) {
   try {
     const raw = fsMod.readFileSync(lockPath, 'utf8');
     const parsed = JSON.parse(raw);
     const createdAtMs = Number(parsed?.createdAtMs ?? parsed?.createdAt ?? 0);
     const pid = Number(parsed?.pid || 0);
     const ageMs = createdAtMs > 0 ? Date.now() - createdAtMs : Infinity;
-    const staleByAge = ageMs > staleMs;
-    const staleByPid =
-      Number.isInteger(pid) && pid > 0 && ageMs > PID_DEAD_GRACE_MS && !isPidAlive(pid);
+    if (Number.isInteger(pid) && pid > 0) {
+      const staleByPid = ageMs > PID_DEAD_GRACE_MS && !isPidAlive(pid);
+      const staleByHardCeiling = ageMs > hardStaleMs;
+      return {
+        stale: staleByPid || staleByHardCeiling,
+        pid,
+        nonce: parsed?.nonce || null,
+        ageMs
+      };
+    }
     return {
-      stale: staleByAge || staleByPid,
-      pid,
+      stale: ageMs > staleMs,
+      pid: null,
       nonce: parsed?.nonce || null,
       ageMs
     };
@@ -106,6 +116,11 @@ export function withFileLockSync(targetPath, fn, options = {}) {
   const maxWaitMs = Math.max(50, Number(options.maxWaitMs ?? DEFAULT_MAX_WAIT_MS));
   const rawStaleMs = Number(options.staleMs ?? options.staleLockAgeMs ?? DEFAULT_STALE_MS);
   const staleMs = Math.max(MIN_STALE_MS, Number.isFinite(rawStaleMs) ? rawStaleMs : DEFAULT_STALE_MS);
+  const rawHardStaleMs = Number(options.hardStaleMs ?? HARD_STALE_MS);
+  const hardStaleMs = Math.max(
+    staleMs,
+    Number.isFinite(rawHardStaleMs) && rawHardStaleMs > 0 ? rawHardStaleMs : HARD_STALE_MS
+  );
   const onTimeout =
     options.onTimeout === 'throw' || options.onTimeout === 'fail-open'
       ? options.onTimeout
@@ -149,7 +164,7 @@ export function withFileLockSync(targetPath, fn, options = {}) {
         return options.fallbackValue !== undefined ? options.fallbackValue : null;
       }
 
-      const info = inspectLockFile(lockPath, staleMs, fsMod);
+      const info = inspectLockFile(lockPath, staleMs, fsMod, hardStaleMs);
       if (info.stale) {
         if (tryReapStaleLock(lockPath, fsMod, info.nonce)) {
           continue;
@@ -166,6 +181,7 @@ export function withFileLockSync(targetPath, fn, options = {}) {
   }
 
   if (!acquired) {
+    recordLockTimeout({ targetPath: lockPath, mode: onTimeout });
     if (onTimeout === 'throw') {
       throw new Error(`Timed out waiting for file lock: ${lockPath} (${maxWaitMs}ms)`);
     }
@@ -175,8 +191,32 @@ export function withFileLockSync(targetPath, fn, options = {}) {
     return options.fallbackValue !== undefined ? options.fallbackValue : null;
   }
 
+  let lastRefreshMs = Date.now();
+  const refreshLock = (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastRefreshMs < hardStaleMs / 3) return false;
+    try {
+      const currentRaw = fsMod.readFileSync(lockPath, 'utf8');
+      const current = JSON.parse(currentRaw);
+      if (current?.nonce !== nonce) return false;
+      const nextPayload = JSON.stringify({ pid: process.pid, createdAtMs: now, nonce });
+      const tmpRefresh = `${lockPath}.ref.${process.pid}.${now}.${Math.random().toString(36).slice(2, 6)}`;
+      const rfd = fsMod.openSync(tmpRefresh, 'w');
+      try {
+        fsMod.writeSync(rfd, nextPayload, 0, 'utf8');
+      } finally {
+        fsMod.closeSync(rfd);
+      }
+      fsMod.renameSync(tmpRefresh, lockPath);
+      lastRefreshMs = now;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   try {
-    return fn();
+    return fn({ refreshLock });
   } finally {
     try {
       let currentRaw = null;
