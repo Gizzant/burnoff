@@ -546,46 +546,29 @@ function computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, 
   return { usd, unknownModel: false, ...missingInfo, quotaUnits, quotaWeight };
 }
 
-/**
- * Builds Git branch / PR token and USD attribution report.
- */
-export function buildPrCostAttribution(options = {}) {
-  const cwd = path.resolve(options.cwd || process.cwd());
-  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim() ? options.homeDir.trim() : null;
-  const homeDir = explicitHomeDir || getHomeDir();
-  const base = String(options.base || 'main');
-  const head = String(options.head || 'HEAD');
+function loadPrSummaryWithProviderUsage(summaryPath, options, cwd, base, head) {
+  const sumRes = readPrSummary(summaryPath, {
+    cwd,
+    head,
+    expectedHeadSha: options.expectedHeadSha,
+    wasteRatioBasis: options.wasteRatioBasis
+  });
+  if (!sumRes.ok) return { ok: false, errorResult: { ok: false, error: sumRes.error, code: sumRes.code, base, head } };
+  const applied = applyProviderUsageToReport(sumRes.report, options.providerUsagePath);
+  if (!applied.ok) return { ok: false, errorResult: { ok: false, error: applied.error, base, head } };
+  return { ok: true, report: applied.report };
+}
 
-  if (typeof options.summaryPath === 'string' && options.summaryPath.trim()) {
-    const sumRes = readPrSummary(options.summaryPath.trim(), {
-      cwd,
-      head,
-      expectedHeadSha: options.expectedHeadSha,
-      wasteRatioBasis: options.wasteRatioBasis
-    });
-    if (!sumRes.ok) {
-      return { ok: false, error: sumRes.error, code: sumRes.code, base, head };
-    }
-    const applied = applyProviderUsageToReport(sumRes.report, options.providerUsagePath);
-    if (!applied.ok) {
-      return { ok: false, error: applied.error, base, head };
-    }
-    return applied.report;
-  }
-
-  const hasExplicitPriceOverride = options.pricePerMillionUsd !== undefined && options.pricePerMillionUsd !== null;
-  const pricePerMillionUsd = Number(options.pricePerMillionUsd || 3.0);
-
+function resolvePrCommitsAndSince(options, cwd, base, head) {
   const sinceInfo =
     typeof options.since === 'string' && options.since.trim()
       ? parseSinceOption(options.since, Date.now(), { cwd })
       : { kind: 'none' };
   if (sinceInfo.kind === 'invalid') {
-    return { ok: false, error: sinceInfo.error, base, head };
+    return { ok: false, errorResult: { ok: false, error: sinceInfo.error, base, head } };
   }
   const sinceMs = sinceInfo.kind === 'time' ? sinceInfo.sinceMs : null;
   const effectiveBase = sinceInfo.kind === 'rev' ? sinceInfo.rev : base;
-
   let commits = Array.isArray(options.commits) ? options.commits : null;
   let fallbackUsed = false;
   if (!commits) {
@@ -595,13 +578,60 @@ export function buildPrCostAttribution(options = {}) {
       since: sinceInfo.kind === 'time' ? sinceInfo.sinceIso : null,
       fallbackToRecent: options.fallbackToRecent !== false && sinceInfo.kind === 'none'
     });
-    if (!gitRes.ok) {
-      return { ok: false, error: gitRes.error, base, head };
-    }
+    if (!gitRes.ok) return { ok: false, errorResult: { ok: false, error: gitRes.error, base, head } };
     commits = gitRes.commits;
     fallbackUsed = gitRes.fallbackUsed;
   }
+  return { ok: true, sinceInfo, sinceMs, effectiveBase, commits, fallbackUsed };
+}
 
+function loadDiskSessionSteps({ options, cwd, homeDir, explicitHomeDir }) {
+  const rawSteps = [];
+  const sessionMergeNotices = [];
+  const maxSessions = Math.max(1, Number(options.maxSessions ?? 20));
+  const clientOpt = String(options.client || 'auto')
+    .trim()
+    .toLowerCase();
+  const includeClaude = clientOpt !== 'antigravity' && clientOpt !== 'ag';
+  const includeAg = clientOpt === 'antigravity' || clientOpt === 'ag' || clientOpt === 'both' || clientOpt === 'auto';
+
+  const claudeDiscovered = includeClaude ? discoverClaudeCodeSessions(homeDir, { cwd }).slice(0, maxSessions) : [];
+  const agDiscovered = includeAg ? discoverAntigravityTranscripts({ homeDir, cwd }).slice(0, maxSessions) : [];
+  const sessionCount = claudeDiscovered.length + agDiscovered.length;
+
+  const agDbMap = new Map();
+  if (agDiscovered.length > 0) {
+    const dbPaths = discoverAntigravityConversationDbs({
+      homeDir,
+      conversationDirs: options.antigravityDbDir ? [options.antigravityDbDir] : null,
+      maxDbs: 1000
+    });
+    for (const dp of dbPaths) agDbMap.set(path.basename(dp, '.db'), dp);
+  }
+
+  for (const meta of claudeDiscovered) {
+    const parsed = parseTranscriptIncremental(meta.filePath, { homeDir: explicitHomeDir });
+    if (Array.isArray(parsed?.steps)) {
+      rawSteps.push(...parsed.steps.map((st) => ({ ...st, sessionId: st.sessionId || meta.sessionId || 'default' })));
+    }
+  }
+  for (const meta of agDiscovered) {
+    const parsed = parseAntigravityTranscript(meta.filePath, { sessionId: meta.sessionId });
+    const dbPath = agDbMap.get(meta.sessionId) || null;
+    const merged = mergeAntigravitySessionSources({
+      sessionId: meta.sessionId,
+      dbResult: dbPath ? readAntigravityConversationDbMetrics(dbPath) : null,
+      transcriptParsed: parsed
+    });
+    if (Array.isArray(merged.notices) && merged.notices.length > 0) sessionMergeNotices.push(...merged.notices);
+    if (Array.isArray(merged.steps)) {
+      rawSteps.push(...merged.steps.map((st) => ({ ...st, sessionId: st.sessionId || meta.sessionId || 'default' })));
+    }
+  }
+  return { rawSteps, sessionCount, sessionMergeNotices };
+}
+
+function collectPrSessionSteps({ options, cwd, homeDir, explicitHomeDir, sinceMs }) {
   const rawSteps = [];
   const sessionMergeNotices = [];
   let sessionCount = 0;
@@ -616,68 +646,18 @@ export function buildPrCostAttribution(options = {}) {
     }
   }
   if (!Array.isArray(options.steps) && !Array.isArray(options.sessions) && options.readSessions !== false) {
-    const maxSessions = Math.max(1, Number(options.maxSessions ?? 20));
-    const clientOpt = String(options.client || 'auto')
-      .trim()
-      .toLowerCase();
-    const includeClaude = clientOpt !== 'antigravity' && clientOpt !== 'ag';
-    const includeAg = clientOpt === 'antigravity' || clientOpt === 'ag' || clientOpt === 'both' || clientOpt === 'auto';
-
-    const claudeDiscovered = includeClaude ? discoverClaudeCodeSessions(homeDir, { cwd }).slice(0, maxSessions) : [];
-    const agDiscovered = includeAg ? discoverAntigravityTranscripts({ homeDir, cwd }).slice(0, maxSessions) : [];
-    sessionCount = claudeDiscovered.length + agDiscovered.length;
-
-    const agDbMap = new Map();
-    if (agDiscovered.length > 0) {
-      const dbPaths = discoverAntigravityConversationDbs({
-        homeDir,
-        conversationDirs: options.antigravityDbDir ? [options.antigravityDbDir] : null,
-        maxDbs: 1000
-      });
-      for (const dp of dbPaths) {
-        agDbMap.set(path.basename(dp, '.db'), dp);
-      }
-    }
-
-    for (const meta of claudeDiscovered) {
-      const parsed = parseTranscriptIncremental(meta.filePath, { homeDir: explicitHomeDir });
-      if (Array.isArray(parsed?.steps)) {
-        rawSteps.push(
-          ...parsed.steps.map((st) => ({
-            ...st,
-            sessionId: st.sessionId || meta.sessionId || 'default'
-          }))
-        );
-      }
-    }
-
-    for (const meta of agDiscovered) {
-      const parsed = parseAntigravityTranscript(meta.filePath, { sessionId: meta.sessionId });
-      const dbPath = agDbMap.get(meta.sessionId) || null;
-      const dbResult = dbPath ? readAntigravityConversationDbMetrics(dbPath) : null;
-      const merged = mergeAntigravitySessionSources({
-        sessionId: meta.sessionId,
-        dbResult,
-        transcriptParsed: parsed
-      });
-      if (Array.isArray(merged.notices) && merged.notices.length > 0) {
-        sessionMergeNotices.push(...merged.notices);
-      }
-      if (Array.isArray(merged.steps)) {
-        rawSteps.push(
-          ...merged.steps.map((st) => ({
-            ...st,
-            sessionId: st.sessionId || meta.sessionId || 'default'
-          }))
-        );
-      }
-    }
+    const disk = loadDiskSessionSteps({ options, cwd, homeDir, explicitHomeDir });
+    rawSteps.push(...disk.rawSteps);
+    sessionCount = disk.sessionCount;
+    sessionMergeNotices.push(...disk.sessionMergeNotices);
   }
-  // When a time window is active, drop steps known to predate it (steps without timestamps are kept).
   const normalizedSteps = rawSteps
     .map((s) => extractStepFields(s, cwd))
     .filter((s) => sinceMs === null || !Number.isFinite(s.tsMs) || s.tsMs >= sinceMs);
+  return { normalizedSteps, sessionCount, sessionMergeNotices };
+}
 
+function prepareSortedCommitsAndLedger({ commits, options, explicitHomeDir, cwd }) {
   const rawLedger = Array.isArray(options.ledgerEntries)
     ? options.ledgerEntries
     : options.readLedger !== false
@@ -726,71 +706,35 @@ export function buildPrCostAttribution(options = {}) {
       String(e?.category || '').toUpperCase() === 'RING0_VIOLATION_BLOCKED'
   ).length;
 
-  const commitBuckets = new Map(sortedCommits.map((_, idx) => [idx, []]));
-  const totalBranchLoc = sortedCommits.reduce((s, c) => s + Math.max(1, c.totalLoc || 0), 0);
+  return { validTimestamps, minCommitMs, maxCommitMs, sortedCommits, ledgerSavedUsd, ledgerRing0Count };
+}
 
-  let unmatchedIn = 0;
-  let unmatchedWrite = 0;
-  let unmatchedCache = 0;
-  let unmatchedOut = 0;
-  let unmatchedUsd = 0;
-  let unmatchedQuotaUnits = 0;
-  let unmatchedWaste = 0;
-  let unmatchedRing0 = 0;
-  const matchedAttrSteps = [];
+function createStepMetricsTracker(pricePerMillionUsd, hasExplicitPriceOverride, valOpts) {
+  const unpricedModelMap = new Map();
+  const excludedMap = new Map();
   const elevatedModels = new Set();
-  let sdkCliCalls = 0;
-  let acpCustomAgentCalls = 0;
-
-  const recordQuotaWeight = (qw) => {
-    if (!qw) return;
-    if ((qw.subscriptionQuotaWeightPerUsd || 1) > 1 && qw.modelId) {
-      elevatedModels.add(qw.modelId);
-    }
-    if (Array.isArray(qw.invocationTags) && qw.invocationTags.includes('sdk_cli_1.8x_heuristic')) {
-      sdkCliCalls += 1;
-    }
-    if (Array.isArray(qw.invocationTags) && qw.invocationTags.includes('acp_custom_agent_4x')) {
-      acpCustomAgentCalls += 1;
-    }
+  const tracker = {
+    unpricedTokens: 0,
+    excludedTokens: 0,
+    excludedCostUsd: 0,
+    sdkCliCalls: 0,
+    acpCustomAgentCalls: 0,
+    unpricedModelMap,
+    excludedMap,
+    elevatedModels
   };
 
-  const matchedSessionCount = sessionCount;
-  const attributedSessionIds = new Set();
-  const excludedMap = new Map();
-  let excludedTokens = 0;
-  let excludedCostUsd = 0;
-  const unpricedModelMap = new Map();
-  let unpricedTokens = 0;
-
-  const loadedPolicy = loadBurnoffPolicy(cwd);
-  const unknownModelRateUsdPer1M =
-    options.unknownModelRateUsdPer1M !== undefined
-      ? options.unknownModelRateUsdPer1M
-      : (loadedPolicy?.ciBudgetGate?.unknownModelRateUsdPer1M ?? null);
-  const excludeUpstreamBugHeuristics = Boolean(
-    options.excludeUpstreamBugHeuristics ?? loadedPolicy?.ciBudgetGate?.excludeUpstreamBugHeuristics
-  );
-
-  const gitMergeInfo =
-    sinceInfo.kind === 'none'
-      ? resolveGitMergeBaseInfo(cwd, effectiveBase, head)
-      : { mergeBaseMs: null, headBranch: null };
-  const headBranch = options.headBranch || gitMergeInfo.headBranch;
-  const windowStart =
-    validTimestamps.length > 0
-      ? Number.isFinite(gitMergeInfo.mergeBaseMs)
-        ? Math.min(gitMergeInfo.mergeBaseMs, minCommitMs - 30 * 60 * 1000)
-        : minCommitMs - 30 * 60 * 1000
-      : -Infinity;
-  const windowEnd = validTimestamps.length > 0 ? maxCommitMs + 15 * 60 * 1000 : Infinity;
-
+  const valuate = (st) => computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, valOpts);
+  const recordQuotaWeight = (qw) => {
+    if (!qw) return;
+    if ((qw.subscriptionQuotaWeightPerUsd || 1) > 1 && qw.modelId) elevatedModels.add(qw.modelId);
+    if (Array.isArray(qw.invocationTags) && qw.invocationTags.includes('sdk_cli_1.8x_heuristic'))
+      tracker.sdkCliCalls += 1;
+    if (Array.isArray(qw.invocationTags) && qw.invocationTags.includes('acp_custom_agent_4x'))
+      tracker.acpCustomAgentCalls += 1;
+  };
   const recordExcludedStep = (st, reason) => {
-    const val = computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, {
-      cwd,
-      homeDir: explicitHomeDir,
-      unknownModelRateUsdPer1M
-    });
+    const val = valuate(st);
     const sid = st.sessionId || 'default';
     const key = `${sid}::${reason}`;
     const cur = excludedMap.get(key) || { sessionId: sid, reason, tokens: 0, costUsd: 0, calls: 0 };
@@ -798,180 +742,180 @@ export function buildPrCostAttribution(options = {}) {
     cur.costUsd = Number((cur.costUsd + val.usd).toFixed(4));
     cur.calls += 1;
     excludedMap.set(key, cur);
-    excludedTokens += st.totalTok;
-    excludedCostUsd += val.usd;
+    tracker.excludedTokens += st.totalTok;
+    tracker.excludedCostUsd += val.usd;
+  };
+  const recordStepModelAccounting = (st, val) => {
+    if (!val.unknownModel && !val.assumedModel) return;
+    if (val.unknownModel && !val.pricedViaUnknownRate) tracker.unpricedTokens += st.totalTok;
+    const modelKey = val.unknownModel
+      ? val.unknownModelId || String(st.model || 'unknown')
+      : val.modelLabel || String(st.model || '(missing)');
+    const cur = unpricedModelMap.get(modelKey) || {
+      model: modelKey,
+      tokens: 0,
+      calls: 0,
+      ...(!val.unknownModel && val.assumedModel ? { assumedModel: val.assumedModel } : {})
+    };
+    cur.tokens += st.totalTok;
+    cur.calls += 1;
+    unpricedModelMap.set(modelKey, cur);
   };
 
-  const recordStepModelAccounting = (st, val) => {
-    if (val.unknownModel) {
-      if (!val.pricedViaUnknownRate) {
-        unpricedTokens += st.totalTok;
+  return { tracker, valuate, recordQuotaWeight, recordExcludedStep, recordStepModelAccounting };
+}
+
+function findCommitIndexForStep(st, sortedCommits, validTimestamps, windowStart, windowEnd) {
+  let assignedIdx = -1;
+  if (st.tsMs !== null && validTimestamps.length > 0) {
+    if (st.tsMs < windowStart) return { status: 'excluded', reason: 'before-window' };
+    if (st.tsMs > windowEnd) return { status: 'excluded', reason: 'after-window' };
+    for (let i = 0; i < sortedCommits.length; i++) {
+      const prevMs = i > 0 ? sortedCommits[i - 1].timestampMs : windowStart;
+      const curMs =
+        i === sortedCommits.length - 1
+          ? Math.max(sortedCommits[i].timestampMs, windowEnd)
+          : sortedCommits[i].timestampMs;
+      if (st.tsMs >= prevMs && st.tsMs <= curMs) {
+        assignedIdx = i;
+        break;
       }
-      const modelKey = val.unknownModelId || String(st.model || 'unknown');
-      const cur = unpricedModelMap.get(modelKey) || { model: modelKey, tokens: 0, calls: 0 };
-      cur.tokens += st.totalTok;
-      cur.calls += 1;
-      unpricedModelMap.set(modelKey, cur);
-    } else if (val.assumedModel) {
-      const modelKey = val.modelLabel || String(st.model || '(missing)');
-      const cur = unpricedModelMap.get(modelKey) || {
-        model: modelKey,
-        tokens: 0,
-        calls: 0,
-        assumedModel: val.assumedModel
-      };
-      cur.tokens += st.totalTok;
-      cur.calls += 1;
-      unpricedModelMap.set(modelKey, cur);
     }
-  };
+  }
+  if (assignedIdx === -1 && st.filesTouched.length > 0 && sortedCommits.length > 0) {
+    assignedIdx = sortedCommits.findIndex((c) => c.files.some((cf) => st.filesTouched.includes(cf.filePath)));
+  }
+  return { status: 'ok', assignedIdx };
+}
+
+function assignStepsToCommitBuckets({
+  normalizedSteps,
+  sortedCommits,
+  validTimestamps,
+  headBranch,
+  windowStart,
+  windowEnd,
+  helpers
+}) {
+  const commitBuckets = new Map(sortedCommits.map((_, idx) => [idx, []]));
+  const attributedSessionIds = new Set();
+  const matchedAttrSteps = [];
+  const unmatched = { in: 0, write: 0, cache: 0, out: 0, usd: 0, quotaUnits: 0, waste: 0, ring0: 0 };
 
   for (const st of normalizedSteps) {
     if (headBranch && st.gitBranch && st.gitBranch !== headBranch) {
-      recordExcludedStep(st, 'other-branch');
+      helpers.recordExcludedStep(st, 'other-branch');
       continue;
     }
-
-    let assignedIdx = -1;
-
-    if (st.tsMs !== null && validTimestamps.length > 0) {
-      if (st.tsMs < windowStart) {
-        recordExcludedStep(st, 'before-window');
-        continue;
-      }
-      if (st.tsMs > windowEnd) {
-        recordExcludedStep(st, 'after-window');
-        continue;
-      }
-      for (let i = 0; i < sortedCommits.length; i++) {
-        const prevMs = i > 0 ? sortedCommits[i - 1].timestampMs : windowStart;
-        const curMs =
-          i === sortedCommits.length - 1
-            ? Math.max(sortedCommits[i].timestampMs, windowEnd)
-            : sortedCommits[i].timestampMs;
-        if (st.tsMs >= prevMs && st.tsMs <= curMs) {
-          assignedIdx = i;
-          break;
-        }
-      }
+    const placement = findCommitIndexForStep(st, sortedCommits, validTimestamps, windowStart, windowEnd);
+    if (placement.status === 'excluded') {
+      helpers.recordExcludedStep(st, placement.reason);
+      continue;
     }
-
-    if (assignedIdx === -1 && st.filesTouched.length > 0 && sortedCommits.length > 0) {
-      assignedIdx = sortedCommits.findIndex((c) => c.files.some((cf) => st.filesTouched.includes(cf.filePath)));
-    }
-
-    if (assignedIdx >= 0) {
+    if (placement.assignedIdx >= 0) {
       if (st.totalTok > 0) attributedSessionIds.add(st.sessionId || 'default');
-      commitBuckets.get(assignedIdx).push(st);
+      commitBuckets.get(placement.assignedIdx).push(st);
       if (!st.hasExplicitWaste) matchedAttrSteps.push(st);
     } else if (sortedCommits.length > 0 && st.tsMs === null) {
       if (st.totalTok > 0) attributedSessionIds.add(st.sessionId || 'default');
-      const val = computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, {
-        cwd,
-        homeDir: explicitHomeDir,
-        unknownModelRateUsdPer1M
-      });
-      recordStepModelAccounting(st, val);
-      unmatchedIn += st.inTok;
-      unmatchedWrite += st.cacheWriteTok;
-      unmatchedCache += st.cacheReadTok;
-      unmatchedOut += st.outTok;
-      unmatchedUsd += val.usd;
-      unmatchedQuotaUnits += val.quotaUnits;
-      recordQuotaWeight(val.quotaWeight);
-      unmatchedWaste += st.wasteTok;
-      if (st.isRing0) unmatchedRing0 += 1;
+      const val = helpers.valuate(st);
+      helpers.recordStepModelAccounting(st, val);
+      unmatched.in += st.inTok;
+      unmatched.write += st.cacheWriteTok;
+      unmatched.cache += st.cacheReadTok;
+      unmatched.out += st.outTok;
+      unmatched.usd += val.usd;
+      unmatched.quotaUnits += val.quotaUnits;
+      helpers.recordQuotaWeight(val.quotaWeight);
+      unmatched.waste += st.wasteTok;
+      if (st.isRing0) unmatched.ring0 += 1;
       if (!st.hasExplicitWaste) matchedAttrSteps.push(st);
     }
   }
+  return { commitBuckets, attributedSessionIds, matchedAttrSteps, unmatched };
+}
 
-  sessionCount = attributedSessionIds.size;
+function computeInferredWasteAttribution(matchedAttrSteps, options, excludeUpstreamBugHeuristics) {
+  if (matchedAttrSteps.length < 1) return null;
+  const attrCalls = matchedAttrSteps.map((st, idx) => ({
+    conv: st.sessionId || 'default',
+    idx: st.stepIndex ?? idx,
+    model: st.model || 'claude-sonnet-5-5',
+    label: st.label || null,
+    freshInputTokens: st.inTok,
+    cacheCreationTokens: st.cacheWriteTok,
+    cacheCreationEphemeral5mInputTokens: st.cacheWrite5mTok,
+    cacheCreationEphemeral1hInputTokens: st.cacheWrite1hTok,
+    cacheReadTokens: st.cacheReadTok,
+    outputTokens: st.outTok,
+    createdAt: st.tsMs,
+    hadCompactionBefore: st.hadCompactionBefore,
+    isCompactSummary: st.isCompactSummary,
+    isCompactionBoundary: st.isCompactionBoundary,
+    isSidechain: st.isSidechain,
+    entrypoint: st.entrypoint,
+    shapeHash: st.shapeHash,
+    toolsetHash: st.toolsetHash,
+    hadToolsetChange: st.hadToolsetChange,
+    hadMcpReload: st.hadMcpReload,
+    hadHookEdit: st.hadHookEdit,
+    appendedPositionsSincePrevCall: Number(st.appendedPositionsSincePrevCall ?? 0),
+    disableExperimentalBetas: st.disableExperimentalBetas,
+    cacheTtlTier: st.cacheTtlTier
+  }));
+  return attributeUncachedTokens(attrCalls, {
+    claudeCodeVersion: options.claudeCodeVersion || null,
+    disableExperimentalBetas: Boolean(options.disableExperimentalBetas),
+    excludeUpstreamBugHeuristics,
+    env: options.env || null
+  });
+}
 
-  let wasteAttr = null;
-  if (matchedAttrSteps.length >= 1) {
-    const attrCalls = matchedAttrSteps.map((st, idx) => ({
-      conv: st.sessionId || 'default',
-      idx: st.stepIndex ?? idx,
-      model: st.model || 'claude-sonnet-5-5',
-      label: st.label || null,
-      freshInputTokens: st.inTok,
-      cacheCreationTokens: st.cacheWriteTok,
-      cacheCreationEphemeral5mInputTokens: st.cacheWrite5mTok,
-      cacheCreationEphemeral1hInputTokens: st.cacheWrite1hTok,
-      cacheReadTokens: st.cacheReadTok,
-      outputTokens: st.outTok,
-      createdAt: st.tsMs,
-      hadCompactionBefore: st.hadCompactionBefore,
-      isCompactSummary: st.isCompactSummary,
-      isCompactionBoundary: st.isCompactionBoundary,
-      isSidechain: st.isSidechain,
-      entrypoint: st.entrypoint,
-      shapeHash: st.shapeHash,
-      toolsetHash: st.toolsetHash,
-      hadToolsetChange: st.hadToolsetChange,
-      hadMcpReload: st.hadMcpReload,
-      hadHookEdit: st.hadHookEdit,
-      appendedPositionsSincePrevCall: Number(st.appendedPositionsSincePrevCall ?? 0),
-      disableExperimentalBetas: st.disableExperimentalBetas,
-      cacheTtlTier: st.cacheTtlTier
-    }));
-    wasteAttr = attributeUncachedTokens(attrCalls, {
-      claudeCodeVersion: options.claudeCodeVersion || null,
-      disableExperimentalBetas: Boolean(options.disableExperimentalBetas),
-      excludeUpstreamBugHeuristics,
-      env: options.env || null
-    });
-  }
-
+function buildCommitRowsAndFileAgg({ sortedCommits, commitBuckets, unmatched, ledgerRing0Count, helpers }) {
+  const totalBranchLoc = sortedCommits.reduce((s, c) => s + Math.max(1, c.totalLoc || 0), 0);
   const fileAggMap = new Map();
-  let sumIn = 0;
-  let sumWrite = 0;
-  let sumCache = 0;
-  let sumOut = 0;
-  let sumCostUsd = 0;
-  let sumQuotaUnits = 0;
-  let sumWaste = 0;
-  let sumRing0 = unmatchedRing0 + ledgerRing0Count;
+  const sums = {
+    in: 0,
+    write: 0,
+    cache: 0,
+    out: 0,
+    costUsd: 0,
+    quotaUnits: 0,
+    waste: 0,
+    ring0: unmatched.ring0 + ledgerRing0Count
+  };
 
   const commitRows = sortedCommits.map((c, idx) => {
     const bucket = commitBuckets.get(idx) || [];
     const locShare = totalBranchLoc > 0 ? Math.max(1, c.totalLoc || 0) / totalBranchLoc : 0;
-
-    const cIn = bucket.reduce((s, st) => s + st.inTok, 0) + Math.round(unmatchedIn * locShare);
-    const cWrite = bucket.reduce((s, st) => s + st.cacheWriteTok, 0) + Math.round(unmatchedWrite * locShare);
-    const cCache = bucket.reduce((s, st) => s + st.cacheReadTok, 0) + Math.round(unmatchedCache * locShare);
-    const cOut = bucket.reduce((s, st) => s + st.outTok, 0) + Math.round(unmatchedOut * locShare);
-    const cWaste = bucket.reduce((s, st) => s + st.wasteTok, 0) + Math.round(unmatchedWaste * locShare);
+    const cIn = bucket.reduce((s, st) => s + st.inTok, 0) + Math.round(unmatched.in * locShare);
+    const cWrite = bucket.reduce((s, st) => s + st.cacheWriteTok, 0) + Math.round(unmatched.write * locShare);
+    const cCache = bucket.reduce((s, st) => s + st.cacheReadTok, 0) + Math.round(unmatched.cache * locShare);
+    const cOut = bucket.reduce((s, st) => s + st.outTok, 0) + Math.round(unmatched.out * locShare);
+    const cWaste = bucket.reduce((s, st) => s + st.wasteTok, 0) + Math.round(unmatched.waste * locShare);
     const cRing0 = bucket.filter((st) => st.isRing0).length;
     const cTotal = cIn + cWrite + cCache + cOut;
     const cDenom = cIn + cWrite + cCache;
-    const cHitPct = cDenom > 0 ? Math.round((cCache / cDenom) * 100) : 0;
     let bucketUsdSum = 0;
     let bucketQuotaSum = 0;
     for (const st of bucket) {
-      const val = computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, {
-        cwd,
-        homeDir: explicitHomeDir,
-        unknownModelRateUsdPer1M
-      });
-      recordStepModelAccounting(st, val);
+      const val = helpers.valuate(st);
+      helpers.recordStepModelAccounting(st, val);
       bucketUsdSum += val.usd;
       bucketQuotaSum += val.quotaUnits;
-      recordQuotaWeight(val.quotaWeight);
+      helpers.recordQuotaWeight(val.quotaWeight);
     }
-    const rawBucketUsd = bucketUsdSum + unmatchedUsd * locShare;
-    const rawBucketQuotaUnits = bucketQuotaSum + unmatchedQuotaUnits * locShare;
+    const rawBucketUsd = bucketUsdSum + unmatched.usd * locShare;
+    const rawBucketQuotaUnits = bucketQuotaSum + unmatched.quotaUnits * locShare;
     const cCostUsd = Number(rawBucketUsd.toFixed(4));
-    const cQuotaUnits = Number(rawBucketQuotaUnits.toFixed(4));
-
-    sumIn += cIn;
-    sumWrite += cWrite;
-    sumCache += cCache;
-    sumOut += cOut;
-    sumCostUsd += rawBucketUsd;
-    sumQuotaUnits += rawBucketQuotaUnits;
-    sumWaste += cWaste;
-    sumRing0 += cRing0;
+    sums.in += cIn;
+    sums.write += cWrite;
+    sums.cache += cCache;
+    sums.out += cOut;
+    sums.costUsd += rawBucketUsd;
+    sums.quotaUnits += rawBucketQuotaUnits;
+    sums.waste += cWaste;
+    sums.ring0 += cRing0;
 
     const fileLocSum = c.files.reduce((s, f) => s + Math.max(1, f.additions + f.deletions), 0);
     for (const f of c.files) {
@@ -1007,30 +951,19 @@ export function buildPrCostAttribution(options = {}) {
       cacheReadTokens: cCache,
       outputTokens: cOut,
       wasteTokens: cWaste,
-      cacheHitPct: cHitPct,
+      cacheHitPct: cDenom > 0 ? Math.round((cCache / cDenom) * 100) : 0,
       estimatedCostUsd: cCostUsd,
-      estimatedQuotaUnits: cQuotaUnits,
+      estimatedQuotaUnits: Number(rawBucketQuotaUnits.toFixed(4)),
       ring0Violations: cRing0
     };
   });
 
-  const explicitWasteTokens = sumWaste;
-  const wasteSummary = wasteAttr?.wasteSummary || {};
-  const attrActionableWaste = Number(wasteSummary.actionableWasteTokens || 0);
-  const attrExcludedUpstream = Number(wasteSummary.excludedUpstreamTokens || 0);
-  const attrGrossWaste = Number(wasteSummary.grossWasteTokens || 0);
-  const wasteRatioBasis =
-    String(options.wasteRatioBasis || 'actionable')
-      .trim()
-      .toLowerCase() === 'gross'
-      ? 'gross'
-      : 'actionable';
-  const grossWasteTokens = explicitWasteTokens + attrGrossWaste;
-  const excludedUpstreamTokens = attrExcludedUpstream;
-  const actionableWasteTokens = explicitWasteTokens + attrActionableWaste;
-  const selectedInferredWaste = wasteRatioBasis === 'gross' ? attrGrossWaste : attrActionableWaste;
+  return { commitRows, fileAggMap, sums };
+}
 
-  if (selectedInferredWaste > 0 && commitRows.length > 0) {
+function distributeInferredWasteAcrossCommits(commitRows, explicitWasteTokens, selectedInferredWaste) {
+  if (selectedInferredWaste <= 0) return explicitWasteTokens;
+  if (commitRows.length > 0) {
     const totalInputForShare = commitRows.reduce((s, r) => s + Math.max(1, r.inputTokens + r.cacheWriteTokens), 0);
     let distributed = 0;
     for (let i = 0; i < commitRows.length; i++) {
@@ -1044,89 +977,37 @@ export function buildPrCostAttribution(options = {}) {
       commitRows[i].wasteTokens += shareTok;
       distributed += shareTok;
     }
-    sumWaste = explicitWasteTokens + selectedInferredWaste;
-  } else if (selectedInferredWaste > 0) {
-    sumWaste = explicitWasteTokens + selectedInferredWaste;
   }
+  return explicitWasteTokens + selectedInferredWaste;
+}
 
-  const totalTokens = sumIn + sumWrite + sumCache + sumOut;
-
-  if (
-    matchedSessionCount === 0 &&
-    sessionCount === 0 &&
-    totalTokens === 0 &&
-    excludedTokens === 0 &&
-    !Array.isArray(options.steps) &&
-    !Array.isArray(options.sessions) &&
-    options.autoLoadSummary !== false
-  ) {
-    const defaultSummaryAbs = path.join(cwd, DEFAULT_PR_SUMMARY_REL_PATH);
-    if (fs.existsSync(defaultSummaryAbs)) {
-      const sumRes = readPrSummary(defaultSummaryAbs, {
-        cwd,
-        head,
-        expectedHeadSha: options.expectedHeadSha,
-        wasteRatioBasis: options.wasteRatioBasis
-      });
-      if (!sumRes.ok) {
-        return { ok: false, error: sumRes.error, code: sumRes.code, base, head };
-      }
-      const applied = applyProviderUsageToReport(sumRes.report, options.providerUsagePath);
-      if (!applied.ok) {
-        return { ok: false, error: applied.error, base, head };
-      }
-      return applied.report;
+function resolveProviderReconciliation(providerUsagePath, estimatedCostUsd, base, head) {
+  if (!providerUsagePath) return { ok: true, reconciledCostUsd: null, attributionVariancePct: null };
+  try {
+    const rawProviderUsd = readProviderUsageExportUsd(providerUsagePath);
+    if (typeof rawProviderUsd !== 'number' || !Number.isFinite(rawProviderUsd)) {
+      return { ok: true, reconciledCostUsd: null, attributionVariancePct: null };
     }
+    const reconciledCostUsd = Number(rawProviderUsd.toFixed(4));
+    const attributionVariancePct =
+      reconciledCostUsd > 0
+        ? Number((((estimatedCostUsd - reconciledCostUsd) / reconciledCostUsd) * 100).toFixed(2))
+        : 0;
+    return { ok: true, reconciledCostUsd, attributionVariancePct };
+  } catch (err) {
+    return { ok: false, errorResult: { ok: false, error: err?.message || String(err), base, head } };
   }
+}
 
-  const cacheDenom = sumIn + sumWrite + sumCache;
-  const cacheHitPct = cacheDenom > 0 ? Math.round((sumCache / cacheDenom) * 100) : 0;
-  const estimatedCostUsd = Number(sumCostUsd.toFixed(4));
-  const estimatedQuotaUnits = Number(sumQuotaUnits.toFixed(4));
-  const quotaWeightsDisclosure =
-    acpCustomAgentCalls > 0
-      ? 'est.; weights: Carbon/Argon 3.0x, sdk-cli 1.8x heuristic, ACP --agent 4.0x, baseline 1.0x'
-      : 'est.; weights: Carbon/Argon 3.0x, sdk-cli 1.8x heuristic, baseline 1.0x';
-  const grossWasteRatioPct = totalTokens > 0 ? Math.round((grossWasteTokens / totalTokens) * 100) : 0;
-  const actionableWasteRatioPct = totalTokens > 0 ? Math.round((actionableWasteTokens / totalTokens) * 100) : 0;
-  const wasteRatioPct = wasteRatioBasis === 'gross' ? grossWasteRatioPct : actionableWasteRatioPct;
-  const uniqueFiles = new Set(commitRows.flatMap((_, idx) => sortedCommits[idx].files.map((f) => f.filePath)));
-  const totalAdditions = sortedCommits.reduce((s, c) => s + c.totalAdditions, 0);
-  const totalDeletions = sortedCommits.reduce((s, c) => s + c.totalDeletions, 0);
-  const totalLoc = totalAdditions + totalDeletions;
-  const usdPer100Loc = totalLoc > 0 ? Number(((estimatedCostUsd / totalLoc) * 100).toFixed(4)) : 0;
-
-  const topCostFiles = Array.from(fileAggMap.values())
-    .filter((f) => f.filePath && !isExcludedLocalToolPath(f.filePath))
-    .sort((a, b) => b.attributedTokens - a.attributedTokens || b.estimatedCostUsd - a.estimatedCostUsd)
-    .slice(0, 10);
-
-  let reconciledCostUsd = null;
-  let attributionVariancePct = null;
-  if (options.providerUsagePath) {
-    try {
-      const rawProviderUsd = readProviderUsageExportUsd(options.providerUsagePath);
-      if (typeof rawProviderUsd === 'number' && Number.isFinite(rawProviderUsd)) {
-        reconciledCostUsd = Number(rawProviderUsd.toFixed(4));
-        attributionVariancePct =
-          reconciledCostUsd > 0
-            ? Number((((estimatedCostUsd - reconciledCostUsd) / reconciledCostUsd) * 100).toFixed(2))
-            : 0;
-      }
-    } catch (err) {
-      return {
-        ok: false,
-        error: err?.message || String(err),
-        base,
-        head
-      };
-    }
-  }
-
-  const unpricedModels = Array.from(unpricedModelMap.values());
-  const excludedSessions = Array.from(excludedMap.values());
-  excludedCostUsd = Number(excludedCostUsd.toFixed(4));
-
+function buildCombinedPrNotices({
+  wasteAttr,
+  sessionMergeNotices,
+  unpricedModels,
+  unpricedTokens,
+  excludedTokens,
+  excludedCostUsd,
+  excludedSessions
+}) {
   const combinedNotices = [];
   const seenNoticeKeys = new Set();
   for (const n of [...(Array.isArray(wasteAttr?.notices) ? wasteAttr.notices : []), ...sessionMergeNotices]) {
@@ -1152,6 +1033,143 @@ export function buildPrCostAttribution(options = {}) {
       message: `${excludedTokens.toLocaleString('en-US')} tokens ($${excludedCostUsd.toFixed(4)}) from ${excludedSessions.length} session slice(s) were outside the attribution window (${reasons}).`
     });
   }
+  return combinedNotices;
+}
+
+function resolveAttributionWindowAndPolicy(
+  cwd,
+  options,
+  sinceInfo,
+  effectiveBase,
+  head,
+  validTimestamps,
+  minCommitMs,
+  maxCommitMs
+) {
+  const loadedPolicy = loadBurnoffPolicy(cwd);
+  const unknownModelRateUsdPer1M =
+    options.unknownModelRateUsdPer1M !== undefined
+      ? options.unknownModelRateUsdPer1M
+      : (loadedPolicy?.ciBudgetGate?.unknownModelRateUsdPer1M ?? null);
+  const excludeUpstreamBugHeuristics = Boolean(
+    options.excludeUpstreamBugHeuristics ?? loadedPolicy?.ciBudgetGate?.excludeUpstreamBugHeuristics
+  );
+  const gitMergeInfo =
+    sinceInfo.kind === 'none'
+      ? resolveGitMergeBaseInfo(cwd, effectiveBase, head)
+      : { mergeBaseMs: null, headBranch: null };
+  const windowStart =
+    validTimestamps.length > 0
+      ? Math.min(
+          Number.isFinite(gitMergeInfo.mergeBaseMs) ? gitMergeInfo.mergeBaseMs : Infinity,
+          minCommitMs - 30 * 60 * 1000
+        )
+      : -Infinity;
+  const windowEnd = validTimestamps.length > 0 ? maxCommitMs + 15 * 60 * 1000 : Infinity;
+  return {
+    unknownModelRateUsdPer1M,
+    excludeUpstreamBugHeuristics,
+    headBranch: options.headBranch || gitMergeInfo.headBranch,
+    windowStart,
+    windowEnd
+  };
+}
+
+function buildPrSummaryBlock({
+  sessionCount,
+  matchedSessionCount,
+  sortedCommits,
+  commitRows,
+  sums,
+  ledgerSavedUsd,
+  wasteAttr,
+  helpers,
+  recon,
+  excludeUpstreamBugHeuristics,
+  wasteRatioBasis,
+  grossWasteTokens,
+  actionableWasteTokens,
+  unpricedModels,
+  excludedSessions,
+  excludedCostUsd
+}) {
+  const totalTokens = sums.in + sums.write + sums.cache + sums.out;
+  const cacheDenom = sums.in + sums.write + sums.cache;
+  const estimatedCostUsd = Number(sums.costUsd.toFixed(4));
+  const totalAdditions = sortedCommits.reduce((s, c) => s + c.totalAdditions, 0);
+  const totalDeletions = sortedCommits.reduce((s, c) => s + c.totalDeletions, 0);
+  const totalLoc = totalAdditions + totalDeletions;
+  const grossWasteRatioPct = totalTokens > 0 ? Math.round((grossWasteTokens / totalTokens) * 100) : 0;
+  const actionableWasteRatioPct = totalTokens > 0 ? Math.round((actionableWasteTokens / totalTokens) * 100) : 0;
+  const wasteSummary = wasteAttr?.wasteSummary || {};
+  const quotaWeightsDisclosure =
+    helpers.tracker.acpCustomAgentCalls > 0
+      ? 'est.; weights: Carbon/Argon 3.0x, sdk-cli 1.8x heuristic, ACP --agent 4.0x, baseline 1.0x'
+      : 'est.; weights: Carbon/Argon 3.0x, sdk-cli 1.8x heuristic, baseline 1.0x';
+
+  return {
+    sessionCount,
+    matchedSessionCount,
+    totalCommits: commitRows.length,
+    totalFilesChanged: new Set(commitRows.flatMap((_, idx) => sortedCommits[idx].files.map((f) => f.filePath))).size,
+    totalAdditions,
+    totalDeletions,
+    totalLoc,
+    totalInputTokens: sums.in,
+    totalCacheWriteTokens: sums.write,
+    totalCacheReadTokens: sums.cache,
+    totalOutputTokens: sums.out,
+    totalTokens,
+    cacheHitPct: cacheDenom > 0 ? Math.round((sums.cache / cacheDenom) * 100) : 0,
+    estimatedCostUsd,
+    reconciledCostUsd: recon.reconciledCostUsd,
+    attributionVariancePct: recon.attributionVariancePct,
+    estimatedSavedUsd: Number(ledgerSavedUsd.toFixed(4)),
+    estimatedQuotaUnits: Number(sums.quotaUnits.toFixed(4)),
+    quotaUnitLabel: 'Q-units',
+    quotaWeightsDisclosure,
+    quotaBreakdown: {
+      unit: 'Q-units',
+      estimated: true,
+      totalQuotaUnits: Number(sums.quotaUnits.toFixed(4)),
+      effectiveMultiplier: estimatedCostUsd > 0 ? Number((sums.quotaUnits / estimatedCostUsd).toFixed(2)) : 1,
+      elevatedModels: [...helpers.tracker.elevatedModels].sort(),
+      sdkCliCalls: helpers.tracker.sdkCliCalls,
+      acpCustomAgentCalls: helpers.tracker.acpCustomAgentCalls
+    },
+    wasteRatioBasis,
+    excludeUpstreamBugHeuristics,
+    grossWasteTokens,
+    grossWasteRatioPct,
+    detectedUpstreamTokens: Number(wasteSummary.detectedUpstreamTokens || 0),
+    excludedUpstreamTokens: Number(wasteSummary.excludedUpstreamTokens || 0),
+    excludedUpstreamSharePct: Number(wasteSummary.excludedUpstreamSharePct || 0),
+    appendFloorTokens: Number(wasteSummary.appendFloorTokens || 0),
+    upstreamEvictionTokens: Number(wasteSummary.upstreamEvictionTokens || 0),
+    evictionByPattern: wasteSummary.evictionByPattern || {},
+    actionableWasteTokens,
+    actionableWasteRatioPct,
+    estimatedWasteTokens: sums.waste,
+    wasteRatioPct: wasteRatioBasis === 'gross' ? grossWasteRatioPct : actionableWasteRatioPct,
+    ring0Violations: sums.ring0,
+    usdPer100Loc: totalLoc > 0 ? Number(((estimatedCostUsd / totalLoc) * 100).toFixed(4)) : 0,
+    unpricedModels,
+    unpricedTokens: helpers.tracker.unpricedTokens,
+    excludedSessions,
+    excludedTokens: helpers.tracker.excludedTokens,
+    excludedCostUsd
+  };
+}
+
+function formatPrAttributionResult(args) {
+  const { effectiveBase, head, sinceInfo, fallbackUsed, fileAggMap, wasteAttr, sessionMergeNotices, helpers } = args;
+  const unpricedModels = Array.from(helpers.tracker.unpricedModelMap.values());
+  const excludedSessions = Array.from(helpers.tracker.excludedMap.values());
+  const excludedCostUsd = Number(helpers.tracker.excludedCostUsd.toFixed(4));
+  const topCostFiles = Array.from(fileAggMap.values())
+    .filter((f) => f.filePath && !isExcludedLocalToolPath(f.filePath))
+    .sort((a, b) => b.attributedTokens - a.attributedTokens || b.estimatedCostUsd - a.estimatedCostUsd)
+    .slice(0, 10);
 
   return {
     ok: true,
@@ -1161,63 +1179,171 @@ export function buildPrCostAttribution(options = {}) {
     head,
     ...(sinceInfo.kind === 'time' ? { since: sinceInfo.sinceIso } : {}),
     fallbackUsed,
-    summary: {
-      sessionCount,
-      matchedSessionCount,
-      totalCommits: commitRows.length,
-      totalFilesChanged: uniqueFiles.size,
-      totalAdditions,
-      totalDeletions,
-      totalLoc,
-      totalInputTokens: sumIn,
-      totalCacheWriteTokens: sumWrite,
-      totalCacheReadTokens: sumCache,
-      totalOutputTokens: sumOut,
-      totalTokens,
-      cacheHitPct,
-      estimatedCostUsd,
-      reconciledCostUsd,
-      attributionVariancePct,
-      estimatedSavedUsd: Number(ledgerSavedUsd.toFixed(4)),
-      estimatedQuotaUnits,
-      quotaUnitLabel: 'Q-units',
-      quotaWeightsDisclosure,
-      quotaBreakdown: {
-        unit: 'Q-units',
-        estimated: true,
-        totalQuotaUnits: estimatedQuotaUnits,
-        effectiveMultiplier: estimatedCostUsd > 0 ? Number((sumQuotaUnits / estimatedCostUsd).toFixed(2)) : 1,
-        elevatedModels: [...elevatedModels].sort(),
-        sdkCliCalls,
-        acpCustomAgentCalls
-      },
-      wasteRatioBasis,
-      excludeUpstreamBugHeuristics,
-      grossWasteTokens,
-      grossWasteRatioPct,
-      detectedUpstreamTokens: Number(wasteSummary.detectedUpstreamTokens || 0),
-      excludedUpstreamTokens,
-      excludedUpstreamSharePct: Number(wasteSummary.excludedUpstreamSharePct || 0),
-      appendFloorTokens: Number(wasteSummary.appendFloorTokens || 0),
-      upstreamEvictionTokens: Number(wasteSummary.upstreamEvictionTokens || 0),
-      evictionByPattern: wasteSummary.evictionByPattern || {},
-      actionableWasteTokens,
-      actionableWasteRatioPct,
-      estimatedWasteTokens: sumWaste,
-      wasteRatioPct,
-      ring0Violations: sumRing0,
-      usdPer100Loc,
+    summary: buildPrSummaryBlock({ ...args, unpricedModels, excludedSessions, excludedCostUsd }),
+    notices: buildCombinedPrNotices({
+      wasteAttr,
+      sessionMergeNotices,
       unpricedModels,
-      unpricedTokens,
-      excludedSessions,
-      excludedTokens,
-      excludedCostUsd
-    },
-    notices: combinedNotices,
+      unpricedTokens: helpers.tracker.unpricedTokens,
+      excludedTokens: helpers.tracker.excludedTokens,
+      excludedCostUsd,
+      excludedSessions
+    }),
     uncachedAttribution: wasteAttr,
-    commits: commitRows,
+    commits: args.commitRows,
     topCostFiles
   };
+}
+
+function tryAutoLoadDefaultSummary({ options, cwd, base, head, matchedSessionCount, sessionCount, sums, helpers }) {
+  const totalTokens = sums.in + sums.write + sums.cache + sums.out;
+  const emptyRun =
+    matchedSessionCount === 0 && sessionCount === 0 && totalTokens === 0 && helpers.tracker.excludedTokens === 0;
+  if (
+    !emptyRun ||
+    Array.isArray(options.steps) ||
+    Array.isArray(options.sessions) ||
+    options.autoLoadSummary === false
+  ) {
+    return null;
+  }
+  const defaultSummaryAbs = path.join(cwd, DEFAULT_PR_SUMMARY_REL_PATH);
+  return fs.existsSync(defaultSummaryAbs)
+    ? loadPrSummaryWithProviderUsage(defaultSummaryAbs, options, cwd, base, head)
+    : null;
+}
+
+function applyInferredWasteDistribution(wasteAttr, sums, commitRows, options) {
+  const wasteSummary = wasteAttr?.wasteSummary || {};
+  const attrActionableWaste = Number(wasteSummary.actionableWasteTokens || 0);
+  const attrGrossWaste = Number(wasteSummary.grossWasteTokens || 0);
+  const wasteRatioBasis =
+    String(options.wasteRatioBasis || 'actionable')
+      .trim()
+      .toLowerCase() === 'gross'
+      ? 'gross'
+      : 'actionable';
+  const grossWasteTokens = sums.waste + attrGrossWaste;
+  const actionableWasteTokens = sums.waste + attrActionableWaste;
+  sums.waste = distributeInferredWasteAcrossCommits(
+    commitRows,
+    sums.waste,
+    wasteRatioBasis === 'gross' ? attrGrossWaste : attrActionableWaste
+  );
+  return { wasteRatioBasis, grossWasteTokens, actionableWasteTokens };
+}
+
+/**
+ * Builds Git branch / PR token and USD attribution report.
+ */
+export function buildPrCostAttribution(options = {}) {
+  const cwd = path.resolve(options.cwd || process.cwd());
+  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim() ? options.homeDir.trim() : null;
+  const homeDir = explicitHomeDir || getHomeDir();
+  const base = String(options.base || 'main');
+  const head = String(options.head || 'HEAD');
+
+  if (typeof options.summaryPath === 'string' && options.summaryPath.trim()) {
+    const loaded = loadPrSummaryWithProviderUsage(options.summaryPath.trim(), options, cwd, base, head);
+    return loaded.ok ? loaded.report : loaded.errorResult;
+  }
+
+  const resolvedCommits = resolvePrCommitsAndSince(options, cwd, base, head);
+  if (!resolvedCommits.ok) return resolvedCommits.errorResult;
+  const { sinceInfo, sinceMs, effectiveBase, commits, fallbackUsed } = resolvedCommits;
+
+  const {
+    normalizedSteps,
+    sessionCount: matchedSessionCount,
+    sessionMergeNotices
+  } = collectPrSessionSteps({
+    options,
+    cwd,
+    homeDir,
+    explicitHomeDir,
+    sinceMs
+  });
+  const { validTimestamps, minCommitMs, maxCommitMs, sortedCommits, ledgerSavedUsd, ledgerRing0Count } =
+    prepareSortedCommitsAndLedger({ commits, options, explicitHomeDir, cwd });
+
+  const cfg = resolveAttributionWindowAndPolicy(
+    cwd,
+    options,
+    sinceInfo,
+    effectiveBase,
+    head,
+    validTimestamps,
+    minCommitMs,
+    maxCommitMs
+  );
+  const helpers = createStepMetricsTracker(
+    Number(options.pricePerMillionUsd || 3.0),
+    options.pricePerMillionUsd !== undefined && options.pricePerMillionUsd !== null,
+    { cwd, homeDir: explicitHomeDir, unknownModelRateUsdPer1M: cfg.unknownModelRateUsdPer1M }
+  );
+  const { commitBuckets, attributedSessionIds, matchedAttrSteps, unmatched } = assignStepsToCommitBuckets({
+    normalizedSteps,
+    sortedCommits,
+    validTimestamps,
+    headBranch: cfg.headBranch,
+    windowStart: cfg.windowStart,
+    windowEnd: cfg.windowEnd,
+    helpers
+  });
+
+  const sessionCount = attributedSessionIds.size;
+  const wasteAttr = computeInferredWasteAttribution(matchedAttrSteps, options, cfg.excludeUpstreamBugHeuristics);
+  const { commitRows, fileAggMap, sums } = buildCommitRowsAndFileAgg({
+    sortedCommits,
+    commitBuckets,
+    unmatched,
+    ledgerRing0Count,
+    helpers
+  });
+
+  const { wasteRatioBasis, grossWasteTokens, actionableWasteTokens } = applyInferredWasteDistribution(
+    wasteAttr,
+    sums,
+    commitRows,
+    options
+  );
+
+  const autoLoaded = tryAutoLoadDefaultSummary({
+    options,
+    cwd,
+    base,
+    head,
+    matchedSessionCount,
+    sessionCount,
+    sums,
+    helpers
+  });
+  if (autoLoaded) return autoLoaded.ok ? autoLoaded.report : autoLoaded.errorResult;
+
+  const recon = resolveProviderReconciliation(options.providerUsagePath, Number(sums.costUsd.toFixed(4)), base, head);
+  if (!recon.ok) return recon.errorResult;
+
+  return formatPrAttributionResult({
+    effectiveBase,
+    head,
+    sinceInfo,
+    fallbackUsed,
+    sessionCount,
+    matchedSessionCount,
+    sortedCommits,
+    commitRows,
+    fileAggMap,
+    sums,
+    ledgerSavedUsd,
+    wasteAttr,
+    sessionMergeNotices,
+    helpers,
+    recon,
+    excludeUpstreamBugHeuristics: cfg.excludeUpstreamBugHeuristics,
+    wasteRatioBasis,
+    grossWasteTokens,
+    actionableWasteTokens
+  });
 }
 
 function csvCell(value) {

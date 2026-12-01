@@ -139,6 +139,429 @@ export function loadCiBudgetPolicy(cwd, overrides = {}) {
   return merged;
 }
 
+function resolveGateInputPathAttribution(absIn, cwd, options, policy) {
+  if (!fs.existsSync(absIn)) {
+    return {
+      ok: false,
+      errorResult: { ok: false, verdict: 'ERROR', exitCode: 1, error: `Attribution input file not found: ${absIn}` }
+    };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(absIn, 'utf8'));
+    if (!SUPPORTED_PR_SUMMARY_FORMATS.has(parsed?.format)) {
+      return { ok: true, attribution: parsed };
+    }
+    const sumRes = readPrSummary(absIn, { cwd, head: options.head || 'HEAD', wasteRatioBasis: policy.wasteRatioBasis });
+    return sumRes.ok
+      ? { ok: true, attribution: sumRes.report }
+      : { ok: false, errorResult: { ok: false, verdict: 'ERROR', exitCode: 1, error: sumRes.error } };
+  } catch (err) {
+    return {
+      ok: false,
+      errorResult: {
+        ok: false,
+        verdict: 'ERROR',
+        exitCode: 1,
+        error: `Invalid attribution JSON: ${err?.message || String(err)}`
+      }
+    };
+  }
+}
+
+function resolveGateAttribution(options, cwd, policy) {
+  if (options.attribution) return { ok: true, attribution: options.attribution };
+  if (typeof options.summaryPath === 'string' && options.summaryPath.trim()) {
+    const sumRes = readPrSummary(options.summaryPath.trim(), {
+      cwd,
+      head: options.head || 'HEAD',
+      wasteRatioBasis: policy.wasteRatioBasis
+    });
+    return sumRes.ok
+      ? { ok: true, attribution: sumRes.report }
+      : { ok: false, errorResult: { ok: false, verdict: 'ERROR', exitCode: 1, error: sumRes.error } };
+  }
+  if (options.inputPath) {
+    return resolveGateInputPathAttribution(path.resolve(options.inputPath), cwd, options, policy);
+  }
+  const attrRes = buildPrCostAttribution({
+    ...options,
+    cwd,
+    wasteRatioBasis: policy.wasteRatioBasis,
+    excludeUpstreamBugHeuristics: policy.excludeUpstreamBugHeuristics,
+    unknownModelRateUsdPer1M: policy.unknownModelRateUsdPer1M
+  });
+  return attrRes.ok
+    ? { ok: true, attribution: attrRes }
+    : {
+        ok: false,
+        errorResult: {
+          ok: false,
+          verdict: 'ERROR',
+          exitCode: 1,
+          error: attrRes.error || 'Failed to compute PR cost attribution.'
+        }
+      };
+}
+
+function validateGateSummary(rawSummary) {
+  const errors = [];
+  if (!rawSummary) {
+    errors.push('Summary object is missing or malformed.');
+    return errors;
+  }
+  const checkFiniteNonNeg = (key, required = true) => {
+    const val = rawSummary[key];
+    if (val === undefined || val === null) {
+      if (required) errors.push(`summary.${key} is missing.`);
+      return;
+    }
+    if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
+      errors.push(`summary.${key} must be a finite non-negative number (got ${JSON.stringify(val)}).`);
+    }
+  };
+  checkFiniteNonNeg('estimatedCostUsd', true);
+  checkFiniteNonNeg('totalTokens', true);
+  checkFiniteNonNeg('sessionCount', false);
+  return errors;
+}
+
+function isValidNonNegNum(v) {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0;
+}
+
+function finiteOrNull(v) {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+function resolveEffectiveCostUsd(summary, policy, unpricedTokens) {
+  let estimatedCostUsd = isValidNonNegNum(summary.estimatedCostUsd) ? summary.estimatedCostUsd : 0;
+  const fallbackRate = policy.unknownModelRateUsdPer1M;
+  if (unpricedTokens > 0 && fallbackRate !== null && Number.isFinite(fallbackRate) && fallbackRate >= 0) {
+    estimatedCostUsd = Number((estimatedCostUsd + (unpricedTokens / 1_000_000) * fallbackRate).toFixed(4));
+  }
+  const reconciledCostUsd = finiteOrNull(summary.reconciledCostUsd);
+  const effectiveCostUsd =
+    reconciledCostUsd !== null ? Math.max(estimatedCostUsd, reconciledCostUsd) : estimatedCostUsd;
+  return { estimatedCostUsd, reconciledCostUsd, effectiveCostUsd };
+}
+
+function extractWasteAndQuotaGateMetrics(summary, policy) {
+  const grossWasteRatioPct = Number(summary.grossWasteRatioPct ?? summary.wasteRatioPct ?? 0);
+  const actionableWasteRatioPct = Number(summary.actionableWasteRatioPct ?? summary.wasteRatioPct ?? 0);
+  return {
+    estimatedQuotaUnits: Number(summary.estimatedQuotaUnits ?? 0),
+    quotaWeightsDisclosure:
+      summary.quotaWeightsDisclosure || 'est.; weights: Carbon/Argon 3.0x, sdk-cli 1.8x heuristic, baseline 1.0x',
+    quotaBreakdown:
+      summary.quotaBreakdown && typeof summary.quotaBreakdown === 'object' ? summary.quotaBreakdown : null,
+    wasteRatioBasis: policy.wasteRatioBasis,
+    grossWasteTokens: Number(summary.grossWasteTokens ?? summary.estimatedWasteTokens ?? 0),
+    grossWasteRatioPct,
+    excludedUpstreamTokens: Number(summary.excludedUpstreamTokens ?? 0),
+    appendFloorTokens: Number(summary.appendFloorTokens ?? 0),
+    upstreamEvictionTokens: Number(summary.upstreamEvictionTokens ?? 0),
+    evictionByPattern:
+      summary.evictionByPattern && typeof summary.evictionByPattern === 'object' ? summary.evictionByPattern : {},
+    actionableWasteTokens: Number(summary.actionableWasteTokens ?? summary.estimatedWasteTokens ?? 0),
+    actionableWasteRatioPct,
+    wasteRatioPct: policy.wasteRatioBasis === 'gross' ? grossWasteRatioPct : actionableWasteRatioPct
+  };
+}
+
+function extractGateMetrics(summary, policy) {
+  const totalInputTokens = Number(summary.totalInputTokens || 0);
+  const totalCacheReadTokens = Number(summary.totalCacheReadTokens || 0);
+  const unpricedTokens = isValidNonNegNum(summary.unpricedTokens) ? summary.unpricedTokens : 0;
+  const { estimatedCostUsd, reconciledCostUsd, effectiveCostUsd } = resolveEffectiveCostUsd(
+    summary,
+    policy,
+    unpricedTokens
+  );
+  const totalTokens = isValidNonNegNum(summary.totalTokens) ? summary.totalTokens : 0;
+  const sessionCount = finiteOrNull(summary.sessionCount);
+  const missingUsageTranscripts =
+    totalTokens === 0 &&
+    totalInputTokens === 0 &&
+    totalCacheReadTokens === 0 &&
+    (sessionCount === null || sessionCount === 0);
+
+  return {
+    metrics: {
+      estimatedCostUsd,
+      reconciledCostUsd,
+      effectiveCostUsd,
+      attributionVariancePct: finiteOrNull(summary.attributionVariancePct),
+      ...extractWasteAndQuotaGateMetrics(summary, policy),
+      totalTokens,
+      cacheHitPct: Number(summary.cacheHitPct || 0),
+      ring0Violations: Number(summary.ring0Violations || 0),
+      totalInputTokens,
+      totalCacheReadTokens,
+      sessionCount,
+      unpricedTokens,
+      unpricedModels: Array.isArray(summary.unpricedModels) ? summary.unpricedModels : [],
+      excludedTokens: isValidNonNegNum(summary.excludedTokens) ? summary.excludedTokens : 0,
+      excludedCostUsd: isValidNonNegNum(summary.excludedCostUsd) ? summary.excludedCostUsd : 0
+    },
+    excludedSessions: Array.isArray(summary.excludedSessions) ? summary.excludedSessions : [],
+    missingUsageTranscripts,
+    missingTranscripts: reconciledCostUsd === null && missingUsageTranscripts
+  };
+}
+
+function collectUniqueAttributionNotices(attribution) {
+  const notices = [];
+  const seen = new Set();
+  for (const n of Array.isArray(attribution?.notices) ? attribution.notices : []) {
+    if (!n || !n.code) continue;
+    const key = `${n.code}:${n.sessionId || ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    notices.push(n);
+  }
+  return notices;
+}
+
+const CI_GATE_RULES = [
+  {
+    id: 'INVALID_SUMMARY',
+    evaluate({ summaryValidationErrors, notices, violations }) {
+      if (summaryValidationErrors.length === 0) return;
+      const msg = `Invalid attribution summary: ${summaryValidationErrors.join(' ')}`;
+      notices.push({ code: 'INVALID_SUMMARY', message: msg });
+      violations.push({ ruleId: 'INVALID_SUMMARY', actual: null, limit: null, message: msg });
+    }
+  },
+  {
+    id: 'INVALID_POLICY',
+    evaluate(ctx) {
+      if (ctx.policyIssues.length === 0) return;
+      const msg = `Invalid .burnoff.yaml policy configuration: ${ctx.policyIssues.join(' ')}`;
+      ctx.notices.push({ code: 'INVALID_POLICY', message: msg });
+      if (ctx.policy.mode === 'enforce' || ctx.options.strict === true) {
+        ctx.violations.push({ ruleId: 'INVALID_POLICY', actual: null, limit: null, message: msg });
+      } else {
+        ctx.policyWarningTriggered = true;
+      }
+    }
+  },
+  {
+    id: 'UNPRICED_USAGE',
+    evaluate({ metrics, policy, options, notices, violations }) {
+      const { unpricedModels, unpricedTokens } = metrics;
+      if (unpricedModels.length === 0 && unpricedTokens <= 0) return;
+      const modelList = unpricedModels
+        .map((m) => (m.assumedModel ? `${m.model} (assumed: ${m.assumedModel})` : m.model))
+        .join(', ');
+      const hasRate = policy.unknownModelRateUsdPer1M !== null && Number.isFinite(policy.unknownModelRateUsdPer1M);
+      const unpricedMsg = hasRate
+        ? `Unknown/assumed model usage (${modelList || 'unmapped'}) priced at fallback rate $${policy.unknownModelRateUsdPer1M}/1M.`
+        : `Unpriced/assumed model usage detected (${modelList || 'unmapped'}; ${unpricedTokens.toLocaleString('en-US')} unpriced tokens).`;
+      if (!notices.some((n) => n.code === 'UNPRICED_USAGE'))
+        notices.push({ code: 'UNPRICED_USAGE', message: unpricedMsg });
+      const strictUnpriced =
+        unpricedTokens > 0 &&
+        !hasRate &&
+        (policy.mode === 'enforce' || options.strict === true) &&
+        policy.maxPrCostUsd !== null &&
+        policy.maxPrCostUsd !== undefined;
+      if (strictUnpriced) {
+        violations.push({
+          ruleId: 'UNPRICED_USAGE',
+          actual: unpricedTokens,
+          limit: 0,
+          message: `${unpricedMsg} maxPrCostUsd ($${Number(policy.maxPrCostUsd).toFixed(2)}) cannot be evaluated while unknown models price at $0.`
+        });
+      }
+    }
+  },
+  {
+    id: 'UNATTRIBUTED_USAGE',
+    evaluate({ metrics, excludedSessions, policy, options, notices, violations }) {
+      const { totalTokens, excludedTokens, excludedCostUsd } = metrics;
+      if (excludedTokens <= 0) return;
+      const totalSeenTokens = totalTokens + excludedTokens;
+      const unattributedPct = totalSeenTokens > 0 ? Number(((excludedTokens / totalSeenTokens) * 100).toFixed(1)) : 100;
+      const unattrMsg = `${excludedTokens.toLocaleString('en-US')} tokens ($${excludedCostUsd.toFixed(4)}, ${unattributedPct}% of total) from ${excludedSessions.length} session slice(s) were outside the attribution window.`;
+      if (!notices.some((n) => n.code === 'UNATTRIBUTED_USAGE'))
+        notices.push({ code: 'UNATTRIBUTED_USAGE', message: unattrMsg });
+      if ((policy.mode === 'enforce' || options.strict === true) && unattributedPct > policy.maxUnattributedPct) {
+        violations.push({
+          ruleId: 'UNATTRIBUTED_USAGE',
+          actual: unattributedPct,
+          limit: policy.maxUnattributedPct,
+          message: `${unattrMsg} Exceeds maxUnattributedPct (${policy.maxUnattributedPct}%).`
+        });
+      }
+    }
+  },
+  {
+    id: 'MISSING_TRANSCRIPTS',
+    evaluate({ missingTranscripts, policy, notices, violations }) {
+      if (!missingTranscripts) return;
+      const noticeMsg =
+        policy.failOnMissingTranscripts === true
+          ? 'No Claude Code session transcripts matched this PR window (0 tokens attributed). Run "burnoff pr-cost --write-summary" locally to export .burnoff-ci/pr-summary.json, or upload .burnoff-ci/provider-usage.json.'
+          : 'No Claude Code session transcripts matched this PR window (0 tokens attributed). Run "burnoff pr-cost --write-summary" locally to export .burnoff-ci/pr-summary.json, or upload .burnoff-ci/provider-usage.json, or pass --strict / set failOnMissingTranscripts: true to enforce.';
+      notices.push({ code: 'MISSING_TRANSCRIPTS', message: noticeMsg });
+      if (policy.failOnMissingTranscripts === true) {
+        violations.push({ ruleId: 'MISSING_TRANSCRIPTS', actual: 0, limit: 1, message: noticeMsg });
+      }
+    }
+  },
+  {
+    id: 'MAX_PR_QUOTA_UNITS',
+    evaluate(ctx) {
+      const { metrics, missingUsageTranscripts, policy, notices, violations } = ctx;
+      if (policy.maxPrQuotaUnits === null) return;
+      if (missingUsageTranscripts) {
+        const msg =
+          'No session usage transcripts matched this PR window; maxPrQuotaUnits cannot pass silently on 0 Q-units.';
+        if (!notices.some((n) => n.code === 'MISSING_TRANSCRIPTS'))
+          notices.push({ code: 'MISSING_TRANSCRIPTS', message: msg });
+        if (policy.quotaGateMode === 'fail') {
+          if (!violations.some((v) => v.ruleId === 'MISSING_TRANSCRIPTS')) {
+            violations.push({ ruleId: 'MISSING_TRANSCRIPTS', actual: 0, limit: 1, message: msg });
+          }
+        } else {
+          ctx.quotaWarningTriggered = true;
+        }
+        return;
+      }
+      if (metrics.estimatedQuotaUnits <= policy.maxPrQuotaUnits) return;
+      const quotaMsg = `Estimated Quota Burn: ${metrics.estimatedQuotaUnits.toFixed(2)} Q-units (${metrics.quotaWeightsDisclosure}) exceeds limit ${policy.maxPrQuotaUnits.toFixed(2)} Q-units`;
+      if (policy.quotaGateMode === 'fail') {
+        violations.push({
+          ruleId: 'MAX_PR_QUOTA_UNITS',
+          actual: metrics.estimatedQuotaUnits,
+          limit: policy.maxPrQuotaUnits,
+          message: quotaMsg
+        });
+      } else {
+        notices.push({
+          code: 'MAX_PR_QUOTA_UNITS',
+          actual: metrics.estimatedQuotaUnits,
+          limit: policy.maxPrQuotaUnits,
+          message: quotaMsg
+        });
+        ctx.quotaWarningTriggered = true;
+      }
+    }
+  },
+  {
+    id: 'MAX_PR_COST_USD',
+    evaluate({ metrics, policy, violations }) {
+      if (metrics.effectiveCostUsd > policy.maxPrCostUsd) {
+        violations.push({
+          ruleId: 'MAX_PR_COST_USD',
+          actual: metrics.effectiveCostUsd,
+          limit: policy.maxPrCostUsd,
+          message: `Estimated/reconciled PR cost $${metrics.effectiveCostUsd.toFixed(4)} exceeds limit $${policy.maxPrCostUsd.toFixed(2)}`
+        });
+      }
+    }
+  },
+  {
+    id: 'MAX_PR_TOKENS',
+    evaluate({ metrics, policy, violations }) {
+      if (metrics.totalTokens > policy.maxPrTokens) {
+        violations.push({
+          ruleId: 'MAX_PR_TOKENS',
+          actual: metrics.totalTokens,
+          limit: policy.maxPrTokens,
+          message: `Total PR tokens ${metrics.totalTokens.toLocaleString('en-US')} exceeds limit ${policy.maxPrTokens.toLocaleString('en-US')}`
+        });
+      }
+    }
+  },
+  {
+    id: 'MIN_CACHE_HIT_PCT',
+    evaluate({ metrics, policy, violations }) {
+      if (metrics.totalInputTokens + metrics.totalCacheReadTokens > 0 && metrics.cacheHitPct < policy.minCacheHitPct) {
+        violations.push({
+          ruleId: 'MIN_CACHE_HIT_PCT',
+          actual: metrics.cacheHitPct,
+          limit: policy.minCacheHitPct,
+          message: `Prompt cache hit rate ${metrics.cacheHitPct}% is below minimum threshold ${policy.minCacheHitPct}%`
+        });
+      }
+    }
+  },
+  {
+    id: 'MAX_WASTE_RATIO_PCT',
+    evaluate({ metrics, policy, violations }) {
+      if (metrics.wasteRatioPct > policy.maxWasteRatioPct) {
+        violations.push({
+          ruleId: 'MAX_WASTE_RATIO_PCT',
+          actual: metrics.wasteRatioPct,
+          limit: policy.maxWasteRatioPct,
+          message: `Preventable waste ratio (${policy.wasteRatioBasis}) ${metrics.wasteRatioPct}% exceeds limit ${policy.maxWasteRatioPct}%`
+        });
+      }
+    }
+  },
+  {
+    id: 'MAX_RING0_VIOLATIONS',
+    evaluate({ metrics, policy, violations }) {
+      if (metrics.ring0Violations > policy.maxRing0Violations) {
+        violations.push({
+          ruleId: 'MAX_RING0_VIOLATIONS',
+          actual: metrics.ring0Violations,
+          limit: policy.maxRing0Violations,
+          message: `Ring-0 guardrail violations (${metrics.ring0Violations}) exceed allowed maximum (${policy.maxRing0Violations})`
+        });
+      }
+    }
+  }
+];
+
+function resolveGateVerdictAndAnnotations({
+  policy,
+  loadedPolicy,
+  policyOverrides,
+  violations,
+  notices,
+  quotaWarningTriggered,
+  missingTranscripts,
+  policyWarningTriggered
+}) {
+  const hasExplicitQuotaFailViolation =
+    policy.quotaGateMode === 'fail' &&
+    violations.some(
+      (v) =>
+        v.ruleId === 'MAX_PR_QUOTA_UNITS' || (policy.maxPrQuotaUnits !== null && v.ruleId === 'MISSING_TRANSCRIPTS')
+    );
+  const explicitAdvisoryMode =
+    (loadedPolicy.exists &&
+      !loadedPolicy.parseError &&
+      String(loadedPolicy.rawCiBudgetGate?.mode || '').toLowerCase() === 'advisory') ||
+    String(policyOverrides?.mode || '').toLowerCase() === 'advisory';
+
+  let verdict = 'PASS';
+  let exitCode = 0;
+  if (violations.length > 0) {
+    if (policy.mode === 'advisory' && !(hasExplicitQuotaFailViolation && !explicitAdvisoryMode)) {
+      verdict = 'WARN';
+    } else {
+      verdict = 'FAIL';
+      exitCode = 1;
+    }
+  } else if (quotaWarningTriggered || missingTranscripts || policyWarningTriggered) {
+    verdict = 'WARN';
+  }
+
+  const annotationLevel = verdict === 'FAIL' ? '::error' : '::warning';
+  const annotations = [
+    ...violations.map((v) => `${annotationLevel} title=Burnoff CI Budget Gate (${v.ruleId})::${v.message}`),
+    ...notices
+      .filter(
+        (n) => !violations.some((v) => v.ruleId === n.code) && (verdict !== 'FAIL' || n.code === 'MAX_PR_QUOTA_UNITS')
+      )
+      .map((n) => `::warning title=Burnoff CI Budget Gate (${n.code})::${n.message}`)
+  ];
+  return { verdict, exitCode, annotations };
+}
+
 /**
  * Evaluates a PR branch or attribution report against the Burnoff CI Token-Budget Gate.
  */
@@ -160,82 +583,10 @@ export function evaluateCiBudgetGate(options = {}) {
     policyIssues.push(`Unknown ciBudgetGate key(s): ${loadedPolicy.unknownGateKeys.join(', ')}`);
   }
 
-  let attribution = options.attribution || null;
-  if (!attribution && typeof options.summaryPath === 'string' && options.summaryPath.trim()) {
-    const sumRes = readPrSummary(options.summaryPath.trim(), {
-      cwd,
-      head: options.head || 'HEAD',
-      wasteRatioBasis: policy.wasteRatioBasis
-    });
-    if (!sumRes.ok) {
-      return {
-        ok: false,
-        verdict: 'ERROR',
-        exitCode: 1,
-        error: sumRes.error
-      };
-    }
-    attribution = sumRes.report;
-  }
-  if (!attribution && options.inputPath) {
-    const absIn = path.resolve(options.inputPath);
-    if (!fs.existsSync(absIn)) {
-      return {
-        ok: false,
-        verdict: 'ERROR',
-        exitCode: 1,
-        error: `Attribution input file not found: ${absIn}`
-      };
-    }
-    try {
-      const parsed = JSON.parse(fs.readFileSync(absIn, 'utf8'));
-      if (SUPPORTED_PR_SUMMARY_FORMATS.has(parsed?.format)) {
-        const sumRes = readPrSummary(absIn, {
-          cwd,
-          head: options.head || 'HEAD',
-          wasteRatioBasis: policy.wasteRatioBasis
-        });
-        if (!sumRes.ok) {
-          return {
-            ok: false,
-            verdict: 'ERROR',
-            exitCode: 1,
-            error: sumRes.error
-          };
-        }
-        attribution = sumRes.report;
-      } else {
-        attribution = parsed;
-      }
-    } catch (err) {
-      return {
-        ok: false,
-        verdict: 'ERROR',
-        exitCode: 1,
-        error: `Invalid attribution JSON: ${err?.message || String(err)}`
-      };
-    }
-  }
+  const resolvedAttr = resolveGateAttribution(options, cwd, policy);
+  if (!resolvedAttr.ok) return resolvedAttr.errorResult;
 
-  if (!attribution) {
-    const attrRes = buildPrCostAttribution({
-      ...options,
-      cwd,
-      wasteRatioBasis: policy.wasteRatioBasis,
-      excludeUpstreamBugHeuristics: policy.excludeUpstreamBugHeuristics,
-      unknownModelRateUsdPer1M: policy.unknownModelRateUsdPer1M
-    });
-    if (!attrRes.ok) {
-      return {
-        ok: false,
-        verdict: 'ERROR',
-        exitCode: 1,
-        error: attrRes.error || 'Failed to compute PR cost attribution.'
-      };
-    }
-    attribution = attrRes;
-  }
-
+  const attribution = resolvedAttr.attribution;
   const rawSummary =
     attribution?.summary && typeof attribution.summary === 'object' && !Array.isArray(attribution.summary)
       ? attribution.summary
@@ -243,339 +594,37 @@ export function evaluateCiBudgetGate(options = {}) {
         ? attribution
         : null;
 
-  const summaryValidationErrors = [];
-  if (!rawSummary) {
-    summaryValidationErrors.push('Summary object is missing or malformed.');
-  } else {
-    const checkFiniteNonNeg = (key, required = true) => {
-      const val = rawSummary[key];
-      if (val === undefined || val === null) {
-        if (required) summaryValidationErrors.push(`summary.${key} is missing.`);
-        return;
-      }
-      if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
-        summaryValidationErrors.push(
-          `summary.${key} must be a finite non-negative number (got ${JSON.stringify(val)}).`
-        );
-      }
-    };
-    checkFiniteNonNeg('estimatedCostUsd', true);
-    checkFiniteNonNeg('totalTokens', true);
-    checkFiniteNonNeg('sessionCount', false);
+  const summaryValidationErrors = validateGateSummary(rawSummary);
+  const extracted = extractGateMetrics(rawSummary || {}, policy);
+  const gateCtx = {
+    options,
+    policy,
+    policyIssues,
+    summaryValidationErrors,
+    notices: collectUniqueAttributionNotices(attribution),
+    violations: [],
+    quotaWarningTriggered: false,
+    policyWarningTriggered: false,
+    ...extracted
+  };
+
+  for (const rule of CI_GATE_RULES) {
+    rule.evaluate(gateCtx);
   }
 
-  const summary = rawSummary || {};
-  const isValidNum = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
-  const totalInputTokens = Number(summary.totalInputTokens || 0);
-  const totalCacheReadTokens = Number(summary.totalCacheReadTokens || 0);
-  let estimatedCostUsd = isValidNum(summary.estimatedCostUsd) ? summary.estimatedCostUsd : 0;
-  const reconciledCostUsd =
-    typeof summary.reconciledCostUsd === 'number' && Number.isFinite(summary.reconciledCostUsd)
-      ? summary.reconciledCostUsd
-      : null;
-  const attributionVariancePct =
-    typeof summary.attributionVariancePct === 'number' && Number.isFinite(summary.attributionVariancePct)
-      ? summary.attributionVariancePct
-      : null;
-  const unpricedModels = Array.isArray(summary.unpricedModels) ? summary.unpricedModels : [];
-  const unpricedTokens = isValidNum(summary.unpricedTokens) ? summary.unpricedTokens : 0;
-  if (
-    unpricedTokens > 0 &&
-    policy.unknownModelRateUsdPer1M !== null &&
-    Number.isFinite(policy.unknownModelRateUsdPer1M) &&
-    policy.unknownModelRateUsdPer1M >= 0
-  ) {
-    estimatedCostUsd = Number(
-      (estimatedCostUsd + (unpricedTokens / 1_000_000) * policy.unknownModelRateUsdPer1M).toFixed(4)
-    );
-  }
-  const effectiveCostUsd =
-    reconciledCostUsd !== null ? Math.max(estimatedCostUsd, reconciledCostUsd) : estimatedCostUsd;
-  const totalTokens = isValidNum(summary.totalTokens) ? summary.totalTokens : 0;
-  const excludedTokens = isValidNum(summary.excludedTokens) ? summary.excludedTokens : 0;
-  const excludedCostUsd = isValidNum(summary.excludedCostUsd) ? summary.excludedCostUsd : 0;
-  const excludedSessions = Array.isArray(summary.excludedSessions) ? summary.excludedSessions : [];
-  const cacheHitPct = Number(summary.cacheHitPct || 0);
-  const grossWasteTokens = Number(summary.grossWasteTokens ?? summary.estimatedWasteTokens ?? 0);
-  const grossWasteRatioPct = Number(summary.grossWasteRatioPct ?? summary.wasteRatioPct ?? 0);
-  const excludedUpstreamTokens = Number(summary.excludedUpstreamTokens ?? 0);
-  const appendFloorTokens = Number(summary.appendFloorTokens ?? 0);
-  const upstreamEvictionTokens = Number(summary.upstreamEvictionTokens ?? 0);
-  const evictionByPattern =
-    summary.evictionByPattern && typeof summary.evictionByPattern === 'object' ? summary.evictionByPattern : {};
-  const actionableWasteTokens = Number(summary.actionableWasteTokens ?? summary.estimatedWasteTokens ?? 0);
-  const actionableWasteRatioPct = Number(summary.actionableWasteRatioPct ?? summary.wasteRatioPct ?? 0);
-  const wasteRatioPct = policy.wasteRatioBasis === 'gross' ? grossWasteRatioPct : actionableWasteRatioPct;
-  const ring0Violations = Number(summary.ring0Violations || 0);
-  const estimatedQuotaUnits = Number(summary.estimatedQuotaUnits ?? 0);
-  const quotaWeightsDisclosure =
-    summary.quotaWeightsDisclosure || 'est.; weights: Carbon/Argon 3.0x, sdk-cli 1.8x heuristic, baseline 1.0x';
-  const quotaBreakdown =
-    summary.quotaBreakdown && typeof summary.quotaBreakdown === 'object' ? summary.quotaBreakdown : null;
-  const sessionCount =
-    typeof summary.sessionCount === 'number' && Number.isFinite(summary.sessionCount) ? summary.sessionCount : null;
-  const missingUsageTranscripts =
-    totalTokens === 0 &&
-    totalInputTokens === 0 &&
-    totalCacheReadTokens === 0 &&
-    (sessionCount === null || sessionCount === 0);
-  const missingTranscripts = reconciledCostUsd === null && missingUsageTranscripts;
-
-  const notices = [];
-  const seenNotices = new Set();
-  if (Array.isArray(attribution.notices)) {
-    for (const n of attribution.notices) {
-      if (!n || !n.code) continue;
-      const key = `${n.code}:${n.sessionId || ''}`;
-      if (seenNotices.has(key)) continue;
-      seenNotices.add(key);
-      notices.push(n);
-    }
-  }
-  const violations = [];
-  let quotaWarningTriggered = false;
-  let policyWarningTriggered = false;
-
-  if (summaryValidationErrors.length > 0) {
-    const msg = `Invalid attribution summary: ${summaryValidationErrors.join(' ')}`;
-    notices.push({ code: 'INVALID_SUMMARY', message: msg });
-    violations.push({
-      ruleId: 'INVALID_SUMMARY',
-      actual: null,
-      limit: null,
-      message: msg
-    });
-  }
-
-  if (policyIssues.length > 0) {
-    const msg = `Invalid .burnoff.yaml policy configuration: ${policyIssues.join(' ')}`;
-    notices.push({ code: 'INVALID_POLICY', message: msg });
-    if (policy.mode === 'enforce' || options.strict === true) {
-      violations.push({
-        ruleId: 'INVALID_POLICY',
-        actual: null,
-        limit: null,
-        message: msg
-      });
-    } else {
-      policyWarningTriggered = true;
-    }
-  }
-
-  if (unpricedModels.length > 0 || unpricedTokens > 0) {
-    const modelList = unpricedModels
-      .map((m) => (m.assumedModel ? `${m.model} (assumed: ${m.assumedModel})` : m.model))
-      .join(', ');
-    const unpricedMsg =
-      policy.unknownModelRateUsdPer1M !== null && Number.isFinite(policy.unknownModelRateUsdPer1M)
-        ? `Unknown/assumed model usage (${modelList || 'unmapped'}) priced at fallback rate $${policy.unknownModelRateUsdPer1M}/1M.`
-        : `Unpriced/assumed model usage detected (${modelList || 'unmapped'}; ${unpricedTokens.toLocaleString('en-US')} unpriced tokens).`;
-    if (!notices.some((n) => n.code === 'UNPRICED_USAGE')) {
-      notices.push({ code: 'UNPRICED_USAGE', message: unpricedMsg });
-    }
-    if (
-      unpricedTokens > 0 &&
-      (policy.unknownModelRateUsdPer1M === null || !Number.isFinite(policy.unknownModelRateUsdPer1M)) &&
-      (policy.mode === 'enforce' || options.strict === true) &&
-      policy.maxPrCostUsd !== null &&
-      policy.maxPrCostUsd !== undefined
-    ) {
-      violations.push({
-        ruleId: 'UNPRICED_USAGE',
-        actual: unpricedTokens,
-        limit: 0,
-        message: `${unpricedMsg} maxPrCostUsd ($${Number(policy.maxPrCostUsd).toFixed(2)}) cannot be evaluated while unknown models price at $0.`
-      });
-    }
-  }
-
-  if (excludedTokens > 0) {
-    const totalSeenTokens = totalTokens + excludedTokens;
-    const unattributedPct = totalSeenTokens > 0 ? Number(((excludedTokens / totalSeenTokens) * 100).toFixed(1)) : 100;
-    const unattrMsg = `${excludedTokens.toLocaleString('en-US')} tokens ($${excludedCostUsd.toFixed(4)}, ${unattributedPct}% of total) from ${excludedSessions.length} session slice(s) were outside the attribution window.`;
-    if (!notices.some((n) => n.code === 'UNATTRIBUTED_USAGE')) {
-      notices.push({ code: 'UNATTRIBUTED_USAGE', message: unattrMsg });
-    }
-    if ((policy.mode === 'enforce' || options.strict === true) && unattributedPct > policy.maxUnattributedPct) {
-      violations.push({
-        ruleId: 'UNATTRIBUTED_USAGE',
-        actual: unattributedPct,
-        limit: policy.maxUnattributedPct,
-        message: `${unattrMsg} Exceeds maxUnattributedPct (${policy.maxUnattributedPct}%).`
-      });
-    }
-  }
-
-  if (missingTranscripts) {
-    const noticeMsg =
-      policy.failOnMissingTranscripts === true
-        ? 'No Claude Code session transcripts matched this PR window (0 tokens attributed). Run "burnoff pr-cost --write-summary" locally to export .burnoff-ci/pr-summary.json, or upload .burnoff-ci/provider-usage.json.'
-        : 'No Claude Code session transcripts matched this PR window (0 tokens attributed). Run "burnoff pr-cost --write-summary" locally to export .burnoff-ci/pr-summary.json, or upload .burnoff-ci/provider-usage.json, or pass --strict / set failOnMissingTranscripts: true to enforce.';
-    notices.push({ code: 'MISSING_TRANSCRIPTS', message: noticeMsg });
-    if (policy.failOnMissingTranscripts === true) {
-      violations.push({
-        ruleId: 'MISSING_TRANSCRIPTS',
-        actual: 0,
-        limit: 1,
-        message: noticeMsg
-      });
-    }
-  }
-
-  if (policy.maxPrQuotaUnits !== null) {
-    if (missingUsageTranscripts) {
-      const quotaMissingMsg =
-        'No session usage transcripts matched this PR window; maxPrQuotaUnits cannot pass silently on 0 Q-units.';
-      if (!notices.some((n) => n.code === 'MISSING_TRANSCRIPTS')) {
-        notices.push({ code: 'MISSING_TRANSCRIPTS', message: quotaMissingMsg });
-      }
-      if (policy.quotaGateMode === 'fail') {
-        if (!violations.some((v) => v.ruleId === 'MISSING_TRANSCRIPTS')) {
-          violations.push({
-            ruleId: 'MISSING_TRANSCRIPTS',
-            actual: 0,
-            limit: 1,
-            message: quotaMissingMsg
-          });
-        }
-      } else {
-        quotaWarningTriggered = true;
-      }
-    } else if (estimatedQuotaUnits > policy.maxPrQuotaUnits) {
-      const quotaMsg = `Estimated Quota Burn: ${estimatedQuotaUnits.toFixed(2)} Q-units (${quotaWeightsDisclosure}) exceeds limit ${policy.maxPrQuotaUnits.toFixed(2)} Q-units`;
-      if (policy.quotaGateMode === 'fail') {
-        violations.push({
-          ruleId: 'MAX_PR_QUOTA_UNITS',
-          actual: estimatedQuotaUnits,
-          limit: policy.maxPrQuotaUnits,
-          message: quotaMsg
-        });
-      } else {
-        notices.push({
-          code: 'MAX_PR_QUOTA_UNITS',
-          actual: estimatedQuotaUnits,
-          limit: policy.maxPrQuotaUnits,
-          message: quotaMsg
-        });
-        quotaWarningTriggered = true;
-      }
-    }
-  }
-
-  if (effectiveCostUsd > policy.maxPrCostUsd) {
-    violations.push({
-      ruleId: 'MAX_PR_COST_USD',
-      actual: effectiveCostUsd,
-      limit: policy.maxPrCostUsd,
-      message: `Estimated/reconciled PR cost $${effectiveCostUsd.toFixed(4)} exceeds limit $${policy.maxPrCostUsd.toFixed(2)}`
-    });
-  }
-  if (totalTokens > policy.maxPrTokens) {
-    violations.push({
-      ruleId: 'MAX_PR_TOKENS',
-      actual: totalTokens,
-      limit: policy.maxPrTokens,
-      message: `Total PR tokens ${totalTokens.toLocaleString('en-US')} exceeds limit ${policy.maxPrTokens.toLocaleString('en-US')}`
-    });
-  }
-  if (totalInputTokens + totalCacheReadTokens > 0 && cacheHitPct < policy.minCacheHitPct) {
-    violations.push({
-      ruleId: 'MIN_CACHE_HIT_PCT',
-      actual: cacheHitPct,
-      limit: policy.minCacheHitPct,
-      message: `Prompt cache hit rate ${cacheHitPct}% is below minimum threshold ${policy.minCacheHitPct}%`
-    });
-  }
-  if (wasteRatioPct > policy.maxWasteRatioPct) {
-    violations.push({
-      ruleId: 'MAX_WASTE_RATIO_PCT',
-      actual: wasteRatioPct,
-      limit: policy.maxWasteRatioPct,
-      message: `Preventable waste ratio (${policy.wasteRatioBasis}) ${wasteRatioPct}% exceeds limit ${policy.maxWasteRatioPct}%`
-    });
-  }
-  if (ring0Violations > policy.maxRing0Violations) {
-    violations.push({
-      ruleId: 'MAX_RING0_VIOLATIONS',
-      actual: ring0Violations,
-      limit: policy.maxRing0Violations,
-      message: `Ring-0 guardrail violations (${ring0Violations}) exceed allowed maximum (${policy.maxRing0Violations})`
-    });
-  }
-
-  const hasExplicitQuotaFailViolation =
-    policy.quotaGateMode === 'fail' &&
-    violations.some(
-      (v) =>
-        v.ruleId === 'MAX_PR_QUOTA_UNITS' || (policy.maxPrQuotaUnits !== null && v.ruleId === 'MISSING_TRANSCRIPTS')
-    );
-  const explicitAdvisoryMode =
-    (loadedPolicy.exists &&
-      !loadedPolicy.parseError &&
-      String(loadedPolicy.rawCiBudgetGate?.mode || '').toLowerCase() === 'advisory') ||
-    String(policyOverrides?.mode || '').toLowerCase() === 'advisory';
-
-  let verdict = 'PASS';
-  let exitCode = 0;
-  if (violations.length > 0) {
-    if (policy.mode === 'advisory' && !(hasExplicitQuotaFailViolation && !explicitAdvisoryMode)) {
-      verdict = 'WARN';
-      exitCode = 0;
-    } else {
-      verdict = 'FAIL';
-      exitCode = 1;
-    }
-  } else if (quotaWarningTriggered || missingTranscripts || policyWarningTriggered) {
-    verdict = 'WARN';
-    exitCode = 0;
-  }
-
-  const annotationLevel = verdict === 'FAIL' ? '::error' : '::warning';
-  const annotations = [
-    ...violations.map((v) => `${annotationLevel} title=Burnoff CI Budget Gate (${v.ruleId})::${v.message}`),
-    ...notices
-      .filter(
-        (n) => !violations.some((v) => v.ruleId === n.code) && (verdict !== 'FAIL' || n.code === 'MAX_PR_QUOTA_UNITS')
-      )
-      .map((n) => `::warning title=Burnoff CI Budget Gate (${n.code})::${n.message}`)
-  ];
-
+  const { verdict, exitCode, annotations } = resolveGateVerdictAndAnnotations({
+    ...gateCtx,
+    loadedPolicy,
+    policyOverrides
+  });
   return {
     ok: verdict !== 'FAIL',
     verdict,
     exitCode,
     policy,
-    metrics: {
-      estimatedCostUsd,
-      reconciledCostUsd,
-      effectiveCostUsd,
-      attributionVariancePct,
-      estimatedQuotaUnits,
-      quotaWeightsDisclosure,
-      quotaBreakdown,
-      totalTokens,
-      cacheHitPct,
-      wasteRatioBasis: policy.wasteRatioBasis,
-      grossWasteTokens,
-      grossWasteRatioPct,
-      excludedUpstreamTokens,
-      appendFloorTokens,
-      upstreamEvictionTokens,
-      evictionByPattern,
-      actionableWasteTokens,
-      actionableWasteRatioPct,
-      wasteRatioPct,
-      ring0Violations,
-      totalInputTokens,
-      totalCacheReadTokens,
-      sessionCount,
-      unpricedTokens,
-      unpricedModels,
-      excludedTokens,
-      excludedCostUsd
-    },
-    notices,
-    violations,
+    metrics: gateCtx.metrics,
+    notices: gateCtx.notices,
+    violations: gateCtx.violations,
     annotations
   };
 }

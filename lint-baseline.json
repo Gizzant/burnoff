@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "total": 338,
+  "total": 329,
   "rules": {
-    "complexity": 154,
+    "complexity": 150,
     "max-lines": 20,
-    "max-lines-per-function": 107,
+    "max-lines-per-function": 103,
     "no-constant-binary-expression": 1,
     "no-control-regex": 1,
     "no-extra-boolean-cast": 1,
     "no-regex-spaces": 1,
     "no-unused-vars": 15,
-    "no-useless-assignment": 36,
+    "no-useless-assignment": 35,
     "no-useless-escape": 2
   }
 }

@@ -417,629 +417,730 @@ function prorateUsd(rawUsd, partTokens, totalTokens) {
   return rawUsd * (partTokens / totalTokens);
 }
 
-/**
- * Partitions every model call in `calls` into exactly one mutually exclusive bucket so
- * `reconciledSumTokens === totalUncachedTokens` (`reconciliationDeltaTokens === 0`).
- */
-export function attributeUncachedTokens(calls = [], options = {}) {
-  const idleMissSeconds = Number.isFinite(Number(options.idleMissSeconds)) ? Number(options.idleMissSeconds) : 300;
-  const idle1hTtlSeconds = Number.isFinite(Number(options.idle1hTtlSeconds)) ? Number(options.idle1hTtlSeconds) : 3600;
-  const hitMinCachedShare = Number.isFinite(Number(options.hitMinCachedShare))
-    ? Number(options.hitMinCachedShare)
-    : 0.5;
-  const compactionShrinkRatio = Number.isFinite(Number(options.compactionShrinkRatio))
-    ? Number(options.compactionShrinkRatio)
-    : 0.8;
-  const unexplainedMinShare = Number.isFinite(Number(options.unexplainedMinShare))
-    ? Number(options.unexplainedMinShare)
-    : 0.35;
-  const maxExamples = Math.max(0, Number(options.maxExamples ?? 5));
-  const gemini4AppendFloorTokens = Number.isFinite(Number(options.gemini4AppendFloorTokens))
-    ? Math.max(0, Number(options.gemini4AppendFloorTokens))
-    : PROVIDER_QUIRK_CONSTANTS.GEMINI4_APPEND_FLOOR_TOKENS;
+function numOpt(value, fallback) {
+  return Number.isFinite(Number(value)) ? Number(value) : fallback;
+}
 
+function parseAttributionConfig(options = {}) {
+  return {
+    idleMissSeconds: numOpt(options.idleMissSeconds, 300),
+    idle1hTtlSeconds: numOpt(options.idle1hTtlSeconds, 3600),
+    hitMinCachedShare: numOpt(options.hitMinCachedShare, 0.5),
+    compactionShrinkRatio: numOpt(options.compactionShrinkRatio, 0.8),
+    unexplainedMinShare: numOpt(options.unexplainedMinShare, 0.35),
+    maxExamples: Math.max(0, Number(options.maxExamples ?? 5)),
+    gemini4AppendFloorTokens: Number.isFinite(Number(options.gemini4AppendFloorTokens))
+      ? Math.max(0, Number(options.gemini4AppendFloorTokens))
+      : PROVIDER_QUIRK_CONSTANTS.GEMINI4_APPEND_FLOOR_TOKENS,
+    excludeUpstreamBugHeuristics: Boolean(options.excludeUpstreamBugHeuristics),
+    optionBetasDisabled: Boolean(
+      options.disableExperimentalBetas ||
+      options.env?.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS === '1' ||
+      options.env?.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS === 'true'
+    ),
+    claudeCodeVersion: options.claudeCodeVersion || null
+  };
+}
+
+function createAttributionAccumulator() {
   const bucketState = {};
   for (const name of ATTRIBUTION_BUCKETS) {
     bucketState[name] = { calls: 0, tokens: 0, rawUsd: 0 };
   }
   bucketState.cold_start.subagentCalls = 0;
 
-  const appendFloorState = { calls: 0, tokens: 0, rawUsd: 0 };
-  const newTurnDeltaState = { calls: 0, tokens: 0, rawUsd: 0 };
-  const upstreamEvictionState = { calls: 0, tokens: 0, rawUsd: 0, byPattern: {} };
-  const actionableResetState = { calls: 0, tokens: 0, rawUsd: 0 };
-  const likelyLookbackMissState = { calls: 0, tokens: 0, rawUsd: 0 };
-  const resumeRebuildState = { calls: 0, tokens: 0, rawUsd: 0 };
-  const claude55MissState = { calls: 0, tokens: 0, cacheCreationTokens: 0, rawUsd: 0 };
-  const orchestratorThrashState = { calls: 0, tokens: 0, rawUsd: 0 };
-  const autoModelFallbackState = {
-    calls: 0,
-    tokens: 0,
-    rawUsd: 0,
-    fallbackCreditCalls: 0,
-    fallbackTurnsTotal: 0
+  return {
+    bucketState,
+    appendFloorState: { calls: 0, tokens: 0, rawUsd: 0 },
+    newTurnDeltaState: { calls: 0, tokens: 0, rawUsd: 0 },
+    upstreamEvictionState: { calls: 0, tokens: 0, rawUsd: 0, byPattern: {} },
+    actionableResetState: { calls: 0, tokens: 0, rawUsd: 0 },
+    likelyLookbackMissState: { calls: 0, tokens: 0, rawUsd: 0 },
+    resumeRebuildState: { calls: 0, tokens: 0, rawUsd: 0 },
+    claude55MissState: { calls: 0, tokens: 0, cacheCreationTokens: 0, rawUsd: 0 },
+    orchestratorThrashState: { calls: 0, tokens: 0, rawUsd: 0 },
+    autoModelFallbackState: { calls: 0, tokens: 0, rawUsd: 0, fallbackCreditCalls: 0, fallbackTurnsTotal: 0 },
+    fastModeSwitchState: { calls: 0, tokens: 0, rawUsd: 0 },
+    routerPingPongState: { events: 0, calls: 0, tokens: 0, rawUsd: 0 },
+    truncationLoopState: {
+      loops: 0,
+      calls: 0,
+      maxTokensTurns: 0,
+      maxConsecutive: 0,
+      uncachedTokens: 0,
+      outputTokens: 0,
+      rawUsd: 0
+    },
+    truncationLoopExamples: [],
+    truncationSummary: {
+      front_slice: { calls: 0, tokens: 0 },
+      mid_history_mutation: { calls: 0, tokens: 0 },
+      toolset_or_mcp_mutation: { calls: 0, tokens: 0 },
+      anthropic_20_block_lookback: { calls: 0, tokens: 0 },
+      resume_rebuild: { calls: 0, tokens: 0 },
+      compaction_reset: { calls: 0, tokens: 0 }
+    },
+    subThresholdSummary: {
+      sessions: 0,
+      calls: 0,
+      guidance: 'Consolidate useful static instructions across turns instead of padding prompts with filler.'
+    },
+    accountingTotals: {
+      gemini_inclusive: { calls: 0, promptTokens: 0, cacheReadTokens: 0 },
+      openai_inclusive: { calls: 0, promptTokens: 0, cacheReadTokens: 0 },
+      anthropic_exclusive: { calls: 0, promptTokens: 0, cacheReadTokens: 0 },
+      presplit_exclusive: { calls: 0, promptTokens: 0, cacheReadTokens: 0 }
+    },
+    totalPromptTokens: 0,
+    totalCacheReadTokens: 0,
+    totalUncachedTokens: 0,
+    unexplainedExamples: [],
+    byConv: new Map()
   };
-  const fastModeSwitchState = { calls: 0, tokens: 0, rawUsd: 0 };
-  const routerPingPongState = { events: 0, calls: 0, tokens: 0, rawUsd: 0 };
-  const truncationLoopState = {
-    loops: 0,
-    calls: 0,
-    maxTokensTurns: 0,
-    maxConsecutive: 0,
-    uncachedTokens: 0,
-    outputTokens: 0,
-    rawUsd: 0
-  };
-  const truncationLoopExamples = [];
-  const truncationSummary = {
-    front_slice: { calls: 0, tokens: 0 },
-    mid_history_mutation: { calls: 0, tokens: 0 },
-    toolset_or_mcp_mutation: { calls: 0, tokens: 0 },
-    anthropic_20_block_lookback: { calls: 0, tokens: 0 },
-    resume_rebuild: { calls: 0, tokens: 0 },
-    compaction_reset: { calls: 0, tokens: 0 }
-  };
-  const subThresholdSummary = {
-    sessions: 0,
-    calls: 0,
-    guidance: 'Consolidate useful static instructions across turns instead of padding prompts with filler.'
-  };
-  const accountingTotals = {
-    gemini_inclusive: { calls: 0, promptTokens: 0, cacheReadTokens: 0 },
-    openai_inclusive: { calls: 0, promptTokens: 0, cacheReadTokens: 0 },
-    anthropic_exclusive: { calls: 0, promptTokens: 0, cacheReadTokens: 0 },
-    presplit_exclusive: { calls: 0, promptTokens: 0, cacheReadTokens: 0 }
-  };
-  let totalPromptTokens = 0;
-  let totalCacheReadTokens = 0;
-  const unexplainedExamples = [];
+}
 
-  const byConv = new Map();
-  let totalUncachedTokens = 0;
+function groupCallsByConversation(calls, acc) {
   for (let i = 0; i < calls.length; i++) {
     const norm = normalizeCallRecord(calls[i], i);
-    totalUncachedTokens += norm.uncached;
-    totalPromptTokens += norm.prompt;
-    totalCacheReadTokens += norm.cacheRead;
-    const acctAgg = accountingTotals[norm.accounting];
+    acc.totalUncachedTokens += norm.uncached;
+    acc.totalPromptTokens += norm.prompt;
+    acc.totalCacheReadTokens += norm.cacheRead;
+    const acctAgg = acc.accountingTotals[norm.accounting];
     if (acctAgg) {
       acctAgg.calls += 1;
       acctAgg.promptTokens += norm.prompt;
       acctAgg.cacheReadTokens += norm.cacheRead;
     }
-    if (!byConv.has(norm.conv)) byConv.set(norm.conv, []);
-    byConv.get(norm.conv).push(norm);
+    if (!acc.byConv.has(norm.conv)) acc.byConv.set(norm.conv, []);
+    acc.byConv.get(norm.conv).push(norm);
+  }
+}
+
+function annotateFastHeaderStreamKeys(list) {
+  const allTimed = list.every((c) => c.startSec !== null);
+  list.sort((a, b) => {
+    if (allTimed && a.startSec !== b.startSec) return a.startSec - b.startSec;
+    return a.orderIdx - b.orderIdx;
+  });
+
+  // Claude Code keeps the fast-mode header on for the rest of the conversation once it is first sent;
+  // turning fast mode off or back on later only changes the speed setting, which is not part of the
+  // cache key. /compact (and /clear, which starts a new conversation) reset the header state.
+  let fastHeaderActive = false;
+  for (const c of list) {
+    if (c.hadCompactionBefore || c.isCompactSummary || c.isCompactionBoundary) {
+      fastHeaderActive = false;
+    }
+    if (c.speed === 'fast' && !fastHeaderActive) {
+      fastHeaderActive = true;
+      c.isFirstFastActivation = true;
+    }
+    c.streamKey = fastHeaderActive ? `${c.baseStreamKey}|fasthdr` : c.baseStreamKey;
+  }
+}
+
+function flushTruncationRun(currentRun, acc) {
+  if (currentRun.length < 2) return [];
+  const state = acc.truncationLoopState;
+  state.loops += 1;
+  state.calls += currentRun.length;
+  state.maxConsecutive = Math.max(state.maxConsecutive, currentRun.length);
+  let runUncached = 0;
+  let runOutput = 0;
+  let runUsd = 0;
+  for (const item of currentRun) {
+    runUncached += item.uncached;
+    runOutput += item.outputTokens;
+    if (item.uncachedUsd !== null) runUsd += item.uncachedUsd;
+  }
+  state.uncachedTokens += runUncached;
+  state.outputTokens += runOutput;
+  state.rawUsd += runUsd;
+  acc.truncationLoopExamples.push({
+    conv: currentRun[0].conv,
+    startIdx: currentRun[0].idx,
+    endIdx: currentRun[currentRun.length - 1].idx,
+    streak: currentRun.length,
+    uncachedTokens: runUncached,
+    outputTokens: runOutput,
+    model: currentRun[0].model
+  });
+  return [];
+}
+
+function buildTruncationDiagnosis(kind, matchedTok, matchedRatio, prevPrompt, c, isLikelyLookbackMiss) {
+  const matchedStr = matchedTok.toLocaleString('en-US');
+  const prevStr = prevPrompt.toLocaleString('en-US');
+  if (kind === 'compaction_reset') return `compaction rebuild (${matchedStr} matched prefix tok of prior ${prevStr})`;
+  if (kind === 'toolset_or_mcp_mutation') {
+    return `MCP/toolset or hook mutation invalidated prefix (${matchedStr} matched of prior ${prevStr})`;
+  }
+  if (kind === 'anthropic_20_block_lookback') {
+    return isLikelyLookbackMiss
+      ? `likely 20-block lookback miss (${c.appendedPositionsSincePrevCall} appended positions since prev call; ${matchedStr} matched of prior ${prevStr})`
+      : `Anthropic 20-block lookback window exceeded (>=20 blocks/tool uses between cache breakpoints; ${matchedStr} matched of prior ${prevStr})`;
+  }
+  if (kind === 'resume_rebuild') {
+    return `session resumed inside TTL rebuilt cold prefix (${matchedStr} matched of prior ${prevStr}; #42338)`;
+  }
+  if (kind === 'front_slice') return `history sliced at the front (0 matched prefix tokens of prior ${prevStr})`;
+  return `history truncated/mutated after ~${matchedStr} matched prefix tokens (${(matchedRatio * 100).toFixed(1)}% of prior ${prevStr})`;
+}
+
+function resolveResetClassification(effectiveEviction, isLikelyLookbackMiss, isResumeRebuild) {
+  if (effectiveEviction) return 'upstream_provider_eviction';
+  if (isLikelyLookbackMiss) return 'likely_lookback_miss';
+  if (isResumeRebuild) return 'resume_rebuild';
+  return 'actionable_prefix_reset';
+}
+
+function resolveTruncationKind(c, hasCompaction, hasToolsetMutation, isLookback, isResumeRebuild) {
+  if (hasCompaction) return 'compaction_reset';
+  if (hasToolsetMutation) return 'toolset_or_mcp_mutation';
+  if (isLookback) return 'anthropic_20_block_lookback';
+  if (isResumeRebuild) return 'resume_rebuild';
+  return c.cacheRead === 0 ? 'front_slice' : 'mid_history_mutation';
+}
+
+function detectResetMeta(c, prevAny, idleSec, idleThreshold) {
+  const eviction = classifyUpstreamProviderEviction(c, prevAny, idleSec, idleThreshold);
+  const hasCompaction = Boolean(c.hadCompactionBefore || c.isCompactionBoundary || c.isCompactSummary);
+  const hasToolsetMutation = Boolean(
+    c.hadToolsetChange ||
+    c.hadMcpReload ||
+    c.hadHookEdit ||
+    (c.toolsetHash && prevAny.toolsetHash && c.toolsetHash !== prevAny.toolsetHash)
+  );
+  const isAnthropic = /claude|anthropic/i.test(String(c.canonicalModelId || c.model || ''));
+  const has20BlockSignal =
+    Math.max(
+      c.contentBlocksSinceBreakpoint,
+      c.toolCallsInTurn,
+      prevAny.contentBlocksSinceBreakpoint,
+      prevAny.toolCallsInTurn
+    ) >= 20;
+  const is20BlockLookback = isAnthropic && !hasToolsetMutation && !hasCompaction && has20BlockSignal;
+  const effectiveEviction =
+    eviction ||
+    (is20BlockLookback ? { pattern: 'anthropic_20_block_lookback', issueRef: 'anthropic-20-block-lookback' } : null);
+  const isLikelyLookbackMiss =
+    !effectiveEviction &&
+    isAnthropic &&
+    !hasToolsetMutation &&
+    !hasCompaction &&
+    c.appendedPositionsSincePrevCall >= 20;
+  const isResumeRebuild = Boolean(c.hadResumeBefore && !hasToolsetMutation && !hasCompaction && !effectiveEviction);
+
+  return {
+    effectiveEviction,
+    isLikelyLookbackMiss,
+    isResumeRebuild,
+    truncationKind: resolveTruncationKind(
+      c,
+      hasCompaction,
+      hasToolsetMutation,
+      is20BlockLookback || isLikelyLookbackMiss,
+      isResumeRebuild
+    )
+  };
+}
+
+function buildUnexplainedResetContext(c, prevAny, idleSec, idleThreshold, truncationSummary) {
+  const prevAnyPrompt = prevAny.prompt;
+  const matchedPrefixTokens = c.cacheRead;
+  const matchedPrefixRatio = prevAnyPrompt > 0 ? Number((c.cacheRead / prevAnyPrompt).toFixed(4)) : 0;
+  const { effectiveEviction, isLikelyLookbackMiss, isResumeRebuild, truncationKind } = detectResetMeta(
+    c,
+    prevAny,
+    idleSec,
+    idleThreshold
+  );
+  truncationSummary[truncationKind].calls += 1;
+  truncationSummary[truncationKind].tokens += c.uncached;
+
+  return {
+    conv: c.conv,
+    idx: c.idx,
+    idleSec: idleSec === null ? null : Math.round(idleSec),
+    prevPrompt: prevAnyPrompt,
+    cacheRead: c.cacheRead,
+    matchedPrefixTokens,
+    matchedPrefixRatio,
+    truncationKind,
+    diagnosis: buildTruncationDiagnosis(
+      truncationKind,
+      matchedPrefixTokens,
+      matchedPrefixRatio,
+      prevAnyPrompt,
+      c,
+      isLikelyLookbackMiss
+    ),
+    uncached: c.uncached,
+    model: c.model,
+    label: c.label,
+    classification: resolveResetClassification(effectiveEviction, isLikelyLookbackMiss, isResumeRebuild),
+    ...(isLikelyLookbackMiss
+      ? {
+          attributionStatus: 'heuristic',
+          advice: LIKELY_LOOKBACK_MISS_ADVICE,
+          appendedPositionsSincePrevCall: c.appendedPositionsSincePrevCall
+        }
+      : {}),
+    ...(isResumeRebuild && !isLikelyLookbackMiss ? { advice: RESUME_REBUILD_ADVICE } : {}),
+    evictionPattern: effectiveEviction ? effectiveEviction.pattern : null,
+    issueRef: effectiveEviction
+      ? effectiveEviction.issueRef
+      : isResumeRebuild && !isLikelyLookbackMiss
+        ? '#42338'
+        : null
+  };
+}
+
+function classifySwitchedStreamBucket(c, prevSame, prevAnyPrompt, cfg) {
+  if (prevSame) {
+    const prevSamePrompt = prevSame.prompt;
+    const sameIdleSec =
+      c.startSec !== null && prevSame.endSec !== null ? Math.max(0, c.startSec - prevSame.endSec) : null;
+    const sameIdleThreshold = prevSame.had1hTtl ? cfg.idle1hTtlSeconds : cfg.idleMissSeconds;
+    if (prevSamePrompt < c.minCacheableTokens) return 'cold_start';
+    if (c.prompt < cfg.compactionShrinkRatio * prevSamePrompt) return 'compaction_rebuild';
+    if (sameIdleSec !== null && sameIdleSec >= sameIdleThreshold) return 'idle_ttl_miss';
+    return 'model_or_effort_switch';
+  }
+  if (prevAnyPrompt < c.minCacheableTokens) return 'cold_start';
+  const anyHit = prevAnyPrompt > 0 && c.cacheRead / prevAnyPrompt >= cfg.hitMinCachedShare;
+  if (!anyHit && c.prompt < cfg.compactionShrinkRatio * prevAnyPrompt) return 'compaction_rebuild';
+  return anyHit ? 'incremental_tail' : 'model_or_effort_switch';
+}
+
+function classifySameStreamBucket(c, prevAny, cfg, truncationSummary) {
+  const prevAnyPrompt = prevAny.prompt;
+  if (prevAnyPrompt < c.minCacheableTokens) {
+    return { bucket: 'cold_start', resetContext: null, prevRefForFloor: prevAny };
+  }
+  const hit = prevAnyPrompt > 0 && c.cacheRead / prevAnyPrompt >= cfg.hitMinCachedShare;
+  if (!hit && c.prompt < cfg.compactionShrinkRatio * prevAnyPrompt) {
+    return { bucket: 'compaction_rebuild', resetContext: null, prevRefForFloor: prevAny };
+  }
+  if (!hit && c.shapeHash && prevAny.shapeHash && c.shapeHash !== prevAny.shapeHash) {
+    return { bucket: 'model_or_effort_switch', resetContext: null, prevRefForFloor: prevAny };
   }
 
-  for (const list of byConv.values()) {
-    const allTimed = list.every((c) => c.startSec !== null);
-    list.sort((a, b) => {
-      if (allTimed && a.startSec !== b.startSec) return a.startSec - b.startSec;
-      return a.orderIdx - b.orderIdx;
-    });
-
-    let prevAny = null;
-    let prevPrevAny = null;
-    let subThresholdCount = 0;
-    let currentTruncationRun = [];
-    const flushTruncationRun = () => {
-      if (currentTruncationRun.length >= 2) {
-        truncationLoopState.loops += 1;
-        truncationLoopState.calls += currentTruncationRun.length;
-        truncationLoopState.maxConsecutive = Math.max(truncationLoopState.maxConsecutive, currentTruncationRun.length);
-        let runUncached = 0;
-        let runOutput = 0;
-        let runUsd = 0;
-        for (const item of currentTruncationRun) {
-          runUncached += item.uncached;
-          runOutput += item.outputTokens;
-          if (item.uncachedUsd !== null) runUsd += item.uncachedUsd;
-        }
-        truncationLoopState.uncachedTokens += runUncached;
-        truncationLoopState.outputTokens += runOutput;
-        truncationLoopState.rawUsd += runUsd;
-        truncationLoopExamples.push({
-          conv: currentTruncationRun[0].conv,
-          startIdx: currentTruncationRun[0].idx,
-          endIdx: currentTruncationRun[currentTruncationRun.length - 1].idx,
-          streak: currentTruncationRun.length,
-          uncachedTokens: runUncached,
-          outputTokens: runOutput,
-          model: currentTruncationRun[0].model
-        });
-      }
-      currentTruncationRun = [];
+  const idleSec = c.startSec !== null && prevAny.endSec !== null ? Math.max(0, c.startSec - prevAny.endSec) : null;
+  const idleThreshold = prevAny.had1hTtl ? cfg.idle1hTtlSeconds : cfg.idleMissSeconds;
+  if (!hit && idleSec !== null && idleSec >= idleThreshold) {
+    return { bucket: 'idle_ttl_miss', resetContext: null, prevRefForFloor: prevAny };
+  }
+  const isUnexplainedReset =
+    !hit &&
+    (idleSec === null || idleSec < idleThreshold) &&
+    c.uncached >= Math.max(c.minCacheableTokens, cfg.unexplainedMinShare * prevAnyPrompt);
+  if (isUnexplainedReset) {
+    return {
+      bucket: 'unexplained_prefix_reset',
+      resetContext: buildUnexplainedResetContext(c, prevAny, idleSec, idleThreshold, truncationSummary),
+      prevRefForFloor: prevAny
     };
-    const recentTurnStreams = [];
-    const lastByKey = new Map();
+  }
+  return { bucket: 'incremental_tail', resetContext: null, prevRefForFloor: prevAny };
+}
 
-    // Claude Code keeps the fast-mode header on for the rest of the conversation once it is first sent;
-    // turning fast mode off or back on later only changes the speed setting, which is not part of the
-    // cache key. /compact (and /clear, which starts a new conversation) reset the header state.
-    let fastHeaderActive = false;
-    for (const c of list) {
-      if (c.hadCompactionBefore || c.isCompactSummary || c.isCompactionBoundary) {
-        fastHeaderActive = false;
-      }
-      if (c.speed === 'fast' && !fastHeaderActive) {
-        fastHeaderActive = true;
-        c.isFirstFastActivation = true;
-      }
-      c.streamKey = fastHeaderActive ? `${c.baseStreamKey}|fasthdr` : c.baseStreamKey;
-    }
-
-    for (const c of list) {
-      if (c.isAutoFallback) {
-        autoModelFallbackState.fallbackTurnsTotal += 1;
-      }
-      if (c.stopReason === 'max_tokens') {
-        truncationLoopState.maxTokensTurns += 1;
-        currentTruncationRun.push(c);
-      } else {
-        flushTruncationRun();
-      }
-      if (c.prompt > 0 && c.prompt < c.minCacheableTokens) {
-        subThresholdCount += 1;
-      }
-      let bucket = 'incremental_tail';
-      let resetContext = null;
-      let prevRefForFloor = prevAny;
-
-      if (!prevAny) {
-        bucket = 'cold_start';
-        if (c.isSubagent) bucketState.cold_start.subagentCalls += 1;
-      } else if (c.hadCompactionBefore || c.isCompactSummary || c.isCompactionBoundary) {
-        bucket = 'compaction_rebuild';
-      } else {
-        const prevSame = lastByKey.get(c.streamKey) || null;
-        const prevSamePrompt = prevSame ? prevSame.prompt : 0;
-        const prevAnyPrompt = prevAny.prompt;
-        const sameHit = Boolean(
-          prevSame && prevSamePrompt >= c.minCacheableTokens && c.cacheRead / prevSamePrompt >= hitMinCachedShare
-        );
-
-        if (sameHit) {
-          bucket = 'incremental_tail';
-          prevRefForFloor = prevSame;
-        } else if (c.streamKey !== prevAny.streamKey) {
-          if (prevSame) {
-            const sameIdleSec =
-              c.startSec !== null && prevSame.endSec !== null ? Math.max(0, c.startSec - prevSame.endSec) : null;
-            const sameIdleThreshold = prevSame.had1hTtl ? idle1hTtlSeconds : idleMissSeconds;
-            if (prevSamePrompt < c.minCacheableTokens) {
-              bucket = 'cold_start';
-            } else if (c.prompt < compactionShrinkRatio * prevSamePrompt) {
-              bucket = 'compaction_rebuild';
-            } else if (sameIdleSec !== null && sameIdleSec >= sameIdleThreshold) {
-              bucket = 'idle_ttl_miss';
-            } else {
-              bucket = 'model_or_effort_switch';
-            }
-          } else {
-            if (prevAnyPrompt < c.minCacheableTokens) {
-              bucket = 'cold_start';
-            } else {
-              const anyHit = prevAnyPrompt > 0 && c.cacheRead / prevAnyPrompt >= hitMinCachedShare;
-              if (!anyHit && c.prompt < compactionShrinkRatio * prevAnyPrompt) {
-                bucket = 'compaction_rebuild';
-              } else if (!anyHit) {
-                bucket = 'model_or_effort_switch';
-              } else {
-                bucket = 'incremental_tail';
-              }
-            }
-          }
-        } else {
-          if (prevAnyPrompt < c.minCacheableTokens) {
-            bucket = 'cold_start';
-          } else {
-            const hit = prevAnyPrompt > 0 && c.cacheRead / prevAnyPrompt >= hitMinCachedShare;
-            if (!hit && c.prompt < compactionShrinkRatio * prevAnyPrompt) {
-              bucket = 'compaction_rebuild';
-            } else if (!hit && c.shapeHash && prevAny.shapeHash && c.shapeHash !== prevAny.shapeHash) {
-              bucket = 'model_or_effort_switch';
-            } else {
-              const idleSec =
-                c.startSec !== null && prevAny.endSec !== null ? Math.max(0, c.startSec - prevAny.endSec) : null;
-              const idleThreshold = prevAny.had1hTtl ? idle1hTtlSeconds : idleMissSeconds;
-              if (!hit && idleSec !== null && idleSec >= idleThreshold) {
-                bucket = 'idle_ttl_miss';
-              } else if (
-                !hit &&
-                (idleSec === null || idleSec < idleThreshold) &&
-                c.uncached >= Math.max(c.minCacheableTokens, unexplainedMinShare * prevAnyPrompt)
-              ) {
-                bucket = 'unexplained_prefix_reset';
-                const eviction = classifyUpstreamProviderEviction(c, prevAny, idleSec, idleThreshold);
-                const matchedPrefixTokens = c.cacheRead;
-                const matchedPrefixRatio = prevAnyPrompt > 0 ? Number((c.cacheRead / prevAnyPrompt).toFixed(4)) : 0;
-                const hasToolsetMutation = Boolean(
-                  c.hadToolsetChange ||
-                  c.hadMcpReload ||
-                  c.hadHookEdit ||
-                  (c.toolsetHash && prevAny.toolsetHash && c.toolsetHash !== prevAny.toolsetHash)
-                );
-                const isAnthropicModel = /claude|anthropic/i.test(String(c.canonicalModelId || c.model || ''));
-                const is20BlockLookback = Boolean(
-                  isAnthropicModel &&
-                  !hasToolsetMutation &&
-                  !(c.hadCompactionBefore || c.isCompactionBoundary || c.isCompactSummary) &&
-                  (c.contentBlocksSinceBreakpoint >= 20 ||
-                    c.toolCallsInTurn >= 20 ||
-                    (prevAny && (prevAny.contentBlocksSinceBreakpoint >= 20 || prevAny.toolCallsInTurn >= 20)))
-                );
-                const effectiveEviction =
-                  eviction ||
-                  (is20BlockLookback
-                    ? { pattern: 'anthropic_20_block_lookback', issueRef: 'anthropic-20-block-lookback' }
-                    : null);
-                const isLikelyLookbackMiss = Boolean(
-                  !effectiveEviction &&
-                  isAnthropicModel &&
-                  !hasToolsetMutation &&
-                  !(c.hadCompactionBefore || c.isCompactionBoundary || c.isCompactSummary) &&
-                  c.appendedPositionsSincePrevCall >= 20
-                );
-                const isResumeRebuild = Boolean(
-                  c.hadResumeBefore &&
-                  !hasToolsetMutation &&
-                  !(c.hadCompactionBefore || c.isCompactionBoundary || c.isCompactSummary) &&
-                  !effectiveEviction
-                );
-                const truncationKind =
-                  c.hadCompactionBefore || c.isCompactionBoundary || c.isCompactSummary
-                    ? 'compaction_reset'
-                    : hasToolsetMutation
-                      ? 'toolset_or_mcp_mutation'
-                      : is20BlockLookback || isLikelyLookbackMiss
-                        ? 'anthropic_20_block_lookback'
-                        : isResumeRebuild
-                          ? 'resume_rebuild'
-                          : c.cacheRead === 0
-                            ? 'front_slice'
-                            : 'mid_history_mutation';
-                const diagnosis =
-                  truncationKind === 'compaction_reset'
-                    ? `compaction rebuild (${matchedPrefixTokens.toLocaleString('en-US')} matched prefix tok of prior ${prevAnyPrompt.toLocaleString('en-US')})`
-                    : truncationKind === 'toolset_or_mcp_mutation'
-                      ? `MCP/toolset or hook mutation invalidated prefix (${matchedPrefixTokens.toLocaleString('en-US')} matched of prior ${prevAnyPrompt.toLocaleString('en-US')})`
-                      : truncationKind === 'anthropic_20_block_lookback'
-                        ? isLikelyLookbackMiss
-                          ? `likely 20-block lookback miss (${c.appendedPositionsSincePrevCall} appended positions since prev call; ${matchedPrefixTokens.toLocaleString('en-US')} matched of prior ${prevAnyPrompt.toLocaleString('en-US')})`
-                          : `Anthropic 20-block lookback window exceeded (>=20 blocks/tool uses between cache breakpoints; ${matchedPrefixTokens.toLocaleString('en-US')} matched of prior ${prevAnyPrompt.toLocaleString('en-US')})`
-                        : truncationKind === 'resume_rebuild'
-                          ? `session resumed inside TTL rebuilt cold prefix (${matchedPrefixTokens.toLocaleString('en-US')} matched of prior ${prevAnyPrompt.toLocaleString('en-US')}; #42338)`
-                          : truncationKind === 'front_slice'
-                            ? `history sliced at the front (0 matched prefix tokens of prior ${prevAnyPrompt.toLocaleString('en-US')})`
-                            : `history truncated/mutated after ~${matchedPrefixTokens.toLocaleString('en-US')} matched prefix tokens (${(matchedPrefixRatio * 100).toFixed(1)}% of prior ${prevAnyPrompt.toLocaleString('en-US')})`;
-                truncationSummary[truncationKind].calls += 1;
-                truncationSummary[truncationKind].tokens += c.uncached;
-                resetContext = {
-                  conv: c.conv,
-                  idx: c.idx,
-                  idleSec: idleSec === null ? null : Math.round(idleSec),
-                  prevPrompt: prevAnyPrompt,
-                  cacheRead: c.cacheRead,
-                  matchedPrefixTokens,
-                  matchedPrefixRatio,
-                  truncationKind,
-                  diagnosis,
-                  uncached: c.uncached,
-                  model: c.model,
-                  label: c.label,
-                  classification: effectiveEviction
-                    ? 'upstream_provider_eviction'
-                    : isLikelyLookbackMiss
-                      ? 'likely_lookback_miss'
-                      : isResumeRebuild
-                        ? 'resume_rebuild'
-                        : 'actionable_prefix_reset',
-                  ...(isLikelyLookbackMiss
-                    ? {
-                        attributionStatus: 'heuristic',
-                        advice: LIKELY_LOOKBACK_MISS_ADVICE,
-                        appendedPositionsSincePrevCall: c.appendedPositionsSincePrevCall
-                      }
-                    : {}),
-                  ...(isResumeRebuild && !isLikelyLookbackMiss
-                    ? {
-                        advice: RESUME_REBUILD_ADVICE
-                      }
-                    : {}),
-                  evictionPattern: effectiveEviction ? effectiveEviction.pattern : null,
-                  issueRef: effectiveEviction
-                    ? effectiveEviction.issueRef
-                    : isResumeRebuild && !isLikelyLookbackMiss
-                      ? '#42338'
-                      : null
-                };
-              } else {
-                bucket = 'incremental_tail';
-              }
-            }
-          }
-        }
-      }
-
-      bucketState[bucket].calls += 1;
-      bucketState[bucket].tokens += c.uncached;
-      if (c.uncachedUsd !== null) bucketState[bucket].rawUsd += c.uncachedUsd;
-
-      if (bucket === 'incremental_tail') {
-        let appendFloorTokens = 0;
-        if (c.gemini4Family !== null && prevRefForFloor && c.uncached > 0) {
-          if (c.uncached <= gemini4AppendFloorTokens) {
-            appendFloorTokens = c.uncached;
-          } else if (
-            prevRefForFloor.prompt > c.cacheRead &&
-            prevRefForFloor.prompt - c.cacheRead <= gemini4AppendFloorTokens
-          ) {
-            appendFloorTokens = Math.min(c.uncached, prevRefForFloor.prompt - c.cacheRead);
-          }
-        }
-        const newTurnTokens = c.uncached - appendFloorTokens;
-        if (appendFloorTokens > 0) {
-          appendFloorState.calls += 1;
-          appendFloorState.tokens += appendFloorTokens;
-          appendFloorState.rawUsd += prorateUsd(c.uncachedUsd, appendFloorTokens, c.uncached);
-        }
-        if (newTurnTokens > 0 || appendFloorTokens === 0) {
-          newTurnDeltaState.calls += 1;
-          newTurnDeltaState.tokens += newTurnTokens;
-          newTurnDeltaState.rawUsd += prorateUsd(c.uncachedUsd, newTurnTokens, c.uncached);
-        }
-      }
-
-      if (bucket === 'unexplained_prefix_reset' && resetContext) {
-        if (resetContext.classification === 'upstream_provider_eviction') {
-          upstreamEvictionState.calls += 1;
-          upstreamEvictionState.tokens += c.uncached;
-          if (c.uncachedUsd !== null) upstreamEvictionState.rawUsd += c.uncachedUsd;
-          upstreamEvictionState.byPattern[resetContext.evictionPattern] =
-            (upstreamEvictionState.byPattern[resetContext.evictionPattern] || 0) + 1;
-        } else if (resetContext.classification === 'likely_lookback_miss') {
-          likelyLookbackMissState.calls += 1;
-          likelyLookbackMissState.tokens += c.uncached;
-          if (c.uncachedUsd !== null) likelyLookbackMissState.rawUsd += c.uncachedUsd;
-        } else if (resetContext.classification === 'resume_rebuild') {
-          resumeRebuildState.calls += 1;
-          resumeRebuildState.tokens += c.uncached;
-          if (c.uncachedUsd !== null) resumeRebuildState.rawUsd += c.uncachedUsd;
-        } else {
-          actionableResetState.calls += 1;
-          actionableResetState.tokens += c.uncached;
-          if (c.uncachedUsd !== null) actionableResetState.rawUsd += c.uncachedUsd;
-        }
-        unexplainedExamples.push(resetContext);
-      }
-
-      if (bucket === 'compaction_rebuild' && c.isClaude55) {
-        const optionBetasDisabled = Boolean(
-          options.disableExperimentalBetas ||
-          options.env?.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS === '1' ||
-          options.env?.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS === 'true'
-        );
-        if (!c.disableExperimentalBetas && !optionBetasDisabled) {
-          const effVersion = c.claudeCodeVersion || options.claudeCodeVersion || null;
-          const versionAffected = isVersionAtLeast(
-            effVersion,
-            PROVIDER_QUIRK_CONSTANTS.CLAUDE_55_COMPACT_MISS_MIN_VERSION
-          );
-          const warmCache =
-            !prevAny ||
-            c.startSec === null ||
-            prevAny.endSec === null ||
-            Math.max(0, c.startSec - prevAny.endSec) < (prevAny.had1hTtl ? idle1hTtlSeconds : idleMissSeconds);
-          const cacheMiss = prevAny ? c.cacheRead < hitMinCachedShare * prevAny.prompt : c.cacheRead === 0;
-          if (versionAffected && warmCache && cacheMiss && c.cacheCreationTokens >= c.minCacheableTokens) {
-            claude55MissState.calls += 1;
-            claude55MissState.tokens += c.uncached;
-            claude55MissState.cacheCreationTokens += c.cacheCreationTokens;
-            if (c.uncachedUsd !== null) claude55MissState.rawUsd += c.uncachedUsd;
-          }
-        }
-      }
-
-      if (bucket === 'model_or_effort_switch' && prevAny) {
-        if (c.isFirstFastActivation) {
-          fastModeSwitchState.calls += 1;
-          fastModeSwitchState.tokens += c.uncached;
-          if (c.uncachedUsd !== null) fastModeSwitchState.rawUsd += c.uncachedUsd;
-        }
-        if (c.isAutoFallback) {
-          autoModelFallbackState.calls += 1;
-          autoModelFallbackState.tokens += c.uncached;
-          if (c.uncachedUsd !== null) autoModelFallbackState.rawUsd += c.uncachedUsd;
-          if (c.fallbackCredit === true) autoModelFallbackState.fallbackCreditCalls += 1;
-        } else {
-          const idleSec =
-            c.startSec !== null && prevAny.endSec !== null ? Math.max(0, c.startSec - prevAny.endSec) : null;
-          const isOrch =
-            isOrchestratorOrWorkerModel(c.model, c.label) || isOrchestratorOrWorkerModel(prevAny.model, prevAny.label);
-          const isRapidPingPong = Boolean(
-            prevPrevAny &&
-            prevPrevAny.streamKey === c.streamKey &&
-            c.streamKey !== prevAny.streamKey &&
-            idleSec !== null &&
-            idleSec <= PROVIDER_QUIRK_CONSTANTS.SHORT_GAP_EVICTION_MAX_SECONDS
-          );
-          if (isOrch || isRapidPingPong) {
-            orchestratorThrashState.calls += 1;
-            orchestratorThrashState.tokens += c.uncached;
-            if (c.uncachedUsd !== null) orchestratorThrashState.rawUsd += c.uncachedUsd;
-          }
-        }
-      }
-
-      // Detect A -> B -> A model/effort ping-pong within <= 5 turns at prevPrompt >= 50,000
-      if (recentTurnStreams.length >= 2) {
-        let sawDifferent = false;
-        let detourEntry = null;
-        for (let k = recentTurnStreams.length - 1; k >= Math.max(0, recentTurnStreams.length - 5); k -= 1) {
-          const item = recentTurnStreams[k];
-          if (item.streamKey !== c.streamKey) {
-            sawDifferent = true;
-            if (!detourEntry) detourEntry = item;
-          } else if (sawDifferent) {
-            const refPrompt = Math.max(Number(detourEntry?.prompt || 0), Number(item.prompt || 0));
-            if (refPrompt >= 50_000) {
-              routerPingPongState.events += 1;
-              routerPingPongState.calls += 1;
-              routerPingPongState.tokens += Number(detourEntry?.uncached || c.uncached || 0);
-              if (detourEntry?.uncachedUsd !== null && detourEntry?.uncachedUsd !== undefined) {
-                routerPingPongState.rawUsd += Number(detourEntry.uncachedUsd || 0);
-              }
-            }
-            break;
-          }
-        }
-      }
-      recentTurnStreams.push({
-        streamKey: c.streamKey,
-        prompt: c.prompt,
-        uncached: c.uncached,
-        uncachedUsd: c.uncachedUsd
-      });
-      if (recentTurnStreams.length > 6) recentTurnStreams.shift();
-
-      prevPrevAny = prevAny;
-      prevAny = c;
-      lastByKey.set(c.streamKey, c);
-    }
-    flushTruncationRun();
-    if (subThresholdCount >= 3) {
-      subThresholdSummary.sessions += 1;
-      subThresholdSummary.calls += subThresholdCount;
-    }
+function classifyCallBucket(c, prevAny, lastByKey, cfg, truncationSummary) {
+  if (!prevAny) return { bucket: 'cold_start', resetContext: null, prevRefForFloor: null };
+  if (c.hadCompactionBefore || c.isCompactSummary || c.isCompactionBoundary) {
+    return { bucket: 'compaction_rebuild', resetContext: null, prevRefForFloor: prevAny };
   }
 
+  const prevSame = lastByKey.get(c.streamKey) || null;
+  const prevSamePrompt = prevSame ? prevSame.prompt : 0;
+  if (prevSame && prevSamePrompt >= c.minCacheableTokens && c.cacheRead / prevSamePrompt >= cfg.hitMinCachedShare) {
+    return { bucket: 'incremental_tail', resetContext: null, prevRefForFloor: prevSame };
+  }
+
+  if (c.streamKey !== prevAny.streamKey) {
+    return {
+      bucket: classifySwitchedStreamBucket(c, prevSame, prevAny.prompt, cfg),
+      resetContext: null,
+      prevRefForFloor: prevAny
+    };
+  }
+  return classifySameStreamBucket(c, prevAny, cfg, truncationSummary);
+}
+
+function recordIncrementalTailSplit(c, prevRefForFloor, cfg, acc) {
+  let appendFloorTokens = 0;
+  if (c.gemini4Family !== null && prevRefForFloor && c.uncached > 0) {
+    if (c.uncached <= cfg.gemini4AppendFloorTokens) {
+      appendFloorTokens = c.uncached;
+    } else if (
+      prevRefForFloor.prompt > c.cacheRead &&
+      prevRefForFloor.prompt - c.cacheRead <= cfg.gemini4AppendFloorTokens
+    ) {
+      appendFloorTokens = Math.min(c.uncached, prevRefForFloor.prompt - c.cacheRead);
+    }
+  }
+  const newTurnTokens = c.uncached - appendFloorTokens;
+  if (appendFloorTokens > 0) {
+    acc.appendFloorState.calls += 1;
+    acc.appendFloorState.tokens += appendFloorTokens;
+    acc.appendFloorState.rawUsd += prorateUsd(c.uncachedUsd, appendFloorTokens, c.uncached);
+  }
+  if (newTurnTokens > 0 || appendFloorTokens === 0) {
+    acc.newTurnDeltaState.calls += 1;
+    acc.newTurnDeltaState.tokens += newTurnTokens;
+    acc.newTurnDeltaState.rawUsd += prorateUsd(c.uncachedUsd, newTurnTokens, c.uncached);
+  }
+}
+
+function recordUnexplainedResetMetrics(c, resetContext, acc) {
+  const map = {
+    upstream_provider_eviction: acc.upstreamEvictionState,
+    likely_lookback_miss: acc.likelyLookbackMissState,
+    resume_rebuild: acc.resumeRebuildState,
+    actionable_prefix_reset: acc.actionableResetState
+  };
+  const target = map[resetContext.classification] || acc.actionableResetState;
+  target.calls += 1;
+  target.tokens += c.uncached;
+  if (c.uncachedUsd !== null) target.rawUsd += c.uncachedUsd;
+  if (resetContext.classification === 'upstream_provider_eviction') {
+    acc.upstreamEvictionState.byPattern[resetContext.evictionPattern] =
+      (acc.upstreamEvictionState.byPattern[resetContext.evictionPattern] || 0) + 1;
+  }
+  acc.unexplainedExamples.push(resetContext);
+}
+
+function recordCompactionMissMetrics(c, prevAny, cfg, acc) {
+  if (!c.isClaude55 || c.disableExperimentalBetas || cfg.optionBetasDisabled) return;
+  const effVersion = c.claudeCodeVersion || cfg.claudeCodeVersion;
+  const versionAffected = isVersionAtLeast(effVersion, PROVIDER_QUIRK_CONSTANTS.CLAUDE_55_COMPACT_MISS_MIN_VERSION);
+  const idleThreshold = prevAny?.had1hTtl ? cfg.idle1hTtlSeconds : cfg.idleMissSeconds;
+  const warmCache =
+    !prevAny ||
+    c.startSec === null ||
+    prevAny.endSec === null ||
+    Math.max(0, c.startSec - prevAny.endSec) < idleThreshold;
+  const cacheMiss = prevAny ? c.cacheRead < cfg.hitMinCachedShare * prevAny.prompt : c.cacheRead === 0;
+  if (versionAffected && warmCache && cacheMiss && c.cacheCreationTokens >= c.minCacheableTokens) {
+    acc.claude55MissState.calls += 1;
+    acc.claude55MissState.tokens += c.uncached;
+    acc.claude55MissState.cacheCreationTokens += c.cacheCreationTokens;
+    if (c.uncachedUsd !== null) acc.claude55MissState.rawUsd += c.uncachedUsd;
+  }
+}
+
+function recordModelSwitchMetrics(c, prevAny, acc) {
+  if (c.isFirstFastActivation) {
+    acc.fastModeSwitchState.calls += 1;
+    acc.fastModeSwitchState.tokens += c.uncached;
+    if (c.uncachedUsd !== null) acc.fastModeSwitchState.rawUsd += c.uncachedUsd;
+  }
+  if (c.isAutoFallback) {
+    acc.autoModelFallbackState.calls += 1;
+    acc.autoModelFallbackState.tokens += c.uncached;
+    if (c.uncachedUsd !== null) acc.autoModelFallbackState.rawUsd += c.uncachedUsd;
+    if (c.fallbackCredit === true) acc.autoModelFallbackState.fallbackCreditCalls += 1;
+    return;
+  }
+  const idleSec = c.startSec !== null && prevAny.endSec !== null ? Math.max(0, c.startSec - prevAny.endSec) : null;
+  const isOrch =
+    isOrchestratorOrWorkerModel(c.model, c.label) || isOrchestratorOrWorkerModel(prevAny.model, prevAny.label);
+  const prevPrev = acc.currentPrevPrev;
+  const isRapidPingPong = Boolean(
+    prevPrev &&
+    prevPrev.streamKey === c.streamKey &&
+    c.streamKey !== prevAny.streamKey &&
+    idleSec !== null &&
+    idleSec <= PROVIDER_QUIRK_CONSTANTS.SHORT_GAP_EVICTION_MAX_SECONDS
+  );
+  if (isOrch || isRapidPingPong) {
+    acc.orchestratorThrashState.calls += 1;
+    acc.orchestratorThrashState.tokens += c.uncached;
+    if (c.uncachedUsd !== null) acc.orchestratorThrashState.rawUsd += c.uncachedUsd;
+  }
+}
+
+function recordRouterPingPong(c, recentTurnStreams, routerPingPongState) {
+  if (recentTurnStreams.length < 2) return;
+  let sawDifferent = false;
+  let detourEntry = null;
+  for (let k = recentTurnStreams.length - 1; k >= Math.max(0, recentTurnStreams.length - 5); k -= 1) {
+    const item = recentTurnStreams[k];
+    if (item.streamKey !== c.streamKey) {
+      sawDifferent = true;
+      if (!detourEntry) detourEntry = item;
+    } else if (sawDifferent) {
+      const refPrompt = Math.max(Number(detourEntry?.prompt || 0), Number(item.prompt || 0));
+      if (refPrompt >= 50_000) {
+        routerPingPongState.events += 1;
+        routerPingPongState.calls += 1;
+        routerPingPongState.tokens += Number(detourEntry?.uncached || c.uncached || 0);
+        if (detourEntry?.uncachedUsd !== null && detourEntry?.uncachedUsd !== undefined) {
+          routerPingPongState.rawUsd += Number(detourEntry.uncachedUsd || 0);
+        }
+      }
+      break;
+    }
+  }
+}
+
+function processConversationCalls(list, cfg, acc) {
+  annotateFastHeaderStreamKeys(list);
+  let prevAny = null;
+  acc.currentPrevPrev = null;
+  let subThresholdCount = 0;
+  let currentTruncationRun = [];
+  const recentTurnStreams = [];
+  const lastByKey = new Map();
+
+  for (const c of list) {
+    if (c.isAutoFallback) acc.autoModelFallbackState.fallbackTurnsTotal += 1;
+    if (c.stopReason === 'max_tokens') {
+      acc.truncationLoopState.maxTokensTurns += 1;
+      currentTruncationRun.push(c);
+    } else {
+      currentTruncationRun = flushTruncationRun(currentTruncationRun, acc);
+    }
+    if (c.prompt > 0 && c.prompt < c.minCacheableTokens) subThresholdCount += 1;
+
+    const { bucket, resetContext, prevRefForFloor } = classifyCallBucket(
+      c,
+      prevAny,
+      lastByKey,
+      cfg,
+      acc.truncationSummary
+    );
+    if (!prevAny && c.isSubagent) acc.bucketState.cold_start.subagentCalls += 1;
+
+    acc.bucketState[bucket].calls += 1;
+    acc.bucketState[bucket].tokens += c.uncached;
+    if (c.uncachedUsd !== null) acc.bucketState[bucket].rawUsd += c.uncachedUsd;
+
+    if (bucket === 'incremental_tail') recordIncrementalTailSplit(c, prevRefForFloor, cfg, acc);
+    if (bucket === 'unexplained_prefix_reset' && resetContext) recordUnexplainedResetMetrics(c, resetContext, acc);
+    if (bucket === 'compaction_rebuild') recordCompactionMissMetrics(c, prevAny, cfg, acc);
+    if (bucket === 'model_or_effort_switch' && prevAny) recordModelSwitchMetrics(c, prevAny, acc);
+
+    recordRouterPingPong(c, recentTurnStreams, acc.routerPingPongState);
+    recentTurnStreams.push({
+      streamKey: c.streamKey,
+      prompt: c.prompt,
+      uncached: c.uncached,
+      uncachedUsd: c.uncachedUsd
+    });
+    if (recentTurnStreams.length > 6) recentTurnStreams.shift();
+
+    acc.currentPrevPrev = prevAny;
+    prevAny = c;
+    lastByKey.set(c.streamKey, c);
+  }
+
+  flushTruncationRun(currentTruncationRun, acc);
+  if (subThresholdCount >= 3) {
+    acc.subThresholdSummary.sessions += 1;
+    acc.subThresholdSummary.calls += subThresholdCount;
+  }
+}
+
+function enrichModelSwitchBucket(outBucket, acc) {
+  if (acc.orchestratorThrashState.calls > 0) {
+    outBucket.orchestratorThrash = {
+      calls: acc.orchestratorThrashState.calls,
+      tokens: acc.orchestratorThrashState.tokens,
+      estimatedUsd: Number(acc.orchestratorThrashState.rawUsd.toFixed(2)),
+      issueRef: '#1638',
+      guidance: ORCHESTRATOR_THRASH_GUIDANCE
+    };
+  }
+  if (acc.routerPingPongState.events > 0) {
+    outBucket.routerPingPong = {
+      events: acc.routerPingPongState.events,
+      calls: acc.routerPingPongState.calls,
+      tokens: acc.routerPingPongState.tokens,
+      estimatedUsd: Number(acc.routerPingPongState.rawUsd.toFixed(2)),
+      guidance:
+        'Use a subagent for side questions instead of switching models/effort mid-thread (avoids prefix invalidation).'
+    };
+  }
+  if (acc.fastModeSwitchState.calls > 0) {
+    outBucket.fastModeSwitches = {
+      calls: acc.fastModeSwitchState.calls,
+      tokens: acc.fastModeSwitchState.tokens,
+      estimatedUsd: Number(acc.fastModeSwitchState.rawUsd.toFixed(2)),
+      guidance:
+        'Toggling /fast mid-session changes the Anthropic beta header and invalidates the prompt cache; keep fast mode fixed during a warm session.'
+    };
+  }
+  if (acc.autoModelFallbackState.calls > 0) {
+    outBucket.autoModelFallbacks = {
+      calls: acc.autoModelFallbackState.calls,
+      tokens: acc.autoModelFallbackState.tokens,
+      fallbackCreditCalls: acc.autoModelFallbackState.fallbackCreditCalls,
+      estimatedUsd: Number(acc.autoModelFallbackState.rawUsd.toFixed(2)),
+      attributionStatus: 'provider_fallback',
+      guidance: AUTO_MODEL_FALLBACK_GUIDANCE
+    };
+  }
+}
+
+function enrichBucketOutput(name, outBucket, b, acc, maxExamples) {
+  const shareOf = (tokens) => (b.tokens > 0 ? Number(((tokens / b.tokens) * 100).toFixed(1)) : 0);
+  if (name === 'cold_start') outBucket.subagentCalls = b.subagentCalls;
+  if (name === 'incremental_tail') {
+    outBucket.subBuckets = {
+      provider_append_floor: {
+        calls: acc.appendFloorState.calls,
+        tokens: acc.appendFloorState.tokens,
+        shareOfBucketPct: shareOf(acc.appendFloorState.tokens),
+        estimatedUsd: Number(acc.appendFloorState.rawUsd.toFixed(2)),
+        attributionStatus: 'attributed_to_upstream'
+      },
+      new_turn_delta: {
+        calls: acc.newTurnDeltaState.calls,
+        tokens: acc.newTurnDeltaState.tokens,
+        shareOfBucketPct: shareOf(acc.newTurnDeltaState.tokens),
+        estimatedUsd: Number(acc.newTurnDeltaState.rawUsd.toFixed(2))
+      }
+    };
+  }
+  if (name === 'compaction_rebuild' && acc.claude55MissState.calls > 0) {
+    outBucket.claude55CompactCacheMiss = {
+      calls: acc.claude55MissState.calls,
+      tokens: acc.claude55MissState.tokens,
+      cacheCreationTokens: acc.claude55MissState.cacheCreationTokens,
+      estimatedUsd: Number(acc.claude55MissState.rawUsd.toFixed(2)),
+      issueRef: '#99624',
+      guidance: CLAUDE_55_COMPACT_GUIDANCE
+    };
+  }
+  if (name === 'model_or_effort_switch') enrichModelSwitchBucket(outBucket, acc);
+  if (name === 'unexplained_prefix_reset') {
+    outBucket.likelyCauses = [...UNEXPLAINED_RESET_LIKELY_CAUSES];
+    outBucket.subBuckets = {
+      upstream_provider_eviction: {
+        calls: acc.upstreamEvictionState.calls,
+        tokens: acc.upstreamEvictionState.tokens,
+        shareOfBucketPct: shareOf(acc.upstreamEvictionState.tokens),
+        estimatedUsd: Number(acc.upstreamEvictionState.rawUsd.toFixed(2)),
+        byPattern: { ...acc.upstreamEvictionState.byPattern },
+        attributionStatus: 'attributed_to_upstream',
+        advice: UPSTREAM_EVICTION_ADVICE
+      },
+      actionable_prefix_reset: {
+        calls: acc.actionableResetState.calls,
+        tokens: acc.actionableResetState.tokens,
+        shareOfBucketPct: shareOf(acc.actionableResetState.tokens),
+        estimatedUsd: Number(acc.actionableResetState.rawUsd.toFixed(2))
+      },
+      likely_lookback_miss: {
+        calls: acc.likelyLookbackMissState.calls,
+        tokens: acc.likelyLookbackMissState.tokens,
+        shareOfBucketPct: shareOf(acc.likelyLookbackMissState.tokens),
+        estimatedUsd: Number(acc.likelyLookbackMissState.rawUsd.toFixed(2)),
+        classification: 'likely_lookback_miss',
+        attributionStatus: 'heuristic',
+        advice: LIKELY_LOOKBACK_MISS_ADVICE
+      },
+      resume_rebuild: {
+        calls: acc.resumeRebuildState.calls,
+        tokens: acc.resumeRebuildState.tokens,
+        shareOfBucketPct: shareOf(acc.resumeRebuildState.tokens),
+        estimatedUsd: Number(acc.resumeRebuildState.rawUsd.toFixed(2)),
+        classification: 'resume_rebuild',
+        issueRef: '#42338',
+        advice: RESUME_REBUILD_ADVICE
+      }
+    };
+    if (acc.resumeRebuildState.calls > 0) outBucket.resumeRebuild = outBucket.subBuckets.resume_rebuild;
+    outBucket.truncationSummary = acc.truncationSummary;
+    outBucket.examples = acc.unexplainedExamples.sort((a, b2) => b2.uncached - a.uncached).slice(0, maxExamples);
+  }
+}
+
+function buildProviderQuirksOutput(acc, truncationLoops, cfg) {
+  return {
+    provider_append_floor: {
+      calls: acc.appendFloorState.calls,
+      tokens: acc.appendFloorState.tokens,
+      estimatedUsd: Number(acc.appendFloorState.rawUsd.toFixed(2)),
+      floorTokens: cfg.gemini4AppendFloorTokens,
+      attributionStatus: 'attributed_to_upstream'
+    },
+    upstream_provider_eviction: {
+      calls: acc.upstreamEvictionState.calls,
+      tokens: acc.upstreamEvictionState.tokens,
+      estimatedUsd: Number(acc.upstreamEvictionState.rawUsd.toFixed(2)),
+      byPattern: { ...acc.upstreamEvictionState.byPattern },
+      attributionStatus: 'attributed_to_upstream',
+      advice: UPSTREAM_EVICTION_ADVICE
+    },
+    claude55_compact_cache_miss: {
+      calls: acc.claude55MissState.calls,
+      tokens: acc.claude55MissState.tokens,
+      cacheCreationTokens: acc.claude55MissState.cacheCreationTokens,
+      estimatedUsd: Number(acc.claude55MissState.rawUsd.toFixed(2)),
+      issueRef: '#99624',
+      guidance: CLAUDE_55_COMPACT_GUIDANCE
+    },
+    orchestrator_thrash: {
+      calls: acc.orchestratorThrashState.calls,
+      tokens: acc.orchestratorThrashState.tokens,
+      estimatedUsd: Number(acc.orchestratorThrashState.rawUsd.toFixed(2)),
+      issueRef: '#1638',
+      guidance: ORCHESTRATOR_THRASH_GUIDANCE
+    },
+    router_ping_pong: {
+      events: acc.routerPingPongState.events,
+      calls: acc.routerPingPongState.calls,
+      tokens: acc.routerPingPongState.tokens,
+      estimatedUsd: Number(acc.routerPingPongState.rawUsd.toFixed(2)),
+      guidance: 'Use a subagent for side questions instead of A->B->A model/effort detours mid-thread.'
+    },
+    fast_mode_switches: {
+      calls: acc.fastModeSwitchState.calls,
+      tokens: acc.fastModeSwitchState.tokens,
+      estimatedUsd: Number(acc.fastModeSwitchState.rawUsd.toFixed(2)),
+      guidance:
+        'Toggling /fast mid-session changes the Anthropic beta header and invalidates the prompt cache; keep fast mode fixed during a warm session.'
+    },
+    resume_rebuild: {
+      calls: acc.resumeRebuildState.calls,
+      tokens: acc.resumeRebuildState.tokens,
+      estimatedUsd: Number(acc.resumeRebuildState.rawUsd.toFixed(2)),
+      issueRef: '#42338',
+      advice: RESUME_REBUILD_ADVICE
+    },
+    truncation_loops: truncationLoops,
+    auto_model_fallbacks: {
+      calls: acc.autoModelFallbackState.calls,
+      fallbackTurnsTotal: acc.autoModelFallbackState.fallbackTurnsTotal,
+      tokens: acc.autoModelFallbackState.tokens,
+      fallbackCreditCalls: acc.autoModelFallbackState.fallbackCreditCalls,
+      estimatedUsd: Number(acc.autoModelFallbackState.rawUsd.toFixed(2)),
+      attributionStatus: 'provider_fallback',
+      guidance: AUTO_MODEL_FALLBACK_GUIDANCE
+    }
+  };
+}
+
+function buildAttributionReportOutput(acc, cfg) {
   let reconciledSumTokens = 0;
   const buckets = {};
   for (const name of ATTRIBUTION_BUCKETS) {
-    const b = bucketState[name];
+    const b = acc.bucketState[name];
     reconciledSumTokens += b.tokens;
     const outBucket = {
       calls: b.calls,
       tokens: b.tokens,
-      sharePct: totalUncachedTokens > 0 ? Number(((b.tokens / totalUncachedTokens) * 100).toFixed(1)) : 0,
+      sharePct: acc.totalUncachedTokens > 0 ? Number(((b.tokens / acc.totalUncachedTokens) * 100).toFixed(1)) : 0,
       estimatedUsd: Number(b.rawUsd.toFixed(2))
     };
-    if (name === 'cold_start') {
-      outBucket.subagentCalls = b.subagentCalls;
-    }
-    if (name === 'incremental_tail') {
-      outBucket.subBuckets = {
-        provider_append_floor: {
-          calls: appendFloorState.calls,
-          tokens: appendFloorState.tokens,
-          shareOfBucketPct: b.tokens > 0 ? Number(((appendFloorState.tokens / b.tokens) * 100).toFixed(1)) : 0,
-          estimatedUsd: Number(appendFloorState.rawUsd.toFixed(2)),
-          attributionStatus: 'attributed_to_upstream'
-        },
-        new_turn_delta: {
-          calls: newTurnDeltaState.calls,
-          tokens: newTurnDeltaState.tokens,
-          shareOfBucketPct: b.tokens > 0 ? Number(((newTurnDeltaState.tokens / b.tokens) * 100).toFixed(1)) : 0,
-          estimatedUsd: Number(newTurnDeltaState.rawUsd.toFixed(2))
-        }
-      };
-    }
-    if (name === 'compaction_rebuild' && claude55MissState.calls > 0) {
-      outBucket.claude55CompactCacheMiss = {
-        calls: claude55MissState.calls,
-        tokens: claude55MissState.tokens,
-        cacheCreationTokens: claude55MissState.cacheCreationTokens,
-        estimatedUsd: Number(claude55MissState.rawUsd.toFixed(2)),
-        issueRef: '#99624',
-        guidance: CLAUDE_55_COMPACT_GUIDANCE
-      };
-    }
-    if (name === 'model_or_effort_switch' && orchestratorThrashState.calls > 0) {
-      outBucket.orchestratorThrash = {
-        calls: orchestratorThrashState.calls,
-        tokens: orchestratorThrashState.tokens,
-        estimatedUsd: Number(orchestratorThrashState.rawUsd.toFixed(2)),
-        issueRef: '#1638',
-        guidance: ORCHESTRATOR_THRASH_GUIDANCE
-      };
-    }
-    if (name === 'model_or_effort_switch' && routerPingPongState.events > 0) {
-      outBucket.routerPingPong = {
-        events: routerPingPongState.events,
-        calls: routerPingPongState.calls,
-        tokens: routerPingPongState.tokens,
-        estimatedUsd: Number(routerPingPongState.rawUsd.toFixed(2)),
-        guidance:
-          'Use a subagent for side questions instead of switching models/effort mid-thread (avoids prefix invalidation).'
-      };
-    }
-    if (name === 'model_or_effort_switch' && fastModeSwitchState.calls > 0) {
-      outBucket.fastModeSwitches = {
-        calls: fastModeSwitchState.calls,
-        tokens: fastModeSwitchState.tokens,
-        estimatedUsd: Number(fastModeSwitchState.rawUsd.toFixed(2)),
-        guidance:
-          'Toggling /fast mid-session changes the Anthropic beta header and invalidates the prompt cache; keep fast mode fixed during a warm session.'
-      };
-    }
-    if (name === 'model_or_effort_switch' && autoModelFallbackState.calls > 0) {
-      outBucket.autoModelFallbacks = {
-        calls: autoModelFallbackState.calls,
-        tokens: autoModelFallbackState.tokens,
-        fallbackCreditCalls: autoModelFallbackState.fallbackCreditCalls,
-        estimatedUsd: Number(autoModelFallbackState.rawUsd.toFixed(2)),
-        attributionStatus: 'provider_fallback',
-        guidance: AUTO_MODEL_FALLBACK_GUIDANCE
-      };
-    }
-    if (name === 'unexplained_prefix_reset') {
-      outBucket.likelyCauses = [...UNEXPLAINED_RESET_LIKELY_CAUSES];
-      outBucket.subBuckets = {
-        upstream_provider_eviction: {
-          calls: upstreamEvictionState.calls,
-          tokens: upstreamEvictionState.tokens,
-          shareOfBucketPct: b.tokens > 0 ? Number(((upstreamEvictionState.tokens / b.tokens) * 100).toFixed(1)) : 0,
-          estimatedUsd: Number(upstreamEvictionState.rawUsd.toFixed(2)),
-          byPattern: { ...upstreamEvictionState.byPattern },
-          attributionStatus: 'attributed_to_upstream',
-          advice: UPSTREAM_EVICTION_ADVICE
-        },
-        actionable_prefix_reset: {
-          calls: actionableResetState.calls,
-          tokens: actionableResetState.tokens,
-          shareOfBucketPct: b.tokens > 0 ? Number(((actionableResetState.tokens / b.tokens) * 100).toFixed(1)) : 0,
-          estimatedUsd: Number(actionableResetState.rawUsd.toFixed(2))
-        },
-        likely_lookback_miss: {
-          calls: likelyLookbackMissState.calls,
-          tokens: likelyLookbackMissState.tokens,
-          shareOfBucketPct: b.tokens > 0 ? Number(((likelyLookbackMissState.tokens / b.tokens) * 100).toFixed(1)) : 0,
-          estimatedUsd: Number(likelyLookbackMissState.rawUsd.toFixed(2)),
-          classification: 'likely_lookback_miss',
-          attributionStatus: 'heuristic',
-          advice: LIKELY_LOOKBACK_MISS_ADVICE
-        },
-        resume_rebuild: {
-          calls: resumeRebuildState.calls,
-          tokens: resumeRebuildState.tokens,
-          shareOfBucketPct: b.tokens > 0 ? Number(((resumeRebuildState.tokens / b.tokens) * 100).toFixed(1)) : 0,
-          estimatedUsd: Number(resumeRebuildState.rawUsd.toFixed(2)),
-          classification: 'resume_rebuild',
-          issueRef: '#42338',
-          advice: RESUME_REBUILD_ADVICE
-        }
-      };
-      if (resumeRebuildState.calls > 0) {
-        outBucket.resumeRebuild = outBucket.subBuckets.resume_rebuild;
-      }
-      outBucket.truncationSummary = truncationSummary;
-      outBucket.examples = unexplainedExamples.sort((a, b) => b.uncached - a.uncached).slice(0, maxExamples);
-    }
+    enrichBucketOutput(name, outBucket, b, acc, cfg.maxExamples);
     buckets[name] = outBucket;
   }
 
   const byAccounting = {};
-  for (const [mode, agg] of Object.entries(accountingTotals)) {
+  for (const [mode, agg] of Object.entries(acc.accountingTotals)) {
     byAccounting[mode] = {
       calls: agg.calls,
       promptTokens: agg.promptTokens,
@@ -1048,139 +1149,93 @@ export function attributeUncachedTokens(calls = [], options = {}) {
     };
   }
 
-  const excludeUpstreamBugHeuristics = Boolean(options.excludeUpstreamBugHeuristics);
-  const appendFloorTokens = appendFloorState.tokens;
-  const upstreamEvictionTokens = upstreamEvictionState.tokens;
+  const appendFloorTokens = acc.appendFloorState.tokens;
+  const upstreamEvictionTokens = acc.upstreamEvictionState.tokens;
   const detectedUpstreamTokens = appendFloorTokens + upstreamEvictionTokens;
-  const excludedUpstreamTokens = excludeUpstreamBugHeuristics ? detectedUpstreamTokens : 0;
+  const excludedUpstreamTokens = cfg.excludeUpstreamBugHeuristics ? detectedUpstreamTokens : 0;
   const baseActionableWasteTokens =
-    bucketState.idle_ttl_miss.tokens +
-    bucketState.model_or_effort_switch.tokens +
-    actionableResetState.tokens +
-    likelyLookbackMissState.tokens +
-    resumeRebuildState.tokens;
-  const truncationLoops = {
-    loops: truncationLoopState.loops,
-    calls: truncationLoopState.calls,
-    maxTokensTurns: truncationLoopState.maxTokensTurns,
-    maxConsecutive: truncationLoopState.maxConsecutive,
-    uncachedTokens: truncationLoopState.uncachedTokens,
-    outputTokens: truncationLoopState.outputTokens,
-    estimatedUsd: Number(truncationLoopState.rawUsd.toFixed(2)),
-    guidance: TRUNCATION_LOOP_GUIDANCE,
-    examples: truncationLoopExamples
-      .sort((a, b) => b.streak - a.streak || b.uncachedTokens - a.uncachedTokens)
-      .slice(0, maxExamples)
-  };
+    acc.bucketState.idle_ttl_miss.tokens +
+    acc.bucketState.model_or_effort_switch.tokens +
+    acc.actionableResetState.tokens +
+    acc.likelyLookbackMissState.tokens +
+    acc.resumeRebuildState.tokens;
   const grossWasteTokens = baseActionableWasteTokens + detectedUpstreamTokens;
-  const actionableWasteTokens = excludeUpstreamBugHeuristics ? baseActionableWasteTokens : grossWasteTokens;
+  const actionableWasteTokens = cfg.excludeUpstreamBugHeuristics ? baseActionableWasteTokens : grossWasteTokens;
   const excludedUpstreamSharePct =
-    totalUncachedTokens > 0 ? Number(((excludedUpstreamTokens / totalUncachedTokens) * 100).toFixed(1)) : 0;
+    acc.totalUncachedTokens > 0 ? Number(((excludedUpstreamTokens / acc.totalUncachedTokens) * 100).toFixed(1)) : 0;
   const highUpstreamExclusionShare =
-    excludeUpstreamBugHeuristics && totalUncachedTokens >= 4096 && excludedUpstreamTokens / totalUncachedTokens > 0.5;
+    cfg.excludeUpstreamBugHeuristics &&
+    acc.totalUncachedTokens >= 4096 &&
+    excludedUpstreamTokens / acc.totalUncachedTokens > 0.5;
   const notices = [];
   if (highUpstreamExclusionShare) {
     notices.push({
       code: 'HIGH_UPSTREAM_EXCLUSION_SHARE',
       excludedUpstreamTokens,
-      totalUncachedTokens,
+      totalUncachedTokens: acc.totalUncachedTokens,
       excludedUpstreamSharePct,
-      message: `${excludedUpstreamSharePct}% of uncached input tokens (${excludedUpstreamTokens.toLocaleString('en-US')} / ${totalUncachedTokens.toLocaleString('en-US')}) were attributed to upstream heuristic patterns (<=60s, 150-260s, 701+/-25, shard-cut, append-floor). Heuristic exclusion >50% may mask real prompt-prefix churn.`
+      message: `${excludedUpstreamSharePct}% of uncached input tokens (${excludedUpstreamTokens.toLocaleString('en-US')} / ${acc.totalUncachedTokens.toLocaleString('en-US')}) were attributed to upstream heuristic patterns (<=60s, 150-260s, 701+/-25, shard-cut, append-floor). Heuristic exclusion >50% may mask real prompt-prefix churn.`
     });
   }
 
+  const truncationLoops = {
+    loops: acc.truncationLoopState.loops,
+    calls: acc.truncationLoopState.calls,
+    maxTokensTurns: acc.truncationLoopState.maxTokensTurns,
+    maxConsecutive: acc.truncationLoopState.maxConsecutive,
+    uncachedTokens: acc.truncationLoopState.uncachedTokens,
+    outputTokens: acc.truncationLoopState.outputTokens,
+    estimatedUsd: Number(acc.truncationLoopState.rawUsd.toFixed(2)),
+    guidance: TRUNCATION_LOOP_GUIDANCE,
+    examples: acc.truncationLoopExamples
+      .sort((a, b) => b.streak - a.streak || b.uncachedTokens - a.uncachedTokens)
+      .slice(0, cfg.maxExamples)
+  };
+
   return {
-    totalUncachedTokens,
+    totalUncachedTokens: acc.totalUncachedTokens,
     reconciledSumTokens,
-    reconciliationDeltaTokens: totalUncachedTokens - reconciledSumTokens,
+    reconciliationDeltaTokens: acc.totalUncachedTokens - reconciledSumTokens,
     buckets,
-    providerQuirks: {
-      provider_append_floor: {
-        calls: appendFloorState.calls,
-        tokens: appendFloorState.tokens,
-        estimatedUsd: Number(appendFloorState.rawUsd.toFixed(2)),
-        floorTokens: gemini4AppendFloorTokens,
-        attributionStatus: 'attributed_to_upstream'
-      },
-      upstream_provider_eviction: {
-        calls: upstreamEvictionState.calls,
-        tokens: upstreamEvictionState.tokens,
-        estimatedUsd: Number(upstreamEvictionState.rawUsd.toFixed(2)),
-        byPattern: { ...upstreamEvictionState.byPattern },
-        attributionStatus: 'attributed_to_upstream',
-        advice: UPSTREAM_EVICTION_ADVICE
-      },
-      claude55_compact_cache_miss: {
-        calls: claude55MissState.calls,
-        tokens: claude55MissState.tokens,
-        cacheCreationTokens: claude55MissState.cacheCreationTokens,
-        estimatedUsd: Number(claude55MissState.rawUsd.toFixed(2)),
-        issueRef: '#99624',
-        guidance: CLAUDE_55_COMPACT_GUIDANCE
-      },
-      orchestrator_thrash: {
-        calls: orchestratorThrashState.calls,
-        tokens: orchestratorThrashState.tokens,
-        estimatedUsd: Number(orchestratorThrashState.rawUsd.toFixed(2)),
-        issueRef: '#1638',
-        guidance: ORCHESTRATOR_THRASH_GUIDANCE
-      },
-      router_ping_pong: {
-        events: routerPingPongState.events,
-        calls: routerPingPongState.calls,
-        tokens: routerPingPongState.tokens,
-        estimatedUsd: Number(routerPingPongState.rawUsd.toFixed(2)),
-        guidance: 'Use a subagent for side questions instead of A->B->A model/effort detours mid-thread.'
-      },
-      fast_mode_switches: {
-        calls: fastModeSwitchState.calls,
-        tokens: fastModeSwitchState.tokens,
-        estimatedUsd: Number(fastModeSwitchState.rawUsd.toFixed(2)),
-        guidance:
-          'Toggling /fast mid-session changes the Anthropic beta header and invalidates the prompt cache; keep fast mode fixed during a warm session.'
-      },
-      resume_rebuild: {
-        calls: resumeRebuildState.calls,
-        tokens: resumeRebuildState.tokens,
-        estimatedUsd: Number(resumeRebuildState.rawUsd.toFixed(2)),
-        issueRef: '#42338',
-        advice: RESUME_REBUILD_ADVICE
-      },
-      truncation_loops: truncationLoops,
-      auto_model_fallbacks: {
-        calls: autoModelFallbackState.calls,
-        fallbackTurnsTotal: autoModelFallbackState.fallbackTurnsTotal,
-        tokens: autoModelFallbackState.tokens,
-        fallbackCreditCalls: autoModelFallbackState.fallbackCreditCalls,
-        estimatedUsd: Number(autoModelFallbackState.rawUsd.toFixed(2)),
-        attributionStatus: 'provider_fallback',
-        guidance: AUTO_MODEL_FALLBACK_GUIDANCE
-      }
-    },
+    providerQuirks: buildProviderQuirksOutput(acc, truncationLoops, cfg),
     truncationLoops,
     wasteSummary: {
       attributionStatus: 'attributed_to_upstream',
-      upstreamExclusionApplied: excludeUpstreamBugHeuristics,
+      upstreamExclusionApplied: cfg.excludeUpstreamBugHeuristics,
       grossWasteTokens,
       detectedUpstreamTokens,
       excludedUpstreamTokens,
       actionableWasteTokens,
       appendFloorTokens,
       upstreamEvictionTokens,
-      evictionByPattern: { ...upstreamEvictionState.byPattern },
+      evictionByPattern: { ...acc.upstreamEvictionState.byPattern },
       excludedUpstreamSharePct,
       highUpstreamExclusionShare
     },
     notices,
-    subThresholdSummary,
+    subThresholdSummary: acc.subThresholdSummary,
     normalizedHitRate: {
-      totalPromptTokens,
-      cacheReadTokens: totalCacheReadTokens,
-      uncachedTokens: totalUncachedTokens,
-      hitRate: totalPromptTokens > 0 ? Number((totalCacheReadTokens / totalPromptTokens).toFixed(4)) : null,
+      totalPromptTokens: acc.totalPromptTokens,
+      cacheReadTokens: acc.totalCacheReadTokens,
+      uncachedTokens: acc.totalUncachedTokens,
+      hitRate: acc.totalPromptTokens > 0 ? Number((acc.totalCacheReadTokens / acc.totalPromptTokens).toFixed(4)) : null,
       byAccounting
     }
   };
+}
+
+/**
+ * Partitions every model call in `calls` into exactly one mutually exclusive bucket so
+ * `reconciledSumTokens === totalUncachedTokens` (`reconciliationDeltaTokens === 0`).
+ */
+export function attributeUncachedTokens(calls = [], options = {}) {
+  const cfg = parseAttributionConfig(options);
+  const acc = createAttributionAccumulator();
+  groupCallsByConversation(calls, acc);
+  for (const list of acc.byConv.values()) {
+    processConversationCalls(list, cfg, acc);
+  }
+  return buildAttributionReportOutput(acc, cfg);
 }
 
 export default {
