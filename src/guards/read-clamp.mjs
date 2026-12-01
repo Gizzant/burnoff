@@ -253,390 +253,360 @@ export function evaluateClampExpectedValue({
   };
 }
 
-/**
- * Evaluates an incoming `Read` call for bounded-read clamping (`updatedInput`) and OOM protection.
- */
-export function evaluateShieldReadGuard({
-  sessionId = 'default',
-  cwd = process.cwd(),
-  homeDir,
-  filePath = '',
-  hasSliceBounds = false,
-  sliceOffset = null,
-  sliceLimit = null,
-  currentPromptTokens = 0,
-  modelId = 'claude-sonnet-5-5',
-  policy: providedPolicy = null,
-  shieldConfig = null,
-  forceActive = false,
-  sightseeingMode = false,
-  recordLedger = true,
-  ledgerPath
-} = {}) {
-  const rawTarget = String(filePath || '').trim();
-  const hasExplicitDimensions = sliceOffset !== null || sliceLimit !== null;
-  if (!rawTarget || (hasSliceBounds && !hasExplicitDimensions)) {
-    return { action: 'allow' };
+function pickDefined(...vals) {
+  for (const v of vals) {
+    if (v !== undefined) return v;
   }
-  if (rawTarget.endsWith('.index.md') || isBurnoffArtifactPath(rawTarget)) {
-    return { action: 'allow' };
-  }
+  return undefined;
+}
 
-  const baseCwd = path.resolve(cwd || process.cwd());
-  const absFile = path.isAbsolute(rawTarget) ? path.resolve(rawTarget) : path.resolve(baseCwd, rawTarget);
-  const relFile = path.relative(baseCwd, absFile).replace(/\\/g, '/');
-  if (isBurnoffArtifactPath(absFile) || isBurnoffArtifactPath(relFile)) {
-    return { action: 'allow' };
-  }
-
+function resolveShieldReadPolicy(baseCwd, absFile, providedPolicy, shieldConfig, forceActive) {
+  const sc = shieldConfig || {};
   const policy = providedPolicy || loadBurnoffPolicy(baseCwd);
   const rc = policy.readClamp || {};
-  const enabled =
-    forceActive || (shieldConfig?.enabled !== undefined ? Boolean(shieldConfig.enabled) : rc.enabled !== false);
-  const headProbeMaxBytes = Math.max(
-    65_536,
-    Number(shieldConfig?.headProbeMaxBytes ?? rc.headProbeMaxBytes ?? OOM_HEAD_PROBE_BYTES)
+  const cfgMaxLines = Number(pickDefined(sc.maxUnslicedLines, sc.maxLines, rc.maxLines, DEFAULT_MAX_UNSLICED_LINES));
+  const cfgMaxBytes = Number(pickDefined(sc.maxUnslicedBytes, sc.maxBytes, rc.maxBytes, DEFAULT_MAX_UNSLICED_BYTES));
+  const cfgDocMaxLines = Number(
+    pickDefined(
+      sc.markdownMaxLines,
+      sc.maxUnslicedLines,
+      sc.maxLines,
+      rc.markdownMaxLines,
+      DEFAULT_PROSE_DOC_MAX_UNSLICED_LINES
+    )
   );
-  const neverClampCodeOffCliff =
-    shieldConfig?.neverClampCodeOffCliff !== undefined
-      ? Boolean(shieldConfig.neverClampCodeOffCliff)
-      : rc.neverClampCodeOffCliff !== false;
-  const neverClampExt = Array.isArray(shieldConfig?.neverClampExt)
-    ? shieldConfig.neverClampExt
-    : Array.isArray(rc.neverClampExt)
-      ? rc.neverClampExt
-      : [];
-  const codeCeilingBytes = Math.max(
-    16_384,
-    Number(shieldConfig?.codeNeverClampCeilingBytes ?? NEVER_TRIM_CODE_HARD_CEILING_BYTES)
-  );
-  const codeRealizationFactor = Math.min(
-    1,
-    Math.max(
-      0.05,
-      Number(shieldConfig?.codeRealizationDiscount ?? rc.codeRealizationDiscount ?? 1 - MEASURED_REREAD_P_CODE)
+  const cfgDocMaxBytes = Number(
+    pickDefined(
+      sc.markdownMaxBytes,
+      sc.maxUnslicedBytes,
+      sc.maxBytes,
+      rc.markdownMaxBytes,
+      DEFAULT_PROSE_DOC_MAX_UNSLICED_BYTES
     )
   );
 
-  const cfgMaxLines = Number(
-    shieldConfig?.maxUnslicedLines ?? shieldConfig?.maxLines ?? rc.maxLines ?? DEFAULT_MAX_UNSLICED_LINES
-  );
-  const cfgMaxBytes = Number(
-    shieldConfig?.maxUnslicedBytes ?? shieldConfig?.maxBytes ?? rc.maxBytes ?? DEFAULT_MAX_UNSLICED_BYTES
-  );
-  const cfgSliceLines = Number(shieldConfig?.maxSliceLines ?? DEFAULT_MAX_SLICE_LINES);
-  const cfgSliceBytes = Number(shieldConfig?.maxSliceBytes ?? DEFAULT_MAX_SLICE_BYTES);
-  const isProseDoc = isProseDocPath(absFile);
-  const cfgDocMaxLines = Number(
-    shieldConfig?.markdownMaxLines ??
-      shieldConfig?.maxUnslicedLines ??
-      shieldConfig?.maxLines ??
-      rc.markdownMaxLines ??
-      DEFAULT_PROSE_DOC_MAX_UNSLICED_LINES
-  );
-  const cfgDocMaxBytes = Number(
-    shieldConfig?.markdownMaxBytes ??
-      shieldConfig?.maxUnslicedBytes ??
-      shieldConfig?.maxBytes ??
-      rc.markdownMaxBytes ??
-      DEFAULT_PROSE_DOC_MAX_UNSLICED_BYTES
-  );
-  const cfgDocSliceLines = Number(
-    shieldConfig?.markdownMaxSliceLines ??
-      shieldConfig?.maxSliceLines ??
-      Math.max(cfgDocMaxLines, DEFAULT_PROSE_DOC_MAX_SLICE_LINES)
-  );
-  const cfgDocSliceBytes = Number(
-    shieldConfig?.markdownMaxSliceBytes ??
-      shieldConfig?.maxSliceBytes ??
-      Math.max(cfgDocMaxBytes, DEFAULT_PROSE_DOC_MAX_SLICE_BYTES)
-  );
+  return {
+    enabled: forceActive || (sc.enabled !== undefined ? Boolean(sc.enabled) : rc.enabled !== false),
+    headProbeMaxBytes: Math.max(
+      65_536,
+      Number(pickDefined(sc.headProbeMaxBytes, rc.headProbeMaxBytes, OOM_HEAD_PROBE_BYTES))
+    ),
+    neverClampCodeOffCliff:
+      sc.neverClampCodeOffCliff !== undefined
+        ? Boolean(sc.neverClampCodeOffCliff)
+        : rc.neverClampCodeOffCliff !== false,
+    neverClampExt: Array.isArray(sc.neverClampExt)
+      ? sc.neverClampExt
+      : Array.isArray(rc.neverClampExt)
+        ? rc.neverClampExt
+        : [],
+    codeCeilingBytes: Math.max(
+      16_384,
+      Number(pickDefined(sc.codeNeverClampCeilingBytes, NEVER_TRIM_CODE_HARD_CEILING_BYTES))
+    ),
+    codeRealizationFactor: Math.min(
+      1,
+      Math.max(
+        0.05,
+        Number(pickDefined(sc.codeRealizationDiscount, rc.codeRealizationDiscount, 1 - MEASURED_REREAD_P_CODE))
+      )
+    ),
+    isProseDoc: isProseDocPath(absFile),
+    cfgMaxLines,
+    cfgMaxBytes,
+    cfgSliceLines: Number(pickDefined(sc.maxSliceLines, DEFAULT_MAX_SLICE_LINES)),
+    cfgSliceBytes: Number(pickDefined(sc.maxSliceBytes, DEFAULT_MAX_SLICE_BYTES)),
+    cfgDocMaxLines,
+    cfgDocMaxBytes,
+    cfgDocSliceLines: Number(
+      pickDefined(
+        sc.markdownMaxSliceLines,
+        sc.maxSliceLines,
+        Math.max(cfgDocMaxLines, DEFAULT_PROSE_DOC_MAX_SLICE_LINES)
+      )
+    ),
+    cfgDocSliceBytes: Number(
+      pickDefined(
+        sc.markdownMaxSliceBytes,
+        sc.maxSliceBytes,
+        Math.max(cfgDocMaxBytes, DEFAULT_PROSE_DOC_MAX_SLICE_BYTES)
+      )
+    )
+  };
+}
 
-  const promptTok = Math.max(0, Number(currentPromptTokens) || 0);
-  const baseRates =
-    promptTok > 0 ? resolveModelRateCard({ model: modelId, promptTokens: promptTok, cwd: baseCwd, homeDir }) : null;
-  const cliffTokens = baseRates?.cliffThresholdTokens ? Number(baseRates.cliffThresholdTokens) : 0;
-  const nearCliff = cliffTokens > 0 && promptTok >= Math.floor(cliffTokens * 0.9);
-
-  if (!enabled && !nearCliff) {
-    return { action: 'allow' };
-  }
-
-  if (!fs.existsSync(absFile)) {
-    return { action: 'allow' };
-  }
-  let stat;
-  try {
-    stat = fs.statSync(absFile);
-  } catch (err) {
-    void err; // ignore: unreadable file stat falls back to allow
-    return { action: 'allow' };
-  }
-  if (!stat.isFile() || stat.size < 1024) {
-    return { action: 'allow' };
-  }
-
-  const isSlicedCheck = Boolean(hasSliceBounds && hasExplicitDimensions);
-  const reqOffset = isSlicedCheck ? Math.max(1, Math.floor(Number(sliceOffset) || 1)) : 1;
-  const reqLimitNum = Number(sliceLimit);
-  const reqLimit = isSlicedCheck && Number.isFinite(reqLimitNum) && reqLimitNum > 0 ? Math.floor(reqLimitNum) : null;
-
-  const maxLines = isSlicedCheck
-    ? nearCliff
-      ? Number(shieldConfig?.cliffMaxSliceLines || CLIFF_SHIELD_MAX_SLICE_LINES)
-      : isProseDoc
-        ? cfgDocSliceLines
-        : cfgSliceLines
-    : nearCliff
-      ? Number(shieldConfig?.cliffMaxUnslicedLines || CLIFF_SHIELD_MAX_UNSLICED_LINES)
-      : isProseDoc
-        ? cfgDocMaxLines
-        : cfgMaxLines;
-  const maxBytes = isSlicedCheck
-    ? nearCliff
-      ? Number(shieldConfig?.cliffMaxSliceBytes || CLIFF_SHIELD_MAX_SLICE_BYTES)
-      : isProseDoc
-        ? cfgDocSliceBytes
-        : cfgSliceBytes
-    : nearCliff
-      ? Number(shieldConfig?.cliffMaxUnslicedBytes || CLIFF_SHIELD_MAX_UNSLICED_BYTES)
-      : isProseDoc
-        ? cfgDocMaxBytes
-        : cfgMaxBytes;
-
-  // 8 MB OOM head-probe fast-clamp: never calls fs.readFileSync on full file
-  if (stat.size > headProbeMaxBytes) {
-    const probeBuf = Buffer.allocUnsafe(HUGE_FILE_HEAD_PROBE_BYTES);
-    let bytesRead = 0;
-    const fd = fs.openSync(absFile, 'r');
-    try {
-      bytesRead = fs.readSync(fd, probeBuf, 0, HUGE_FILE_HEAD_PROBE_BYTES, 0);
-    } finally {
-      fs.closeSync(fd);
-    }
-    const usedProbe = probeBuf.subarray(0, bytesRead);
-    if (usedProbe.includes(0x00)) {
-      return { action: 'allow' };
-    }
-    const probeText = usedProbe.toString('utf8');
-    const headLines = probeText.length === 0 ? [] : probeText.replace(/\r\n/g, '\n').split('\n');
-    const avgBytesPerLine = Math.max(1, bytesRead / Math.max(1, headLines.length));
-    const totalLinesEstimate = Math.max(headLines.length, Math.round(stat.size / avgBytesPerLine));
-
-    if (isSlicedCheck && reqLimit !== null && reqLimit <= maxLines && reqOffset > 1) {
-      if (reqLimit * avgBytesPerLine <= maxBytes) {
-        return { action: 'allow' };
-      }
-    }
-
-    const targetClampBytes = nearCliff
-      ? isSlicedCheck
-        ? CLIFF_SHIELD_MAX_SLICE_BYTES
-        : CLIFF_SHIELD_MAX_UNSLICED_BYTES
-      : Math.min(CLAMP_TARGET_BYTES, cfgMaxBytes);
-    const targetClampLines = nearCliff
-      ? isSlicedCheck
-        ? CLIFF_SHIELD_MAX_SLICE_LINES
-        : CLIFF_SHIELD_MAX_UNSLICED_LINES
-      : Math.min(CLAMP_TARGET_LINES, cfgMaxLines);
-    const { clampLimit, clampedBytes } = computeByteBoundedSliceWindow(headLines, targetClampBytes, targetClampLines);
-
-    const displayFile = !relFile.startsWith('..') && !path.isAbsolute(relFile) ? relFile : path.basename(absFile);
-    const clampSavedTokens = Math.max(0, Math.ceil((stat.size - clampedBytes) / 4));
-    const isCode = isActiveSourceCodePath(absFile);
-    const realizedFactor = isCode ? codeRealizationFactor : 1 - MEASURED_REREAD_P_DOC;
-    const realizedClampSavedTokens = Math.max(0, Math.round(clampSavedTokens * realizedFactor));
-    const rates = recordLedger
-      ? baseRates || resolveModelRateCard({ model: modelId, promptTokens: promptTok, cwd: baseCwd, homeDir })
-      : null;
-    const clampSavedUSD =
-      rates && !rates.unmappedModel && Number.isFinite(rates.inputPer1M)
-        ? Number(((realizedClampSavedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
-        : 0;
-    const clampEnd = reqOffset + clampLimit - 1;
-    const hugeReason =
-      `[Burnoff DET-06 Read Clamp] Fast-clamped huge file ${displayFile} (${(stat.size / (1024 * 1024)).toFixed(1)} MB; ~${totalLinesEstimate.toLocaleString('en-US')} est. lines) ` +
-      `to L${reqOffset}..L${clampEnd} (~${(clampedBytes / 1024).toFixed(1)} KB). Pass bounded offset & limit to inspect other ranges.`;
-
-    if (recordLedger) {
-      const dedupeHash = crypto
-        .createHash('sha256')
-        .update(`${absFile}:${reqOffset}:${clampLimit}:${stat.mtimeMs}`)
-        .digest('hex')
-        .slice(0, 16);
-      recordInterventionSavings(
-        {
-          sessionId,
-          cwd: baseCwd,
-          category: 'BOUNDED_READ_ENFORCED',
-          modelId,
-          savedTokens: realizedClampSavedTokens,
-          rawClampedTokens: clampSavedTokens,
-          rereadDiscountApplied: Number((1 - realizedFactor).toFixed(2)),
-          savedUSD: clampSavedUSD,
-          dedupeId: `huge_clamp:${dedupeHash}`,
-          detail: `Fast-clamped huge file ${displayFile} (${(stat.size / (1024 * 1024)).toFixed(1)} MB)`
-        },
-        { cwd: baseCwd, skipFsync: true, ...(homeDir ? { homeDir } : {}), ...(ledgerPath ? { ledgerPath } : {}) }
-      );
-    }
-
+function resolveSliceCaps(isSlicedCheck, nearCliff, shieldConfig, cfg) {
+  const sc = shieldConfig || {};
+  if (nearCliff) {
     return {
-      action: 'clamp',
-      detectorId: 'DET-06',
-      subCode: nearCliff ? 'DET-12' : 'DET-11',
-      triggerReason: 'huge_file_oom_head_probe',
-      reason: hugeReason,
-      clampOffset: reqOffset,
-      clampLimit,
-      hugeFileFastClamp: true,
-      totalLines: totalLinesEstimate,
-      maxLines,
-      fileBytes: stat.size,
-      maxBytes,
-      clampedBytes,
-      nearCliff,
-      savedTokens: realizedClampSavedTokens,
-      rawClampedTokens: clampSavedTokens,
-      savedUSD: clampSavedUSD
+      maxLines: Number(
+        isSlicedCheck
+          ? sc.cliffMaxSliceLines || CLIFF_SHIELD_MAX_SLICE_LINES
+          : sc.cliffMaxUnslicedLines || CLIFF_SHIELD_MAX_UNSLICED_LINES
+      ),
+      maxBytes: Number(
+        isSlicedCheck
+          ? sc.cliffMaxSliceBytes || CLIFF_SHIELD_MAX_SLICE_BYTES
+          : sc.cliffMaxUnslicedBytes || CLIFF_SHIELD_MAX_UNSLICED_BYTES
+      )
     };
   }
+  if (isSlicedCheck) {
+    return {
+      maxLines: cfg.isProseDoc ? cfg.cfgDocSliceLines : cfg.cfgSliceLines,
+      maxBytes: cfg.isProseDoc ? cfg.cfgDocSliceBytes : cfg.cfgSliceBytes
+    };
+  }
+  return {
+    maxLines: cfg.isProseDoc ? cfg.cfgDocMaxLines : cfg.cfgMaxLines,
+    maxBytes: cfg.isProseDoc ? cfg.cfgDocMaxBytes : cfg.cfgMaxBytes
+  };
+}
 
-  let rawText;
+function formatDisplayFile(relFile, absFile) {
+  return !relFile.startsWith('..') && !path.isAbsolute(relFile) ? relFile : path.basename(absFile);
+}
+
+function recordReadClampSavings({
+  recordLedger,
+  sessionId,
+  baseCwd,
+  homeDir,
+  ledgerPath,
+  modelId,
+  promptTok,
+  baseRates,
+  providedRates = null,
+  savedTokens,
+  rawClampedTokens,
+  rereadDiscountApplied = undefined,
+  dedupeKey,
+  dedupePrefix,
+  detail
+}) {
+  const rates =
+    providedRates ||
+    (recordLedger
+      ? baseRates || resolveModelRateCard({ model: modelId, promptTokens: promptTok, cwd: baseCwd, homeDir })
+      : null);
+  const savedUSD =
+    rates && !rates.unmappedModel && Number.isFinite(rates.inputPer1M)
+      ? Number(((savedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
+      : 0;
+  if (recordLedger) {
+    const hash = crypto.createHash('sha256').update(dedupeKey).digest('hex').slice(0, 16);
+    recordInterventionSavings(
+      {
+        sessionId,
+        cwd: baseCwd,
+        category: 'BOUNDED_READ_ENFORCED',
+        modelId,
+        savedTokens,
+        rawClampedTokens,
+        ...(rereadDiscountApplied !== undefined ? { rereadDiscountApplied } : {}),
+        savedUSD,
+        dedupeId: `${dedupePrefix}:${hash}`,
+        detail
+      },
+      { cwd: baseCwd, skipFsync: true, ...(homeDir ? { homeDir } : {}), ...(ledgerPath ? { ledgerPath } : {}) }
+    );
+  }
+  return savedUSD;
+}
+
+function readHeadProbeSlice(absFile) {
+  const probeBuf = Buffer.allocUnsafe(HUGE_FILE_HEAD_PROBE_BYTES);
+  const fd = fs.openSync(absFile, 'r');
+  let bytesRead;
   try {
-    rawText = fs.readFileSync(absFile, 'utf8');
-  } catch (readErr) {
-    void readErr; // ignore: unreadable file falls back to allow
-    return { action: 'allow' };
+    bytesRead = fs.readSync(fd, probeBuf, 0, HUGE_FILE_HEAD_PROBE_BYTES, 0);
+  } finally {
+    fs.closeSync(fd);
   }
-  if (rawText.includes('\0')) {
+  return probeBuf.subarray(0, bytesRead);
+}
+
+function evaluateHugeFileHeadProbe({
+  absFile,
+  relFile,
+  stat,
+  isSlicedCheck,
+  reqOffset,
+  reqLimit,
+  maxLines,
+  maxBytes,
+  nearCliff,
+  cfg,
+  sharedLedgerArgs
+}) {
+  const usedProbe = readHeadProbeSlice(absFile);
+  if (usedProbe.includes(0x00)) return { action: 'allow' };
+
+  const bytesRead = usedProbe.length;
+  const probeText = usedProbe.toString('utf8');
+  const headLines = probeText.length === 0 ? [] : probeText.replace(/\r\n/g, '\n').split('\n');
+  const avgBytesPerLine = Math.max(1, bytesRead / Math.max(1, headLines.length));
+  const totalLinesEstimate = Math.max(headLines.length, Math.round(stat.size / avgBytesPerLine));
+
+  if (
+    isSlicedCheck &&
+    reqLimit !== null &&
+    reqLimit <= maxLines &&
+    reqOffset > 1 &&
+    reqLimit * avgBytesPerLine <= maxBytes
+  ) {
     return { action: 'allow' };
   }
 
-  const rawLines = rawText.length === 0 ? [] : rawText.replace(/\r\n/g, '\n').split('\n');
-  const totalLines = rawLines.length;
-  const targetSliceLines = isSlicedCheck
-    ? rawLines.slice(reqOffset - 1, reqLimit ? reqOffset - 1 + reqLimit : rawLines.length)
-    : rawLines;
-  const targetLineCount = targetSliceLines.length;
-  const targetBytes = isSlicedCheck ? Buffer.byteLength(targetSliceLines.join('\n'), 'utf8') : stat.size;
+  const targetClampBytes = nearCliff
+    ? isSlicedCheck
+      ? CLIFF_SHIELD_MAX_SLICE_BYTES
+      : CLIFF_SHIELD_MAX_UNSLICED_BYTES
+    : Math.min(CLAMP_TARGET_BYTES, cfg.cfgMaxBytes);
+  const targetClampLines = nearCliff
+    ? isSlicedCheck
+      ? CLIFF_SHIELD_MAX_SLICE_LINES
+      : CLIFF_SHIELD_MAX_UNSLICED_LINES
+    : Math.min(CLAMP_TARGET_LINES, cfg.cfgMaxLines);
+  const { clampLimit, clampedBytes } = computeByteBoundedSliceWindow(headLines, targetClampBytes, targetClampLines);
 
-  const exceedsLineCap = targetLineCount > maxLines;
-  const exceedsByteCap = targetBytes > maxBytes;
-  if (!exceedsLineCap && !exceedsByteCap) {
-    return { action: 'allow' };
-  }
+  const displayFile = formatDisplayFile(relFile, absFile);
+  const clampSavedTokens = Math.max(0, Math.ceil((stat.size - clampedBytes) / 4));
+  const realizedFactor = isActiveSourceCodePath(absFile) ? cfg.codeRealizationFactor : 1 - MEASURED_REREAD_P_DOC;
+  const realizedClampSavedTokens = Math.max(0, Math.round(clampSavedTokens * realizedFactor));
+  const clampSavedUSD = recordReadClampSavings({
+    ...sharedLedgerArgs,
+    savedTokens: realizedClampSavedTokens,
+    rawClampedTokens: clampSavedTokens,
+    rereadDiscountApplied: Number((1 - realizedFactor).toFixed(2)),
+    dedupePrefix: 'huge_clamp',
+    dedupeKey: `${absFile}:${reqOffset}:${clampLimit}:${stat.mtimeMs}`,
+    detail: `Fast-clamped huge file ${displayFile} (${(stat.size / (1024 * 1024)).toFixed(1)} MB)`
+  });
 
+  const clampEnd = reqOffset + clampLimit - 1;
+  return {
+    action: 'clamp',
+    detectorId: 'DET-06',
+    subCode: nearCliff ? 'DET-12' : 'DET-11',
+    triggerReason: 'huge_file_oom_head_probe',
+    reason:
+      `[Burnoff DET-06 Read Clamp] Fast-clamped huge file ${displayFile} (${(stat.size / (1024 * 1024)).toFixed(1)} MB; ~${totalLinesEstimate.toLocaleString('en-US')} est. lines) ` +
+      `to L${reqOffset}..L${clampEnd} (~${(clampedBytes / 1024).toFixed(1)} KB). Pass bounded offset & limit to inspect other ranges.`,
+    clampOffset: reqOffset,
+    clampLimit,
+    hugeFileFastClamp: true,
+    totalLines: totalLinesEstimate,
+    maxLines,
+    fileBytes: stat.size,
+    maxBytes,
+    clampedBytes,
+    nearCliff,
+    savedTokens: realizedClampSavedTokens,
+    rawClampedTokens: clampSavedTokens,
+    savedUSD: clampSavedUSD
+  };
+}
+
+function evaluateMinifiedBundleDeny({
+  absFile,
+  relFile,
+  stat,
+  targetSliceLines,
+  targetLineCount,
+  targetBytes,
+  maxBytes,
+  sharedLedgerArgs
+}) {
   const avgBytesPerTargetLine = targetLineCount > 0 ? targetBytes / targetLineCount : targetBytes;
   if (
-    isMinifiedBundleArtifact(absFile, targetSliceLines, targetBytes) &&
-    (targetLineCount < 40 || avgBytesPerTargetLine > 1_000)
+    !isMinifiedBundleArtifact(absFile, targetSliceLines, targetBytes) ||
+    (targetLineCount >= 40 && avgBytesPerTargetLine <= 1_000)
   ) {
-    const displayFile = !relFile.startsWith('..') && !path.isAbsolute(relFile) ? relFile : path.basename(absFile);
-    const savedTokens = Math.max(0, Math.ceil(targetBytes / 4));
-    const rates = recordLedger
-      ? baseRates || resolveModelRateCard({ model: modelId, promptTokens: promptTok, cwd: baseCwd, homeDir })
-      : null;
-    const savedUSD =
-      rates && !rates.unmappedModel && Number.isFinite(rates.inputPer1M)
-        ? Number(((savedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
-        : 0;
-    if (recordLedger) {
-      const bundleHash = crypto
-        .createHash('sha256')
-        .update(`bundle:${absFile}:${stat.mtimeMs}`)
-        .digest('hex')
-        .slice(0, 16);
-      recordInterventionSavings(
-        {
-          sessionId,
-          cwd: baseCwd,
-          category: 'BOUNDED_READ_ENFORCED',
-          modelId,
-          savedTokens,
-          rawClampedTokens: savedTokens,
-          savedUSD,
-          dedupeId: `bundle_deny:${bundleHash}`,
-          detail: `Blocked minified/bundled artifact read of ${displayFile}`
-        },
-        { cwd: baseCwd, skipFsync: true, ...(homeDir ? { homeDir } : {}), ...(ledgerPath ? { ledgerPath } : {}) }
-      );
-    }
-    return {
-      action: 'deny',
-      detectorId: 'DET-06',
-      subCode: 'GENERATED_BUNDLE',
-      triggerReason: 'minified_bundle_artifact',
-      reason:
-        `[Burnoff DET-06 Artifact Firewall] Blocked read of minified/bundled artifact ${displayFile} ` +
-        `(${(targetBytes / 1024).toFixed(1)} KB across ${targetLineCount} lines). ` +
-        `Read original src/ files or source maps instead.`,
-      fileBytes: stat.size,
-      sliceBytes: targetBytes,
-      maxBytes,
-      savedTokens,
-      rawClampedTokens: savedTokens,
-      savedUSD
-    };
+    return null;
   }
+  const displayFile = formatDisplayFile(relFile, absFile);
+  const savedTokens = Math.max(0, Math.ceil(targetBytes / 4));
+  const savedUSD = recordReadClampSavings({
+    ...sharedLedgerArgs,
+    savedTokens,
+    rawClampedTokens: savedTokens,
+    dedupePrefix: 'bundle_deny',
+    dedupeKey: `bundle:${absFile}:${stat.mtimeMs}`,
+    detail: `Blocked minified/bundled artifact read of ${displayFile}`
+  });
+  return {
+    action: 'deny',
+    detectorId: 'DET-06',
+    subCode: 'GENERATED_BUNDLE',
+    triggerReason: 'minified_bundle_artifact',
+    reason:
+      `[Burnoff DET-06 Artifact Firewall] Blocked read of minified/bundled artifact ${displayFile} ` +
+      `(${(targetBytes / 1024).toFixed(1)} KB across ${targetLineCount} lines). ` +
+      `Read original src/ files or source maps instead.`,
+    fileBytes: stat.size,
+    sliceBytes: targetBytes,
+    maxBytes,
+    savedTokens,
+    rawClampedTokens: savedTokens,
+    savedUSD
+  };
+}
 
-  if (isLockfilePath(absFile) && !isSlicedCheck && (targetBytes > 16_384 || targetLineCount > 250)) {
-    const displayFile = !relFile.startsWith('..') && !path.isAbsolute(relFile) ? relFile : path.basename(absFile);
-    const clampLimit = Math.min(80, targetLineCount);
-    const clampedBytes = Buffer.byteLength(targetSliceLines.slice(0, clampLimit).join('\n'), 'utf8');
-    const savedTokens = Math.max(0, Math.ceil((targetBytes - clampedBytes) / 4));
-    const rates = recordLedger
-      ? baseRates || resolveModelRateCard({ model: modelId, promptTokens: promptTok, cwd: baseCwd, homeDir })
-      : null;
-    const savedUSD =
-      rates && !rates.unmappedModel && Number.isFinite(rates.inputPer1M)
-        ? Number(((savedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
-        : 0;
-    if (recordLedger) {
-      const lockHash = crypto
-        .createHash('sha256')
-        .update(`lock:${absFile}:${clampLimit}:${stat.mtimeMs}`)
-        .digest('hex')
-        .slice(0, 16);
-      recordInterventionSavings(
-        {
-          sessionId,
-          cwd: baseCwd,
-          category: 'BOUNDED_READ_ENFORCED',
-          modelId,
-          savedTokens,
-          rawClampedTokens: savedTokens,
-          savedUSD,
-          dedupeId: `lock_clamp:${lockHash}`,
-          detail: `Clamped lockfile read of ${displayFile}`
-        },
-        { cwd: baseCwd, skipFsync: true, ...(homeDir ? { homeDir } : {}), ...(ledgerPath ? { ledgerPath } : {}) }
-      );
-    }
-    return {
-      action: 'clamp',
-      detectorId: 'DET-06',
-      subCode: 'LOCKFILE_CLAMP',
-      triggerReason: 'lockfile_clamp',
-      reason:
-        `[Burnoff DET-06 Lockfile Clamp] Clamped lockfile ${displayFile} (${(targetBytes / 1024).toFixed(1)} KB, ${targetLineCount} lines) ` +
-        `to L1..L${clampLimit} (~${(clampedBytes / 1024).toFixed(1)} KB). Use \`npm ls <pkg>\`, \`cargo tree -i <crate>\`, or read package.json/Cargo.toml instead.`,
-      clampOffset: 1,
-      clampLimit,
-      totalLines,
-      maxLines,
-      fileBytes: stat.size,
-      sliceBytes: targetBytes,
-      maxBytes,
-      clampedBytes,
-      nearCliff,
-      savedTokens,
-      rawClampedTokens: savedTokens,
-      savedUSD
-    };
+function evaluateLockfileClamp({
+  absFile,
+  relFile,
+  stat,
+  isSlicedCheck,
+  targetSliceLines,
+  targetLineCount,
+  targetBytes,
+  totalLines,
+  maxLines,
+  maxBytes,
+  nearCliff,
+  sharedLedgerArgs
+}) {
+  if (!isLockfilePath(absFile) || isSlicedCheck || (targetBytes <= 16_384 && targetLineCount <= 250)) {
+    return null;
   }
+  const displayFile = formatDisplayFile(relFile, absFile);
+  const clampLimit = Math.min(80, targetLineCount);
+  const clampedBytes = Buffer.byteLength(targetSliceLines.slice(0, clampLimit).join('\n'), 'utf8');
+  const savedTokens = Math.max(0, Math.ceil((targetBytes - clampedBytes) / 4));
+  const savedUSD = recordReadClampSavings({
+    ...sharedLedgerArgs,
+    savedTokens,
+    rawClampedTokens: savedTokens,
+    dedupePrefix: 'lock_clamp',
+    dedupeKey: `lock:${absFile}:${clampLimit}:${stat.mtimeMs}`,
+    detail: `Clamped lockfile read of ${displayFile}`
+  });
+  return {
+    action: 'clamp',
+    detectorId: 'DET-06',
+    subCode: 'LOCKFILE_CLAMP',
+    triggerReason: 'lockfile_clamp',
+    reason:
+      `[Burnoff DET-06 Lockfile Clamp] Clamped lockfile ${displayFile} (${(targetBytes / 1024).toFixed(1)} KB, ${targetLineCount} lines) ` +
+      `to L1..L${clampLimit} (~${(clampedBytes / 1024).toFixed(1)} KB). Use \`npm ls <pkg>\`, \`cargo tree -i <crate>\`, or read package.json/Cargo.toml instead.`,
+    clampOffset: 1,
+    clampLimit,
+    totalLines,
+    maxLines,
+    fileBytes: stat.size,
+    sliceBytes: targetBytes,
+    maxBytes,
+    clampedBytes,
+    nearCliff,
+    savedTokens,
+    rawClampedTokens: savedTokens,
+    savedUSD
+  };
+}
 
-  if (!nearCliff && matchesNeverClampExt(absFile, neverClampExt)) {
+function checkNeverClampBypass({ absFile, stat, targetBytes, targetLineCount, nearCliff, cfg }) {
+  if (!nearCliff && matchesNeverClampExt(absFile, cfg.neverClampExt)) {
     return {
       action: 'allow',
       neverClampExtBypassed: true,
@@ -645,7 +615,6 @@ export function evaluateShieldReadGuard({
       sliceBytes: targetBytes
     };
   }
-
   if (
     !nearCliff &&
     isStructuredDataPath(absFile) &&
@@ -661,32 +630,36 @@ export function evaluateShieldReadGuard({
       ceilingBytes: NEVER_TRIM_CODE_HARD_CEILING_BYTES
     };
   }
-
-  if (neverClampCodeOffCliff && !nearCliff && isActiveSourceCodePath(absFile) && targetBytes <= codeCeilingBytes) {
+  if (
+    cfg.neverClampCodeOffCliff &&
+    !nearCliff &&
+    isActiveSourceCodePath(absFile) &&
+    targetBytes <= cfg.codeCeilingBytes
+  ) {
     return {
       action: 'allow',
       codeNeverClampBypassed: true,
       neverTrimReason: 'active_source_code_off_cliff',
       fileBytes: stat.size,
       sliceBytes: targetBytes,
-      ceilingBytes: codeCeilingBytes
+      ceilingBytes: cfg.codeCeilingBytes
     };
   }
+  if (targetLineCount < 20) return { action: 'allow', tooShortToClamp: true };
+  return null;
+}
 
-  if (targetLineCount < 20) {
-    return { action: 'allow', tooShortToClamp: true };
-  }
-
+function computeSnappedSliceWindow(absFile, stat, targetSliceLines, nearCliff, isSlicedCheck, cfg) {
   const targetClampBytes = nearCliff
     ? isSlicedCheck
       ? CLIFF_SHIELD_MAX_SLICE_BYTES
       : CLIFF_SHIELD_MAX_UNSLICED_BYTES
-    : Math.min(CLAMP_TARGET_BYTES, cfgMaxBytes);
+    : Math.min(CLAMP_TARGET_BYTES, cfg.cfgMaxBytes);
   const targetClampLines = nearCliff
     ? isSlicedCheck
       ? CLIFF_SHIELD_MAX_SLICE_LINES
       : CLIFF_SHIELD_MAX_UNSLICED_LINES
-    : Math.min(CLAMP_TARGET_LINES, cfgMaxLines);
+    : Math.min(CLAMP_TARGET_LINES, cfg.cfgMaxLines);
   let { clampLimit, clampedBytes } = computeByteBoundedSliceWindow(
     targetSliceLines,
     targetClampBytes,
@@ -711,34 +684,26 @@ export function evaluateShieldReadGuard({
       clampedBytes = Buffer.byteLength(targetSliceLines.slice(0, clampLimit).join('\n'), 'utf8');
     }
   }
-  if (clampLimit >= Math.floor(targetLineCount * 0.8)) {
-    return { action: 'allow', evBypassed: true };
-  }
+  return { clampLimit, clampedBytes, structuralBoundarySnapped, structuralFallback };
+}
 
-  const clampEnd = reqOffset + clampLimit - 1;
-  const compactLandmarks = buildCompactClampLandmarks(rawLines, reqOffset, clampEnd, 900);
-  const clampSavedTokens = Math.max(0, Math.ceil((targetBytes - clampedBytes - compactLandmarks.length) / 4));
-  const rates = resolveModelRateCard({ model: modelId, promptTokens: promptTok + clampSavedTokens, cwd: baseCwd });
-  const clampEv = evaluateClampExpectedValue({
-    clampSavedTokens,
-    filePath: absFile,
-    nearCliff: nearCliff || (!neverClampCodeOffCliff && sightseeingMode),
-    promptTokens: promptTok,
-    rates: rates && !rates.unmappedModel ? rates : {}
-  });
-  if (!clampEv.netPositive) {
-    return { action: 'allow', evBypassed: true, ev: clampEv };
-  }
-
-  const isCode = isActiveSourceCodePath(absFile);
-  const realizedFactor = isCode ? codeRealizationFactor : 1 - MEASURED_REREAD_P_DOC;
-  const realizedClampSavedTokens = Math.max(0, Math.round(clampSavedTokens * realizedFactor));
-  const clampSavedUSD =
-    rates && !rates.unmappedModel && Number.isFinite(rates.inputPer1M)
-      ? Number(((realizedClampSavedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
-      : 0;
-
-  const displayFile = !relFile.startsWith('..') && !path.isAbsolute(relFile) ? relFile : path.basename(absFile);
+function formatBoundedClampReason({
+  displayFile,
+  isSlicedCheck,
+  exceedsLineCap,
+  targetLineCount,
+  maxLines,
+  targetBytes,
+  maxBytes,
+  nearCliff,
+  cliffTokens,
+  sightseeingMode,
+  reqOffset,
+  clampEnd,
+  totalLines,
+  clampedBytes,
+  compactLandmarks
+}) {
   const cliffTag = nearCliff
     ? ` (90% of ${(cliffTokens / 1000).toFixed(0)}k pricing cliff)`
     : sightseeingMode
@@ -759,33 +724,90 @@ export function evaluateShieldReadGuard({
   if (clampEnd < totalLines) unreadParts.push(`L${clampEnd + 1}..L${totalLines}`);
   const unreadSummary = unreadParts.length > 0 ? unreadParts.join(', ') : 'none';
   const landBlock = compactLandmarks ? `\n${compactLandmarks}` : '';
-  const clampReason =
-    `[Burnoff DET-06 Read Clamp] Clamped ${isSlicedCheck ? 'wide slice' : 'unsliced Read'} of ${displayFile} (${capClause}${cliffTag}) ` +
-    `to L${reqOffset}..L${clampEnd} of ${totalLines} lines (~${(clampedBytes / 1024).toFixed(1)} KB; unread: ${unreadSummary}). ` +
-    `Pass offset & limit to inspect remaining sections.${landBlock}`;
+  return {
+    triggerReason,
+    clampReason:
+      `[Burnoff DET-06 Read Clamp] Clamped ${isSlicedCheck ? 'wide slice' : 'unsliced Read'} of ${displayFile} (${capClause}${cliffTag}) ` +
+      `to L${reqOffset}..L${clampEnd} of ${totalLines} lines (~${(clampedBytes / 1024).toFixed(1)} KB; unread: ${unreadSummary}). ` +
+      `Pass offset & limit to inspect remaining sections.${landBlock}`
+  };
+}
 
-  if (recordLedger) {
-    const clampDedupeHash = crypto
-      .createHash('sha256')
-      .update(`${absFile}:${reqOffset}:${clampLimit}:${stat.mtimeMs}`)
-      .digest('hex')
-      .slice(0, 16);
-    recordInterventionSavings(
-      {
-        sessionId,
-        cwd: baseCwd,
-        category: 'BOUNDED_READ_ENFORCED',
-        modelId,
-        savedTokens: realizedClampSavedTokens,
-        rawClampedTokens: clampSavedTokens,
-        rereadDiscountApplied: Number((1 - realizedFactor).toFixed(2)),
-        savedUSD: clampSavedUSD,
-        dedupeId: `clamp:${clampDedupeHash}`,
-        detail: `Clamped read of ${displayFile} (${reqOffset}..${clampEnd} of ${totalLines} lines)`
-      },
-      { cwd: baseCwd, skipFsync: true, ...(homeDir ? { homeDir } : {}), ...(ledgerPath ? { ledgerPath } : {}) }
-    );
-  }
+function buildBoundedClampVerdict({
+  absFile,
+  relFile,
+  stat,
+  rawLines,
+  targetSliceLines,
+  targetLineCount,
+  targetBytes,
+  totalLines,
+  isSlicedCheck,
+  reqOffset,
+  maxLines,
+  maxBytes,
+  exceedsLineCap,
+  nearCliff,
+  cliffTokens,
+  sightseeingMode,
+  cfg,
+  sharedLedgerArgs
+}) {
+  const { clampLimit, clampedBytes, structuralBoundarySnapped, structuralFallback } = computeSnappedSliceWindow(
+    absFile,
+    stat,
+    targetSliceLines,
+    nearCliff,
+    isSlicedCheck,
+    cfg
+  );
+  if (clampLimit >= Math.floor(targetLineCount * 0.8)) return { action: 'allow', evBypassed: true };
+
+  const clampEnd = reqOffset + clampLimit - 1;
+  const compactLandmarks = buildCompactClampLandmarks(rawLines, reqOffset, clampEnd, 900);
+  const clampSavedTokens = Math.max(0, Math.ceil((targetBytes - clampedBytes - compactLandmarks.length) / 4));
+  const { baseCwd, modelId, promptTok } = sharedLedgerArgs;
+  const rates = resolveModelRateCard({ model: modelId, promptTokens: promptTok + clampSavedTokens, cwd: baseCwd });
+  const clampEv = evaluateClampExpectedValue({
+    clampSavedTokens,
+    filePath: absFile,
+    nearCliff: nearCliff || (!cfg.neverClampCodeOffCliff && sightseeingMode),
+    promptTokens: promptTok,
+    rates: rates && !rates.unmappedModel ? rates : {}
+  });
+  if (!clampEv.netPositive) return { action: 'allow', evBypassed: true, ev: clampEv };
+
+  const realizedFactor = isActiveSourceCodePath(absFile) ? cfg.codeRealizationFactor : 1 - MEASURED_REREAD_P_DOC;
+  const realizedClampSavedTokens = Math.max(0, Math.round(clampSavedTokens * realizedFactor));
+  const displayFile = formatDisplayFile(relFile, absFile);
+  const clampSavedUSD = recordReadClampSavings({
+    ...sharedLedgerArgs,
+    providedRates: rates,
+    savedTokens: realizedClampSavedTokens,
+    rawClampedTokens: clampSavedTokens,
+    rereadDiscountApplied: Number((1 - realizedFactor).toFixed(2)),
+    dedupePrefix: 'clamp',
+    dedupeKey: `${absFile}:${reqOffset}:${clampLimit}:${stat.mtimeMs}`,
+    detail: `Clamped read of ${displayFile} (${reqOffset}..${clampEnd} of ${totalLines} lines)`
+  });
+
+  const { triggerReason, clampReason } = formatBoundedClampReason({
+    displayFile,
+    isSlicedCheck,
+    exceedsLineCap,
+    targetLineCount,
+    maxLines,
+    targetBytes,
+    maxBytes,
+    nearCliff,
+    cliffTokens,
+    sightseeingMode,
+    reqOffset,
+    clampEnd,
+    totalLines,
+    clampedBytes,
+    compactLandmarks
+  });
 
   return {
     action: 'clamp',
@@ -809,6 +831,212 @@ export function evaluateShieldReadGuard({
     savedUSD: clampSavedUSD,
     ev: clampEv
   };
+}
+
+function evaluateStandardFileClamp({
+  absFile,
+  relFile,
+  stat,
+  isSlicedCheck,
+  reqOffset,
+  reqLimit,
+  maxLines,
+  maxBytes,
+  nearCliff,
+  cliffTokens,
+  sightseeingMode,
+  cfg,
+  sharedLedgerArgs
+}) {
+  let rawText;
+  try {
+    rawText = fs.readFileSync(absFile, 'utf8');
+  } catch (readErr) {
+    void readErr; // ignore: unreadable file falls back to allow
+    return { action: 'allow' };
+  }
+  if (rawText.includes('\0')) return { action: 'allow' };
+
+  const rawLines = rawText.length === 0 ? [] : rawText.replace(/\r\n/g, '\n').split('\n');
+  const totalLines = rawLines.length;
+  const targetSliceLines = isSlicedCheck
+    ? rawLines.slice(reqOffset - 1, reqLimit ? reqOffset - 1 + reqLimit : rawLines.length)
+    : rawLines;
+  const targetLineCount = targetSliceLines.length;
+  const targetBytes = isSlicedCheck ? Buffer.byteLength(targetSliceLines.join('\n'), 'utf8') : stat.size;
+  const exceedsLineCap = targetLineCount > maxLines;
+  if (!exceedsLineCap && targetBytes <= maxBytes) return { action: 'allow' };
+
+  return (
+    evaluateMinifiedBundleDeny({
+      absFile,
+      relFile,
+      stat,
+      targetSliceLines,
+      targetLineCount,
+      targetBytes,
+      maxBytes,
+      sharedLedgerArgs
+    }) ||
+    evaluateLockfileClamp({
+      absFile,
+      relFile,
+      stat,
+      isSlicedCheck,
+      targetSliceLines,
+      targetLineCount,
+      targetBytes,
+      totalLines,
+      maxLines,
+      maxBytes,
+      nearCliff,
+      sharedLedgerArgs
+    }) ||
+    checkNeverClampBypass({ absFile, stat, targetBytes, targetLineCount, nearCliff, cfg }) ||
+    buildBoundedClampVerdict({
+      absFile,
+      relFile,
+      stat,
+      rawLines,
+      targetSliceLines,
+      targetLineCount,
+      targetBytes,
+      totalLines,
+      isSlicedCheck,
+      reqOffset,
+      maxLines,
+      maxBytes,
+      exceedsLineCap,
+      nearCliff,
+      cliffTokens,
+      sightseeingMode,
+      cfg,
+      sharedLedgerArgs
+    })
+  );
+}
+
+function resolveShieldPathAndRates({
+  filePath,
+  cwd,
+  homeDir,
+  modelId,
+  currentPromptTokens,
+  providedPolicy,
+  shieldConfig,
+  forceActive
+}) {
+  const rawTarget = String(filePath || '').trim();
+  if (!rawTarget || rawTarget.endsWith('.index.md') || isBurnoffArtifactPath(rawTarget)) return null;
+
+  const baseCwd = path.resolve(cwd || process.cwd());
+  const absFile = path.isAbsolute(rawTarget) ? path.resolve(rawTarget) : path.resolve(baseCwd, rawTarget);
+  const relFile = path.relative(baseCwd, absFile).replace(/\\/g, '/');
+  if (isBurnoffArtifactPath(absFile) || isBurnoffArtifactPath(relFile)) return null;
+
+  const cfg = resolveShieldReadPolicy(baseCwd, absFile, providedPolicy, shieldConfig, forceActive);
+  const promptTok = Math.max(0, Number(currentPromptTokens) || 0);
+  const baseRates =
+    promptTok > 0 ? resolveModelRateCard({ model: modelId, promptTokens: promptTok, cwd: baseCwd, homeDir }) : null;
+  const cliffTokens = baseRates?.cliffThresholdTokens ? Number(baseRates.cliffThresholdTokens) : 0;
+  const nearCliff = cliffTokens > 0 && promptTok >= Math.floor(cliffTokens * 0.9);
+  if ((!cfg.enabled && !nearCliff) || !fs.existsSync(absFile)) return null;
+
+  return { baseCwd, absFile, relFile, cfg, promptTok, baseRates, cliffTokens, nearCliff };
+}
+
+function resolveRequestedSliceBounds(hasSliceBounds, hasExplicitDimensions, sliceOffset, sliceLimit) {
+  const isSlicedCheck = Boolean(hasSliceBounds && hasExplicitDimensions);
+  const reqOffset = isSlicedCheck ? Math.max(1, Math.floor(Number(sliceOffset) || 1)) : 1;
+  const reqLimitNum = Number(sliceLimit);
+  const reqLimit = isSlicedCheck && Number.isFinite(reqLimitNum) && reqLimitNum > 0 ? Math.floor(reqLimitNum) : null;
+  return { isSlicedCheck, reqOffset, reqLimit };
+}
+
+/**
+ * Evaluates an incoming `Read` call for bounded-read clamping (`updatedInput`) and OOM protection.
+ */
+export function evaluateShieldReadGuard({
+  sessionId = 'default',
+  cwd = process.cwd(),
+  homeDir,
+  filePath = '',
+  hasSliceBounds = false,
+  sliceOffset = null,
+  sliceLimit = null,
+  currentPromptTokens = 0,
+  modelId = 'claude-sonnet-5-5',
+  policy: providedPolicy = null,
+  shieldConfig = null,
+  forceActive = false,
+  sightseeingMode = false,
+  recordLedger = true,
+  ledgerPath
+} = {}) {
+  const hasExplicitDimensions = sliceOffset !== null || sliceLimit !== null;
+  if (hasSliceBounds && !hasExplicitDimensions) return { action: 'allow' };
+
+  const targetCtx = resolveShieldPathAndRates({
+    filePath,
+    cwd,
+    homeDir,
+    modelId,
+    currentPromptTokens,
+    providedPolicy,
+    shieldConfig,
+    forceActive
+  });
+  if (!targetCtx) return { action: 'allow' };
+
+  const { baseCwd, absFile, relFile, cfg, promptTok, baseRates, cliffTokens, nearCliff } = targetCtx;
+  let stat;
+  try {
+    stat = fs.statSync(absFile);
+  } catch (err) {
+    void err; // ignore: unreadable file stat falls back to allow
+    return { action: 'allow' };
+  }
+  if (!stat.isFile() || stat.size < 1024) return { action: 'allow' };
+
+  const { isSlicedCheck, reqOffset, reqLimit } = resolveRequestedSliceBounds(
+    hasSliceBounds,
+    hasExplicitDimensions,
+    sliceOffset,
+    sliceLimit
+  );
+  const { maxLines, maxBytes } = resolveSliceCaps(isSlicedCheck, nearCliff, shieldConfig, cfg);
+  const sharedLedgerArgs = { recordLedger, sessionId, baseCwd, homeDir, ledgerPath, modelId, promptTok, baseRates };
+
+  if (stat.size > cfg.headProbeMaxBytes) {
+    return evaluateHugeFileHeadProbe({
+      absFile,
+      relFile,
+      stat,
+      isSlicedCheck,
+      reqOffset,
+      reqLimit,
+      maxLines,
+      maxBytes,
+      nearCliff,
+      cfg,
+      sharedLedgerArgs
+    });
+  }
+  return evaluateStandardFileClamp({
+    absFile,
+    relFile,
+    stat,
+    isSlicedCheck,
+    reqOffset,
+    reqLimit,
+    maxLines,
+    maxBytes,
+    nearCliff,
+    cliffTokens,
+    sightseeingMode,
+    cfg,
+    sharedLedgerArgs
+  });
 }
 
 export function getReadSnapFilePath(baseCwd, sessionId = 'default', options = {}) {

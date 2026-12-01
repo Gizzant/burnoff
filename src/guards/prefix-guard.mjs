@@ -712,312 +712,294 @@ export function evaluatePreCliffAlarm({ model = '', promptTokens = 0, policy = n
   return { finding: null, nextCliffStage: prevStage };
 }
 
-/**
- * Evaluates mid-session prompt-prefix integrity across MCP/toolset mutations,
- * model/effort switches (including A->B->A router ping-pong), history slicing/truncation,
- * long-context pricing cliffs (`BO-CLF-01`), OpenAI TPM velocity (`BO-TPM-01`), and thinking spend (`BO-THK-01`).
- */
-export function evaluatePrefixIntegrity({
-  event = {},
-  prior = null,
-  policy = null,
-  cwd = '',
-  homeDir = '',
-  effectiveTtlMs = 300_000,
-  nowMs = Date.now(),
-  explicitModel = '',
-  explicitEffort = '',
-  isSubagent = false,
-  env = undefined
-} = {}) {
-  const mcpFingerprint = computeMcpConfigFingerprint(cwd, homeDir);
-  const denyFingerprint = computeDenyToolRulesFingerprint(cwd, homeDir);
-  const pluginToolsetFingerprint = computePluginToolsetFingerprint(cwd, homeDir);
-  const thinkingConfigFingerprint = computeThinkingConfigFingerprint({ cwd, homeDir, env });
-  const normalizedCwd = normalizeCwdKey(cwd);
+function hasPriorTurnState(prior) {
+  if (!prior) return false;
+  if (
+    Number(prior.promptCount || 0) >= 1 ||
+    Number(prior.lastTurnAtMs || 0) > 0 ||
+    Number(prior.lastPromptTokens || 0) > 0
+  ) {
+    return true;
+  }
+  return Boolean(
+    prior.lastModel ||
+    prior.lastMcpFingerprint ||
+    prior.lastDenyRulesFingerprint ||
+    prior.lastFastMode ||
+    prior.lastPluginToolsetFingerprint ||
+    prior.lastThinkingConfigFingerprint ||
+    prior.lastCwd
+  );
+}
+
+function resolvePrefixElapsedMs(event, prior, nowMs) {
+  const explicitIdleMs = Number(event.idle_ms ?? event.idleMs);
+  if (Number.isFinite(explicitIdleMs)) return Math.max(0, explicitIdleMs);
+  return prior?.lastTurnAtMs ? Math.max(0, nowMs - Number(prior.lastTurnAtMs)) : 0;
+}
+
+function collectPrefixContext({
+  event,
+  prior,
+  cwd,
+  homeDir,
+  effectiveTtlMs,
+  nowMs,
+  explicitModel,
+  explicitEffort,
+  isSubagent,
+  env
+}) {
   const transcriptPath = String(event.transcript_path || event.transcriptPath || '').trim();
   const incomingFastMode = resolveObservedFastMode(event, { cwd, homeDir, transcriptPath });
-  const toolsetHash = String(event.toolsetHash || event.toolset_hash || '').trim();
   const incomingModel = isSubagent ? '' : resolveModel(event, explicitModel);
   const incomingEffort = isSubagent ? '' : resolveEffort(event, explicitEffort, env);
   const effectiveModel = incomingModel || String(prior?.lastModel || '');
   const effectiveEffort = incomingEffort || String(prior?.lastEffort || '');
-  const incomingStreamKey = incomingModel || incomingEffort ? `${effectiveModel}|${effectiveEffort}` : '';
-
-  const hasPriorTurn = Boolean(
-    prior &&
-    (Number(prior.promptCount || 0) >= 1 ||
-      Number(prior.lastTurnAtMs || 0) > 0 ||
-      prior.lastModel ||
-      prior.lastMcpFingerprint ||
-      prior.lastDenyRulesFingerprint ||
-      prior.lastFastMode ||
-      prior.lastPluginToolsetFingerprint ||
-      prior.lastThinkingConfigFingerprint ||
-      prior.lastCwd ||
-      Number(prior.lastPromptTokens || 0) > 0)
-  );
-
-  const explicitIdleMs = Number(event.idle_ms ?? event.idleMs);
-  const elapsedMs = Number.isFinite(explicitIdleMs)
-    ? Math.max(0, explicitIdleMs)
-    : prior?.lastTurnAtMs
-      ? Math.max(0, nowMs - Number(prior.lastTurnAtMs))
-      : 0;
-  const isIdleExpired = elapsedMs > effectiveTtlMs;
-
-  const findings = [];
-  let toolsetChanged = false;
-  let modelChanged = false;
-  let effortChanged = false;
-  let effortSwitchPreservesCache = false;
-  let fastModeChanged = false;
   const fastCompactionReset = Boolean(event.hadCompactionBefore || event.isCompactionBoundary);
   // Legacy snapshots predate `fastHeaderSent`; a prior 'fast' turn means the header was already sent.
   const fastHeaderSentBefore =
     !fastCompactionReset &&
     (prior?.fastHeaderSent === true || (prior?.fastHeaderSent === undefined && prior?.lastFastMode === 'fast'));
-  const nextFastHeaderSent = fastHeaderSentBefore || incomingFastMode === 'fast';
-  let thinkingConfigChanged = false;
 
-  // 1. MCP / Toolset / Plugin / CWD mid-session change (BO-MOD-02)
-  if (hasPriorTurn) {
-    toolsetChanged = Boolean(
-      event.hadToolsetChange === true ||
-      event.hadMcpReload === true ||
-      (toolsetHash && prior.lastToolsetHash && toolsetHash !== prior.lastToolsetHash) ||
-      (mcpFingerprint && prior.lastMcpFingerprint && mcpFingerprint !== prior.lastMcpFingerprint)
-    );
-    if (toolsetChanged) {
-      findings.push({
-        detectorId: 'BO-MOD-02',
-        subType: 'MID_SESSION_TOOLSET_CHANGE',
-        reason:
-          '[Burnoff BO-MOD-02 Mid-Session Prefix Invalidation] MCP/toolset configuration changed mid-session, ' +
-          'invalidating the cached prompt prefix. Queue toolset changes between sessions or after /compact.'
-      });
-    }
+  return {
+    cwd,
+    homeDir,
+    env,
+    mcpFingerprint: computeMcpConfigFingerprint(cwd, homeDir),
+    denyFingerprint: computeDenyToolRulesFingerprint(cwd, homeDir),
+    pluginToolsetFingerprint: computePluginToolsetFingerprint(cwd, homeDir),
+    thinkingConfigFingerprint: computeThinkingConfigFingerprint({ cwd, homeDir, env }),
+    normalizedCwd: normalizeCwdKey(cwd),
+    transcriptPath,
+    incomingFastMode,
+    toolsetHash: String(event.toolsetHash || event.toolset_hash || '').trim(),
+    incomingModel,
+    incomingEffort,
+    effectiveModel,
+    effectiveEffort,
+    incomingStreamKey: incomingModel || incomingEffort ? `${effectiveModel}|${effectiveEffort}` : '',
+    hasPriorTurn: hasPriorTurnState(prior),
+    isIdleExpired: resolvePrefixElapsedMs(event, prior, nowMs) > effectiveTtlMs,
+    fastCompactionReset,
+    fastHeaderSentBefore,
+    nextFastHeaderSent: fastHeaderSentBefore || incomingFastMode === 'fast'
+  };
+}
 
-    const denyRulesChanged = Boolean(
-      typeof prior.lastDenyRulesFingerprint === 'string' &&
-      prior.lastDenyRulesFingerprint !== '' &&
-      denyFingerprint !== prior.lastDenyRulesFingerprint
-    );
-    if (denyRulesChanged && isEagerToolLoadingActive({ cwd, homeDir, env })) {
-      toolsetChanged = true;
-      findings.push({
-        detectorId: 'BO-MOD-02',
-        subType: 'DENY_RULE_TOOLSET_CHANGE',
-        reason:
-          '[Burnoff BO-MOD-02 Mid-Session Prefix Invalidation] Bare-tool permissions.deny rules changed mid-session while eager tool loading is active, mutating the tool definitions array and invalidating the cached prompt prefix. Queue bare-tool deny edits between sessions or keep ToolSearch deferral enabled.'
-      });
-    }
-
-    const pluginToolsetChanged = Boolean(
-      typeof prior.lastPluginToolsetFingerprint === 'string' &&
-      prior.lastPluginToolsetFingerprint !== '' &&
-      pluginToolsetFingerprint !== prior.lastPluginToolsetFingerprint
-    );
-    if (pluginToolsetChanged) {
-      toolsetChanged = true;
-      findings.push({
-        detectorId: 'BO-MOD-02',
-        subType: 'MCP_PLUGIN_TOGGLE',
-        reason:
-          '[Burnoff BO-MOD-02 Mid-Session Plugin Toggle] Enabled MCP/LSP plugins changed mid-session (e.g., plugin enable/disable or /reload-plugins --force), mutating the tool definitions array and invalidating the cached prompt prefix. Queue MCP/LSP plugin changes between sessions or after /compact.'
-      });
-    }
-
-    const cwdMoved = Boolean(
-      normalizedCwd && typeof prior.lastCwd === 'string' && prior.lastCwd !== '' && normalizedCwd !== prior.lastCwd
-    );
-    if (cwdMoved) {
-      toolsetChanged = true;
-      findings.push({
-        detectorId: 'BO-MOD-02',
-        subType: 'CWD_SESSION_MOVE',
-        reason: `[Burnoff BO-MOD-02 Mid-Session Working Directory Move] Session working directory changed (${prior.lastCwd} -> ${normalizedCwd}, e.g., /cd), which can load project-scoped plugins/.mcp.json and invalidate the cached prompt prefix. Start a fresh session when switching repositories.`
-      });
-    }
+function checkToolsetAndCwdMutations(ctx, prior, event, findings) {
+  if (!ctx.hasPriorTurn) return false;
+  let toolsetChanged = Boolean(
+    event.hadToolsetChange === true ||
+    event.hadMcpReload === true ||
+    (ctx.toolsetHash && prior.lastToolsetHash && ctx.toolsetHash !== prior.lastToolsetHash) ||
+    (ctx.mcpFingerprint && prior.lastMcpFingerprint && ctx.mcpFingerprint !== prior.lastMcpFingerprint)
+  );
+  if (toolsetChanged) {
+    findings.push({
+      detectorId: 'BO-MOD-02',
+      subType: 'MID_SESSION_TOOLSET_CHANGE',
+      reason:
+        '[Burnoff BO-MOD-02 Mid-Session Prefix Invalidation] MCP/toolset configuration changed mid-session, ' +
+        'invalidating the cached prompt prefix. Queue toolset changes between sessions or after /compact.'
+    });
   }
 
-  // 2. Model/Effort switch & A->B->A Router Ping-Pong (BO-MOD-02)
+  const denyChanged = Boolean(prior.lastDenyRulesFingerprint && ctx.denyFingerprint !== prior.lastDenyRulesFingerprint);
+  if (denyChanged && isEagerToolLoadingActive({ cwd: ctx.cwd, homeDir: ctx.homeDir, env: ctx.env })) {
+    toolsetChanged = true;
+    findings.push({
+      detectorId: 'BO-MOD-02',
+      subType: 'DENY_RULE_TOOLSET_CHANGE',
+      reason:
+        '[Burnoff BO-MOD-02 Mid-Session Prefix Invalidation] Bare-tool permissions.deny rules changed mid-session while eager tool loading is active, mutating the tool definitions array and invalidating the cached prompt prefix. Queue bare-tool deny edits between sessions or keep ToolSearch deferral enabled.'
+    });
+  }
+
+  if (prior.lastPluginToolsetFingerprint && ctx.pluginToolsetFingerprint !== prior.lastPluginToolsetFingerprint) {
+    toolsetChanged = true;
+    findings.push({
+      detectorId: 'BO-MOD-02',
+      subType: 'MCP_PLUGIN_TOGGLE',
+      reason:
+        '[Burnoff BO-MOD-02 Mid-Session Plugin Toggle] Enabled MCP/LSP plugins changed mid-session (e.g., plugin enable/disable or /reload-plugins --force), mutating the tool definitions array and invalidating the cached prompt prefix. Queue MCP/LSP plugin changes between sessions or after /compact.'
+    });
+  }
+
+  if (ctx.normalizedCwd && prior.lastCwd && ctx.normalizedCwd !== prior.lastCwd) {
+    toolsetChanged = true;
+    findings.push({
+      detectorId: 'BO-MOD-02',
+      subType: 'CWD_SESSION_MOVE',
+      reason: `[Burnoff BO-MOD-02 Mid-Session Working Directory Move] Session working directory changed (${prior.lastCwd} -> ${ctx.normalizedCwd}, e.g., /cd), which can load project-scoped plugins/.mcp.json and invalidate the cached prompt prefix. Start a fresh session when switching repositories.`
+    });
+  }
+  return toolsetChanged;
+}
+
+function checkModelEffortAndRecent(ctx, prior, findings) {
   const prevRecentModels = Array.isArray(prior?.recentModels) ? [...prior.recentModels] : [];
-  if (hasPriorTurn) {
-    modelChanged = Boolean(incomingModel && prior.lastModel && incomingModel !== prior.lastModel);
-    effortChanged = Boolean(incomingEffort && prior.lastEffort && incomingEffort !== prior.lastEffort);
+  let modelChanged = false;
+  let effortChanged = false;
+  let effortSwitchPreservesCache = false;
+
+  if (ctx.hasPriorTurn) {
+    modelChanged = Boolean(ctx.incomingModel && prior.lastModel && ctx.incomingModel !== prior.lastModel);
+    effortChanged = Boolean(ctx.incomingEffort && prior.lastEffort && ctx.incomingEffort !== prior.lastEffort);
     // 5.5-generation / Fable 5.1+ models on first-party API keep the cache warm across effort-only
     // changes, so those must not raise a cache-invalidation warning (state is still updated).
-    const effortOnlyChange = effortChanged && !modelChanged;
-    effortSwitchPreservesCache = effortOnlyChange && effortChangePreservesCache({ model: effectiveModel, env });
+    effortSwitchPreservesCache =
+      effortChanged && !modelChanged && effortChangePreservesCache({ model: ctx.effectiveModel, env: ctx.env });
     if (modelChanged || (effortChanged && !effortSwitchPreservesCache)) {
       const priorNonAdjacent = prevRecentModels.length > 1 ? prevRecentModels.slice(0, -1) : [];
       const isPingPong = Boolean(
-        incomingStreamKey && priorNonAdjacent.some((entry) => entry?.streamKey === incomingStreamKey)
+        ctx.incomingStreamKey && priorNonAdjacent.some((e) => e?.streamKey === ctx.incomingStreamKey)
       );
       const fromLabel = `${prior.lastModel || 'current'}/${prior.lastEffort || 'default'}`;
-      const toLabel = `${effectiveModel || 'current'}/${effectiveEffort || 'default'}`;
-      if (isPingPong) {
-        findings.push({
-          detectorId: 'BO-MOD-02',
-          subType: 'MODEL_ROUTER_PING_PONG',
-          reason:
-            `[Burnoff BO-MOD-02 Model Router Ping-Pong] Mid-thread A->B->A model/effort detour (${fromLabel} -> ${toLabel}) ` +
-            'invalidated cached prefix. Use a subagent for side questions instead of switching models mid-thread.'
-        });
-      } else {
-        findings.push({
-          detectorId: 'BO-MOD-02',
-          subType: 'MID_SESSION_MODEL_EFFORT_SWITCH',
-          reason:
-            `[Burnoff BO-MOD-02 Mid-Session Prefix Invalidation] Model/effort switched mid-session (${fromLabel} -> ${toLabel}), ` +
-            'invalidating cached prompt prefix. Route side checks to a subagent or fresh thread.'
-        });
-      }
+      const toLabel = `${ctx.effectiveModel || 'current'}/${ctx.effectiveEffort || 'default'}`;
+      findings.push(
+        isPingPong
+          ? {
+              detectorId: 'BO-MOD-02',
+              subType: 'MODEL_ROUTER_PING_PONG',
+              reason:
+                `[Burnoff BO-MOD-02 Model Router Ping-Pong] Mid-thread A->B->A model/effort detour (${fromLabel} -> ${toLabel}) ` +
+                'invalidated cached prefix. Use a subagent for side questions instead of switching models mid-thread.'
+            }
+          : {
+              detectorId: 'BO-MOD-02',
+              subType: 'MID_SESSION_MODEL_EFFORT_SWITCH',
+              reason:
+                `[Burnoff BO-MOD-02 Mid-Session Prefix Invalidation] Model/effort switched mid-session (${fromLabel} -> ${toLabel}), ` +
+                'invalidating cached prompt prefix. Route side checks to a subagent or fresh thread.'
+            }
+      );
     }
   }
 
   const nextRecentModels = [...prevRecentModels];
-  if (incomingStreamKey) {
+  if (ctx.incomingStreamKey) {
     const lastEntry = nextRecentModels[nextRecentModels.length - 1];
-    if (!lastEntry || lastEntry.streamKey !== incomingStreamKey) {
+    if (!lastEntry || lastEntry.streamKey !== ctx.incomingStreamKey) {
       nextRecentModels.push({
-        model: effectiveModel,
-        effort: effectiveEffort,
-        streamKey: incomingStreamKey
+        model: ctx.effectiveModel,
+        effort: ctx.effectiveEffort,
+        streamKey: ctx.incomingStreamKey
       });
     }
   }
-  const boundedRecentModels = nextRecentModels.slice(-4);
+  return { modelChanged, effortChanged, effortSwitchPreservesCache, boundedRecentModels: nextRecentModels.slice(-4) };
+}
 
-  // 2b. Fast mode & Thinking config switches (BO-MOD-02)
-  if (hasPriorTurn) {
-    // Claude Code sends the fast-mode header from the first fast turn onward and keeps it for the rest of
-    // the conversation; later off/on toggles only vary the speed setting, which is not part of the cache key.
-    // Only the first activation (per conversation / compaction epoch) invalidates the cached prefix.
-    if (
-      incomingFastMode === 'fast' &&
-      prior.lastFastMode === 'standard' &&
-      !fastHeaderSentBefore &&
-      !fastCompactionReset
-    ) {
-      fastModeChanged = true;
-      findings.push({
-        detectorId: 'BO-MOD-02',
-        subType: 'FAST_MODE_HEADER_SWITCH',
-        reason:
-          '[Burnoff BO-MOD-02 Fast Mode First Activation] Fast mode was enabled for the first time mid-session, adding the fast-mode request header to the cache key; ' +
-          'this turn rebuilds the cached prefix at fast-mode rates. Later off/on toggles keep the cache. Enable /fast at the start of a session to avoid the rebuild.'
-      });
-    }
+function checkFastAndThinkingConfig(ctx, prior, findings) {
+  let fastModeChanged = false;
+  let thinkingConfigChanged = false;
+  if (!ctx.hasPriorTurn) return { fastModeChanged, thinkingConfigChanged };
 
-    if (
-      typeof prior.lastThinkingConfigFingerprint === 'string' &&
-      prior.lastThinkingConfigFingerprint !== '' &&
-      thinkingConfigFingerprint !== prior.lastThinkingConfigFingerprint
-    ) {
-      thinkingConfigChanged = true;
-      findings.push({
-        detectorId: 'BO-MOD-02',
-        subType: 'THINKING_CONFIG_SWITCH',
-        reason: `[Burnoff BO-MOD-02 Thinking Config Toggle] Thinking configuration changed mid-session (${prior.lastThinkingConfigFingerprint} -> ${thinkingConfigFingerprint}; alwaysThinkingEnabled / MAX_THINKING_TOKENS), invalidating the cached prompt prefix. Change thinking settings between sessions or after /compact.`
-      });
-    }
-  }
-
-  // 3. Mid-History Mutation / Sliding-Window Front-Slice / Resume Cache Rebuild (BO-PFX-01)
-  const u = extractUsageMetrics(event);
-  const isPendingResume = Boolean(prior?.pendingResumeCheck || event.hadResumeBefore || event.resumedFromSession);
   if (
-    hasPriorTurn &&
-    !isIdleExpired &&
-    !event.hadCompactionBefore &&
-    !event.isCompactionBoundary &&
-    !modelChanged &&
-    (!effortChanged || effortSwitchPreservesCache) &&
-    !toolsetChanged &&
-    !fastModeChanged &&
-    !thinkingConfigChanged
+    ctx.incomingFastMode === 'fast' &&
+    prior.lastFastMode === 'standard' &&
+    !ctx.fastHeaderSentBefore &&
+    !ctx.fastCompactionReset
   ) {
-    const prevPrompt = Number(prior.lastPromptTokens || 0);
-    const prevCacheRead = Number(prior.lastCacheReadTokens || 0);
-    const rebuildTok = u.cacheCreation + u.uncached;
-    const standardColdRebuild =
-      prevPrompt >= 10_000 &&
-      prevCacheRead >= 4096 &&
-      u.promptTokens >= 10_000 &&
-      u.cacheRead < prevPrompt * 0.5 &&
-      rebuildTok >= 10_000;
-    const resumeColdRebuild =
-      isPendingResume && prevPrompt >= 10_000 && u.promptTokens >= 10_000 && u.cacheRead === 0 && rebuildTok >= 10_000;
-    if (standardColdRebuild || resumeColdRebuild) {
-      if (isPendingResume) {
-        findings.push({
-          detectorId: 'BO-PFX-01',
-          subType: 'RESUME_CACHE_REBUILD',
-          reason:
-            `[Burnoff BO-PFX-01 Resume Cache Rebuild] Session resumed (--resume/--continue) inside the prompt-cache TTL but rebuilt ` +
-            `~${rebuildTok.toLocaleString('en-US')} tok cold (${u.cacheRead.toLocaleString('en-US')} matched of prior ` +
-            `~${prevPrompt.toLocaleString('en-US')} tok; see Claude Code #42338). Avoid exit+resume cycles during warm sessions, or use /handoff + /clear.`
-        });
-      } else if (u.cacheRead === 0) {
-        findings.push({
-          detectorId: 'BO-PFX-01',
-          subType: 'FRONT_SLICE_HISTORY_MUTATION',
-          reason:
-            `[Burnoff BO-PFX-01 Sliding-Window Front-Slice Detected] 0 matched prefix tokens of prior ` +
-            `~${prevPrompt.toLocaleString('en-US')} tok (~${rebuildTok.toLocaleString('en-US')} tok cold rebuild). ` +
-            'Avoid dropping oldest messages mid-thread; use /compact or start a clean session.'
-        });
-      } else {
-        const pct = ((u.cacheRead / prevPrompt) * 100).toFixed(1);
-        findings.push({
-          detectorId: 'BO-PFX-01',
-          subType: 'MID_HISTORY_MUTATION',
-          reason:
-            `[Burnoff BO-PFX-01 Mid-History Prefix Mutation] Matched prefix dropped to ` +
-            `~${u.cacheRead.toLocaleString('en-US')} tok (${pct}% of prior ~${prevPrompt.toLocaleString('en-US')} tok; ` +
-            `~${rebuildTok.toLocaleString('en-US')} tok rebuild). Avoid editing or pruning earlier messages mid-session.`
-        });
-      }
-    }
+    fastModeChanged = true;
+    findings.push({
+      detectorId: 'BO-MOD-02',
+      subType: 'FAST_MODE_HEADER_SWITCH',
+      reason:
+        '[Burnoff BO-MOD-02 Fast Mode First Activation] Fast mode was enabled for the first time mid-session, adding the fast-mode request header to the cache key; ' +
+        'this turn rebuilds the cached prefix at fast-mode rates. Later off/on toggles keep the cache. Enable /fast at the start of a session to avoid the rebuild.'
+    });
   }
-
-  // 4. Long-context pricing pre-cliff alarm (BO-CLF-01)
-  const cliffEval = evaluatePreCliffAlarm({
-    model: effectiveModel,
-    promptTokens: u.promptTokens,
-    policy,
-    prior
-  });
-  if (cliffEval.finding) {
-    findings.push(cliffEval.finding);
+  if (prior.lastThinkingConfigFingerprint && ctx.thinkingConfigFingerprint !== prior.lastThinkingConfigFingerprint) {
+    thinkingConfigChanged = true;
+    findings.push({
+      detectorId: 'BO-MOD-02',
+      subType: 'THINKING_CONFIG_SWITCH',
+      reason: `[Burnoff BO-MOD-02 Thinking Config Toggle] Thinking configuration changed mid-session (${prior.lastThinkingConfigFingerprint} -> ${ctx.thinkingConfigFingerprint}; alwaysThinkingEnabled / MAX_THINKING_TOKENS), invalidating the cached prompt prefix. Change thinking settings between sessions or after /compact.`
+    });
   }
+  return { fastModeChanged, thinkingConfigChanged };
+}
 
-  // 5. OpenAI TPM velocity advisory (BO-TPM-01): OpenAI counts cached input tokens 100% toward TPM
+function isEligibleForColdRebuildCheck(ctx, flags, event) {
+  if (!ctx.hasPriorTurn || ctx.isIdleExpired || event.hadCompactionBefore || event.isCompactionBoundary) return false;
+  if (flags.modelChanged || flags.toolsetChanged || flags.fastModeChanged || flags.thinkingConfigChanged) return false;
+  return !flags.effortChanged || flags.effortSwitchPreservesCache;
+}
+
+function checkColdPrefixRebuild(u, ctx, prior, event, flags, findings) {
+  if (!isEligibleForColdRebuildCheck(ctx, flags, event)) return;
+
+  const prevPrompt = Number(prior.lastPromptTokens || 0);
+  const prevCacheRead = Number(prior.lastCacheReadTokens || 0);
+  const rebuildTok = u.cacheCreation + u.uncached;
+  if (prevPrompt < 10_000 || u.promptTokens < 10_000 || rebuildTok < 10_000) return;
+
+  const isPendingResume = Boolean(prior?.pendingResumeCheck || event.hadResumeBefore || event.resumedFromSession);
+  const standardCold = prevCacheRead >= 4096 && u.cacheRead < prevPrompt * 0.5;
+  const resumeCold = isPendingResume && u.cacheRead === 0;
+  if (!standardCold && !resumeCold) return;
+
+  if (isPendingResume) {
+    findings.push({
+      detectorId: 'BO-PFX-01',
+      subType: 'RESUME_CACHE_REBUILD',
+      reason:
+        `[Burnoff BO-PFX-01 Resume Cache Rebuild] Session resumed (--resume/--continue) inside the prompt-cache TTL but rebuilt ` +
+        `~${rebuildTok.toLocaleString('en-US')} tok cold (${u.cacheRead.toLocaleString('en-US')} matched of prior ` +
+        `~${prevPrompt.toLocaleString('en-US')} tok; see Claude Code #42338). Avoid exit+resume cycles during warm sessions, or use /handoff + /clear.`
+    });
+  } else if (u.cacheRead === 0) {
+    findings.push({
+      detectorId: 'BO-PFX-01',
+      subType: 'FRONT_SLICE_HISTORY_MUTATION',
+      reason:
+        `[Burnoff BO-PFX-01 Sliding-Window Front-Slice Detected] 0 matched prefix tokens of prior ` +
+        `~${prevPrompt.toLocaleString('en-US')} tok (~${rebuildTok.toLocaleString('en-US')} tok cold rebuild). ` +
+        'Avoid dropping oldest messages mid-thread; use /compact or start a clean session.'
+    });
+  } else {
+    const pct = ((u.cacheRead / prevPrompt) * 100).toFixed(1);
+    findings.push({
+      detectorId: 'BO-PFX-01',
+      subType: 'MID_HISTORY_MUTATION',
+      reason:
+        `[Burnoff BO-PFX-01 Mid-History Prefix Mutation] Matched prefix dropped to ` +
+        `~${u.cacheRead.toLocaleString('en-US')} tok (${pct}% of prior ~${prevPrompt.toLocaleString('en-US')} tok; ` +
+        `~${rebuildTok.toLocaleString('en-US')} tok rebuild). Avoid editing or pruning earlier messages mid-session.`
+    });
+  }
+}
+
+function checkOpenAiTpmVelocity(effectiveModel, u, prior, policy, nowMs, findings) {
   let nextOpenAiEvents = Array.isArray(prior?.recentOpenAiInputEvents)
     ? prior.recentOpenAiInputEvents.filter((e) => e && Number.isFinite(Number(e.ts)) && nowMs - Number(e.ts) <= 60_000)
     : [];
   let lastTpmWarnAtMs = prior?.lastTpmWarnAtMs || null;
-  if (isOpenAiModel(effectiveModel) && u.promptTokens > 0) {
-    nextOpenAiEvents.push({ ts: nowMs, tokens: u.promptTokens });
-    nextOpenAiEvents = nextOpenAiEvents.slice(-32);
-    const rollingTpm = nextOpenAiEvents.reduce((sum, entry) => sum + Math.max(0, Number(entry.tokens || 0)), 0);
-    const tpmWarnThreshold = Math.max(10_000, Number(policy?.guards?.openaiTpmWarnThreshold ?? 150_000));
-    if (rollingTpm >= tpmWarnThreshold && (!lastTpmWarnAtMs || nowMs - Number(lastTpmWarnAtMs) >= 60_000)) {
-      lastTpmWarnAtMs = nowMs;
-      findings.push({
-        detectorId: 'BO-TPM-01',
-        subType: 'OPENAI_TPM_VELOCITY',
-        reason:
-          `[Burnoff BO-TPM-01 OpenAI TPM Velocity Advisory] Rolling 60s input throughput on ${effectiveModel} reached ` +
-          `~${rollingTpm.toLocaleString('en-US')} tok/min (>= ${tpmWarnThreshold.toLocaleString('en-US')} threshold). ` +
-          'OpenAI counts cached input reads 100% toward TPM rate limits (unlike Anthropic ITPM); stagger parallel sweeps/subagents to avoid 429 throttling.'
-      });
-    }
+  if (!isOpenAiModel(effectiveModel) || u.promptTokens <= 0) {
+    return { nextOpenAiEvents, lastTpmWarnAtMs };
   }
 
-  // 6. Thinking/reasoning token spend telemetry (BO-THK-01) without recommending cache-breaking mid-session effort toggles
+  nextOpenAiEvents.push({ ts: nowMs, tokens: u.promptTokens });
+  nextOpenAiEvents = nextOpenAiEvents.slice(-32);
+  const rollingTpm = nextOpenAiEvents.reduce((sum, entry) => sum + Math.max(0, Number(entry.tokens || 0)), 0);
+  const tpmWarnThreshold = Math.max(10_000, Number(policy?.guards?.openaiTpmWarnThreshold ?? 150_000));
+  if (rollingTpm >= tpmWarnThreshold && (!lastTpmWarnAtMs || nowMs - Number(lastTpmWarnAtMs) >= 60_000)) {
+    lastTpmWarnAtMs = nowMs;
+    findings.push({
+      detectorId: 'BO-TPM-01',
+      subType: 'OPENAI_TPM_VELOCITY',
+      reason:
+        `[Burnoff BO-TPM-01 OpenAI TPM Velocity Advisory] Rolling 60s input throughput on ${effectiveModel} reached ` +
+        `~${rollingTpm.toLocaleString('en-US')} tok/min (>= ${tpmWarnThreshold.toLocaleString('en-US')} threshold). ` +
+        'OpenAI counts cached input reads 100% toward TPM rate limits (unlike Anthropic ITPM); stagger parallel sweeps/subagents to avoid 429 throttling.'
+    });
+  }
+  return { nextOpenAiEvents, lastTpmWarnAtMs };
+}
+
+function checkThinkingSpend(effectiveModel, u, prior, policy, nowMs, env, findings) {
   const thinkTurnWarn = Math.max(500, Number(policy?.guards?.thinkingTokensTurnWarn ?? 4000));
   const thinkShareWarn = Number(policy?.guards?.thinkingSpendWarnShare ?? 0.45);
   let lastThinkingWarnAtMs = prior?.lastThinkingWarnAtMs || null;
@@ -1026,11 +1008,12 @@ export function evaluatePrefixIntegrity({
   const thinkShare =
     u.thinkingTokens > 0 && u.outputTokens > 0 ? u.thinkingTokens / Math.max(1, u.thinkingTokens + u.outputTokens) : 0;
   const shareExceeded = u.thinkingTokens >= 2000 && thinkShare >= thinkShareWarn;
-  if (
+  const canWarn =
     u.thinkingTokens > 0 &&
     (u.thinkingTokens >= thinkTurnWarn || failureEscalation || shareExceeded) &&
-    (!lastThinkingWarnAtMs || nowMs - Number(lastThinkingWarnAtMs) >= 120_000)
-  ) {
+    (!lastThinkingWarnAtMs || nowMs - Number(lastThinkingWarnAtMs) >= 120_000);
+
+  if (canWarn) {
     lastThinkingWarnAtMs = nowMs;
     const thinkEffortCacheSafe = effortChangePreservesCache({ model: effectiveModel, env });
     const thinkGuidance = thinkEffortCacheSafe
@@ -1047,87 +1030,104 @@ export function evaluatePrefixIntegrity({
           `(billed at full uncached output rates). ${thinkGuidance}`
     });
   }
+  return lastThinkingWarnAtMs;
+}
 
-  // 7. Custom Gateway Zero-Cache Diagnostic (BO-GW-01)
-  const customGatewayUrl = resolveCustomGatewayBaseUrl({ cwd, homeDir, env });
+function readCustomGatewayObservation(u, event, transcriptPath, lastGatewayTailSig) {
+  if (u.promptTokens > 0 || u.cacheRead > 0 || u.cacheCreation > 0) {
+    return {
+      hasObservedTurn: true,
+      obsPromptTokens: u.promptTokens,
+      obsCacheRead: u.cacheRead,
+      obsCacheCreation: u.cacheCreation,
+      obsHasCacheUsageFields: u.hasCacheUsageFields,
+      obsPromptCacheRequested: event.promptCacheRequested ?? event.message?.promptCacheRequested ?? null,
+      lastGatewayTailSig
+    };
+  }
+  if (transcriptPath) {
+    const tailMeta = readLatestTranscriptTailMeta(transcriptPath);
+    const tailSig = tailMeta
+      ? `${tailMeta.model}|${tailMeta.inputTokens}|${tailMeta.cacheRead}|${tailMeta.cacheCreation}|${tailMeta.stopReason}`
+      : '';
+    const tailTotal = tailMeta ? tailMeta.inputTokens + tailMeta.cacheRead + tailMeta.cacheCreation : 0;
+    if (tailMeta && tailTotal > 0 && tailSig !== lastGatewayTailSig) {
+      return {
+        hasObservedTurn: true,
+        obsPromptTokens: tailTotal,
+        obsCacheRead: tailMeta.cacheRead,
+        obsCacheCreation: tailMeta.cacheCreation,
+        obsHasCacheUsageFields: Boolean(tailMeta.hasCacheUsageFields),
+        obsPromptCacheRequested: tailMeta.promptCacheRequested ?? null,
+        lastGatewayTailSig: tailSig
+      };
+    }
+  }
+  return { hasObservedTurn: false, lastGatewayTailSig };
+}
+
+function checkCustomGatewayZeroCache(u, event, prior, ctx, findings) {
+  const customGatewayUrl = resolveCustomGatewayBaseUrl({ cwd: ctx.cwd, homeDir: ctx.homeDir, env: ctx.env });
   let gatewayZeroCacheStreak = Number(prior?.gatewayZeroCacheStreak || 0);
   let gatewayCacheRequestedObserved = Boolean(prior?.gatewayCacheRequestedObserved);
   let lastGatewayWarnStreak = Number(prior?.lastGatewayWarnStreak || 0);
   let lastGatewayTailSig = String(prior?.lastGatewayTailSig || '');
 
-  if (customGatewayUrl) {
-    let hasObservedTurn = false;
-    let obsPromptTokens = 0;
-    let obsCacheRead = 0;
-    let obsCacheCreation = 0;
-    let obsHasCacheUsageFields = false;
-    let obsPromptCacheRequested = null;
-
-    if (u.promptTokens > 0 || u.cacheRead > 0 || u.cacheCreation > 0) {
-      hasObservedTurn = true;
-      obsPromptTokens = u.promptTokens;
-      obsCacheRead = u.cacheRead;
-      obsCacheCreation = u.cacheCreation;
-      obsHasCacheUsageFields = u.hasCacheUsageFields;
-      obsPromptCacheRequested = event.promptCacheRequested ?? event.message?.promptCacheRequested ?? null;
-    } else if (transcriptPath) {
-      const tailMeta = readLatestTranscriptTailMeta(transcriptPath);
-      const tailSig = tailMeta
-        ? `${tailMeta.model}|${tailMeta.inputTokens}|${tailMeta.cacheRead}|${tailMeta.cacheCreation}|${tailMeta.stopReason}`
-        : '';
-      const tailTotal = tailMeta ? tailMeta.inputTokens + tailMeta.cacheRead + tailMeta.cacheCreation : 0;
-      if (tailMeta && tailTotal > 0 && tailSig !== lastGatewayTailSig) {
-        hasObservedTurn = true;
-        lastGatewayTailSig = tailSig;
-        obsPromptTokens = tailTotal;
-        obsCacheRead = tailMeta.cacheRead;
-        obsCacheCreation = tailMeta.cacheCreation;
-        obsHasCacheUsageFields = Boolean(tailMeta.hasCacheUsageFields);
-        obsPromptCacheRequested = tailMeta.promptCacheRequested ?? null;
-      }
-    }
-
-    if (hasObservedTurn && obsPromptTokens >= 4096) {
-      if (obsCacheRead === 0 && obsCacheCreation === 0) {
-        gatewayZeroCacheStreak += 1;
-        gatewayCacheRequestedObserved = Boolean(gatewayCacheRequestedObserved || obsPromptCacheRequested === true);
-        const gatewayMissingUsageFields = !obsHasCacheUsageFields;
-        if (gatewayZeroCacheStreak >= 3 && gatewayZeroCacheStreak - lastGatewayWarnStreak >= 3) {
-          lastGatewayWarnStreak = gatewayZeroCacheStreak;
-          if (gatewayMissingUsageFields) {
-            findings.push({
-              detectorId: 'BO-GW-01',
-              subType: 'GATEWAY_USAGE_DROPPED',
-              reason:
-                `[Burnoff BO-GW-01 Gateway Usage Dropped] Custom ANTHROPIC_BASE_URL (${customGatewayUrl}) ` +
-                `recorded ${gatewayZeroCacheStreak} consecutive turns >= 4,096 tokens with missing cache usage fields ` +
-                '(cache_read_input_tokens / cache_creation_input_tokens absent). Check gateway response pass-through.'
-            });
-          } else {
-            findings.push({
-              detectorId: 'BO-GW-01',
-              subType: 'GATEWAY_CACHE_CONTROL_STRIPPED',
-              reason:
-                `[Burnoff BO-GW-01 Gateway Cache Control Stripped] Custom ANTHROPIC_BASE_URL (${customGatewayUrl}) ` +
-                `recorded ${gatewayZeroCacheStreak} consecutive turns >= 4,096 tokens with 0 cache_read and 0 cache_creation tokens` +
-                `${gatewayCacheRequestedObserved ? ' despite promptCacheRequested=true' : ''}. ` +
-                'Verify the proxy preserves cache_control blocks and Anthropic beta headers.'
-            });
-          }
-        }
-      } else {
-        gatewayZeroCacheStreak = 0;
-        gatewayCacheRequestedObserved = false;
-        lastGatewayWarnStreak = 0;
-      }
-    }
-  } else if (gatewayZeroCacheStreak > 0 || gatewayCacheRequestedObserved || lastGatewayWarnStreak > 0) {
-    gatewayZeroCacheStreak = 0;
-    gatewayCacheRequestedObserved = false;
-    lastGatewayWarnStreak = 0;
+  if (!customGatewayUrl) {
+    return {
+      customGatewayUrl,
+      gatewayZeroCacheStreak: 0,
+      gatewayCacheRequestedObserved: false,
+      lastGatewayWarnStreak: 0,
+      lastGatewayTailSig
+    };
   }
 
-  // 8. Output Truncation Loop Detector (BO-OUT-01)
+  const obs = readCustomGatewayObservation(u, event, ctx.transcriptPath, lastGatewayTailSig);
+  lastGatewayTailSig = obs.lastGatewayTailSig;
+  if (obs.hasObservedTurn && obs.obsPromptTokens >= 4096) {
+    if (obs.obsCacheRead === 0 && obs.obsCacheCreation === 0) {
+      gatewayZeroCacheStreak += 1;
+      gatewayCacheRequestedObserved = Boolean(gatewayCacheRequestedObserved || obs.obsPromptCacheRequested === true);
+      if (gatewayZeroCacheStreak >= 3 && gatewayZeroCacheStreak - lastGatewayWarnStreak >= 3) {
+        lastGatewayWarnStreak = gatewayZeroCacheStreak;
+        findings.push(
+          !obs.obsHasCacheUsageFields
+            ? {
+                detectorId: 'BO-GW-01',
+                subType: 'GATEWAY_USAGE_DROPPED',
+                reason:
+                  `[Burnoff BO-GW-01 Gateway Usage Dropped] Custom ANTHROPIC_BASE_URL (${customGatewayUrl}) ` +
+                  `recorded ${gatewayZeroCacheStreak} consecutive turns >= 4,096 tokens with missing cache usage fields ` +
+                  '(cache_read_input_tokens / cache_creation_input_tokens absent). Check gateway response pass-through.'
+              }
+            : {
+                detectorId: 'BO-GW-01',
+                subType: 'GATEWAY_CACHE_CONTROL_STRIPPED',
+                reason:
+                  `[Burnoff BO-GW-01 Gateway Cache Control Stripped] Custom ANTHROPIC_BASE_URL (${customGatewayUrl}) ` +
+                  `recorded ${gatewayZeroCacheStreak} consecutive turns >= 4,096 tokens with 0 cache_read and 0 cache_creation tokens` +
+                  `${gatewayCacheRequestedObserved ? ' despite promptCacheRequested=true' : ''}. ` +
+                  'Verify the proxy preserves cache_control blocks and Anthropic beta headers.'
+              }
+        );
+      }
+    } else {
+      gatewayZeroCacheStreak = 0;
+      gatewayCacheRequestedObserved = false;
+      lastGatewayWarnStreak = 0;
+    }
+  }
+  return {
+    customGatewayUrl,
+    gatewayZeroCacheStreak,
+    gatewayCacheRequestedObserved,
+    lastGatewayWarnStreak,
+    lastGatewayTailSig
+  };
+}
+
+function checkOutputTruncationLoop(u, prior, policy, transcriptPath, findings) {
   let maxTokensStreak = Number(prior?.maxTokensStreak || 0);
   let lastTruncationWarnStreak = Number(prior?.lastTruncationWarnStreak || 0);
   let lastTruncationTailSig = String(prior?.lastTruncationTailSig || '');
@@ -1172,47 +1172,129 @@ export function evaluatePrefixIntegrity({
       lastTruncationWarnStreak = 0;
     }
   }
+  return { maxTokensStreak, lastTruncationWarnStreak, lastTruncationTailSig, hasObservedStop };
+}
 
-  const nextStatePatch = {
-    lastMcpFingerprint: mcpFingerprint,
-    lastDenyRulesFingerprint: denyFingerprint,
-    lastPluginToolsetFingerprint: pluginToolsetFingerprint,
-    lastThinkingConfigFingerprint: thinkingConfigFingerprint,
-    ...(normalizedCwd ? { lastCwd: normalizedCwd } : {}),
-    ...(incomingFastMode ? { lastFastMode: incomingFastMode } : {}),
-    ...(nextFastHeaderSent || prior?.fastHeaderSent !== undefined ? { fastHeaderSent: nextFastHeaderSent } : {}),
-    ...(prior?.pendingResumeCheck && (u.promptTokens > 0 || u.cacheRead > 0 || u.cacheCreation > 0 || isIdleExpired)
-      ? { pendingResumeCheck: false }
-      : {}),
-    ...(hasObservedStop || Number(prior?.maxTokensStreak || 0) > 0 || Number(prior?.lastTruncationWarnStreak || 0) > 0
+function buildTruncationAndGatewayPatch(prior, truncState, gwState) {
+  const hasTrunc =
+    truncState.hasObservedStop ||
+    Number(prior?.maxTokensStreak || 0) > 0 ||
+    Number(prior?.lastTruncationWarnStreak || 0) > 0;
+  const hasGw = gwState.customGatewayUrl || Number(prior?.gatewayZeroCacheStreak || 0) > 0;
+  return {
+    ...(hasTrunc
       ? {
-          maxTokensStreak,
-          lastTruncationWarnStreak,
-          lastTruncationTailSig
+          maxTokensStreak: truncState.maxTokensStreak,
+          lastTruncationWarnStreak: truncState.lastTruncationWarnStreak,
+          lastTruncationTailSig: truncState.lastTruncationTailSig
         }
       : {}),
-    ...(customGatewayUrl || Number(prior?.gatewayZeroCacheStreak || 0) > 0
+    ...(hasGw
       ? {
-          gatewayZeroCacheStreak,
-          gatewayCacheRequestedObserved,
-          lastGatewayWarnStreak,
-          lastGatewayTailSig
+          gatewayZeroCacheStreak: gwState.gatewayZeroCacheStreak,
+          gatewayCacheRequestedObserved: gwState.gatewayCacheRequestedObserved,
+          lastGatewayWarnStreak: gwState.lastGatewayWarnStreak,
+          lastGatewayTailSig: gwState.lastGatewayTailSig
         }
+      : {})
+  };
+}
+
+function buildPrefixNextStatePatch({
+  ctx,
+  prior,
+  u,
+  modelState,
+  cliffEval,
+  tpmState,
+  lastThinkingWarnAtMs,
+  gwState,
+  truncState
+}) {
+  const clearResume =
+    prior?.pendingResumeCheck && (u.promptTokens > 0 || u.cacheRead > 0 || u.cacheCreation > 0 || ctx.isIdleExpired);
+  return {
+    lastMcpFingerprint: ctx.mcpFingerprint,
+    lastDenyRulesFingerprint: ctx.denyFingerprint,
+    lastPluginToolsetFingerprint: ctx.pluginToolsetFingerprint,
+    lastThinkingConfigFingerprint: ctx.thinkingConfigFingerprint,
+    ...(ctx.normalizedCwd ? { lastCwd: ctx.normalizedCwd } : {}),
+    ...(ctx.incomingFastMode ? { lastFastMode: ctx.incomingFastMode } : {}),
+    ...(ctx.nextFastHeaderSent || prior?.fastHeaderSent !== undefined
+      ? { fastHeaderSent: ctx.nextFastHeaderSent }
       : {}),
-    ...(toolsetHash ? { lastToolsetHash: toolsetHash } : {}),
-    recentModels: boundedRecentModels,
+    ...(clearResume ? { pendingResumeCheck: false } : {}),
+    ...buildTruncationAndGatewayPatch(prior, truncState, gwState),
+    ...(ctx.toolsetHash ? { lastToolsetHash: ctx.toolsetHash } : {}),
+    recentModels: modelState.boundedRecentModels,
     lastCliffStage: cliffEval.nextCliffStage,
-    ...(isOpenAiModel(effectiveModel) ? { recentOpenAiInputEvents: nextOpenAiEvents } : {}),
-    ...(lastTpmWarnAtMs ? { lastTpmWarnAtMs } : {}),
+    ...(isOpenAiModel(ctx.effectiveModel) ? { recentOpenAiInputEvents: tpmState.nextOpenAiEvents } : {}),
+    ...(tpmState.lastTpmWarnAtMs ? { lastTpmWarnAtMs: tpmState.lastTpmWarnAtMs } : {}),
     ...(u.thinkingTokens > 0 ? { lastThinkingTokens: u.thinkingTokens } : {}),
     ...(lastThinkingWarnAtMs ? { lastThinkingWarnAtMs } : {}),
     ...(u.promptTokens > 0 ? { lastPromptTokens: u.promptTokens, lastCacheReadTokens: u.cacheRead } : {}),
     ...(u.messageCount !== null ? { lastMessageCount: u.messageCount } : {})
   };
+}
+
+/**
+ * Evaluates mid-session prompt-prefix integrity across MCP/toolset mutations,
+ * model/effort switches (including A->B->A router ping-pong), history slicing/truncation,
+ * long-context pricing cliffs (`BO-CLF-01`), OpenAI TPM velocity (`BO-TPM-01`), and thinking spend (`BO-THK-01`).
+ */
+export function evaluatePrefixIntegrity({
+  event = {},
+  prior = null,
+  policy = null,
+  cwd = '',
+  homeDir = '',
+  effectiveTtlMs = 300_000,
+  nowMs = Date.now(),
+  explicitModel = '',
+  explicitEffort = '',
+  isSubagent = false,
+  env = undefined
+} = {}) {
+  const ctx = collectPrefixContext({
+    event,
+    prior,
+    cwd,
+    homeDir,
+    effectiveTtlMs,
+    nowMs,
+    explicitModel,
+    explicitEffort,
+    isSubagent,
+    env
+  });
+  const findings = [];
+  const toolsetChanged = checkToolsetAndCwdMutations(ctx, prior, event, findings);
+  const modelState = checkModelEffortAndRecent(ctx, prior, findings);
+  const cfgFlags = checkFastAndThinkingConfig(ctx, prior, findings);
+  const u = extractUsageMetrics(event);
+
+  checkColdPrefixRebuild(u, ctx, prior, event, { ...modelState, ...cfgFlags, toolsetChanged }, findings);
+  const cliffEval = evaluatePreCliffAlarm({ model: ctx.effectiveModel, promptTokens: u.promptTokens, policy, prior });
+  if (cliffEval.finding) findings.push(cliffEval.finding);
+
+  const tpmState = checkOpenAiTpmVelocity(ctx.effectiveModel, u, prior, policy, nowMs, findings);
+  const lastThinkingWarnAtMs = checkThinkingSpend(ctx.effectiveModel, u, prior, policy, nowMs, env, findings);
+  const gwState = checkCustomGatewayZeroCache(u, event, prior, ctx, findings);
+  const truncState = checkOutputTruncationLoop(u, prior, policy, ctx.transcriptPath, findings);
 
   return {
     findings,
-    nextStatePatch
+    nextStatePatch: buildPrefixNextStatePatch({
+      ctx,
+      prior,
+      u,
+      modelState,
+      cliffEval,
+      tpmState,
+      lastThinkingWarnAtMs,
+      gwState,
+      truncState
+    })
   };
 }
 

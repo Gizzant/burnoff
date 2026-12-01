@@ -752,52 +752,561 @@ function appendMissingCriticalLines(summaryText, criticalLines) {
   return `${summaryText}\nCritical Error / Failure Lines Preserved:\n${missing.map((l) => `  ${l}`).join('\n')}`;
 }
 
-/**
- * Evaluates a `PostToolUse` hook event and returns the host-formatted output contract.
- */
-export function runPostToolUseHook(event = {}, options = {}) {
-  const { client, adapter, canonical } =
-    event && event.__canonical === true
-      ? {
-          client: event.client || 'claude-code',
-          adapter: getClientAdapter(event.client || 'claude-code'),
-          canonical: event
-        }
-      : normalizeHookEvent(event, options);
-
-  const finalize = (res) => (client === 'antigravity' ? adapter.renderPost(res) : res);
-
-  const rawEvent = canonical.raw || event;
-  const toolName = String(canonical.toolName || 'Bash');
-  const rawOutput = extractPostToolText(rawEvent);
-  const tier1Active = Boolean(
-    options.tier1Active || rawEvent.tier1Active || globalThis.process?.env?.BURNOFF_TIER1_ACTIVE === '1'
+function resolveFormatterHint(absFilePath, baseCwd) {
+  if (fs.existsSync(path.join(baseCwd, 'biome.json'))) {
+    return `npx biome check --write "${absFilePath}"`;
+  }
+  const hasPrettier = ['.prettierrc', '.prettierrc.json', '.prettierrc.js', '.prettierrc.mjs'].some((n) =>
+    fs.existsSync(path.join(baseCwd, n))
   );
-  const failed = canonical.failed === true || didToolExecutionFail(rawEvent, toolName);
+  if (/\.(?:[cm]?[jt]sx?|css|scss|html)$/i.test(absFilePath) || hasPrettier) {
+    return `npx prettier --write "${absFilePath}"`;
+  }
+  const hasRuff = fs.existsSync(path.join(baseCwd, 'ruff.toml')) || fs.existsSync(path.join(baseCwd, 'pyproject.toml'));
+  if (/\.py$/i.test(absFilePath) || hasRuff) {
+    return `ruff format "${absFilePath}"`;
+  }
+  if (/\.go$/i.test(absFilePath) || fs.existsSync(path.join(baseCwd, 'go.mod'))) {
+    return `gofmt -w "${absFilePath}"`;
+  }
+  if (/\.rs$/i.test(absFilePath) || fs.existsSync(path.join(baseCwd, 'rustfmt.toml'))) {
+    return `rustfmt "${absFilePath}"`;
+  }
+  return 'your local formatter';
+}
+
+function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
+  try {
+    if (!absFilePath || !fs.existsSync(absFilePath)) return null;
+    const st = fs.statSync(absFilePath);
+    if (!st.isFile() || st.size === 0 || st.size > 128 * 1024) return null;
+    if (!/\.(?:[cm]?[jt]sx?|py|go|rs|java|rb|css|scss|html)$/i.test(absFilePath)) return null;
+
+    let formatterModified = Boolean(opts.autoFormatted);
+    const beforeContent = fs.readFileSync(absFilePath, 'utf8');
+    const beforeHash = crypto.createHash('sha256').update(beforeContent, 'utf8').digest('hex');
+    if (opts.preEditHash && opts.preEditHash !== beforeHash) formatterModified = true;
+
+    const shouldRunFormatter =
+      ['format', 'auto', 'write'].includes(opts.mode) && typeof opts.formatterRunner === 'function';
+    if (shouldRunFormatter) {
+      opts.formatterRunner(absFilePath, baseCwd);
+      if (fs.existsSync(absFilePath)) {
+        const afterHash = crypto
+          .createHash('sha256')
+          .update(fs.readFileSync(absFilePath, 'utf8'), 'utf8')
+          .digest('hex');
+        if (afterHash !== beforeHash) formatterModified = true;
+      }
+    }
+
+    const src = formatterModified ? fs.readFileSync(absFilePath, 'utf8') : beforeContent;
+    const hasMixedIndent = /^(?:\t+ +| +\t+)/m.test(src) || (/^\t+\S/m.test(src) && /^ {2,}\S/m.test(src));
+    if (!hasMixedIndent && !formatterModified) return null;
+
+    const msgs = [];
+    if (formatterModified) {
+      msgs.push(
+        `[Burnoff BO-FMT-02 Auto-Format Notice] Formatter modified ${path.basename(absFilePath)} on disk; ` +
+          `re-read edited lines before subsequent exact-match Edit calls to avoid stale-context failures.`
+      );
+    }
+    if (hasMixedIndent) {
+      msgs.push(
+        `[Burnoff BO-FMT-01 Post-Edit Formatter Coach] Mixed tab/space indentation detected in ${path.basename(absFilePath)}. ` +
+          `Run \`${resolveFormatterHint(absFilePath, baseCwd)}\` instead of spending LLM tokens fixing whitespace.`
+      );
+    }
+    const msg = msgs.join('\n');
+    const hookSpecificOutput = { hookEventName: 'PostToolUse', additionalContext: msg };
+    return {
+      exitCode: 0,
+      stdout: JSON.stringify({ hookSpecificOutput }),
+      stderr: '',
+      formatterModified,
+      sanitized: { eligible: false, sanitized: false, offloaded: false, savedTokens: 0 },
+      hookSpecificOutput
+    };
+  } catch (fmtErr) {
+    noteSuppressed('guards:post_tool_format_edit', fmtErr);
+    return null;
+  }
+}
+
+function persistPostToolOutcomeAndGc({
+  canonical,
+  rawEvent,
+  options,
+  sessionId,
+  baseCwd,
+  cwdOptions,
+  hasExplicitCwd,
+  policy,
+  postCfg,
+  toolName,
+  cmdStr,
+  filePath,
+  failed
+}) {
+  const nowMs = options.nowMs ?? Date.now();
+  recordToolOutcomeAtomicSync(sessionId, { toolName, command: cmdStr, filePath, failed, nowMs }, cwdOptions);
+
+  if (EDIT_WRITE_SCOPE_LOCK_REGEX.test(toolName) && filePath && policy.guards?.scopeLockEnabled !== false) {
+    const ownerId = String(
+      canonical.agentId || rawEvent.ownerId || rawEvent.agentId || rawEvent.subagentId || sessionId
+    );
+    try {
+      releaseScopeLock(ownerId, { ...cwdOptions, scope: filePath, nowMs });
+    } catch (err) {
+      noteSuppressed('guards:post_tool_release_scope_lock', err);
+    }
+  }
+
+  if (options.disableOpportunisticGc !== true) {
+    try {
+      runOpportunisticPostToolGc({
+        baseCwd: hasExplicitCwd ? baseCwd : null,
+        homeDir: options.homeDir || null,
+        maxCacheAgeDays: Number(postCfg.retentionDays ?? 30),
+        nowMs,
+        artifactMaxFiles: Number(options.artifactMaxFiles ?? postCfg.artifactMaxFiles ?? DEFAULT_ARTIFACT_MAX_FILES),
+        artifactMaxBytes: Number(
+          options.artifactMaxBytes ?? postCfg.artifactMaxBytes ?? DEFAULT_ARTIFACT_MAX_TOTAL_BYTES
+        )
+      });
+    } catch (gcErr) {
+      noteSuppressed('guards:post_tool_opportunistic_gc', gcErr);
+    }
+  }
+}
+
+function resolveSubagentDurationAndSpawnTs(rawEvent, options, canonical, priorSnap, nowPostMs) {
+  const explicitCandidates = [
+    options.durationMs,
+    rawEvent.duration_ms,
+    rawEvent.durationMs,
+    rawEvent.tool_response?.totalDurationMs,
+    rawEvent.tool_response?.durationMs,
+    rawEvent.tool_response?.duration_ms
+  ];
+  let subagentDurationMs = NaN;
+  for (const cand of explicitCandidates) {
+    const n = Number(cand);
+    if (Number.isFinite(n) && n > 0) {
+      subagentDurationMs = n;
+      break;
+    }
+  }
+  const subagentToolUseId = String(rawEvent.tool_use_id || rawEvent.toolUseId || canonical.toolUseId || '').trim();
+  const pendingMap =
+    priorSnap?.pendingSubagents && typeof priorSnap.pendingSubagents === 'object' ? priorSnap.pendingSubagents : null;
+  const matchedPendingTs = subagentToolUseId && pendingMap ? Number(pendingMap[subagentToolUseId]) : NaN;
+  const fallbackSpawnTs = Number(priorSnap?.lastSubagentSpawnAtMs);
+  const usedSpawnTs = Number.isFinite(matchedPendingTs) ? matchedPendingTs : fallbackSpawnTs;
+  if (!Number.isFinite(subagentDurationMs) && Number.isFinite(usedSpawnTs) && usedSpawnTs < nowPostMs) {
+    subagentDurationMs = nowPostMs - usedSpawnTs;
+  }
+  return { subagentToolUseId, pendingMap, usedSpawnTs, subagentDurationMs };
+}
+
+function evaluateSubagentWaitCacheExpiry({
+  rawEvent,
+  canonical,
+  options,
+  sessionId,
+  cwdOptions,
+  policy,
+  toolName,
+  shouldPersistState
+}) {
+  const priorSnap =
+    shouldPersistState || options.breakerStatePath ? readBreakerStateSnapshot(sessionId, cwdOptions) : null;
+  const nowPostMs = options.nowMs ?? Date.now();
+  const { subagentToolUseId, pendingMap, usedSpawnTs, subagentDurationMs } = resolveSubagentDurationAndSpawnTs(
+    rawEvent,
+    options,
+    canonical,
+    priorSnap,
+    nowPostMs
+  );
+
+  const observedTtlTier = resolveObservedTtlTier(rawEvent, {
+    transcriptPath: canonical.transcriptPath || rawEvent.transcript_path || rawEvent.transcriptPath || ''
+  });
+  const ttlTier = String(
+    observedTtlTier || rawEvent.cacheTtlTier || priorSnap?.cacheTtlTier || policy.guards?.cacheTtlTier || '5m'
+  ).toLowerCase();
+  const effectiveTtlMs = ttlTier === '1h' ? 60 * 60 * 1000 : 5 * 60 * 1000;
 
   if (
-    tier1Active &&
-    /^(?:Grep|Glob)$/i.test(toolName) &&
-    rawOutput.length < 16_000 &&
-    !failed &&
-    !/\bcch=(?!0+\b)[0-9a-f]{5,16}\b/i.test(rawOutput)
+    shouldPersistState &&
+    priorSnap &&
+    ((subagentToolUseId && pendingMap?.[subagentToolUseId] !== undefined) ||
+      priorSnap.lastSubagentSpawnAtMs !== undefined)
   ) {
-    return finalize({
-      exitCode: 0,
-      stdout: '',
-      stderr: '',
-      fastPath: 'tier1_active',
-      sanitized: { modified: false, offloaded: false, savedTokens: 0 }
+    try {
+      updateBreakerStateAtomicSync(
+        sessionId,
+        (cur) => {
+          if (!cur || typeof cur !== 'object') return cur;
+          const next = { ...cur };
+          if (subagentToolUseId && next.pendingSubagents && typeof next.pendingSubagents === 'object') {
+            const updatedPending = { ...next.pendingSubagents };
+            delete updatedPending[subagentToolUseId];
+            next.pendingSubagents = updatedPending;
+          }
+          if (Number.isFinite(usedSpawnTs) && Number(next.lastSubagentSpawnAtMs) === usedSpawnTs)
+            delete next.lastSubagentSpawnAtMs;
+          return next;
+        },
+        cwdOptions
+      );
+    } catch (err) {
+      noteSuppressed('guards:post_tool_clear_subagent_timer', err);
+    }
+  }
+
+  if (!Number.isFinite(subagentDurationMs) || subagentDurationMs <= effectiveTtlMs) {
+    return { boTtl04Notice: '', subagentParentCacheCold: null };
+  }
+  return {
+    boTtl04Notice:
+      `[Burnoff BO-TTL-04 Subagent Wait Expired Parent Cache] ${toolName} ran for ${Math.round(subagentDurationMs / 1000)}s, ` +
+      `exceeding the parent session's ${ttlTier} prompt-cache TTL. Subagents use an isolated cache and do not refresh parent TTL, ` +
+      'so the next parent turn will pay a full cold prefix rebuild. Consider 1h TTL ("promptCacheTtl": "1h"), splitting long subagents, or /compact if changing tasks.',
+    subagentParentCacheCold: {
+      detectorId: 'BO-TTL-04',
+      subType: 'SUBAGENT_WAIT_PARENT_COLD',
+      durationMs: subagentDurationMs,
+      ttlTier,
+      effectiveTtlMs
+    }
+  };
+}
+
+function tryScrubJsonlReadSecrets(rawEvent, toolName, unprefixed, filePath, rawOutput) {
+  if (!/^(?:Read|read_file|view_file|View)$/i.test(unprefixed) || !/\.jsonl$/i.test(filePath) || !rawOutput) {
+    return null;
+  }
+  const readScrub = redactSecretsPure(rawOutput);
+  if (readScrub.redactedCount <= 0) return null;
+  const replacement = buildReplacementToolOutput(rawEvent, readScrub.sanitized);
+  if (!replacement.ok) return null;
+
+  const hookSpecificOutput = { hookEventName: 'PostToolUse', updatedToolOutput: replacement.value };
+  return {
+    exitCode: 0,
+    stdout: JSON.stringify({ hookSpecificOutput }),
+    stderr: '',
+    sanitized: {
+      toolName,
+      eligible: true,
+      sanitized: true,
+      offloaded: false,
+      artifactPath: null,
+      redactedSecrets: readScrub.redactedCount,
+      originalTokens: Math.ceil(rawOutput.length / CHARS_PER_TOKEN_ESTIMATE),
+      finalTokens: Math.ceil(readScrub.sanitized.length / CHARS_PER_TOKEN_ESTIMATE),
+      savedTokens: 0,
+      criticalErrorsPreserved: 0,
+      updatedToolOutput: readScrub.sanitized
+    },
+    hookSpecificOutput
+  };
+}
+
+function tryInlineCliFilter({ cmdStr, rawOutput, options, inlineMaxTokens, sanitized }) {
+  const ansiCleanForFilter = redactSecretsPure(stripAnsiAndSpinners(rawOutput)).sanitized;
+  const inlineRes = applyDeterministicCliFilter(cmdStr, ansiCleanForFilter, {
+    minSavedTokens: Number(options.minInlineSavedTokens ?? 80)
+  });
+  if (!inlineRes.applied || inlineRes.savedTokens <= 0 || inlineRes.filteredTokens > inlineMaxTokens) {
+    return null;
+  }
+  const inlineScrub = redactSecretsPure(inlineRes.output);
+  return {
+    finalOutput: inlineScrub.sanitized,
+    ftsSavedTokens: inlineRes.savedTokens,
+    wasModified: true,
+    sanitized: {
+      ...sanitized,
+      sanitized: true,
+      offloaded: false,
+      inlineFiltered: true,
+      inlineFilterStrategy: inlineRes.strategy,
+      redactedSecrets: inlineScrub.redactedCount,
+      finalTokens: inlineRes.filteredTokens,
+      savedTokens: inlineRes.savedTokens,
+      updatedToolOutput: inlineScrub.sanitized
+    }
+  };
+}
+
+function recordArchivedCommandKey(sessionId, cmdStr, turnId, options, cwdOptions) {
+  try {
+    const { baseCommand, isStaticFileRead } = normalizeBaseShellCommand(cmdStr);
+    if (!baseCommand || isStaticFileRead) return;
+    updateBreakerStateAtomicSync(
+      sessionId,
+      (prior) => {
+        const base = prior && typeof prior === 'object' ? { ...prior } : {};
+        const prevMap =
+          base.archivedCommandKeys && typeof base.archivedCommandKeys === 'object'
+            ? { ...base.archivedCommandKeys }
+            : {};
+        delete prevMap[baseCommand];
+        const entries = [...Object.entries(prevMap), [baseCommand, turnId]].slice(-16);
+        return {
+          ...base,
+          schemaVersion: '1.0.0',
+          sessionId,
+          archivedCommandKeys: Object.fromEntries(entries),
+          updatedAt: options.nowMs ?? Date.now()
+        };
+      },
+      cwdOptions
+    );
+  } catch (archErr) {
+    noteSuppressed('guards:post_tool_record_archived_command', archErr);
+  }
+}
+
+function tryFts5CliCompression({
+  event,
+  options,
+  sessionId,
+  cwdOptions,
+  shouldPersistState,
+  cmdStr,
+  rawOutput,
+  rawExit,
+  failed,
+  postCfg,
+  minFtsBytes,
+  sanitized
+}) {
+  try {
+    const ftsScrub = redactSecretsPure(stripAnsiAndSpinners(rawOutput));
+    const ansiCleanShell = ftsScrub.sanitized;
+    const criticalLines = extractCriticalErrorLines(ansiCleanShell);
+    const ftsDbPath = options.dbPath || options.ftsDbPath || getDefaultToolLogsDbPath(options.homeDir || null);
+    const turnId = String(event.tool_use_id || event.turn_id || event.turnId || `turn-${Date.now()}`);
+    const ftsComp = compressCliOutputFts5Sync({
+      sessionId,
+      turnId,
+      command: cmdStr,
+      exitCode: typeof rawExit === 'number' ? rawExit : failed ? 1 : 0,
+      rawOutput: ansiCleanShell,
+      dbPath: ftsDbPath,
+      homeDir: options.homeDir || null,
+      recordLedger: false,
+      minBytes: minFtsBytes,
+      minTokensSaved: Number(options.minTokensSaved ?? 500),
+      retentionDays: Number(postCfg.retentionDays ?? 30)
+    });
+    if (!ftsComp.compressed || ftsComp.tokensSaved <= 0) return null;
+
+    if (shouldPersistState) recordArchivedCommandKey(sessionId, cmdStr, turnId, options, cwdOptions);
+    const guaranteedOutput = redactSecretsPure(appendMissingCriticalLines(ftsComp.output, criticalLines)).sanitized;
+    const guaranteedTokens = Math.ceil(guaranteedOutput.length / CHARS_PER_TOKEN_ESTIMATE);
+    const rawTokens = Math.ceil(rawOutput.length / CHARS_PER_TOKEN_ESTIMATE);
+    const netSavedTokens = Math.max(0, rawTokens - guaranteedTokens);
+    if (netSavedTokens <= 0 || guaranteedOutput.length >= rawOutput.length) return null;
+
+    return {
+      finalOutput: guaranteedOutput,
+      ftsSavedTokens: netSavedTokens,
+      wasModified: true,
+      sanitized: {
+        ...sanitized,
+        sanitized: true,
+        offloaded: false,
+        redactedSecrets: ftsScrub.redactedCount,
+        finalTokens: guaranteedTokens,
+        savedTokens: netSavedTokens,
+        criticalErrorsPreserved: criticalLines.length,
+        turnId,
+        queryHandle: ftsComp.queryHandle,
+        updatedToolOutput: guaranteedOutput
+      }
+    };
+  } catch (ftsErr) {
+    noteSuppressed('guards:post_tool_fts5_compress', ftsErr);
+    return null;
+  }
+}
+
+function recordPostToolSavingsLedger({
+  event,
+  options,
+  sessionId,
+  baseCwd,
+  cwdOptions,
+  toolName,
+  ftsSavedTokens,
+  sanitized,
+  totalSavedTokens
+}) {
+  const rawEventModel =
+    typeof event.model === 'string'
+      ? event.model
+      : event.model?.id || event.model?.model_id || event.modelId || event.model_id;
+  const modelId = rawEventModel || 'claude-sonnet-5-5';
+  const usageSource = event.usage || event.context_window?.current_usage || {};
+  const rates = resolveModelRateCard({
+    model: modelId,
+    promptTokens: computeTotalPromptTokens(usageSource),
+    cwd: baseCwd,
+    homeDir: options.homeDir || null
+  });
+  const computedSavedUSD =
+    rates && !rates.unmappedModel && Number.isFinite(rates.inputPer1M)
+      ? Number(((totalSavedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
+      : 0;
+  const writeRatePer1M = rates && !rates.unmappedModel ? (rates.write5mPer1M ?? rates.inputPer1M) : 0;
+  const writeRateUSD =
+    Number.isFinite(writeRatePer1M) && writeRatePer1M > 0
+      ? Number(((totalSavedTokens / 1_000_000) * writeRatePer1M).toFixed(6))
+      : 0;
+
+  recordSavingsReceipt(
+    {
+      sessionId,
+      cwd: baseCwd,
+      modelId: rates.unmappedModel ? rates.rawModel || modelId : rates.modelId,
+      ledgerBucket: LEDGER_BUCKETS.AVOIDED_WRITE,
+      category: sanitized.offloaded
+        ? 'ARTIFACT_OFFLOAD_4K'
+        : ftsSavedTokens > 0
+          ? 'CLI_FTS5_COMPRESSED'
+          : 'LOSSLESS_POST_SANITIZER',
+      savedTokens: totalSavedTokens,
+      savedUSD: computedSavedUSD,
+      writeRateUSD,
+      detail: `${toolName} output compressed (+${totalSavedTokens} tokens saved)`
+    },
+    cwdOptions
+  );
+}
+
+function buildNonModifiedPostToolResponse(sanitized, boTtl04Notice, subagentParentCacheCold) {
+  if (!boTtl04Notice) return { exitCode: 0, stdout: '', stderr: '', sanitized };
+  const hookSpecificOutput = { hookEventName: 'PostToolUse', additionalContext: boTtl04Notice };
+  return {
+    exitCode: 0,
+    stdout: JSON.stringify({ hookSpecificOutput }),
+    stderr: '',
+    detectorId: 'BO-TTL-04',
+    subType: 'SUBAGENT_WAIT_PARENT_COLD',
+    sanitized,
+    subagentParentCacheCold,
+    hookSpecificOutput
+  };
+}
+
+function formatAcceptedHookSpecificOutput({
+  isMcpTool,
+  effectiveReplacementOk,
+  finalOutput,
+  replacementValue,
+  boTtl04Notice
+}) {
+  const hookSpecificOutput = isMcpTool
+    ? { hookEventName: 'PostToolUse', updatedMCPToolOutput: finalOutput }
+    : effectiveReplacementOk
+      ? { hookEventName: 'PostToolUse', updatedToolOutput: replacementValue }
+      : { hookEventName: 'PostToolUse', additionalContext: finalOutput };
+  if (boTtl04Notice) {
+    hookSpecificOutput.additionalContext = hookSpecificOutput.additionalContext
+      ? `${hookSpecificOutput.additionalContext}\n${boTtl04Notice}`
+      : boTtl04Notice;
+  }
+  return hookSpecificOutput;
+}
+
+function resolveReplacementDecision(event, isMcpTool, wasModified, postOutputMode, rawOutput, finalOutput, sanitized) {
+  const hadSecretRedaction = Number(sanitized.redactedSecrets || 0) > 0;
+  const replacement =
+    !isMcpTool && wasModified && postOutputMode === 'replace'
+      ? buildReplacementToolOutput(event, finalOutput)
+      : { ok: false };
+  const wouldInflate = !isMcpTool && !hadSecretRedaction && replacement.ok && finalOutput.length >= rawOutput.length;
+  const effectiveReplacementOk = replacement.ok && !wouldInflate;
+  const emitContext = !isMcpTool && !effectiveReplacementOk && wasModified && postOutputMode === 'context';
+  return { replacement, effectiveReplacementOk, emitContext };
+}
+
+function buildPostToolResponse({
+  event,
+  options,
+  sessionId,
+  baseCwd,
+  cwdOptions,
+  hasExplicitCwd,
+  toolName,
+  isMcpTool,
+  postOutputMode,
+  rawOutput,
+  finalOutput,
+  wasModified,
+  ftsSavedTokens,
+  sanitized,
+  boTtl04Notice,
+  subagentParentCacheCold
+}) {
+  const { replacement, effectiveReplacementOk, emitContext } = resolveReplacementDecision(
+    event,
+    isMcpTool,
+    wasModified,
+    postOutputMode,
+    rawOutput,
+    finalOutput,
+    sanitized
+  );
+  if (!wasModified || (!isMcpTool && !effectiveReplacementOk && !emitContext)) {
+    return buildNonModifiedPostToolResponse(sanitized, boTtl04Notice, subagentParentCacheCold);
+  }
+
+  const totalSavedTokens = (isMcpTool ? wasModified : effectiveReplacementOk)
+    ? ftsSavedTokens || sanitized.savedTokens
+    : 0;
+  if (
+    totalSavedTokens > 0 &&
+    options.recordLedger !== false &&
+    (hasExplicitCwd || options.ledgerPath || options.recordLedger === true)
+  ) {
+    recordPostToolSavingsLedger({
+      event,
+      options,
+      sessionId,
+      baseCwd,
+      cwdOptions,
+      toolName,
+      ftsSavedTokens,
+      sanitized,
+      totalSavedTokens
     });
   }
 
-  const sessionId = String(canonical.sessionId || 'default');
-  const hasExplicitCwd = Boolean(canonical.cwd || options.cwd);
-  const baseCwd = path.resolve(String(canonical.cwd || options.cwd || process.cwd()));
-  const cwdOptions = { ...(hasExplicitCwd ? { ...options, cwd: baseCwd } : options), client };
-  const policy = options.policy || loadBurnoffPolicy(baseCwd);
-  const postCfg = policy.postTool || {};
+  const hookSpecificOutput = formatAcceptedHookSpecificOutput({
+    isMcpTool,
+    effectiveReplacementOk,
+    finalOutput,
+    replacementValue: replacement.value,
+    boTtl04Notice
+  });
+  return {
+    exitCode: 0,
+    stdout: JSON.stringify({ hookSpecificOutput }),
+    stderr: '',
+    ...(boTtl04Notice ? { detectorId: 'BO-TTL-04', subType: 'SUBAGENT_WAIT_PARENT_COLD' } : {}),
+    sanitized,
+    ...(subagentParentCacheCold ? { subagentParentCacheCold } : {}),
+    hookSpecificOutput
+  };
+}
 
+function resolvePostToolInputs(canonical, event, options) {
   const toolInput = canonical.toolInput || {};
   const filePath = String(
     toolInput.file_path ||
@@ -811,166 +1320,69 @@ export function runPostToolUseHook(event = {}, options = {}) {
   ).trim();
   const cmdStr = String(toolInput.command || toolInput.CommandLine || toolInput.cmd || event.command || '');
   const rawExit = event.exit_code ?? event.exitCode ?? event.tool_response?.exit_code ?? event.tool_response?.exitCode;
-
   const shouldPersistState =
     options.persistState !== false &&
     Boolean(canonical.cwd || options.cwd || options.breakerStatePath || options.persistState);
+  return { filePath, cmdStr, rawExit, shouldPersistState };
+}
 
-  if (shouldPersistState) {
-    recordToolOutcomeAtomicSync(
-      sessionId,
-      {
-        toolName,
-        command: cmdStr,
-        filePath,
-        failed,
-        nowMs: options.nowMs ?? Date.now()
-      },
-      cwdOptions
-    );
+function resolvePostToolExecutionEnv(event, options) {
+  const { client, adapter, canonical } =
+    event && event.__canonical === true
+      ? {
+          client: event.client || 'claude-code',
+          adapter: getClientAdapter(event.client || 'claude-code'),
+          canonical: event
+        }
+      : normalizeHookEvent(event, options);
+  const finalize = (res) => (client === 'antigravity' ? adapter.renderPost(res) : res);
+  const rawEvent = canonical.raw || event;
+  const toolName = String(canonical.toolName || 'Bash');
+  const rawOutput = extractPostToolText(rawEvent);
+  const failed = canonical.failed === true || didToolExecutionFail(rawEvent, toolName);
+  const sessionId = String(canonical.sessionId || 'default');
+  const hasExplicitCwd = Boolean(canonical.cwd || options.cwd);
+  const baseCwd = path.resolve(String(canonical.cwd || options.cwd || process.cwd()));
+  const cwdOptions = { ...(hasExplicitCwd ? { ...options, cwd: baseCwd } : options), client };
+  const policy = options.policy || loadBurnoffPolicy(baseCwd);
+  return {
+    client,
+    canonical,
+    finalize,
+    rawEvent,
+    toolName,
+    rawOutput,
+    failed,
+    sessionId,
+    hasExplicitCwd,
+    baseCwd,
+    cwdOptions,
+    policy,
+    postCfg: policy.postTool || {},
+    ...resolvePostToolInputs(canonical, event, options)
+  };
+}
 
-    if (EDIT_WRITE_SCOPE_LOCK_REGEX.test(toolName) && filePath && policy.guards?.scopeLockEnabled !== false) {
-      const ownerId = String(
-        canonical.agentId || rawEvent.ownerId || rawEvent.agentId || rawEvent.subagentId || sessionId
-      );
-      try {
-        releaseScopeLock(ownerId, {
-          ...cwdOptions,
-          scope: filePath,
-          nowMs: options.nowMs ?? Date.now()
-        });
-      } catch (err) {
-        noteSuppressed('guards:post_tool_release_scope_lock', err);
-      }
-    }
-
-    if (options.disableOpportunisticGc !== true) {
-      try {
-        runOpportunisticPostToolGc({
-          baseCwd: hasExplicitCwd ? baseCwd : null,
-          homeDir: options.homeDir || null,
-          maxCacheAgeDays: Number(postCfg.retentionDays ?? 30),
-          nowMs: options.nowMs ?? Date.now(),
-          artifactMaxFiles: Number(options.artifactMaxFiles ?? postCfg.artifactMaxFiles ?? DEFAULT_ARTIFACT_MAX_FILES),
-          artifactMaxBytes: Number(
-            options.artifactMaxBytes ?? postCfg.artifactMaxBytes ?? DEFAULT_ARTIFACT_MAX_TOTAL_BYTES
-          )
-        });
-      } catch (gcErr) {
-        noteSuppressed('guards:post_tool_opportunistic_gc', gcErr);
-      }
-    }
-  }
-
-  // BO-TTL-04: Detect subagent waits that outlive parent prompt-cache TTL
-  let boTtl04Notice = '';
-  let subagentParentCacheCold = null;
-  if (client !== 'antigravity' && SUBAGENT_TOOL_REGEX.test(toolName)) {
-    const priorSnap =
-      shouldPersistState || options.breakerStatePath ? readBreakerStateSnapshot(sessionId, cwdOptions) : null;
-    const nowPostMs = options.nowMs ?? Date.now();
-    const subagentToolUseId = String(rawEvent.tool_use_id || rawEvent.toolUseId || canonical.toolUseId || '').trim();
-    const explicitDurationCandidates = [
-      options.durationMs,
-      rawEvent.duration_ms,
-      rawEvent.durationMs,
-      rawEvent.tool_response?.totalDurationMs,
-      rawEvent.tool_response?.durationMs,
-      rawEvent.tool_response?.duration_ms
-    ];
-    let subagentDurationMs = NaN;
-    for (const cand of explicitDurationCandidates) {
-      const n = Number(cand);
-      if (Number.isFinite(n) && n > 0) {
-        subagentDurationMs = n;
-        break;
-      }
-    }
-    const pendingMap =
-      priorSnap?.pendingSubagents && typeof priorSnap.pendingSubagents === 'object' ? priorSnap.pendingSubagents : null;
-    const matchedPendingTs =
-      subagentToolUseId && pendingMap && Number.isFinite(Number(pendingMap[subagentToolUseId]))
-        ? Number(pendingMap[subagentToolUseId])
-        : NaN;
-    const fallbackSpawnTs = Number.isFinite(Number(priorSnap?.lastSubagentSpawnAtMs))
-      ? Number(priorSnap.lastSubagentSpawnAtMs)
-      : NaN;
-    const usedSpawnTs = Number.isFinite(matchedPendingTs) ? matchedPendingTs : fallbackSpawnTs;
-    if (!Number.isFinite(subagentDurationMs) && Number.isFinite(usedSpawnTs) && usedSpawnTs < nowPostMs) {
-      subagentDurationMs = nowPostMs - usedSpawnTs;
-    }
-
-    const observedTtlTier = resolveObservedTtlTier(rawEvent, {
-      transcriptPath: canonical.transcriptPath || rawEvent.transcript_path || rawEvent.transcriptPath || ''
-    });
-    const ttlTier = String(
-      observedTtlTier || rawEvent.cacheTtlTier || priorSnap?.cacheTtlTier || policy.guards?.cacheTtlTier || '5m'
-    ).toLowerCase();
-    const effectiveTtlMs = ttlTier === '1h' ? 60 * 60 * 1000 : 5 * 60 * 1000;
-
-    if (
-      shouldPersistState &&
-      priorSnap &&
-      ((subagentToolUseId && pendingMap?.[subagentToolUseId] !== undefined) ||
-        priorSnap.lastSubagentSpawnAtMs !== undefined)
-    ) {
-      try {
-        updateBreakerStateAtomicSync(
-          sessionId,
-          (cur) => {
-            if (!cur || typeof cur !== 'object') return cur;
-            const next = { ...cur };
-            if (subagentToolUseId && next.pendingSubagents && typeof next.pendingSubagents === 'object') {
-              const updatedPending = { ...next.pendingSubagents };
-              delete updatedPending[subagentToolUseId];
-              next.pendingSubagents = updatedPending;
-            }
-            if (Number.isFinite(usedSpawnTs) && Number(next.lastSubagentSpawnAtMs) === usedSpawnTs) {
-              delete next.lastSubagentSpawnAtMs;
-            }
-            return next;
-          },
-          cwdOptions
-        );
-      } catch (err) {
-        noteSuppressed('guards:post_tool_clear_subagent_timer', err);
-      }
-    }
-
-    if (Number.isFinite(subagentDurationMs) && subagentDurationMs > effectiveTtlMs) {
-      boTtl04Notice =
-        `[Burnoff BO-TTL-04 Subagent Wait Expired Parent Cache] ${toolName} ran for ${Math.round(subagentDurationMs / 1000)}s, ` +
-        `exceeding the parent session's ${ttlTier} prompt-cache TTL. Subagents use an isolated cache and do not refresh parent TTL, ` +
-        'so the next parent turn will pay a full cold prefix rebuild. Consider 1h TTL ("promptCacheTtl": "1h"), splitting long subagents, or /compact if changing tasks.';
-      subagentParentCacheCold = {
-        detectorId: 'BO-TTL-04',
-        subType: 'SUBAGENT_WAIT_PARENT_COLD',
-        durationMs: subagentDurationMs,
-        ttlTier,
-        effectiveTtlMs
-      };
-    }
-  }
-
-  // Antigravity PostToolUse expects `{}` only and provides no tool stdout to compress.
-  if (client === 'antigravity') {
-    return finalize({
-      exitCode: 0,
-      stdout: '{}',
-      stderr: '',
-      sanitized: { eligible: false, sanitized: false, offloaded: false, savedTokens: 0 }
-    });
-  }
-
-  if (
-    isHostTruncatedShellOutput(toolName, rawOutput, {
-      cwd: hasExplicitCwd ? baseCwd : null,
-      homeDir: options.homeDir,
-      env: options.env,
-      claudeCodeVersion: options.claudeCodeVersion ?? postCfg.claudeCodeVersion,
-      legacyInlineTruncation: options.legacyInlineTruncation ?? postCfg.legacyInlineTruncation
-    })
-  ) {
+function tryPreCompressionEarlyExit({
+  rawEvent,
+  options,
+  baseCwd,
+  toolName,
+  unprefixed,
+  filePath,
+  rawOutput,
+  failed,
+  postCfg,
+  hasExplicitCwd
+}) {
+  const truncated = isHostTruncatedShellOutput(toolName, rawOutput, {
+    cwd: hasExplicitCwd ? baseCwd : null,
+    homeDir: options.homeDir,
+    env: options.env,
+    claudeCodeVersion: options.claudeCodeVersion ?? postCfg.claudeCodeVersion,
+    legacyInlineTruncation: options.legacyInlineTruncation ?? postCfg.legacyInlineTruncation
+  });
+  if (truncated)
     return {
       exitCode: 0,
       stdout: '',
@@ -978,151 +1390,25 @@ export function runPostToolUseHook(event = {}, options = {}) {
       hostTruncated: true,
       sanitized: { modified: false, offloaded: false, savedTokens: 0 }
     };
-  }
 
-  function inspectPostEditFormatting(absFilePath, baseCwd, opts = {}) {
-    try {
-      if (!absFilePath || !fs.existsSync(absFilePath)) return null;
-      const st = fs.statSync(absFilePath);
-      if (!st.isFile() || st.size === 0 || st.size > 128 * 1024) return null;
-      if (!/\.(?:[cm]?[jt]sx?|py|go|rs|java|rb|css|scss|html)$/i.test(absFilePath)) return null;
-
-      let formatterModified = Boolean(opts.autoFormatted);
-      const beforeContent = fs.readFileSync(absFilePath, 'utf8');
-      const beforeHash = crypto.createHash('sha256').update(beforeContent, 'utf8').digest('hex');
-
-      if (opts.preEditHash && opts.preEditHash !== beforeHash) {
-        formatterModified = true;
-      }
-
-      if (
-        (opts.mode === 'format' || opts.mode === 'auto' || opts.mode === 'write') &&
-        typeof opts.formatterRunner === 'function'
-      ) {
-        opts.formatterRunner(absFilePath, baseCwd);
-        if (fs.existsSync(absFilePath)) {
-          const afterContent = fs.readFileSync(absFilePath, 'utf8');
-          const afterHash = crypto.createHash('sha256').update(afterContent, 'utf8').digest('hex');
-          if (afterHash !== beforeHash) {
-            formatterModified = true;
-          }
-        }
-      }
-
-      const src = formatterModified ? fs.readFileSync(absFilePath, 'utf8') : beforeContent;
-      const mixedLine = /^(?:\t+ +| +\t+)/m.test(src);
-      const hasTabs = /^\t+\S/m.test(src);
-      const hasSpaces = /^ {2,}\S/m.test(src);
-      const hasMixedIndent = mixedLine || (hasTabs && hasSpaces);
-      if (!hasMixedIndent && !formatterModified) return null;
-
-      let cmdHint = 'your local formatter';
-      if (fs.existsSync(path.join(baseCwd, 'biome.json'))) {
-        cmdHint = `npx biome check --write "${absFilePath}"`;
-      } else if (
-        /\.(?:[cm]?[jt]sx?|css|scss|html)$/i.test(absFilePath) ||
-        ['.prettierrc', '.prettierrc.json', '.prettierrc.js', '.prettierrc.mjs'].some((n) =>
-          fs.existsSync(path.join(baseCwd, n))
-        )
-      ) {
-        cmdHint = `npx prettier --write "${absFilePath}"`;
-      } else if (
-        /\.py$/i.test(absFilePath) ||
-        fs.existsSync(path.join(baseCwd, 'ruff.toml')) ||
-        fs.existsSync(path.join(baseCwd, 'pyproject.toml'))
-      ) {
-        cmdHint = `ruff format "${absFilePath}"`;
-      } else if (/\.go$/i.test(absFilePath) || fs.existsSync(path.join(baseCwd, 'go.mod'))) {
-        cmdHint = `gofmt -w "${absFilePath}"`;
-      } else if (/\.rs$/i.test(absFilePath) || fs.existsSync(path.join(baseCwd, 'rustfmt.toml'))) {
-        cmdHint = `rustfmt "${absFilePath}"`;
-      }
-
-      const msgs = [];
-      if (formatterModified) {
-        msgs.push(
-          `[Burnoff BO-FMT-02 Auto-Format Notice] Formatter modified ${path.basename(absFilePath)} on disk; ` +
-            `re-read edited lines before subsequent exact-match Edit calls to avoid stale-context failures.`
-        );
-      }
-      if (hasMixedIndent) {
-        msgs.push(
-          `[Burnoff BO-FMT-01 Post-Edit Formatter Coach] Mixed tab/space indentation detected in ${path.basename(absFilePath)}. ` +
-            `Run \`${cmdHint}\` instead of spending LLM tokens fixing whitespace.`
-        );
-      }
-      const msg = msgs.join('\n');
-      return {
-        exitCode: 0,
-        stdout: JSON.stringify({
-          hookSpecificOutput: {
-            hookEventName: 'PostToolUse',
-            additionalContext: msg
-          }
-        }),
-        stderr: '',
-        formatterModified,
-        sanitized: { eligible: false, sanitized: false, offloaded: false, savedTokens: 0 },
-        hookSpecificOutput: {
-          hookEventName: 'PostToolUse',
-          additionalContext: msg
-        }
-      };
-    } catch (fmtErr) {
-      noteSuppressed('guards:post_tool_format_edit', fmtErr);
-      return null;
+  if (!failed) {
+    const scrubbedRead = tryScrubJsonlReadSecrets(rawEvent, toolName, unprefixed, filePath, rawOutput);
+    if (scrubbedRead) return scrubbedRead;
+    if (
+      EDIT_WRITE_SCOPE_LOCK_REGEX.test(unprefixed) &&
+      filePath &&
+      postCfg.autoFormatOnSave !== 'off' &&
+      options.autoFormatOnSave !== false
+    ) {
+      const absEditedPath = path.isAbsolute(filePath) ? path.resolve(filePath) : path.resolve(baseCwd, filePath);
+      const fmtRes = inspectPostEditFormatting(absEditedPath, baseCwd, {
+        mode: String(options.autoFormatOnSave || postCfg.autoFormatOnSave || 'advisory').toLowerCase(),
+        autoFormatted: Boolean(rawEvent.autoFormatted || rawEvent.formatterModified || options.autoFormatted),
+        preEditHash: options.preEditHash || rawEvent.preEditHash || null,
+        formatterRunner: options.formatterRunner || null
+      });
+      if (fmtRes) return fmtRes;
     }
-  }
-
-  const unprefixed = toolName.replace(/^mcp__[a-zA-Z0-9_-]+__/i, '');
-  if (!failed && /^(?:Read|read_file|view_file|View)$/i.test(unprefixed) && /\.jsonl$/i.test(filePath) && rawOutput) {
-    const readScrub = redactSecretsPure(rawOutput);
-    if (readScrub.redactedCount > 0) {
-      const replacement = buildReplacementToolOutput(rawEvent, readScrub.sanitized);
-      if (replacement.ok) {
-        const hookSpecificOutput = {
-          hookEventName: 'PostToolUse',
-          updatedToolOutput: replacement.value
-        };
-        return {
-          exitCode: 0,
-          stdout: JSON.stringify({ hookSpecificOutput }),
-          stderr: '',
-          sanitized: {
-            toolName,
-            eligible: true,
-            sanitized: true,
-            offloaded: false,
-            artifactPath: null,
-            redactedSecrets: readScrub.redactedCount,
-            originalTokens: Math.ceil(rawOutput.length / CHARS_PER_TOKEN_ESTIMATE),
-            finalTokens: Math.ceil(readScrub.sanitized.length / CHARS_PER_TOKEN_ESTIMATE),
-            savedTokens: 0,
-            criticalErrorsPreserved: 0,
-            updatedToolOutput: readScrub.sanitized
-          },
-          hookSpecificOutput
-        };
-      }
-    }
-  }
-
-  if (
-    !failed &&
-    EDIT_WRITE_SCOPE_LOCK_REGEX.test(unprefixed) &&
-    filePath &&
-    postCfg.autoFormatOnSave !== 'off' &&
-    options.autoFormatOnSave !== false
-  ) {
-    const absEditedPath = path.isAbsolute(filePath) ? path.resolve(filePath) : path.resolve(baseCwd, filePath);
-    const fmtMode = String(options.autoFormatOnSave || postCfg.autoFormatOnSave || 'advisory').toLowerCase();
-    const fmtRes = inspectPostEditFormatting(absEditedPath, baseCwd, {
-      mode: fmtMode,
-      autoFormatted: Boolean(rawEvent.autoFormatted || rawEvent.formatterModified || options.autoFormatted),
-      preEditHash: options.preEditHash || rawEvent.preEditHash || null,
-      formatterRunner: options.formatterRunner || null
-    });
-    if (fmtRes) return fmtRes;
   }
 
   if (PROTECTED_WORKSPACE_TOOL_RE.test(unprefixed) || !ELIGIBLE_POST_TOOL_RE.test(toolName)) {
@@ -1133,147 +1419,92 @@ export function runPostToolUseHook(event = {}, options = {}) {
       sanitized: { eligible: false, sanitized: false, offloaded: false, savedTokens: 0 }
     };
   }
+  return null;
+}
 
-  const isShellTool = SHELL_TOOL_NAME_RE.test(toolName);
-  let shellPolicy = { allowFts5: true, allowOffload: true, reason: 'default' };
-  if (isShellTool && cmdStr) {
-    shellPolicy = classifyShellPostToolPolicy(cmdStr);
-  }
-
-  let finalOutput = rawOutput;
-  let wasModified = false;
-  let ftsSavedTokens = 0;
-  let sanitized = {
+function createBaseSanitizedState(toolName, rawOutput) {
+  const origTok = Math.ceil(rawOutput.length / CHARS_PER_TOKEN_ESTIMATE);
+  return {
     toolName,
     eligible: true,
     sanitized: false,
     offloaded: false,
     artifactPath: null,
-    originalTokens: Math.ceil(rawOutput.length / CHARS_PER_TOKEN_ESTIMATE),
-    finalTokens: Math.ceil(rawOutput.length / CHARS_PER_TOKEN_ESTIMATE),
+    originalTokens: origTok,
+    finalTokens: origTok,
     savedTokens: 0,
     criticalErrorsPreserved: 0,
     updatedToolOutput: rawOutput
   };
+}
 
+function resolveCompressionSettings(postCfg, options, hasExplicitCwd, rawOutput) {
   const ftsEnabled = postCfg.fts5Enabled !== false && options.enableFts5CliCompression !== false;
   const minFtsBytes = Number(options.minBytes ?? postCfg.minBytesToCompress ?? 4096);
   const inlineMaxTokens = Number(
     options.inlineFilterMaxTokens ?? postCfg.inlineFilterMaxTokens ?? DEFAULT_INLINE_FILTER_MAX_TOKENS
   );
-
-  const canInlineShortCircuit = !ftsEnabled || !hasExplicitCwd || Buffer.byteLength(rawOutput, 'utf8') < minFtsBytes;
-  if (
-    canInlineShortCircuit &&
-    isShellTool &&
-    cmdStr &&
+  const canInline =
+    (!ftsEnabled || !hasExplicitCwd || Buffer.byteLength(rawOutput, 'utf8') < minFtsBytes) &&
     options.enableInlineCliFilters !== false &&
-    postCfg.inlineCliFilters !== false
-  ) {
-    const ansiCleanForFilter = redactSecretsPure(stripAnsiAndSpinners(rawOutput)).sanitized;
-    const inlineRes = applyDeterministicCliFilter(cmdStr, ansiCleanForFilter, {
-      minSavedTokens: Number(options.minInlineSavedTokens ?? 80)
-    });
-    if (inlineRes.applied && inlineRes.savedTokens > 0 && inlineRes.filteredTokens <= inlineMaxTokens) {
-      const inlineScrub = redactSecretsPure(inlineRes.output);
-      finalOutput = inlineScrub.sanitized;
-      ftsSavedTokens = inlineRes.savedTokens;
-      wasModified = true;
-      sanitized = {
-        ...sanitized,
-        sanitized: true,
-        offloaded: false,
-        inlineFiltered: true,
-        inlineFilterStrategy: inlineRes.strategy,
-        redactedSecrets: inlineScrub.redactedCount,
-        finalTokens: inlineRes.filteredTokens,
-        savedTokens: inlineRes.savedTokens,
-        updatedToolOutput: finalOutput
-      };
-    }
-  }
+    postCfg.inlineCliFilters !== false;
+  return { ftsEnabled, minFtsBytes, inlineMaxTokens, canInline };
+}
 
+function runPostToolCompressionPipeline({
+  event,
+  options,
+  sessionId,
+  cwdOptions,
+  baseCwd,
+  hasExplicitCwd,
+  shouldPersistState,
+  postCfg,
+  toolName,
+  cmdStr,
+  rawOutput,
+  rawExit,
+  failed,
+  isMcpTool,
+  postOutputMode
+}) {
+  const isShellTool = SHELL_TOOL_NAME_RE.test(toolName);
+  const shellPolicy =
+    isShellTool && cmdStr
+      ? classifyShellPostToolPolicy(cmdStr)
+      : { allowFts5: true, allowOffload: true, reason: 'default' };
+  let sanitized = createBaseSanitizedState(toolName, rawOutput);
+  let finalOutput = rawOutput;
+  let wasModified = false;
+  let ftsSavedTokens = 0;
+
+  const { ftsEnabled, minFtsBytes, inlineMaxTokens, canInline } = resolveCompressionSettings(
+    postCfg,
+    options,
+    hasExplicitCwd,
+    rawOutput
+  );
+  if (canInline && isShellTool && cmdStr) {
+    const inlineHit = tryInlineCliFilter({ cmdStr, rawOutput, options, inlineMaxTokens, sanitized });
+    if (inlineHit) ({ finalOutput, ftsSavedTokens, wasModified, sanitized } = inlineHit);
+  }
   if (!wasModified && ftsEnabled && hasExplicitCwd && isShellTool && cmdStr && shellPolicy.allowFts5 !== false) {
-    try {
-      const ftsScrub = redactSecretsPure(stripAnsiAndSpinners(rawOutput));
-      const ansiCleanShell = ftsScrub.sanitized;
-      const criticalLines = extractCriticalErrorLines(ansiCleanShell);
-      const ftsDbPath = options.dbPath || options.ftsDbPath || getDefaultToolLogsDbPath(options.homeDir || null);
-      const turnId = String(event.tool_use_id || event.turn_id || event.turnId || `turn-${Date.now()}`);
-      const ftsComp = compressCliOutputFts5Sync({
-        sessionId,
-        turnId,
-        command: cmdStr,
-        exitCode: typeof rawExit === 'number' ? rawExit : failed ? 1 : 0,
-        rawOutput: ansiCleanShell,
-        dbPath: ftsDbPath,
-        homeDir: options.homeDir || null,
-        recordLedger: false,
-        minBytes: minFtsBytes,
-        minTokensSaved: Number(options.minTokensSaved ?? 500),
-        retentionDays: Number(postCfg.retentionDays ?? 30)
-      });
-
-      if (ftsComp.compressed && ftsComp.tokensSaved > 0) {
-        if (shouldPersistState) {
-          try {
-            const { baseCommand, isStaticFileRead } = normalizeBaseShellCommand(cmdStr);
-            if (baseCommand && !isStaticFileRead) {
-              updateBreakerStateAtomicSync(
-                sessionId,
-                (prior) => {
-                  const base = prior && typeof prior === 'object' ? { ...prior } : {};
-                  const prevMap =
-                    base.archivedCommandKeys && typeof base.archivedCommandKeys === 'object'
-                      ? { ...base.archivedCommandKeys }
-                      : {};
-                  delete prevMap[baseCommand];
-                  const entries = [...Object.entries(prevMap), [baseCommand, turnId]].slice(-16);
-                  return {
-                    ...base,
-                    schemaVersion: '1.0.0',
-                    sessionId,
-                    archivedCommandKeys: Object.fromEntries(entries),
-                    updatedAt: options.nowMs ?? Date.now()
-                  };
-                },
-                cwdOptions
-              );
-            }
-          } catch (archErr) {
-            noteSuppressed('guards:post_tool_record_archived_command', archErr);
-          }
-        }
-        const guaranteedOutput = redactSecretsPure(appendMissingCriticalLines(ftsComp.output, criticalLines)).sanitized;
-        const guaranteedTokens = Math.ceil(guaranteedOutput.length / CHARS_PER_TOKEN_ESTIMATE);
-        const rawTokens = Math.ceil(rawOutput.length / CHARS_PER_TOKEN_ESTIMATE);
-        const netSavedTokens = Math.max(0, rawTokens - guaranteedTokens);
-        if (netSavedTokens > 0 && guaranteedOutput.length < rawOutput.length) {
-          finalOutput = guaranteedOutput;
-          ftsSavedTokens = netSavedTokens;
-          wasModified = true;
-          sanitized = {
-            ...sanitized,
-            sanitized: true,
-            offloaded: false,
-            redactedSecrets: ftsScrub.redactedCount,
-            finalTokens: guaranteedTokens,
-            savedTokens: netSavedTokens,
-            criticalErrorsPreserved: criticalLines.length,
-            turnId,
-            queryHandle: ftsComp.queryHandle,
-            updatedToolOutput: finalOutput
-          };
-        }
-      }
-    } catch (ftsErr) {
-      noteSuppressed('guards:post_tool_fts5_compress', ftsErr);
-    }
+    const ftsHit = tryFts5CliCompression({
+      event,
+      options,
+      sessionId,
+      cwdOptions,
+      shouldPersistState,
+      cmdStr,
+      rawOutput,
+      rawExit,
+      failed,
+      postCfg,
+      minFtsBytes,
+      sanitized
+    });
+    if (ftsHit) ({ finalOutput, ftsSavedTokens, wasModified, sanitized } = ftsHit);
   }
-
-  const isMcpTool = /^mcp__/i.test(toolName);
-  const postOutputMode = resolvePostOutputMode(postCfg);
-
   if (ftsSavedTokens === 0) {
     const allowOffload =
       (isMcpTool || postOutputMode !== 'auto') &&
@@ -1290,121 +1521,66 @@ export function runPostToolUseHook(event = {}, options = {}) {
     finalOutput = sanitized.updatedToolOutput;
     wasModified = sanitized.sanitized;
   }
+  return { sanitized, finalOutput, wasModified, ftsSavedTokens };
+}
 
-  const hadSecretRedaction = Number(sanitized.redactedSecrets || 0) > 0;
-  const replacement =
-    !isMcpTool && wasModified && postOutputMode === 'replace'
-      ? buildReplacementToolOutput(event, finalOutput)
-      : { ok: false };
-  const wouldInflate = !isMcpTool && !hadSecretRedaction && replacement.ok && finalOutput.length >= rawOutput.length;
-  const effectiveReplacementOk = replacement.ok && !wouldInflate;
-  const emitContext = !isMcpTool && !effectiveReplacementOk && wasModified && postOutputMode === 'context';
-
-  if (!wasModified || (!isMcpTool && !effectiveReplacementOk && !emitContext)) {
-    if (boTtl04Notice) {
-      const hookSpecificOutput = {
-        hookEventName: 'PostToolUse',
-        additionalContext: boTtl04Notice
-      };
-      return {
-        exitCode: 0,
-        stdout: JSON.stringify({ hookSpecificOutput }),
-        stderr: '',
-        detectorId: 'BO-TTL-04',
-        subType: 'SUBAGENT_WAIT_PARENT_COLD',
-        sanitized,
-        subagentParentCacheCold,
-        hookSpecificOutput
-      };
-    }
-    return {
+/**
+ * Evaluates a `PostToolUse` hook event and returns the host-formatted output contract.
+ */
+export function runPostToolUseHook(event = {}, options = {}) {
+  const envCtx = resolvePostToolExecutionEnv(event, options);
+  const { client, finalize, rawEvent, toolName, rawOutput, failed, postCfg, shouldPersistState } = envCtx;
+  const tier1Active = Boolean(
+    options.tier1Active || rawEvent.tier1Active || globalThis.process?.env?.BURNOFF_TIER1_ACTIVE === '1'
+  );
+  if (
+    tier1Active &&
+    /^(?:Grep|Glob)$/i.test(toolName) &&
+    rawOutput.length < 16_000 &&
+    !failed &&
+    !/\bcch=(?!0+\b)[0-9a-f]{5,16}\b/i.test(rawOutput)
+  ) {
+    return finalize({
       exitCode: 0,
       stdout: '',
       stderr: '',
-      sanitized
-    };
-  }
-
-  const outputAcceptedByHost = isMcpTool ? wasModified : effectiveReplacementOk;
-  const totalSavedTokens = outputAcceptedByHost ? (ftsSavedTokens > 0 ? ftsSavedTokens : sanitized.savedTokens) : 0;
-
-  if (
-    totalSavedTokens > 0 &&
-    options.recordLedger !== false &&
-    (hasExplicitCwd || options.ledgerPath || options.recordLedger === true)
-  ) {
-    const rawEventModel =
-      typeof event.model === 'string'
-        ? event.model
-        : event.model?.id || event.model?.model_id || event.modelId || event.model_id;
-    const modelId = rawEventModel || 'claude-sonnet-5-5';
-    const usageSource = event.usage || event.context_window?.current_usage || {};
-    const totalPromptTokens = computeTotalPromptTokens(usageSource);
-    const rates = resolveModelRateCard({
-      model: modelId,
-      promptTokens: totalPromptTokens,
-      cwd: baseCwd,
-      homeDir: options.homeDir || null
+      fastPath: 'tier1_active',
+      sanitized: { modified: false, offloaded: false, savedTokens: 0 }
     });
-    const computedSavedUSD =
-      rates && !rates.unmappedModel && Number.isFinite(rates.inputPer1M)
-        ? Number(((totalSavedTokens / 1_000_000) * rates.inputPer1M).toFixed(6))
-        : 0;
-    const writeRatePer1M = rates && !rates.unmappedModel ? (rates.write5mPer1M ?? rates.inputPer1M) : 0;
-    const writeRateUSD =
-      Number.isFinite(writeRatePer1M) && writeRatePer1M > 0
-        ? Number(((totalSavedTokens / 1_000_000) * writeRatePer1M).toFixed(6))
-        : 0;
-
-    recordSavingsReceipt(
-      {
-        sessionId,
-        cwd: baseCwd,
-        modelId: rates.unmappedModel ? rates.rawModel || modelId : rates.modelId,
-        ledgerBucket: LEDGER_BUCKETS.AVOIDED_WRITE,
-        category: sanitized.offloaded
-          ? 'ARTIFACT_OFFLOAD_4K'
-          : ftsSavedTokens > 0
-            ? 'CLI_FTS5_COMPRESSED'
-            : 'LOSSLESS_POST_SANITIZER',
-        savedTokens: totalSavedTokens,
-        savedUSD: computedSavedUSD,
-        writeRateUSD,
-        detail: `${toolName} output compressed (+${totalSavedTokens} tokens saved)`
-      },
-      cwdOptions
-    );
   }
 
-  const hookSpecificOutput = isMcpTool
-    ? {
-        hookEventName: 'PostToolUse',
-        updatedMCPToolOutput: finalOutput
-      }
-    : effectiveReplacementOk
-      ? {
-          hookEventName: 'PostToolUse',
-          updatedToolOutput: replacement.value
-        }
-      : {
-          hookEventName: 'PostToolUse',
-          additionalContext: finalOutput
-        };
-  if (boTtl04Notice) {
-    hookSpecificOutput.additionalContext = hookSpecificOutput.additionalContext
-      ? `${hookSpecificOutput.additionalContext}\n${boTtl04Notice}`
-      : boTtl04Notice;
+  if (shouldPersistState) persistPostToolOutcomeAndGc({ ...envCtx, options });
+  const { boTtl04Notice, subagentParentCacheCold } =
+    client !== 'antigravity' && SUBAGENT_TOOL_REGEX.test(toolName)
+      ? evaluateSubagentWaitCacheExpiry({ ...envCtx, options })
+      : { boTtl04Notice: '', subagentParentCacheCold: null };
+
+  if (client === 'antigravity') {
+    return finalize({
+      exitCode: 0,
+      stdout: '{}',
+      stderr: '',
+      sanitized: { eligible: false, sanitized: false, offloaded: false, savedTokens: 0 }
+    });
   }
 
-  return {
-    exitCode: 0,
-    stdout: JSON.stringify({ hookSpecificOutput }),
-    stderr: '',
-    ...(boTtl04Notice ? { detectorId: 'BO-TTL-04', subType: 'SUBAGENT_WAIT_PARENT_COLD' } : {}),
-    sanitized,
-    ...(subagentParentCacheCold ? { subagentParentCacheCold } : {}),
-    hookSpecificOutput
-  };
+  const unprefixed = toolName.replace(/^mcp__[a-zA-Z0-9_-]+__/i, '');
+  const earlyExit = tryPreCompressionEarlyExit({ ...envCtx, options, unprefixed });
+  if (earlyExit) return earlyExit;
+
+  const isMcpTool = /^mcp__/i.test(toolName);
+  const postOutputMode = resolvePostOutputMode(postCfg);
+  const compressed = runPostToolCompressionPipeline({ ...envCtx, event, options, isMcpTool, postOutputMode });
+  return buildPostToolResponse({
+    ...envCtx,
+    event,
+    options,
+    isMcpTool,
+    postOutputMode,
+    ...compressed,
+    boTtl04Notice,
+    subagentParentCacheCold
+  });
 }
 
 export default {
