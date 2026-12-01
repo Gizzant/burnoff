@@ -4,6 +4,8 @@
  * Zero external dependencies.
  */
 
+import { compileGlobRegExp } from '../config/glob.mjs';
+
 export const SHELL_TOOL_REGEX = /^(Bash|PowerShell|pwsh|cmd|sh|run_command|execute_bash)$/i;
 export const EDIT_WRITE_TOOL_REGEX = /^(Edit|Write|MultiEdit|NotebookEdit)$/i;
 export const SEARCH_READ_TOOL_REGEX = /^(Read|Grep|Glob|read_file|grep_search)$/i;
@@ -585,6 +587,43 @@ function isProtectedTestFileToken(token = '') {
   );
 }
 
+function isExplicitTempTarget(normArg = '') {
+  return /^(?:\/tmp(?:\/|$)|\/var\/folders(?:\/|$)|\$tmpdir(?:\/|$)|\$\{tmpdir\}(?:\/|$)|\$\{?env:(?:temp|tmp)\}?[\\/]|(?:[a-z]:)?[\\/]?(?:temp|tmp)(?:\/|$))/i.test(
+    String(normArg || '').replace(/\\/g, '/')
+  );
+}
+
+const SAFE_RECURSIVE_DELETE_ALLOWLIST =
+  /^(?:dist|build|out|target|coverage|node_modules|\.next|\.nuxt|\.turbo|\.cache|\.vite|\.parcel-cache|__pycache__|\.pytest_cache|tmp|temp)$/i;
+
+function isProtectedRecursiveDeleteTarget(rawArg = '') {
+  const norm = String(rawArg || '').trim().replace(/^["']|["']$/g, '').replace(/\\/g, '/');
+  if (!norm || norm.startsWith('-')) return false;
+  // Windows CMD single-letter switches (/s /q /f) are flags, not the filesystem root.
+  if (/^\/[a-z]$/i.test(norm)) return false;
+  if (isExplicitTempTarget(norm)) return false;
+  if (/^(?:\/+|\/\*|\~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|[A-Za-z]:\/?)$/i.test(norm)) {
+    return true;
+  }
+  const stripped = norm.replace(/\/+$/, '').replace(/^\.\//, '');
+  if (norm === '.' || norm === './' || stripped === '' || stripped === '*') {
+    return true;
+  }
+  if (/(?:^|\/)\.git(?:\/|$)/i.test(stripped)) {
+    return true;
+  }
+  const cleanNoGlob = stripped.replace(/\/\*$/, '');
+  const parts = cleanNoGlob.split('/').filter(Boolean);
+  const lastSegment = parts.length > 0 ? parts[parts.length - 1] : '';
+  if (SAFE_RECURSIVE_DELETE_ALLOWLIST.test(lastSegment)) {
+    return false;
+  }
+  if (/(?:^|\/)(?:src|test|tests|__tests__)(?:\/|$)/i.test(cleanNoGlob)) {
+    return true;
+  }
+  return /^(?:lib|app|bin|packages|cmd|internal|pkg|config)$/i.test(lastSegment);
+}
+
 /**
  * DET-01: Destructive Shell & Git Hook-Bypass Blocker (`Bash|PowerShell`).
  * Skips option arguments (such as `git commit -m "-next"`), allows `-n` dry-runs on `git log`/`clean`,
@@ -833,43 +872,6 @@ export function evaluateDet01GitAndShellSafety(params = {}, _depth = 0) {
       }
       continue;
     }
-
-function isExplicitTempTarget(normArg = '') {
-  return /^(?:\/tmp(?:\/|$)|\/var\/folders(?:\/|$)|\$tmpdir(?:\/|$)|\$\{tmpdir\}(?:\/|$)|\$\{?env:(?:temp|tmp)\}?[\\/]|(?:[a-z]:)?[\\/]?(?:temp|tmp)(?:\/|$))/i.test(
-    String(normArg || '').replace(/\\/g, '/')
-  );
-}
-
-const SAFE_RECURSIVE_DELETE_ALLOWLIST =
-  /^(?:dist|build|out|target|coverage|node_modules|\.next|\.nuxt|\.turbo|\.cache|\.vite|\.parcel-cache|__pycache__|\.pytest_cache|tmp|temp)$/i;
-
-function isProtectedRecursiveDeleteTarget(rawArg = '') {
-  const norm = String(rawArg || '').trim().replace(/^["']|["']$/g, '').replace(/\\/g, '/');
-  if (!norm || norm.startsWith('-')) return false;
-  // Windows CMD single-letter switches (/s /q /f) are flags, not the filesystem root.
-  if (/^\/[a-z]$/i.test(norm)) return false;
-  if (isExplicitTempTarget(norm)) return false;
-  if (/^(?:\/+|\/\*|\~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|[A-Za-z]:\/?)$/i.test(norm)) {
-    return true;
-  }
-  const stripped = norm.replace(/\/+$/, '').replace(/^\.\//, '');
-  if (norm === '.' || norm === './' || stripped === '' || stripped === '*') {
-    return true;
-  }
-  if (/(?:^|\/)\.git(?:\/|$)/i.test(stripped)) {
-    return true;
-  }
-  const cleanNoGlob = stripped.replace(/\/\*$/, '');
-  const parts = cleanNoGlob.split('/').filter(Boolean);
-  const lastSegment = parts.length > 0 ? parts[parts.length - 1] : '';
-  if (SAFE_RECURSIVE_DELETE_ALLOWLIST.test(lastSegment)) {
-    return false;
-  }
-  if (/(?:^|\/)(?:src|test|tests|__tests__)(?:\/|$)/i.test(cleanNoGlob)) {
-    return true;
-  }
-  return /^(?:lib|app|bin|packages|cmd|internal|pkg|config)$/i.test(lastSegment);
-}
 
     if (bin === 'rm' || bin === 'rm.exe' || bin === 'unlink' || bin === 'unlink.exe') {
       const rmArgs = rawTokens.slice(idx + 1);
@@ -1378,27 +1380,7 @@ function normalizeSecretCandidate(rawPath = '') {
 }
 
 function secretGlobToRegExp(pattern = '') {
-  let out = '^';
-  for (let i = 0; i < pattern.length; i += 1) {
-    const ch = pattern[i];
-    if (ch === '*') {
-      if (pattern[i + 1] === '*') {
-        out += '.*';
-        i += 1;
-        if (pattern[i + 1] === '/') i += 1;
-      } else {
-        out += '[^/]*';
-      }
-    } else if (ch === '?') {
-      out += '[^/]';
-    } else if ('.+^${}()|[]\\'.includes(ch)) {
-      out += `\\${ch}`;
-    } else {
-      out += ch;
-    }
-  }
-  out += '$';
-  return new RegExp(out, 'i');
+  return compileGlobRegExp(pattern, { allowBracketClass: false, flags: 'i' });
 }
 
 function matchesSecretAllowList(rawTarget = '', secretAllow = []) {
@@ -1453,37 +1435,7 @@ const BENIGN_GLOB_SAMPLES = [
 ];
 
 function shellGlobToRegExp(pattern = '') {
-  let out = '^';
-  for (let i = 0; i < pattern.length; i += 1) {
-    const ch = pattern[i];
-    if (ch === '*') {
-      if (pattern[i + 1] === '*') {
-        out += '.*';
-        i += 1;
-        if (pattern[i + 1] === '/') i += 1;
-      } else {
-        out += '[^/]*';
-      }
-    } else if (ch === '?') {
-      out += '[^/]';
-    } else if (ch === '[') {
-      const closeIdx = pattern.indexOf(']', i + 1);
-      if (closeIdx !== -1) {
-        const body = pattern.slice(i + 1, closeIdx);
-        const negated = body.startsWith('!') ? `^${body.slice(1)}` : body;
-        out += `[${negated}]`;
-        i = closeIdx;
-      } else {
-        out += '\\[';
-      }
-    } else if ('.+^${}()|\\'.includes(ch)) {
-      out += `\\${ch}`;
-    } else {
-      out += ch;
-    }
-  }
-  out += '$';
-  return new RegExp(out, 'i');
+  return compileGlobRegExp(pattern, { allowBracketClass: true, flags: 'i' });
 }
 
 function isSecretGlobPattern(normTarget = '', secretAllow = []) {

@@ -558,7 +558,8 @@ export function resolveEffectiveRates(modelId = 'claude-sonnet-5-5', totalPrompt
     };
   }
 
-  let baseRates = spec.ratesPer1M;
+  const isPriorityTier = String(options.serviceTier || 'standard').toLowerCase().trim() === 'priority';
+  let baseRates = isPriorityTier && spec.priorityRatesPer1M ? spec.priorityRatesPer1M : spec.ratesPer1M;
   let scheduleWindow = 'standard';
   if (Array.isArray(spec.rateSchedules) && spec.rateSchedules.length > 0) {
     const tsMs = parseScheduleTimestampMs(
@@ -568,7 +569,7 @@ export function resolveEffectiveRates(modelId = 'claude-sonnet-5-5', totalPrompt
       spec.rateSchedules.find((s) => isWithinRateSchedule(tsMs, s)) ||
       spec.rateSchedules[spec.rateSchedules.length - 1];
     if (matched?.ratesPer1M) {
-      baseRates = matched.ratesPer1M;
+      baseRates = isPriorityTier && matched.priorityRatesPer1M ? matched.priorityRatesPer1M : matched.ratesPer1M;
       scheduleWindow = matched.window || 'standard';
     }
   }

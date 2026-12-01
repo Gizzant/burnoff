@@ -1,3 +1,4 @@
+# Recommended default zero-friction Burnoff CI gate: lints committed repo files with zero laptop transcript exports required.
 name: Burnoff Turn-0 Config & Rules Lint
 
 on:
@@ -9,6 +10,7 @@ on:
       - '.agents/**'
       - '.mcp.json'
       - '.burnoff.yaml'
+      - '.burnoff.json'
   workflow_dispatch:
 
 permissions:

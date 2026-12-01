@@ -50,15 +50,73 @@ export function countDiscreteRules(markdown) {
   return count;
 }
 
+const RULE_CONTRADICTION_NEG_MODAL_RE =
+  /\b(?:never|do\s+not|don'?t|must\s+not)\b/i;
+const RULE_CONTRADICTION_POS_MODAL_RE = /\b(?:always|must)\b/i;
 const RULE_CONTRADICTION_NEG_RE =
   /\b(?:never|do\s+not|don'?t|avoid|forbid(?:den)?|prohibit(?:ed)?|must\s+not)\b/i;
 const RULE_CONTRADICTION_POS_RE = /\b(?:always|must|require[ds]?|enforce)\b/i;
+const RULE_CONTRADICTION_LEAD_ADVERBS = new Set([
+  'strictly', 'explicitly', 'silently', 'directly', 'blindly', 'automatically',
+  'manually', 'ever', 'just', 'simply', 'only'
+]);
+const ACTION_VERB_SYNONYMS = Object.freeze({
+  use: 'use',
+  apply: 'use',
+  utilize: 'use',
+  run: 'run',
+  execute: 'run',
+  invoke: 'run',
+  include: 'include',
+  add: 'include',
+  emit: 'include',
+  allow: 'allow',
+  permit: 'allow',
+  enable: 'allow'
+});
 const RULE_CONTRADICTION_STOPWORDS = new Set([
   'the', 'and', 'for', 'with', 'you', 'your', 'that', 'this', 'from', 'into', 'when', 'before', 'after',
   'all', 'every', 'any', 'file', 'files', 'code', 'always', 'never', 'must', 'not', 'avoid', 'only',
   'prefer', 'should', 'would', 'could', 'are', 'was', 'were', 'can', 'will', 'please', 'sure', 'make',
   'keep', 'ensure', 'than', 'then', 'over', 'under', 'about', 'using', 'used'
 ]);
+
+function normalizeActionVerb(rawVerb = '') {
+  let w = String(rawVerb || '').toLowerCase().replace(/[^a-z]/g, '');
+  if (w.length < 2) return null;
+  if (w === 'using') w = 'use';
+  else if (w === 'running') w = 'run';
+  else if (w === 'writing') w = 'write';
+  else if (w === 'committing' || w === 'committed') w = 'commit';
+  else if (w === 'validating' || w === 'validated') w = 'validate';
+  else if (w === 'sanitizing' || w === 'sanitized') w = 'sanitize';
+  else if (w === 'escaping' || w === 'escaped') w = 'escape';
+  else if (w === 'logging' || w === 'logged') w = 'log';
+  else if (w === 'skipping' || w === 'skipped') w = 'skip';
+  else if (w.endsWith('ing') && w.length >= 6) w = w.slice(0, -3);
+  else if (w.endsWith('ed') && w.length >= 5) w = w.slice(0, -2);
+  else if (w.endsWith('es') && w.length >= 5) w = w.slice(0, -2);
+  else if (w.endsWith('s') && w.length >= 4 && !w.endsWith('ss')) w = w.slice(0, -1);
+  return ACTION_VERB_SYNONYMS[w] || w;
+}
+
+function extractLeadActionVerb(lineText = '', isNeg = false) {
+  const modalRe = isNeg ? RULE_CONTRADICTION_NEG_MODAL_RE : RULE_CONTRADICTION_POS_MODAL_RE;
+  const match = modalRe.exec(String(lineText || ''));
+  if (!match) {
+    return { kind: 'transitive', verb: null };
+  }
+  const tail = String(lineText || '')
+    .slice(match.index + match[0].length)
+    .replace(/^[`*_:\s-]+/, '');
+  for (const rawTok of tail.split(/\s+/)) {
+    const cleanTok = rawTok.replace(/^[`*_("']+|[`*_)"',.;:!?]+$/g, '').toLowerCase();
+    if (!cleanTok || RULE_CONTRADICTION_LEAD_ADVERBS.has(cleanTok)) continue;
+    if (!/^[a-z]{2,}$/.test(cleanTok)) return { kind: 'modal', verb: null };
+    return { kind: 'modal', verb: normalizeActionVerb(cleanTok) };
+  }
+  return { kind: 'modal', verb: null };
+}
 
 function extractContradictionTerms(lineText = '') {
   const cleaned = String(lineText || '')
@@ -102,7 +160,8 @@ export function detectRuleContradictions(text = '', filePath = '') {
     const terms = extractContradictionTerms(trimmed);
     if (terms.size < 2) continue;
 
-    const entry = { line: i + 1, text: trimmed, terms };
+    const action = extractLeadActionVerb(trimmed, isNeg);
+    const entry = { line: i + 1, text: trimmed, terms, action };
     if (isNeg) negDirectives.push(entry);
     else posDirectives.push(entry);
   }
@@ -111,6 +170,15 @@ export function detectRuleContradictions(text = '', filePath = '') {
   const seenPairs = new Set();
   for (const pos of posDirectives) {
     for (const neg of negDirectives) {
+      if (
+        pos.action?.kind === 'modal' &&
+        neg.action?.kind === 'modal' &&
+        pos.action.verb &&
+        neg.action.verb &&
+        pos.action.verb !== neg.action.verb
+      ) {
+        continue;
+      }
       let intersection = 0;
       for (const term of pos.terms) {
         if (neg.terms.has(term)) intersection += 1;

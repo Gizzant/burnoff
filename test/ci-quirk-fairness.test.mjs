@@ -211,15 +211,34 @@ test('P1 Q1: Gemini 4 >50% upstream exclusion emits HIGH_UPSTREAM_EXCLUSION_SHAR
       }
     ];
 
-    const prActionable = buildPrCostAttribution({
+    const prDefault = buildPrCostAttribution({
       cwd: tmpDir,
       readSessions: false,
       readLedger: false,
       commits: [makeCommit('2026-11-27T12:15:00Z')],
       steps
     });
+    assert.equal(prDefault.summary.excludeUpstreamBugHeuristics, false);
+    assert.equal(prDefault.summary.detectedUpstreamTokens, 103_500);
+    assert.equal(prDefault.summary.excludedUpstreamTokens, 0);
+    assert.equal(prDefault.summary.actionableWasteTokens, 164_500);
+    assert.equal(prDefault.summary.grossWasteTokens, 164_500);
+    assert.equal(
+      prDefault.notices.some((n) => n.code === 'HIGH_UPSTREAM_EXCLUSION_SHARE'),
+      false
+    );
+
+    const prActionable = buildPrCostAttribution({
+      cwd: tmpDir,
+      readSessions: false,
+      readLedger: false,
+      excludeUpstreamBugHeuristics: true,
+      commits: [makeCommit('2026-11-27T12:15:00Z')],
+      steps
+    });
 
     assert.equal(prActionable.summary.wasteRatioBasis, 'actionable');
+    assert.equal(prActionable.summary.excludeUpstreamBugHeuristics, true);
     assert.equal(prActionable.summary.appendFloorTokens, 1_500);
     assert.equal(prActionable.summary.upstreamEvictionTokens, 102_000);
     assert.equal(prActionable.summary.excludedUpstreamTokens, 103_500);
@@ -250,6 +269,7 @@ test('P1 Q1: Gemini 4 >50% upstream exclusion emits HIGH_UPSTREAM_EXCLUSION_SHAR
         '  minCacheHitPct: 0',
         '  maxWasteRatioPct: 35',
         '  wasteRatioBasis: actionable',
+        '  excludeUpstreamBugHeuristics: true',
         '  mode: enforce'
       ].join('\n'),
       'utf8'
@@ -279,6 +299,7 @@ test('P1 Q1: Gemini 4 >50% upstream exclusion emits HIGH_UPSTREAM_EXCLUSION_SHAR
         '  minCacheHitPct: 0',
         '  maxWasteRatioPct: 35',
         '  wasteRatioBasis: gross',
+        '  excludeUpstreamBugHeuristics: true',
         '  mode: enforce'
       ].join('\n'),
       'utf8'

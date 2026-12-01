@@ -19,6 +19,10 @@ export const DEFAULT_MAX_UNSLICED_LINES = 250;
 export const DEFAULT_MAX_UNSLICED_BYTES = 16_384;
 export const DEFAULT_MAX_SLICE_LINES = 400;
 export const DEFAULT_MAX_SLICE_BYTES = 24_576;
+export const DEFAULT_PROSE_DOC_MAX_UNSLICED_LINES = 500;
+export const DEFAULT_PROSE_DOC_MAX_UNSLICED_BYTES = 49_152; // 48 KB
+export const DEFAULT_PROSE_DOC_MAX_SLICE_LINES = 600;
+export const DEFAULT_PROSE_DOC_MAX_SLICE_BYTES = 49_152; // 48 KB
 export const CLIFF_SHIELD_MAX_UNSLICED_LINES = 150;
 export const CLIFF_SHIELD_MAX_UNSLICED_BYTES = 6_144;
 export const CLIFF_SHIELD_MAX_SLICE_LINES = 150;
@@ -28,6 +32,8 @@ export const CLAMP_TARGET_LINES = 250;
 export const NEVER_TRIM_CODE_HARD_CEILING_BYTES = 131_072; // 128 KB
 export const OOM_HEAD_PROBE_BYTES = 8 * 1024 * 1024; // 8 MB OOM guard threshold
 export const HUGE_FILE_HEAD_PROBE_BYTES = 32_768; // 32 KB bounded head probe
+export const MAX_READ_INTERVAL_ENTRIES = 24;
+export const MAX_READ_SNAPSHOT_ENTRIES = 64;
 export const ASSUMED_INDUCED_OUTPUT_TOKENS = 600;
 export const ASSUMED_REMAINING_CACHE_READS = 4;
 export const MEASURED_REREAD_P_CODE = 0.73; // 0.27 realization factor (1 - 0.73)
@@ -78,6 +84,7 @@ const LOCKFILE_BASENAME_RE =
 const ACTIVE_SOURCE_CODE_EXT_RE =
   /\.(?:mjs|cjs|js|jsx|ts|tsx|py|go|rs|java|kt|kts|cs|cpp|cc|cxx|c|h|hpp|rb|php|swift|scala|vue|svelte|sql|sh|bash|zsh|ps1)$/i;
 export const STRUCTURED_DATA_EXT_RE = /\.(?:json|yaml|yml|toml|xml|csv)$/i;
+export const PROSE_DOC_EXT_RE = /\.(?:md|mdx|markdown|txt)$/i;
 
 export function isBurnoffArtifactPath(filePath = '') {
   const norm = String(filePath || '').replace(/\\/g, '/').trim();
@@ -113,6 +120,16 @@ export function isStructuredDataPath(filePath = '') {
   const raw = String(filePath || '').trim();
   if (!raw || isGeneratedOrMinifiedCodePath(raw)) return false;
   return STRUCTURED_DATA_EXT_RE.test(raw);
+}
+
+/**
+ * Returns true for prose documentation files (`.md`, `.mdx`, `.markdown`, `.txt`),
+ * excluding generated/minified trees and lockfiles. Intentionally excludes `.log`.
+ */
+export function isProseDocPath(filePath = '') {
+  const raw = String(filePath || '').trim();
+  if (!raw || isGeneratedOrMinifiedCodePath(raw) || isLockfilePath(raw)) return false;
+  return PROSE_DOC_EXT_RE.test(raw);
 }
 
 export function matchesNeverClampExt(filePath = '', neverClampExt = []) {
@@ -298,6 +315,31 @@ export function evaluateShieldReadGuard({
   const cfgMaxBytes = Number(shieldConfig?.maxUnslicedBytes ?? shieldConfig?.maxBytes ?? rc.maxBytes ?? DEFAULT_MAX_UNSLICED_BYTES);
   const cfgSliceLines = Number(shieldConfig?.maxSliceLines ?? DEFAULT_MAX_SLICE_LINES);
   const cfgSliceBytes = Number(shieldConfig?.maxSliceBytes ?? DEFAULT_MAX_SLICE_BYTES);
+  const isProseDoc = isProseDocPath(absFile);
+  const cfgDocMaxLines = Number(
+    shieldConfig?.markdownMaxLines ??
+      shieldConfig?.maxUnslicedLines ??
+      shieldConfig?.maxLines ??
+      rc.markdownMaxLines ??
+      DEFAULT_PROSE_DOC_MAX_UNSLICED_LINES
+  );
+  const cfgDocMaxBytes = Number(
+    shieldConfig?.markdownMaxBytes ??
+      shieldConfig?.maxUnslicedBytes ??
+      shieldConfig?.maxBytes ??
+      rc.markdownMaxBytes ??
+      DEFAULT_PROSE_DOC_MAX_UNSLICED_BYTES
+  );
+  const cfgDocSliceLines = Number(
+    shieldConfig?.markdownMaxSliceLines ??
+      shieldConfig?.maxSliceLines ??
+      Math.max(cfgDocMaxLines, DEFAULT_PROSE_DOC_MAX_SLICE_LINES)
+  );
+  const cfgDocSliceBytes = Number(
+    shieldConfig?.markdownMaxSliceBytes ??
+      shieldConfig?.maxSliceBytes ??
+      Math.max(cfgDocMaxBytes, DEFAULT_PROSE_DOC_MAX_SLICE_BYTES)
+  );
 
   const promptTok = Math.max(0, Number(currentPromptTokens) || 0);
   const baseRates = promptTok > 0
@@ -335,17 +377,25 @@ export function evaluateShieldReadGuard({
   const maxLines = isSlicedCheck
     ? nearCliff
       ? Number(shieldConfig?.cliffMaxSliceLines || CLIFF_SHIELD_MAX_SLICE_LINES)
-      : cfgSliceLines
+      : isProseDoc
+        ? cfgDocSliceLines
+        : cfgSliceLines
     : nearCliff
       ? Number(shieldConfig?.cliffMaxUnslicedLines || CLIFF_SHIELD_MAX_UNSLICED_LINES)
-      : cfgMaxLines;
+      : isProseDoc
+        ? cfgDocMaxLines
+        : cfgMaxLines;
   const maxBytes = isSlicedCheck
     ? nearCliff
       ? Number(shieldConfig?.cliffMaxSliceBytes || CLIFF_SHIELD_MAX_SLICE_BYTES)
-      : cfgSliceBytes
+      : isProseDoc
+        ? cfgDocSliceBytes
+        : cfgSliceBytes
     : nearCliff
       ? Number(shieldConfig?.cliffMaxUnslicedBytes || CLIFF_SHIELD_MAX_UNSLICED_BYTES)
-      : cfgMaxBytes;
+      : isProseDoc
+        ? cfgDocMaxBytes
+        : cfgMaxBytes;
 
   // 8 MB OOM head-probe fast-clamp: never calls fs.readFileSync on full file
   if (stat.size > headProbeMaxBytes) {
@@ -944,10 +994,15 @@ function writeReadSnapStoreUnlocked(
 
   if (mergedStore.__readIntervals && typeof mergedStore.__readIntervals === 'object') {
     const intervalKeys = Object.keys(mergedStore.__readIntervals);
-    while (intervalKeys.length > 24) {
+    while (intervalKeys.length > MAX_READ_INTERVAL_ENTRIES) {
       const oldestInterval = intervalKeys.shift();
       delete mergedStore.__readIntervals[oldestInterval];
     }
+  }
+  const snapshotKeys = Object.keys(mergedStore).filter((k) => k !== '__readIntervals');
+  while (snapshotKeys.length > MAX_READ_SNAPSHOT_ENTRIES) {
+    const oldestSnapshot = snapshotKeys.shift();
+    delete mergedStore[oldestSnapshot];
   }
   atomicWriteFileSync(snapFilePath, JSON.stringify(mergedStore), { encoding: 'utf8' });
   return mergedStore;
@@ -982,6 +1037,8 @@ export default {
   NEVER_TRIM_CODE_HARD_CEILING_BYTES,
   OOM_HEAD_PROBE_BYTES,
   HUGE_FILE_HEAD_PROBE_BYTES,
+  MAX_READ_INTERVAL_ENTRIES,
+  MAX_READ_SNAPSHOT_ENTRIES,
   MEASURED_REREAD_P_CODE,
   MEASURED_REREAD_P_DOC,
   DEFAULT_READ_INTERVAL_TTL_MS,

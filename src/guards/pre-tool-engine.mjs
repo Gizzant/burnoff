@@ -131,34 +131,8 @@ export function countChangedLinesForEdit(toolName, tIn = {}) {
   return 0;
 }
 
-function evaluatePreToolUseCore(event = {}, options = {}) {
-  const { client, adapter, canonical } =
-    event && event.__canonical === true
-      ? { client: event.client || 'claude-code', adapter: getClientAdapter(event.client || 'claude-code'), canonical: event }
-      : normalizeHookEvent(event, options);
-
-  const finalize = (res) => {
-    if (client === 'antigravity') return adapter.renderPre(res);
-    if (client === 'claude-code' && canonical.hookEventName === 'PreSkillShellCommand') {
-      return adapter.renderPre(res, { hookEventName: canonical.hookEventName });
-    }
-    return res;
-  };
-
+function buildPreToolContext(event, options, client, adapter, canonical, finalize) {
   const toolName = String(canonical.toolName || '');
-  const fastAllowRes = tryTier1PreToolFastPath(
-    {
-      ...event,
-      toolName,
-      toolInput: canonical.toolInput,
-      cwd: canonical.cwd || options.cwd || ''
-    },
-    options
-  );
-  if (fastAllowRes) {
-    return finalize(fastAllowRes);
-  }
-
   const sessionId = String(canonical.sessionId || 'default');
   const rawCwd = canonical.cwd || options.cwd || '';
   const cwdOptions = { ...(rawCwd ? { ...options, cwd: rawCwd } : options), client };
@@ -247,6 +221,14 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     computeTotalPromptTokens(event),
     eventUsage ? computeTotalPromptTokens(eventUsage) : 0
   );
+  const strictScopeLockDeny = Boolean(
+    options.scopeLockStrictDeny ?? guardsCfg.scopeLockStrictDeny
+  );
+  const state = {
+    advisoryNotice: null,
+    det20SnoozedOrPaused: false,
+    sightseeingMode: false
+  };
 
   // Resolves interactive `ask` verdicts against active workspace soft pause & session/workspace snoozes.
   // Security invariant: NEVER invoke for `deny` / `exitCode: 2` verdicts.
@@ -333,7 +315,6 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     };
   };
 
-  let advisoryNotice = null;
   const appendAdvisory = (existing, nextVerdict) => {
     if (!nextVerdict) return existing;
     if (softPause?.active && !nextVerdict.ring0) return existing;
@@ -353,7 +334,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
   const handlePhase5Verdict = (verdict, snoozeTarget, ledgerCategory) => {
     if (!verdict || !verdict.triggered) return null;
     if (verdict.decision === 'allow') {
-      advisoryNotice = appendAdvisory(advisoryNotice, verdict);
+      state.advisoryNotice = appendAdvisory(state.advisoryNotice, verdict);
       return null;
     }
     if (verdict.decision === 'ask') {
@@ -403,10 +384,71 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     });
   };
 
-  let det20SnoozedOrPaused = false;
-  const strictScopeLockDeny = Boolean(
-    options.scopeLockStrictDeny ?? guardsCfg.scopeLockStrictDeny
-  );
+  return {
+    event,
+    options,
+    client,
+    adapter,
+    canonical,
+    finalize,
+    toolName,
+    sessionId,
+    rawCwd,
+    cwdOptions,
+    baseCwd,
+    policy,
+    guardsCfg,
+    shouldPersistState,
+    canRecordLedger,
+    priorSnap,
+    softPause,
+    tIn,
+    command,
+    rawPath,
+    modelId,
+    explicitEventModel,
+    explicitEffort,
+    effortTier,
+    lastUserInput,
+    guardMode,
+    flightMode,
+    ownerId,
+    isSubagent,
+    promptTok,
+    strictScopeLockDeny,
+    state,
+    evaluateAskWithSnooze,
+    appendAdvisory,
+    handlePhase5Verdict
+  };
+}
+
+function evaluateHardSafetyGuards(ctx) {
+  const {
+    event,
+    options,
+    toolName,
+    sessionId,
+    cwdOptions,
+    baseCwd,
+    guardsCfg,
+    shouldPersistState,
+    canRecordLedger,
+    priorSnap,
+    command,
+    rawPath,
+    modelId,
+    lastUserInput,
+    guardMode,
+    flightMode,
+    ownerId,
+    isSubagent,
+    strictScopeLockDeny,
+    finalize,
+    evaluateAskWithSnooze,
+    appendAdvisory,
+    state
+  } = ctx;
 
   // 1. DET-20: Concurrent file-scope locks & quota hard brakes
   if (guardsCfg.scopeLockEnabled !== false) {
@@ -440,9 +482,9 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
         if (!evaluated.snoozed) {
           return evaluated.response;
         }
-        det20SnoozedOrPaused = true;
+        state.det20SnoozedOrPaused = true;
       } else {
-        advisoryNotice = det20;
+        state.advisoryNotice = det20;
       }
     }
   }
@@ -537,7 +579,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
         SELF_TRANSCRIPT_JSONL_RE.test(rawPath)) ||
       (SHELL_TOOL_REGEX.test(toolName) && SELF_TRANSCRIPT_JSONL_RE.test(command));
     if (isSelfTranscriptTarget) {
-      advisoryNotice = appendAdvisory(advisoryNotice, {
+      state.advisoryNotice = appendAdvisory(state.advisoryNotice, {
         detectorId: 'BO-SEC-09',
         triggered: true,
         decision: 'allow',
@@ -558,6 +600,38 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       return evaluateAskWithSnooze(det03, rawPath).response;
     }
   }
+
+  return null;
+}
+
+function evaluateLoopAndEditGuards(ctx) {
+  const {
+    event,
+    options,
+    client,
+    canonical,
+    finalize,
+    toolName,
+    sessionId,
+    cwdOptions,
+    baseCwd,
+    policy,
+    guardsCfg,
+    shouldPersistState,
+    canRecordLedger,
+    priorSnap,
+    tIn,
+    command,
+    rawPath,
+    modelId,
+    explicitEventModel,
+    guardMode,
+    flightMode,
+    evaluateAskWithSnooze,
+    appendAdvisory,
+    handlePhase5Verdict,
+    state
+  } = ctx;
 
   // 5. DET-04: Consecutive Failure Loop Breaker
   if (guardsCfg.det04Enabled !== false) {
@@ -701,7 +775,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     }
 
     if (det05.triggered) {
-      advisoryNotice = appendAdvisory(advisoryNotice, det05);
+      state.advisoryNotice = appendAdvisory(state.advisoryNotice, det05);
     }
 
     const subagentInherit = evaluateSubagentModelInheritance({
@@ -713,7 +787,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       subagentRole: String(tIn.Role || tIn.role || tIn.TypeName || tIn.typeName || subagentType || '')
     });
     if (subagentInherit.triggered) {
-      advisoryNotice = appendAdvisory(advisoryNotice, subagentInherit);
+      state.advisoryNotice = appendAdvisory(state.advisoryNotice, subagentInherit);
     }
   }
 
@@ -813,6 +887,37 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     if (det09Response) return det09Response;
   }
 
+  return null;
+}
+
+function evaluateRuntimeTelemetryAndHabitGuards(ctx) {
+  const {
+    event,
+    options,
+    canonical,
+    finalize,
+    toolName,
+    sessionId,
+    cwdOptions,
+    baseCwd,
+    policy,
+    guardsCfg,
+    shouldPersistState,
+    priorSnap,
+    tIn,
+    command,
+    rawPath,
+    modelId,
+    explicitEventModel,
+    explicitEffort,
+    effortTier,
+    isSubagent,
+    promptTok,
+    evaluateAskWithSnooze,
+    appendAdvisory,
+    state
+  } = ctx;
+
   // 5f. Runtime session telemetry & Phase 6 bad-habit detectors (DET-15, DET-17, DET-18, DET-19, BO-MOD-01, BO-MOD-02, BO-MCP-11)
   const isReadTool = READ_TOOL_REGEX.test(toolName);
   const isDiscoveryTool = DISCOVERY_TOOL_REGEX.test(toolName);
@@ -836,7 +941,6 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
   const isPdfRead = isReadTool && Boolean(rawPath) && PDF_EXT_RE.test(rawPath);
   const isMediaRead = isRasterImageRead || isPdfRead;
 
-  let sightseeingMode = false;
   let discoveryCallsTotal = Number(priorSnap?.discoveryCallsTotal || 0);
   let discoveryCallsSinceLastMutation = Number(priorSnap?.discoveryCallsSinceLastMutation || 0);
   let discoveryDelta = 0;
@@ -922,7 +1026,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     options.sightseeingClampEnabled ?? guardsCfg.sightseeingClampEnabled === true
   );
   if (sightseeingClampEnabled && !isSubagent && discoveryCallsSinceLastMutation >= 8 && mutationCallsTotal === 0) {
-    sightseeingMode = true;
+    state.sightseeingMode = true;
   }
   const budgetTripped = discoveryCallsSinceLastMutation >= explorationBudget;
   const serialTriangleTripped = serialSingleReadStreak >= 8;
@@ -935,7 +1039,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
   ) {
     lastDet15WarnCount = discoveryCallsSinceLastMutation;
     const isSerialTriangle = serialTriangleTripped || (budgetTripped && serialSingleReadStreak >= 4);
-    advisoryNotice = appendAdvisory(advisoryNotice, {
+    state.advisoryNotice = appendAdvisory(state.advisoryNotice, {
       detectorId: 'DET-15',
       triggered: true,
       decision: 'allow',
@@ -986,7 +1090,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     mediaReadTotalBytes += mediaBytes;
 
     if (mediaReadCount >= mediaEvictionMaxCount || mediaReadTotalBytes >= mediaEvictionMaxBytes) {
-      advisoryNotice = appendAdvisory(advisoryNotice, {
+      state.advisoryNotice = appendAdvisory(state.advisoryNotice, {
         detectorId: 'DET-18',
         triggered: true,
         decision: 'allow',
@@ -998,7 +1102,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
           'Extract text/specific pages or /compact before loading more media.'
       });
     } else if (isRasterImageRead && (imageReadCount >= 2 || mediaBytes > 1_048_576)) {
-      advisoryNotice = appendAdvisory(advisoryNotice, {
+      state.advisoryNotice = appendAdvisory(state.advisoryNotice, {
         detectorId: 'DET-18',
         triggered: true,
         decision: 'allow',
@@ -1009,7 +1113,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
           `Paste DOM/computed CSS or error text instead of repeated high-res screenshots.`
       });
     } else if (isPdfRead && (pdfReadCount >= 2 || mediaBytes > 1_048_576 || (!tIn.pages && mediaBytes > 512 * 1024))) {
-      advisoryNotice = appendAdvisory(advisoryNotice, {
+      state.advisoryNotice = appendAdvisory(state.advisoryNotice, {
         detectorId: 'DET-18',
         triggered: true,
         decision: 'allow',
@@ -1035,7 +1139,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     const movedToNewModule = Boolean(targetModDir) && !preCommitDirs.includes(targetModDir);
     if (movedToNewModule || promptTok >= 80_000) {
       det19WarnedCommitTs = priorSnap.lastGitCommitAtMs;
-      advisoryNotice = appendAdvisory(advisoryNotice, {
+      state.advisoryNotice = appendAdvisory(state.advisoryNotice, {
         detectorId: 'DET-19',
         triggered: true,
         decision: 'allow',
@@ -1067,7 +1171,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       const effortGuidance = effortCacheSafe
         ? 'Consider `/effort low` for routine edits (cache stays warm on this model/connection).'
         : 'Changing effort mid-session invalidates the prompt cache on this model/connection; lower effort at your next fresh session or after /compact, or delegate routine edits to a lower-effort subagent.';
-      advisoryNotice = appendAdvisory(advisoryNotice, {
+      state.advisoryNotice = appendAdvisory(state.advisoryNotice, {
         detectorId: 'BO-MOD-01',
         triggered: true,
         decision: 'allow',
@@ -1109,7 +1213,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
         }
         return evaluateAskWithSnooze(det17Verdict, rawPath).response;
       } else if (priorEditedFiles.length >= 2 && changedLines > 5) {
-        advisoryNotice = appendAdvisory(advisoryNotice, {
+        state.advisoryNotice = appendAdvisory(state.advisoryNotice, {
           detectorId: 'DET-17',
           triggered: true,
           decision: 'allow',
@@ -1124,7 +1228,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
 
   // BO-MOD-02 & BO-PFX-01: Non-blocking advisory on rules/.mcp.json or .claude/agents/*.md edits OR mid-session prefix integrity
   if (isMutationTool && isRulesOrMcpTarget) {
-    advisoryNotice = appendAdvisory(advisoryNotice, {
+    state.advisoryNotice = appendAdvisory(state.advisoryNotice, {
       detectorId: 'BO-MOD-02',
       triggered: true,
       decision: 'allow',
@@ -1136,7 +1240,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
   }
   if (isMutationTool && isSubagentDefinitionTarget && isAfterTurnOne) {
     const agentName = path.basename(rawPath, path.extname(rawPath));
-    advisoryNotice = appendAdvisory(advisoryNotice, {
+    state.advisoryNotice = appendAdvisory(state.advisoryNotice, {
       detectorId: 'BO-MOD-02',
       triggered: true,
       decision: 'allow',
@@ -1154,7 +1258,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     observedTtlTier || event.cacheTtlTier || prevTtlTier || '5m'
   ).toLowerCase();
   if (prevTtlTier === '1h' && observedTtlTier === '5m') {
-    advisoryNotice = appendAdvisory(advisoryNotice, {
+    state.advisoryNotice = appendAdvisory(state.advisoryNotice, {
       detectorId: 'BO-TTL-03',
       triggered: true,
       decision: 'allow',
@@ -1181,7 +1285,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     cmdRerunTracker = cmdEval.nextTracker;
     rerunTrackerTouched = true;
     if (cmdEval.finding) {
-      advisoryNotice = appendAdvisory(advisoryNotice, cmdEval.finding);
+      state.advisoryNotice = appendAdvisory(state.advisoryNotice, cmdEval.finding);
     }
 
     const pollEval = evaluateSleepAndPoll({
@@ -1194,7 +1298,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     lastSleepPollWarnCount = pollEval.nextLastSleepPollWarnCount;
     pollTrackerTouched = true;
     for (const finding of pollEval.findings) {
-      advisoryNotice = appendAdvisory(advisoryNotice, finding);
+      state.advisoryNotice = appendAdvisory(state.advisoryNotice, finding);
     }
   }
   const prefixEval = evaluatePrefixIntegrity({
@@ -1211,7 +1315,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     env: options.env
   });
   for (const finding of prefixEval.findings) {
-    advisoryNotice = appendAdvisory(advisoryNotice, {
+    state.advisoryNotice = appendAdvisory(state.advisoryNotice, {
       detectorId: finding.detectorId,
       triggered: true,
       decision: 'allow',
@@ -1238,7 +1342,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       const mcpStats = countConfiguredMcpServers(baseCwd, options.homeDir);
       if (mcpStats.serverCount >= 5 || mcpStats.estSchemaTokens >= 15_000) {
         lastMcpIdleWarnTurn = nonMcpTurnCount;
-        advisoryNotice = appendAdvisory(advisoryNotice, {
+        state.advisoryNotice = appendAdvisory(state.advisoryNotice, {
           detectorId: 'BO-MCP-11',
           triggered: true,
           decision: 'allow',
@@ -1339,7 +1443,36 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     }
   }
 
+  return null;
+}
+
+function evaluateBoundedReadAndIntervalCache(ctx) {
+  const {
+    options,
+    client,
+    canonical,
+    finalize,
+    toolName,
+    sessionId,
+    rawCwd,
+    cwdOptions,
+    baseCwd,
+    policy,
+    guardsCfg,
+    shouldPersistState,
+    canRecordLedger,
+    priorSnap,
+    softPause,
+    tIn,
+    rawPath,
+    modelId,
+    isSubagent,
+    promptTok,
+    state
+  } = ctx;
+
   // 6. Bounded Read Guard & Per-File Read-Interval Cache (`updatedInput`)
+  const isReadTool = READ_TOOL_REGEX.test(toolName);
   const nowSnapMs = options.nowMs ?? Date.now();
   const readIntervalTtlMs = Math.max(
     1000,
@@ -1487,8 +1620,8 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
         `[Burnoff DET-06 Unchanged Re-Read Dedup] L${fullCoverByInterval.reqStart}..L${fullCoverByInterval.reqEnd} of ` +
         `${path.basename(fullCoverByInterval.absPath)} is already loaded unchanged (same mtime/size); ` +
         `clamped to ${fullCoverByInterval.limit}-line anchor L${fullCoverByInterval.offset}..L${fullCoverByInterval.offset + fullCoverByInterval.limit - 1}.`;
-      const mergedRereadContext = advisoryNotice
-        ? `${baseRereadReason}\n${advisoryNotice.additionalContext || advisoryNotice.reason}`
+      const mergedRereadContext = state.advisoryNotice
+        ? `${baseRereadReason}\n${state.advisoryNotice.additionalContext || state.advisoryNotice.reason}`
         : baseRereadReason;
       const allowOut = {
         hookSpecificOutput: {
@@ -1527,7 +1660,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       modelId,
       policy,
       shieldConfig: options.shieldConfig,
-      sightseeingMode,
+      sightseeingMode: state.sightseeingMode,
       forceActive: Boolean(options.shieldForceActive),
       recordLedger: canRecordLedger,
       ledgerPath: options.ledgerPath
@@ -1569,8 +1702,8 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       delete updatedInput.EndLine;
       updatedInput.offset = shieldVerdict.clampOffset || 1;
       updatedInput.limit = shieldVerdict.clampLimit;
-      const mergedClampContext = advisoryNotice
-        ? `${shieldVerdict.reason}\n${advisoryNotice.additionalContext || advisoryNotice.reason}`
+      const mergedClampContext = state.advisoryNotice
+        ? `${shieldVerdict.reason}\n${state.advisoryNotice.additionalContext || state.advisoryNotice.reason}`
         : shieldVerdict.reason;
       const clampOut = {
         hookSpecificOutput: {
@@ -1606,8 +1739,8 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     }
 
     if (shieldVerdict.action === 'deny') {
-      const mergedDenyReason = advisoryNotice
-        ? `${shieldVerdict.reason}\n${advisoryNotice.additionalContext || advisoryNotice.reason}`
+      const mergedDenyReason = state.advisoryNotice
+        ? `${shieldVerdict.reason}\n${state.advisoryNotice.additionalContext || state.advisoryNotice.reason}`
         : shieldVerdict.reason;
       const denyOut = {
         hookSpecificOutput: {
@@ -1675,8 +1808,8 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       const trimReason =
         `[Burnoff Read-Interval Trim] L${trimmedByInterval.reqStart}..L${trimmedByInterval.reqEnd} overlapped already-loaded lines ` +
         `of ${path.basename(trimmedByInterval.absPath)}; trimmed to unread L${trimmedByInterval.offset}..L${trimmedByInterval.offset + trimmedByInterval.limit - 1}.`;
-      const mergedTrimContext = advisoryNotice
-        ? `${trimReason}\n${advisoryNotice.additionalContext || advisoryNotice.reason}`
+      const mergedTrimContext = state.advisoryNotice
+        ? `${trimReason}\n${state.advisoryNotice.additionalContext || state.advisoryNotice.reason}`
         : trimReason;
       const allowOut = {
         hookSpecificOutput: {
@@ -1742,6 +1875,25 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     }
   }
 
+  return null;
+}
+
+function finalizePreToolScopeLockAndAllow(ctx) {
+  const {
+    options,
+    finalize,
+    toolName,
+    cwdOptions,
+    guardsCfg,
+    shouldPersistState,
+    softPause,
+    rawPath,
+    ownerId,
+    strictScopeLockDeny,
+    evaluateAskWithSnooze,
+    state
+  } = ctx;
+
   // Acquire DET-20 concurrent scope lock when allowing Edit/Write/MultiEdit/NotebookEdit
   if (
     EDIT_WRITE_SCOPE_LOCK_REGEX.test(toolName) &&
@@ -1749,7 +1901,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     shouldPersistState &&
     guardsCfg.scopeLockEnabled !== false &&
     !softPause?.active &&
-    !det20SnoozedOrPaused
+    !state.det20SnoozedOrPaused
   ) {
     const scopeLockRes = acquireScopeLock(
       {
@@ -1771,7 +1923,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
         targetFilePath: rawPath,
         reason:
           `[Burnoff DET-20 Concurrent Scope Lock] File "${rawPath}" is locked by worker "${scopeLockRes.conflict.ownerId}" ` +
-          `(scope "${scopeLockRes.conflict.conflictingScope}"). Approve to continue, or run "burnoff allow-once DET-20" / "burnoff pause 15m" if that worker is inactive.`
+          `(scope "${scopeLockRes.conflict.conflictingScope}"). Approve to continue, or run "burnoff allow DET-20" / "burnoff pause 15m" if that worker is inactive.`
       };
       if (strictScopeLockDeny) {
         return finalize({
@@ -1788,19 +1940,19 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     }
   }
 
-  if (advisoryNotice) {
+  if (state.advisoryNotice) {
     const advOut = {
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'allow',
-        additionalContext: advisoryNotice.additionalContext || advisoryNotice.reason
+        additionalContext: state.advisoryNotice.additionalContext || state.advisoryNotice.reason
       }
     };
     return finalize({
       exitCode: 0,
       stdout: JSON.stringify(advOut),
       stderr: '',
-      verdict: advisoryNotice
+      verdict: state.advisoryNotice
     });
   }
 
@@ -1810,6 +1962,44 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     stderr: '',
     verdict: { triggered: false, decision: 'allow', reason: null }
   });
+}
+
+function evaluatePreToolUseCore(event = {}, options = {}) {
+  const { client, adapter, canonical } =
+    event && event.__canonical === true
+      ? { client: event.client || 'claude-code', adapter: getClientAdapter(event.client || 'claude-code'), canonical: event }
+      : normalizeHookEvent(event, options);
+
+  const finalize = (res) => {
+    if (client === 'antigravity') return adapter.renderPre(res);
+    if (client === 'claude-code' && canonical.hookEventName === 'PreSkillShellCommand') {
+      return adapter.renderPre(res, { hookEventName: canonical.hookEventName });
+    }
+    return res;
+  };
+
+  const toolName = String(canonical.toolName || '');
+  const fastAllowRes = tryTier1PreToolFastPath(
+    {
+      ...event,
+      toolName,
+      toolInput: canonical.toolInput,
+      cwd: canonical.cwd || options.cwd || ''
+    },
+    options
+  );
+  if (fastAllowRes) {
+    return finalize(fastAllowRes);
+  }
+
+  const ctx = buildPreToolContext(event, options, client, adapter, canonical, finalize);
+  return (
+    evaluateHardSafetyGuards(ctx) ||
+    evaluateLoopAndEditGuards(ctx) ||
+    evaluateRuntimeTelemetryAndHabitGuards(ctx) ||
+    evaluateBoundedReadAndIntervalCache(ctx) ||
+    finalizePreToolScopeLockAndAllow(ctx)
+  );
 }
 
 /**

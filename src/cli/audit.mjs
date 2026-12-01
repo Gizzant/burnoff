@@ -7,7 +7,6 @@
 
 import path from 'node:path';
 import { getHomeDir } from '../config/paths.mjs';
-import { calculateTurnCostUSD } from '../config/loader.mjs';
 import {
   discoverClaudeCodeSessions,
   parseTranscriptIncremental
@@ -20,7 +19,7 @@ import {
 import { getSavedQuotaReceiptSummary } from '../storage/ledger.mjs';
 import { attributeUncachedTokens, normalizeCacheTokenAccounting } from '../config/uncached-attribution.mjs';
 import { detectHarnessQuirks } from '../config/harness-quirks.mjs';
-import { valuateBatch } from '../config/pricing.mjs';
+import { valuateCall, valuateBatch } from '../config/pricing.mjs';
 import { resolveCustomGatewayBaseUrl } from '../guards/prefix-guard.mjs';
 import {
   discoverAntigravityConversationDbs,
@@ -163,22 +162,22 @@ function summarizeParsedSession(meta, parsed, options = {}) {
       hasCacheUsageFields:
         typeof step.hasCacheUsageFields === 'boolean' ? step.hasCacheUsageFields : null
     });
-    const costRes = calculateTurnCostUSD(
-      {
-        model: effectiveModel,
-        inputTokens: inTok,
-        cacheWrite5mTokens: w5m,
-        cacheWrite1hTokens: w1h,
-        cacheWriteTokens: cwTok,
-        cacheReadTokens: crTok,
-        outputTokens: outTok,
-        thinkingTokens: thinkTok
-      },
-      {
-        ...options,
-        eventTimestampUtc: step.createdAt ?? options.eventTimestampUtc ?? null
-      }
-    );
+    const val = valuateCall({
+      model: effectiveModel,
+      label: step.label || '',
+      uncachedTokens: inTok,
+      cacheWrite5mTokens: w5m,
+      cacheWrite1hTokens: w1h,
+      cacheCreationTokens: cwTok,
+      cachedTokens: crTok,
+      outputTokens: outTok,
+      thinkingTokens: thinkTok,
+      outputIncludesThinking: step.outputIncludesThinking,
+      serviceTier: step.serviceTier || 'standard',
+      timestampMs: step.createdAt ?? options.eventTimestampUtc ?? null,
+      cwd: options.cwd ?? null,
+      homeDir: options.homeDir ?? null
+    });
 
     inputTokens += inTok;
     cacheWriteTokens += cwTok;
@@ -186,17 +185,17 @@ function summarizeParsedSession(meta, parsed, options = {}) {
     outputTokens += outTok;
     thinkingTokens += thinkTok;
     if (step.thinkingTokensEstimated) thinkingTokensEstimated = true;
-    billedOutputTokens += Number(costRes?.tokens?.totalOutput ?? outTok);
+    billedOutputTokens += Number(val?.outputTokens ?? outTok);
 
-    if (costRes.unknownModel) {
+    if (val.card?.unmappedModel) {
       unknownModelTurns += 1;
     } else {
-      estimatedCostUsd += Number(costRes.costsUSD.totalActualSpendUSD || 0);
-      cacheReadCostUsd += Number(costRes.costsUSD.cacheRead || 0);
-      if (thinkTok > 0 && Number.isFinite(costRes.rates?.outputPer1M)) {
-        thinkingCostUsd += (thinkTok / 1_000_000) * costRes.rates.outputPer1M;
+      estimatedCostUsd += Number(val.totalEstimatedUsd || 0);
+      cacheReadCostUsd += Number(val.inputCachedReadUsd || 0);
+      if (thinkTok > 0 && Number.isFinite(val.card?.outputPer1M)) {
+        thinkingCostUsd += (thinkTok / 1_000_000) * val.card.outputPer1M;
       }
-      if (costRes.cliffTriggered) cliffTurns += 1;
+      if (val.card?.cliffTriggered) cliffTurns += 1;
     }
   }
 
@@ -1019,7 +1018,7 @@ export function formatAuditReport(report = {}) {
   const lines = [
     `Burnoff Session Audit (${t.sessions ?? 0} sessions, ${t.turns ?? 0} steps)`,
     `  Total Tokens   : ${(t.totalTokens ?? 0).toLocaleString('en-US')} (cache hit ${t.cacheHitPct ?? 0}%)`,
-    `  Estimated Cost : $${Number(t.estimatedCostUsd || 0).toFixed(4)} | 200k-cliff turns=${t.cliffTurns ?? 0} | rewind branches=${t.rewindBranches ?? 0}${rewindTokensTag}${quotaTag}`,
+    `  Estimated Cost : $${Number(t.estimatedCostUsd || 0).toFixed(4)} | pricing-cliff turns=${t.cliffTurns ?? 0} | rewind branches=${t.rewindBranches ?? 0}${rewindTokensTag}${quotaTag}`,
     `  Guard Savings  : $${Number(report.ledger?.avoidedWriteUSD || 0).toFixed(4)} avoided (${(report.ledger?.avoidedWriteTokens || 0).toLocaleString('en-US')} tok)`
   ];
   if (Number(t.cacheReadCostUsd || 0) > 0) {

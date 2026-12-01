@@ -483,7 +483,7 @@ export function compressCliOutputFts5Sync({
     );
 
     try {
-      pruneExpiredFts5LogsSync(db, Date.now(), Number(retentionDays ?? 30));
+      pruneExpiredFts5LogsSync(db, Date.now(), Number(retentionDays ?? 30), { allowVacuum: false });
     } catch (pruneErr) {
       void pruneErr; // ignore: non-fatal background retention prune
     }
@@ -555,7 +555,8 @@ export async function compressToolOutputWithFts5(options = {}) {
 
 /**
  * Prunes FTS5 `tool_logs` entries older than `retentionDays` at most once per 24 hours.
- * Runs `VACUUM` automatically when `deletedRows >= 500`.
+ * Defers synchronous `VACUUM` by default unless `options.allowVacuum` (or `options.force` when
+ * `allowVacuum` is omitted) is true; live `PostToolUse` writes mark `vacuum_needed=1` for `doctor --gc`.
  */
 export function pruneExpiredFts5LogsSync(
   db,
@@ -564,7 +565,7 @@ export function pruneExpiredFts5LogsSync(
   options = {}
 ) {
   if (!db || typeof db.exec !== 'function' || typeof db.prepare !== 'function') {
-    return { skipped: true, deletedRows: 0, vacuumed: false };
+    return { skipped: true, deletedRows: 0, vacuumed: false, vacuumPending: false };
   }
   db.exec(`
     CREATE TABLE IF NOT EXISTS tool_logs_meta (
@@ -576,8 +577,11 @@ export function pruneExpiredFts5LogsSync(
   const metaRow = db.prepare("SELECT value FROM tool_logs_meta WHERE key = 'last_prune_ms'").get();
   const lastPruneMs = metaRow ? Number(metaRow.value) : 0;
   if (!options.force && Number.isFinite(lastPruneMs) && lastPruneMs > 0 && nowMs - lastPruneMs < 86_400_000) {
-    return { skipped: true, deletedRows: 0, vacuumed: false };
+    return { skipped: true, deletedRows: 0, vacuumed: false, vacuumPending: false };
   }
+
+  const vacuumRow = db.prepare("SELECT value FROM tool_logs_meta WHERE key = 'vacuum_needed'").get();
+  const prevVacuumNeeded = vacuumRow?.value === '1';
 
   const cutoffMs = nowMs - Math.max(1, Number(retentionDays || 30)) * 86_400_000;
   const cutoffIso = new Date(cutoffMs).toISOString();
@@ -586,13 +590,19 @@ export function pruneExpiredFts5LogsSync(
 
   db.prepare("INSERT OR REPLACE INTO tool_logs_meta (key, value) VALUES ('last_prune_ms', ?)").run(String(nowMs));
 
+  const allowVacuum = options.allowVacuum !== undefined ? Boolean(options.allowVacuum) : Boolean(options.force);
+  const needsVacuum = deletedRows >= 500 || prevVacuumNeeded;
   let vacuumed = false;
-  if (deletedRows >= 500) {
+  if (allowVacuum && needsVacuum) {
     db.exec('VACUUM');
     vacuumed = true;
+    db.prepare("INSERT OR REPLACE INTO tool_logs_meta (key, value) VALUES ('vacuum_needed', '0')").run();
+  } else if (!allowVacuum && deletedRows >= 500) {
+    db.prepare("INSERT OR REPLACE INTO tool_logs_meta (key, value) VALUES ('vacuum_needed', '1')").run();
   }
 
-  return { skipped: false, deletedRows, vacuumed, cutoffIso };
+  const vacuumPending = !vacuumed && needsVacuum;
+  return { skipped: false, deletedRows, vacuumed, vacuumPending, cutoffIso };
 }
 
 export async function searchToolLogsFts5(dbPath, {

@@ -360,10 +360,21 @@ test('BUG-01: burnoff export --since produces clean attribution JSON for ci-gate
 
     process.env.CI = 'true';
     delete process.env.GITHUB_ACTIONS;
+    const advisoryOut = makeCaptureStream();
+    const advisoryErr = makeCaptureStream();
+    const advisoryCode = await runCli(
+      ['ci-gate', '--cwd', repoDir, '--home', homeDir, '--input', exportOutPath, '--json'],
+      { stdout: advisoryOut.stream, stderr: advisoryErr.stream }
+    );
+    assert.equal(advisoryCode, 0);
+    const advisoryReport = JSON.parse(advisoryOut.read());
+    assert.equal(advisoryReport.verdict, 'WARN');
+    assert.ok(advisoryReport.notices.some((n) => n.code === 'MISSING_TRANSCRIPTS'));
+
     const gateOut = makeCaptureStream();
     const gateErr = makeCaptureStream();
     const gateCode = await runCli(
-      ['ci-gate', '--cwd', repoDir, '--home', homeDir, '--input', exportOutPath, '--json'],
+      ['ci-gate', '--cwd', repoDir, '--home', homeDir, '--input', exportOutPath, '--strict', '--json'],
       { stdout: gateOut.stream, stderr: gateErr.stream }
     );
     assert.equal(gateCode, 1);

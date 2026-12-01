@@ -33,14 +33,14 @@ burnoff init --client antigravity            # Google Antigravity CLI explicitly
 burnoff doctor                               # Verify Node, SQLite FTS5, hook targets & ledger
 ```
 
-Escape hatches using either human-readable slugs or `DET-*` IDs:
+Escape hatches using either human-readable slugs or `DET-*` IDs (legacy aliases `allow-once`, `snooze`, and `bypass` remain supported):
 
 ```bash
 burnoff pause 15m                            # Soft-pause ask gates & read clamps (Ring-0 blocks stay active!)
 burnoff pause off                            # Resume normal guardrails immediately
-burnoff bypass -- npm test                   # Run one command directly outside read clamps
-burnoff allow-once edit-lock                 # Single-use override via human slug (or DET-20)
-burnoff snooze git-output-guard --ttl 15m    # Timed snooze via human slug (or DET-07)
+burnoff allow edit-lock                      # Single-use scoped override via human slug (or DET-20)
+burnoff allow git-output-guard --ttl 15m     # Timed override via human slug (or DET-07)
+burnoff allow -- npm test                    # Run one command directly outside read clamps
 burnoff uninstall                            # Cleanly removes hooks, statusLine & git exclude entries
 ```
 
@@ -148,8 +148,7 @@ Every single file path read or written by Burnoff in production (`src/config/loc
 | `burnoff` / `burnoff preview [--days 7]` | Run the 3-second zero-mutation read-only transcript preview receipt. |
 | `burnoff init [--client auto\|claude\|antigravity\|both] [--no-statusline] [--global]` | Install hooks (space-safe 8.3 short paths on Windows), auto-wire `statusLine`, and keep `git status` clean. |
 | `burnoff pause [15m\|1h\|status\|off]` | Temporarily silence ask gates & read clamps while Ring-0 denies stay active. |
-| `burnoff bypass [--grant <substr> \| -- <cmd...>]` | Grant a 1-use `git-output-guard` (`DET-07`) override or run a command directly outside clamps. |
-| `burnoff allow-once <DET-ID\|slug> --scope <substr>` | Single-use scoped `ask` override using `DET-*` or human slug (`edit-lock`, `git-output-guard`, `loop-breaker`). |
+| `burnoff allow <DET-ID\|slug> [--scope <substr>] [--ttl 15m] \| -- <cmd...>` | Scoped `ask` override (`--ttl` for timed) or direct command execution outside clamps (aliases: `allow-once`, `snooze`, `bypass`). |
 | `burnoff doctor [--gc] [--json]` | Run Node, SQLite FTS5, hook, warm daemon, `*.idx.json` cap, and ledger diagnostics. |
 | `burnoff audit [--startup [--ci] [--strict] [--github-annotations]]` | Audit local sessions (`BO-READ-01`, `BO-CMP-02`) or lint Turn-0 configs & subagents (`BO-CFG-24..26`). |
 | `burnoff probe-usage [--samples 3] [--interval-sec 90] [--json]` | Opt-in local Antigravity `/usage` 5h quota sampler for A/B experiments (`0` direct network calls). |
@@ -163,7 +162,8 @@ Every single file path read or written by Burnoff in production (`src/config/loc
 <details>
 <summary>Team Policy (`.burnoff.yaml`), GitHub Actions CI Gates & Environment Variables</summary>
 
-Commit `.burnoff.yaml` in your repo root to enforce shared policy across Claude Code, Antigravity, and GitHub Actions (see [`.github/workflows/burnoff-pr-gate.yml`](.github/workflows/burnoff-pr-gate.yml) and [`.github/workflows/burnoff-startup-lint.yml`](.github/workflows/burnoff-startup-lint.yml)):
+- **Recommended Default Zero-Friction CI Gate:** Add [`.github/workflows/burnoff-startup-lint.yml`](.github/workflows/burnoff-startup-lint.yml) (`burnoff audit --startup --ci`) to lint committed `CLAUDE.md`, `GEMINI.md`, `.mcp.json`, and `.burnoff.yaml`/`.burnoff.json` files on PRs with zero laptop transcript exports required.
+- **Advisory PR Cost Summary:** [`.github/workflows/burnoff-pr-gate.yml`](.github/workflows/burnoff-pr-gate.yml) + opt-in `.burnoff-ci/pr-summary.json` (`burnoff pr-cost --write-summary`) run in **advisory (`warn`) mode by default**. Pass `--strict` or set `ciBudgetGate.mode: enforce` (with `failOnMissingTranscripts: true` if desired) in `.burnoff.yaml` / `.burnoff.json` to block merges on budget or transcript checks:
 
 ```yaml
 guards:
@@ -176,6 +176,8 @@ readClamp:
   enabled: true
   maxLines: 250
   maxBytes: 16384
+  markdownMaxLines: 500
+  markdownMaxBytes: 49152
   neverClampCodeOffCliff: true
 postTool:
   fts5Enabled: true
@@ -183,6 +185,7 @@ postTool:
   minBytesToCompress: 6144
   webFetchMaxTokens: 4000
 ciBudgetGate:
+  mode: advisory
   maxPrCostUsd: 15
   maxPrTokens: 1500000
   minCacheHitPct: 50

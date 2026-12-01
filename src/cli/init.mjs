@@ -11,7 +11,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { getHomeDir } from '../config/paths.mjs';
+import { getHomeDir, resolveGitDir } from '../config/paths.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { compareSemver } from '../config/semver.mjs';
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../storage/atomic-io.mjs';
@@ -68,27 +68,6 @@ function isBurnoffCommand(command = '') {
     (/burnoff/i.test(cmd) ||
       cmd.includes(normalizeCommandPath(path.join(PACKAGE_ROOT, 'hooks'))))
   );
-}
-
-function resolveGitDir(cwd) {
-  const repoDir = path.resolve(cwd || process.cwd());
-  const dotGit = path.join(repoDir, '.git');
-  if (!fs.existsSync(dotGit)) return null;
-  try {
-    const stat = fs.statSync(dotGit);
-    if (stat.isDirectory()) return dotGit;
-    if (stat.isFile()) {
-      const content = fs.readFileSync(dotGit, 'utf8');
-      const m = content.match(/^gitdir:\s*(.+)$/im);
-      if (m && m[1]) {
-        const target = m[1].trim();
-        return path.isAbsolute(target) ? target : path.resolve(repoDir, target);
-      }
-    }
-  } catch (err) {
-    void err; // ignore: unreadable .git metadata skips info/exclude management
-  }
-  return null;
 }
 
 /**

@@ -1044,10 +1044,12 @@ export function attributeUncachedTokens(calls = [], options = {}) {
     };
   }
 
+  const excludeUpstreamBugHeuristics = Boolean(options.excludeUpstreamBugHeuristics);
   const appendFloorTokens = appendFloorState.tokens;
   const upstreamEvictionTokens = upstreamEvictionState.tokens;
-  const excludedUpstreamTokens = appendFloorTokens + upstreamEvictionTokens;
-  const actionableWasteTokens =
+  const detectedUpstreamTokens = appendFloorTokens + upstreamEvictionTokens;
+  const excludedUpstreamTokens = excludeUpstreamBugHeuristics ? detectedUpstreamTokens : 0;
+  const baseActionableWasteTokens =
     bucketState.idle_ttl_miss.tokens +
     bucketState.model_or_effort_switch.tokens +
     actionableResetState.tokens +
@@ -1066,11 +1068,14 @@ export function attributeUncachedTokens(calls = [], options = {}) {
       .sort((a, b) => b.streak - a.streak || b.uncachedTokens - a.uncachedTokens)
       .slice(0, maxExamples)
   };
-  const grossWasteTokens = actionableWasteTokens + excludedUpstreamTokens;
+  const grossWasteTokens = baseActionableWasteTokens + detectedUpstreamTokens;
+  const actionableWasteTokens = excludeUpstreamBugHeuristics ? baseActionableWasteTokens : grossWasteTokens;
   const excludedUpstreamSharePct =
     totalUncachedTokens > 0 ? Number(((excludedUpstreamTokens / totalUncachedTokens) * 100).toFixed(1)) : 0;
   const highUpstreamExclusionShare =
-    totalUncachedTokens >= 4096 && excludedUpstreamTokens / totalUncachedTokens > 0.50;
+    excludeUpstreamBugHeuristics &&
+    totalUncachedTokens >= 4096 &&
+    excludedUpstreamTokens / totalUncachedTokens > 0.50;
   const notices = [];
   if (highUpstreamExclusionShare) {
     notices.push({
@@ -1153,7 +1158,9 @@ export function attributeUncachedTokens(calls = [], options = {}) {
     truncationLoops,
     wasteSummary: {
       attributionStatus: 'attributed_to_upstream',
+      upstreamExclusionApplied: excludeUpstreamBugHeuristics,
       grossWasteTokens,
+      detectedUpstreamTokens,
       excludedUpstreamTokens,
       actionableWasteTokens,
       appendFloorTokens,

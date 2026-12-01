@@ -58,6 +58,8 @@ export const DEFAULT_POLICY = Object.freeze({
     enabled: true,
     maxLines: 250,
     maxBytes: 16384,
+    markdownMaxLines: 500,
+    markdownMaxBytes: 49152,
     neverClampCodeOffCliff: true,
     neverClampExt: Object.freeze([]),
     headProbeMaxBytes: 8388608,
@@ -77,10 +79,11 @@ export const DEFAULT_POLICY = Object.freeze({
     maxCacheMissRatio: 0.50,
     maxWasteRatio: 0.35,
     wasteRatioBasis: 'actionable',
+    excludeUpstreamBugHeuristics: false,
     maxRing0Violations: 0,
     maxPrQuotaUnits: null,
     quotaGateMode: 'warn',
-    mode: 'enforce',
+    mode: 'advisory',
     failOnMissingTranscripts: false
   })
 });

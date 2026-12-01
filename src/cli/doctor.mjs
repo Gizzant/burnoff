@@ -17,7 +17,8 @@ import {
   getHomeDir,
   getBurnoffHomeDir,
   getBurnoffCacheDir,
-  getBurnoffRunDir
+  getBurnoffRunDir,
+  resolveGitDir
 } from '../config/paths.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { getAtomicIoMetrics } from '../storage/atomic-io.mjs';
@@ -497,25 +498,15 @@ function inspectHookWiring(cwd, homeDir = getHomeDir(), options = {}) {
   }
 
   let gitExcludeProtected = false;
-  const dotGit = path.join(cwd, '.git');
   let excludePath = null;
-  if (fs.existsSync(dotGit)) {
+  const gitDir = resolveGitDir(cwd);
+  if (gitDir) {
     try {
-      const st = fs.statSync(dotGit);
-      let gitDir = st.isDirectory() ? dotGit : null;
-      if (!gitDir && st.isFile()) {
-        const m = fs.readFileSync(dotGit, 'utf8').match(/^gitdir:\s*(.+)$/im);
-        if (m && m[1]) {
-          gitDir = path.isAbsolute(m[1].trim()) ? m[1].trim() : path.resolve(cwd, m[1].trim());
-        }
-      }
-      if (gitDir) {
-        excludePath = path.join(gitDir, 'info', 'exclude');
-        if (fs.existsSync(excludePath)) {
-          const text = fs.readFileSync(excludePath, 'utf8');
-          gitExcludeProtected =
-            text.includes('.claude/settings.local.json') || text.includes('.agents/hooks.json');
-        }
+      excludePath = path.join(gitDir, 'info', 'exclude');
+      if (fs.existsSync(excludePath)) {
+        const text = fs.readFileSync(excludePath, 'utf8');
+        gitExcludeProtected =
+          text.includes('.claude/settings.local.json') || text.includes('.agents/hooks.json');
       }
     } catch (err) {
       void err; // ignore: unreadable git metadata leaves exclude status false
@@ -722,7 +713,7 @@ export async function runDoctor(options = {}) {
       let db = null;
       try {
         db = openBurnoffDb(fts5DbPath, { readOnly: false });
-        fts5Pruned = pruneExpiredFts5LogsSync(db, nowMs, retentionDays, { force: true });
+        fts5Pruned = pruneExpiredFts5LogsSync(db, nowMs, retentionDays, { force: true, allowVacuum: true });
       } finally {
         if (db) {
           try { db.close(); } catch (err) { void err; /* ignore: db close guard */ }

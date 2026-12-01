@@ -9,6 +9,7 @@ import path from 'node:path';
 import { withFileLockSync } from '../storage/file-lock.mjs';
 import { atomicWriteJsonSync, sleepSync } from '../storage/atomic-io.mjs';
 import { getBurnoffRuntimeDir, getHomeDir, getWorkspaceStateDir } from '../config/paths.mjs';
+import { compileGlobRegExp } from '../config/glob.mjs';
 import { isVerificationShellCommand, normalizeEditThrashPath } from './phase5-detectors.mjs';
 import { isOpenAiModel } from './prefix-guard.mjs';
 import { redactSecretsPure } from './credential-scrubber.mjs';
@@ -385,29 +386,7 @@ export function globToDotfileRegex(pattern = '') {
     return new RegExp(`^${escapedDir}.+$`, 'i');
   }
 
-  let regexStr = '^';
-  for (let i = 0; i < norm.length; i++) {
-    const ch = norm[i];
-    if (ch === '*') {
-      if (norm[i + 1] === '*') {
-        regexStr += '.*';
-        i += 1;
-        if (norm[i + 1] === '/') {
-          i += 1;
-        }
-      } else {
-        regexStr += '[^/]*';
-      }
-    } else if (ch === '?') {
-      regexStr += '[^/]';
-    } else if ('.+^${}()|[]\\'.includes(ch)) {
-      regexStr += `\\${ch}`;
-    } else {
-      regexStr += ch;
-    }
-  }
-  regexStr += '$';
-  return new RegExp(regexStr, 'i');
+  return compileGlobRegExp(norm, { allowBracketClass: false, flags: 'i' });
 }
 
 export function matchesScopePattern(targetFilePath, scopePattern, cwd = '') {
@@ -740,7 +719,7 @@ export function evaluateScopeAndQuotaBrake(params = {}, options = {}) {
             targetFilePath,
             reason:
               `[Burnoff DET-20 Concurrent Scope Lock] File "${targetFilePath}" is locked by worker "${lock.ownerId}" ` +
-              `(scope "${scopePattern}"). Approve to continue, or run "burnoff allow-once DET-20" / "burnoff pause 15m" if that worker is inactive.`
+              `(scope "${scopePattern}"). Approve to continue, or run "burnoff allow DET-20" / "burnoff pause 15m" if that worker is inactive.`
           };
         }
       }

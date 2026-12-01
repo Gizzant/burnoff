@@ -19,10 +19,11 @@ export const DEFAULT_CI_BUDGET_POLICY = Object.freeze({
   minCacheHitPct: 50,
   maxWasteRatioPct: 35,
   wasteRatioBasis: 'actionable',
+  excludeUpstreamBugHeuristics: false,
   maxRing0Violations: 0,
   maxPrQuotaUnits: null,
   quotaGateMode: 'warn',
-  mode: 'enforce',
+  mode: 'advisory',
   failOnMissingTranscripts: false
 });
 
@@ -77,6 +78,9 @@ export function loadCiBudgetPolicy(cwd, overrides = {}) {
         merged.wasteRatioBasis = basis;
       }
     }
+    if (typeof layer.excludeUpstreamBugHeuristics === 'boolean') {
+      merged.excludeUpstreamBugHeuristics = layer.excludeUpstreamBugHeuristics;
+    }
     if (toFiniteNumber(layer.maxRing0Violations) !== null) {
       merged.maxRing0Violations = toFiniteNumber(layer.maxRing0Violations);
     }
@@ -114,14 +118,14 @@ export function loadCiBudgetPolicy(cwd, overrides = {}) {
   applyLayer(overrides);
 
   if (!hasFileFailOnMissing && !hasOverrideFailOnMissing) {
-    merged.failOnMissingTranscripts = isCiEnv;
+    merged.failOnMissingTranscripts = Boolean(isCiEnv && overrides?.strict === true);
   }
 
   if (overrides?.strict === true) {
     merged.mode = 'enforce';
   }
   if (merged.mode !== 'advisory' && merged.mode !== 'enforce') {
-    merged.mode = 'enforce';
+    merged.mode = 'advisory';
   }
   if (merged.quotaGateMode !== 'warn' && merged.quotaGateMode !== 'fail') {
     merged.quotaGateMode = 'warn';
@@ -207,7 +211,12 @@ export function evaluateCiBudgetGate(options = {}) {
   }
 
   if (!attribution) {
-    const attrRes = buildPrCostAttribution({ ...options, cwd, wasteRatioBasis: policy.wasteRatioBasis });
+    const attrRes = buildPrCostAttribution({
+      ...options,
+      cwd,
+      wasteRatioBasis: policy.wasteRatioBasis,
+      excludeUpstreamBugHeuristics: policy.excludeUpstreamBugHeuristics
+    });
     if (!attrRes.ok) {
       return {
         ok: false,
@@ -283,7 +292,7 @@ export function evaluateCiBudgetGate(options = {}) {
     const noticeMsg =
       policy.failOnMissingTranscripts === true
         ? 'No Claude Code session transcripts matched this PR window (0 tokens attributed). Run "burnoff pr-cost --write-summary" locally to export .burnoff-ci/pr-summary.json, or upload .burnoff-ci/provider-usage.json.'
-        : 'No Claude Code session transcripts matched this PR window (0 tokens attributed). Run "burnoff pr-cost --write-summary" locally to export .burnoff-ci/pr-summary.json, or upload .burnoff-ci/provider-usage.json, or set failOnMissingTranscripts: true to enforce.';
+        : 'No Claude Code session transcripts matched this PR window (0 tokens attributed). Run "burnoff pr-cost --write-summary" locally to export .burnoff-ci/pr-summary.json, or upload .burnoff-ci/provider-usage.json, or pass --strict / set failOnMissingTranscripts: true to enforce.';
     notices.push({ code: 'MISSING_TRANSCRIPTS', message: noticeMsg });
     if (policy.failOnMissingTranscripts === true) {
       violations.push({
@@ -376,17 +385,30 @@ export function evaluateCiBudgetGate(options = {}) {
     });
   }
 
+  const hasExplicitQuotaFailViolation =
+    policy.quotaGateMode === 'fail' &&
+    violations.some(
+      (v) =>
+        v.ruleId === 'MAX_PR_QUOTA_UNITS' ||
+        (policy.maxPrQuotaUnits !== null && v.ruleId === 'MISSING_TRANSCRIPTS')
+    );
+  const explicitAdvisoryMode =
+    (loadedPolicy.exists &&
+      !loadedPolicy.parseError &&
+      String(loadedPolicy.rawCiBudgetGate?.mode || '').toLowerCase() === 'advisory') ||
+    String(policyOverrides?.mode || '').toLowerCase() === 'advisory';
+
   let verdict = 'PASS';
   let exitCode = 0;
   if (violations.length > 0) {
-    if (policy.mode === 'advisory') {
+    if (policy.mode === 'advisory' && !(hasExplicitQuotaFailViolation && !explicitAdvisoryMode)) {
       verdict = 'WARN';
       exitCode = 0;
     } else {
       verdict = 'FAIL';
       exitCode = 1;
     }
-  } else if (quotaWarningTriggered) {
+  } else if (quotaWarningTriggered || missingTranscripts) {
     verdict = 'WARN';
     exitCode = 0;
   }

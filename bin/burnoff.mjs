@@ -49,6 +49,7 @@ const BOOLEAN_FLAGS = new Set([
   'force',
   'once',
   'no-block',
+  'exclude-upstream-bugs',
   'help',
   'version'
 ]);
@@ -126,14 +127,12 @@ function formatHelp() {
     '  doctor [--gc] [--json]                    Run Node/SQLite/hooks/daemon/FTS5/ledger diagnostics',
     '  audit [--startup [--ci] [--strict] [--github-annotations]] [--client auto|claude|antigravity|both] [--session <file>] [--otel <path>] [--json]  Audit transcripts or Turn-0 config',
     '  probe-usage [--samples 3] [--interval-sec 90] [--json]  Opt-in Antigravity /usage 5h quota sampler for A/B checks',
-    '  allow-once [DET-01..DET-04,DET-07..DET-10,DET-17,DET-20|*] [--scope <substr>] [--minutes <N>] [--session <id>] [--client claude|antigravity|both|auto] [--list|--clear]  Temporary ask-gate override',
-    '  snooze [DET-01..DET-04,DET-07..DET-10,DET-17,DET-20|*] [--minutes 15] [--scope <substr>] [--session <id>] [--client claude|antigravity|both|auto] [--list|--clear]  Timed ask-gate snooze',
     '  pause [15m|1h|status|off] [--client claude|antigravity|both|auto] [--json]  Soft-pause ask gates & read clamps (Ring-0 denies stay active)',
-    '  bypass [--grant <substr> | --] <cmd...>  Grant a 1-use DET-07 override or run a command outside hook read clamps',
+    '  allow [DET-ID|slug|*] [--scope <substr>] [--ttl <dur>|--minutes <N>] [--list|--clear] | -- <cmd...>  Scoped ask override or direct command run (aliases: allow-once, snooze, bypass)',
     '  hook <pre|post|session|prompt>            Run a hook handler on stdin JSON (for smoke tests & shims)',
     '  pr-cost [--base main] [--expected-head-sha <sha>] [--client auto|claude|antigravity|both] [--write-summary [file]] [--summary <file>] [--json|--markdown] Attribute branch commits to AI cost',
     '  export [--since <7d|ISO-date|sha>] [--base <ref>] [--format json|csv] [--out <file>]  Export PR attribution for CI budget gate',
-    '  ci-gate [--strict] [--summary <file>] [--github-annotations] Enforce .burnoff.yaml ciBudgetGate thresholds',
+    '  ci-gate [--strict] [--summary <file>] [--github-annotations] Enforce .burnoff.yaml ciBudgetGate thresholds (advisory warn by default; pass --strict to block)',
     '  team-digest [--days 7] [--json]           Generate 5-line Engineering Manager spend & savings digest',
     '  search <turnId> [keyword]                 Query archived FTS5 tool outputs',
     '  daemon <start|stop|status> [--foreground] Manage warm workspace-scoped IPC daemon',
@@ -285,6 +284,7 @@ async function handlePrCost(flags, io) {
     base: typeof flags.base === 'string' ? flags.base : 'main',
     head: typeof flags.head === 'string' ? flags.head : 'HEAD',
     wasteRatioBasis: typeof flags['waste-basis'] === 'string' ? flags['waste-basis'] : undefined,
+    excludeUpstreamBugHeuristics: flags['exclude-upstream-bugs'] ? true : undefined,
     providerUsagePath: typeof flags['provider-usage'] === 'string' ? flags['provider-usage'] : undefined,
     summaryPath: typeof flags.summary === 'string' ? flags.summary : undefined,
     expectedHeadSha:
@@ -376,6 +376,7 @@ async function handleCiGate(flags, io) {
     inputPath: typeof flags.input === 'string' ? flags.input : undefined,
     summaryPath: typeof flags.summary === 'string' ? flags.summary : undefined,
     wasteRatioBasis: typeof flags['waste-basis'] === 'string' ? flags['waste-basis'] : undefined,
+    excludeUpstreamBugHeuristics: flags['exclude-upstream-bugs'] ? true : undefined,
     providerUsagePath: typeof flags['provider-usage'] === 'string' ? flags['provider-usage'] : undefined,
     maxPrQuotaUnits: flags['max-pr-quota-units'] !== undefined ? Number(flags['max-pr-quota-units']) : undefined,
     quotaGateMode: typeof flags['quota-gate-mode'] === 'string' ? flags['quota-gate-mode'] : undefined,
@@ -569,20 +570,100 @@ async function handleDaemon(positionals, flags, io) {
   return 1;
 }
 
-async function handleAllowOnce(cmd, positionals, flags, io) {
+async function handleAllow(cmd, positionals, flags, io) {
+  const cwd = path.resolve(flags.cwd || process.cwd());
+  const homeDir = flags.home || undefined;
+  const sessionId = typeof flags.session === 'string' && flags.session.trim() ? flags.session.trim() : null;
+
+  const isDirectCmdPath =
+    cmd === 'bypass' ||
+    (cmd === 'allow' &&
+      (typeof flags.grant === 'string' || (Array.isArray(flags.__rest) && flags.__rest.length > 0)));
+
+  if (isDirectCmdPath) {
+    if (typeof flags.grant === 'string' && flags.grant.trim()) {
+      const {
+        grantAskSnoozeAtomicSync,
+        resolveSnoozeTargetClients,
+        DEFAULT_ALLOW_ONCE_TTL_MS
+      } = await import('../src/guards/snooze.mjs');
+      const scope = flags.grant.trim();
+      const targetClients = resolveSnoozeTargetClients(
+        typeof flags.client === 'string' ? flags.client : 'auto',
+        { cwd, homeDir }
+      );
+      const grants = targetClients.map((client) =>
+        grantAskSnoozeAtomicSync(
+          {
+            sessionId,
+            detectorId: 'DET-07',
+            scope,
+            count: 1,
+            ttlMs: DEFAULT_ALLOW_ONCE_TTL_MS,
+            reason:
+              typeof flags.reason === 'string' && flags.reason
+                ? flags.reason
+                : `CLI ${cmd} --grant`
+          },
+          { cwd, homeDir, client }
+        )
+      );
+      const res =
+        grants.length === 1
+          ? grants[0]
+          : { ...grants[0], clients: targetClients, grants: grants.map((g) => g.grant) };
+      if (flags.json) {
+        io.stdout.write(JSON.stringify(res, null, 2) + '\n');
+      } else {
+        const label = cmd === 'bypass' ? 'DET-07 bypass' : 'DET-07 allow-once';
+        io.stdout.write(
+          `Granted 1-use ${label} (scope="${res.grant.scope}", expires=${new Date(res.grant.expiresAtMs).toISOString()}).\n`
+        );
+      }
+      return 0;
+    }
+
+    const cmdArgs =
+      Array.isArray(flags.__rest) && flags.__rest.length > 0 ? flags.__rest : positionals.slice(1);
+    if (cmdArgs.length === 0) {
+      io.stderr.write(`Usage: burnoff ${cmd} [--grant <substr> | -- <cmd...>]\n`);
+      return 1;
+    }
+
+    const noticePrefix = cmd === 'bypass' ? '[Burnoff bypass]' : '[Burnoff allow]';
+    io.stderr.write(
+      `${noticePrefix} Running directly outside hook read clamps: ${cmdArgs.join(' ')}\n`
+    );
+    const spawnOpts = { cwd, encoding: 'utf8', windowsHide: true };
+    let run = spawnSync(cmdArgs[0], cmdArgs.slice(1), spawnOpts);
+    if (
+      run.error &&
+      process.platform === 'win32' &&
+      (run.error.code === 'ENOENT' || run.error.code === 'EINVAL')
+    ) {
+      const comSpec = process.env.ComSpec || 'cmd.exe';
+      run = spawnSync(comSpec, ['/d', '/s', '/c', ...cmdArgs], spawnOpts);
+    }
+    if (run.stdout) io.stdout.write(run.stdout);
+    if (run.stderr) io.stderr.write(run.stderr);
+    if (run.error) {
+      io.stderr.write(`Burnoff ${cmd} execution failed: ${run.error.message}\n`);
+      return 1;
+    }
+    return Number.isInteger(run.status) ? run.status : 1;
+  }
+
   const {
     normalizeSnoozeDetectorId,
     grantAskSnoozeAtomicSync,
     listActiveSnoozes,
     clearAskSnoozesAtomicSync,
     resolveSnoozeTargetClients,
+    parseDurationMs,
     DEFAULT_ALLOW_ONCE_TTL_MS,
     DEFAULT_SNOOZE_TTL_MS
   } = await import('../src/guards/snooze.mjs');
 
-  const cwd = path.resolve(flags.cwd || process.cwd());
-  const homeDir = flags.home || undefined;
-  const sessionId = typeof flags.session === 'string' && flags.session.trim() ? flags.session.trim() : null;
   // Default (auto) writes to every Burnoff-wired client so the active harness always sees the override.
   const targetClients = resolveSnoozeTargetClients(
     typeof flags.client === 'string' ? flags.client : 'auto',
@@ -635,20 +716,33 @@ async function handleAllowOnce(cmd, positionals, flags, io) {
     return 0;
   }
 
-  const defaultTtlMin = cmd === 'snooze' ? DEFAULT_SNOOZE_TTL_MS / 60000 : DEFAULT_ALLOW_ONCE_TTL_MS / 60000;
-  const parsedMinutes = flags.minutes !== undefined ? Number(flags.minutes) : defaultTtlMin;
-  const ttlMs =
-    Number.isFinite(parsedMinutes) && parsedMinutes > 0
-      ? Math.round(parsedMinutes * 60 * 1000)
-      : cmd === 'snooze'
-        ? DEFAULT_SNOOZE_TTL_MS
-        : DEFAULT_ALLOW_ONCE_TTL_MS;
+  let ttlMs;
+  let defaultCount;
+  if (flags.ttl !== undefined) {
+    const parsedTtlMs = flags.ttl === true ? null : parseDurationMs(flags.ttl);
+    if (!parsedTtlMs) {
+      io.stderr.write(`Invalid --ttl duration "${flags.ttl}". Expected e.g. 15m, 1h, 30s.\n`);
+      return 1;
+    }
+    ttlMs = parsedTtlMs;
+    defaultCount = cmd === 'allow-once' ? 1 : null;
+  } else if (flags.minutes !== undefined) {
+    const defaultTtlMin = cmd === 'snooze' ? DEFAULT_SNOOZE_TTL_MS / 60000 : DEFAULT_ALLOW_ONCE_TTL_MS / 60000;
+    const parsedMinutes = Number(flags.minutes);
+    ttlMs =
+      Number.isFinite(parsedMinutes) && parsedMinutes > 0
+        ? Math.round(parsedMinutes * 60 * 1000)
+        : Math.round(defaultTtlMin * 60 * 1000);
+    defaultCount = cmd === 'snooze' ? null : 1;
+  } else {
+    ttlMs = cmd === 'snooze' ? DEFAULT_SNOOZE_TTL_MS : DEFAULT_ALLOW_ONCE_TTL_MS;
+    defaultCount = cmd === 'snooze' ? null : 1;
+  }
+
   const count =
     flags.count !== undefined
       ? Math.max(1, Math.floor(Number(flags.count) || 1))
-      : cmd === 'snooze'
-        ? null
-        : 1;
+      : defaultCount;
   const scope = typeof flags.scope === 'string' && flags.scope.trim() ? flags.scope.trim() : '*';
   const reason = typeof flags.reason === 'string' ? flags.reason : '';
 
@@ -760,79 +854,6 @@ async function handlePause(positionals, flags, io) {
     );
   }
   return 0;
-}
-
-async function handleBypass(positionals, flags, io) {
-  const cwd = path.resolve(flags.cwd || process.cwd());
-  const homeDir = flags.home || undefined;
-
-  if (typeof flags.grant === 'string' && flags.grant.trim()) {
-    const {
-      grantAskSnoozeAtomicSync,
-      resolveSnoozeTargetClients,
-      DEFAULT_ALLOW_ONCE_TTL_MS
-    } = await import('../src/guards/snooze.mjs');
-    const sessionId = typeof flags.session === 'string' && flags.session.trim() ? flags.session.trim() : null;
-    const scope = flags.grant.trim();
-    const targetClients = resolveSnoozeTargetClients(
-      typeof flags.client === 'string' ? flags.client : 'auto',
-      { cwd, homeDir }
-    );
-    const grants = targetClients.map((client) =>
-      grantAskSnoozeAtomicSync(
-        {
-          sessionId,
-          detectorId: 'DET-07',
-          scope,
-          count: 1,
-          ttlMs: DEFAULT_ALLOW_ONCE_TTL_MS,
-          reason: typeof flags.reason === 'string' && flags.reason ? flags.reason : 'CLI bypass --grant'
-        },
-        { cwd, homeDir, client }
-      )
-    );
-    const res =
-      grants.length === 1
-        ? grants[0]
-        : { ...grants[0], clients: targetClients, grants: grants.map((g) => g.grant) };
-    if (flags.json) {
-      io.stdout.write(JSON.stringify(res, null, 2) + '\n');
-    } else {
-      io.stdout.write(
-        `Granted 1-use DET-07 bypass (scope="${res.grant.scope}", expires=${new Date(res.grant.expiresAtMs).toISOString()}).\n`
-      );
-    }
-    return 0;
-  }
-
-  const cmdArgs = Array.isArray(flags.__rest) && flags.__rest.length > 0
-    ? flags.__rest
-    : positionals.slice(1);
-  if (cmdArgs.length === 0) {
-    io.stderr.write('Usage: burnoff bypass [--grant <substr> | -- <cmd...>]\n');
-    return 1;
-  }
-
-  io.stderr.write(
-    `[Burnoff bypass] Running directly outside hook read clamps: ${cmdArgs.join(' ')}\n`
-  );
-  const spawnOpts = { cwd, encoding: 'utf8', windowsHide: true };
-  let run = spawnSync(cmdArgs[0], cmdArgs.slice(1), spawnOpts);
-  if (
-    run.error &&
-    process.platform === 'win32' &&
-    (run.error.code === 'ENOENT' || run.error.code === 'EINVAL')
-  ) {
-    const comSpec = process.env.ComSpec || 'cmd.exe';
-    run = spawnSync(comSpec, ['/d', '/s', '/c', ...cmdArgs], spawnOpts);
-  }
-  if (run.stdout) io.stdout.write(run.stdout);
-  if (run.stderr) io.stderr.write(run.stderr);
-  if (run.error) {
-    io.stderr.write(`Burnoff bypass execution failed: ${run.error.message}\n`);
-    return 1;
-  }
-  return Number.isInteger(run.status) ? run.status : 1;
 }
 
 async function handlePreview(flags, io) {
@@ -969,13 +990,13 @@ export async function runCli(argv = process.argv.slice(2), io = { stdout: proces
       return handleAudit(flags, io);
     case 'probe-usage':
       return handleProbeUsage(flags, io);
-    case 'allow-once':
-    case 'snooze':
-      return handleAllowOnce(cmd, positionals, flags, io);
     case 'pause':
       return handlePause(positionals, flags, io);
+    case 'allow':
+    case 'allow-once':
+    case 'snooze':
     case 'bypass':
-      return handleBypass(positionals, flags, io);
+      return handleAllow(cmd, positionals, flags, io);
     case 'hook':
       return handleHook(positionals, flags, io);
     case 'pr-cost':

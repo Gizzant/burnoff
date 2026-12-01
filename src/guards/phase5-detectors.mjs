@@ -10,10 +10,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  DEFAULT_PROSE_DOC_MAX_UNSLICED_BYTES,
+  DEFAULT_PROSE_DOC_MAX_UNSLICED_LINES,
   NEVER_TRIM_CODE_HARD_CEILING_BYTES,
   isActiveSourceCodePath,
   isGeneratedOrMinifiedCodePath,
   isLockfilePath,
+  isProseDocPath,
   isStructuredDataPath,
   matchesNeverClampExt
 } from './read-clamp.mjs';
@@ -255,8 +258,16 @@ function inspectReadBypassSegment(segment, { cwd, maxBytes, maxLines, neverClamp
       continue;
     }
 
+    const isProseDoc = !isArtifactOrLockfile && isProseDocPath(absPath);
+    const effectiveMaxBytes = isProseDoc
+      ? Math.max(maxBytes, DEFAULT_PROSE_DOC_MAX_UNSLICED_BYTES)
+      : maxBytes;
+    const effectiveMaxLines = isProseDoc
+      ? Math.max(maxLines, DEFAULT_PROSE_DOC_MAX_UNSLICED_LINES)
+      : maxLines;
+
     let lineCount = null;
-    if (stat.size <= maxBytes && stat.size <= 1_048_576) {
+    if (stat.size <= effectiveMaxBytes && stat.size <= 1_048_576) {
       try {
         const buf = fs.readFileSync(absPath);
         let nl = 0;
@@ -269,7 +280,7 @@ function inspectReadBypassSegment(segment, { cwd, maxBytes, maxLines, neverClamp
       }
     }
 
-    if (stat.size > maxBytes || (lineCount !== null && lineCount > maxLines)) {
+    if (stat.size > effectiveMaxBytes || (lineCount !== null && lineCount > effectiveMaxLines)) {
       const kb = (stat.size / 1024).toFixed(1);
       const estTok = Math.max(1, Math.round(stat.size / 4));
       const baseName = path.basename(absPath);

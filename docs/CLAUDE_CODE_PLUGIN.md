@@ -33,8 +33,7 @@ Or copy `commands/burnoff.md` into your project's `.claude/commands/` folder so 
 - `/burnoff` — run `doctor` + `team-digest --days 7`
 - `/burnoff startup` — run Turn-0 repo-local linter (`audit --startup --ci`)
 - `/burnoff pause 15m` — soft-pause ask gates & read clamps for 15 minutes (Ring-0 denies stay active)
-- `/burnoff bypass --grant deploy.log` — grant a 1-use `DET-07` override
-- `/burnoff allow-once DET-03 --scope deploy.yml` — grant a single-use `ask` override
+- `/burnoff allow DET-03 --scope deploy.yml` — grant a single-use `ask` override (`--ttl 15m` for timed, or `allow -- <cmd>` to run outside clamps; aliases: `allow-once`, `snooze`, `bypass`)
 - `/burnoff pr-cost` — inspect branch spend attribution
 
 ## 3. Status-Line Telemetry Output
@@ -49,22 +48,21 @@ burnoff | 7d saved: 14.2k tok | guards: 2 | ctx: 38%
 - When `burnoff pause <duration>` is active, a live countdown badge renders at the end: `| PAUSED 15m`.
 - Optional live telemetry segments appear automatically when supplied by the host or local breaker snapshot: `ctx:`, `hit:`, `clamp:`, `cliff:`, `sess:`, `ttft:`, `tok/s`, `ttl:`, `mcp: idle`, `tpm:`, `hint: /clear`, and `think:`.
 
-## 4. Temporary Overrides, Pause & Bypass
+## 4. Temporary Overrides (`pause` & `allow`)
 
-Pause non-blocking Friction gates (`ask` prompts and `DET-06` read clamps) across your workspace, grant a scoped bypass, or issue a targeted `DET-*` override:
+Pause non-blocking friction gates (`ask` prompts and `DET-06` read clamps) across your workspace, or issue a targeted `DET-*` override / direct command execution via `allow` (legacy aliases `allow-once`, `snooze`, and `bypass` remain supported):
 
 ```bash
 npx burnoff pause 15m
 npx burnoff pause status
 npx burnoff pause off
 
-npx burnoff bypass --grant huge.log
-npx burnoff bypass -- npm test
-
-npx burnoff allow-once DET-03 --scope deploy.yml
-npx burnoff snooze DET-04 --minutes 15
-npx burnoff allow-once --list
-npx burnoff allow-once --clear
+npx burnoff allow DET-03 --scope deploy.yml
+npx burnoff allow DET-04 --ttl 15m
+npx burnoff allow --grant huge.log
+npx burnoff allow -- npm test
+npx burnoff allow --list
+npx burnoff allow --clear
 ```
 
-Security invariant: `pause`, `bypass`, `allow-once`, and `snooze` never weaken Ring-0 `deny` / `exitCode: 2` hard blocks (`git push --force`, `--no-verify`, `rm -rf`, `.env`/credential reads, or `strict`-mode blocks).
+Security invariant: `pause`, `allow`, and legacy aliases (`allow-once`, `snooze`, `bypass`) never weaken Ring-0 `deny` / `exitCode: 2` hard blocks (`git push --force`, `--no-verify`, `rm -rf`, `.env`/credential reads, or `strict`-mode blocks).

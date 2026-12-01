@@ -261,6 +261,30 @@ export function ensureSupportedNodeVersion({
   return { supported: true, nativeSqlite: true, fallbackMode: false, message: '' };
 }
 
+/**
+ * Resolves the `.git` directory for `cwd`, following `gitdir:` pointers in worktrees and submodules.
+ */
+export function resolveGitDir(cwd = process.cwd()) {
+  const repoDir = path.resolve(cwd || process.cwd());
+  const dotGit = path.join(repoDir, '.git');
+  if (!fs.existsSync(dotGit)) return null;
+  try {
+    const stat = fs.statSync(dotGit);
+    if (stat.isDirectory()) return dotGit;
+    if (stat.isFile()) {
+      const content = fs.readFileSync(dotGit, 'utf8');
+      const m = content.match(/^gitdir:\s*(.+)$/im);
+      if (m && m[1]) {
+        const target = m[1].trim();
+        return path.isAbsolute(target) ? target : path.resolve(repoDir, target);
+      }
+    }
+  } catch {
+    // ignore: unreadable .git metadata skips gitDir lookup cleanly
+  }
+  return null;
+}
+
 export default {
   MIN_NODE_VERSION,
   NATIVE_SQLITE_NODE_VERSION,
@@ -280,6 +304,7 @@ export default {
   getClaudeProjectsDir,
   resolveClaudeConfigPaths,
   resolveAntigravityConfigPaths,
+  resolveGitDir,
   ensureDirSync,
   formatNodeUpgradeHint,
   ensureSupportedNodeVersion

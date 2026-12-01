@@ -61,7 +61,7 @@ test('neverClampCodeOffCliff allows active source code while clamping oversized 
     const codeFile = path.join(tmpDir, 'engine.mjs');
     const docFile = path.join(tmpDir, 'NOTES.md');
     const longCode = Array.from({ length: 420 }, (_, i) => `export const val_${i} = ${i};`).join('\n');
-    const longDoc = Array.from({ length: 420 }, (_, i) => `- Documentation bullet ${i + 1}: details here`).join('\n');
+    const longDoc = Array.from({ length: 560 }, (_, i) => `- Documentation bullet ${i + 1}: details here`).join('\n');
     fs.writeFileSync(codeFile, longCode, 'utf8');
     fs.writeFileSync(docFile, longDoc, 'utf8');
 
@@ -188,7 +188,7 @@ test('BUG-16: structured data <128 KB is never clamped while >=128 KB and readCl
     );
     const gqlFile = path.join(tmpDir, 'schema.graphql');
     const docFile = path.join(tmpDir, 'GUIDE.md');
-    const sharedLines = Array.from({ length: 420 }, (_, i) => `type Item_${i} { id: ID! name: String! }`).join('\n');
+    const sharedLines = Array.from({ length: 560 }, (_, i) => `type Item_${i} { id: ID! name: String! }`).join('\n');
     fs.writeFileSync(gqlFile, sharedLines, 'utf8');
     fs.writeFileSync(docFile, sharedLines, 'utf8');
 

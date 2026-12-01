@@ -8,6 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { RULE_REGISTRY, isRegisteredRuleId } from '../src/config/rule-registry.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -80,6 +81,7 @@ function scanSourceFilesForRuleIds(fileEntries) {
   };
 
   for (const { relPath, content } of fileEntries) {
+    if (relPath === 'src/config/rule-registry.mjs') continue;
     for (const line of content.split(/\r?\n/)) {
       if (/^\s*(?:\/\/|\*|\/\*)/.test(line)) continue;
 
@@ -206,4 +208,28 @@ test('CI guard self-test: catches duplicate <Title> (BO-XXX-NN), allowlist drift
   ]);
   assert.equal(crossFile.fileCollisions.length, 1);
   assert.equal(crossFile.fileCollisions[0].id, 'BO-SEC-08');
+});
+
+test('CI guard: every DET-* and BO-* rule ID emitted in src/ is registered in rule-registry.mjs', () => {
+  const srcDir = path.join(REPO_ROOT, 'src');
+  const ruleRe = /\b(DET-\d+|BO-[A-Z]+-\d+)\b/g;
+  const unregistered = [];
+  for (const fullPath of walkMjsFiles(srcDir)) {
+    const relPath = path.relative(REPO_ROOT, fullPath).replace(/\\/g, '/');
+    if (relPath === 'src/config/rule-registry.mjs') continue;
+    const text = fs.readFileSync(fullPath, 'utf8');
+    for (const m of text.matchAll(ruleRe)) {
+      if (!isRegisteredRuleId(m[1])) {
+        unregistered.push(`${m[1]} (${relPath})`);
+      }
+    }
+  }
+  assert.deepEqual([...new Set(unregistered)], []);
+
+  for (const [id, meta] of Object.entries(RULE_REGISTRY)) {
+    assert.equal(meta.id, id);
+    assert.ok(meta.domain && typeof meta.domain === 'string', `${id} missing domain`);
+    assert.ok(meta.summary && typeof meta.summary === 'string', `${id} missing summary`);
+    assert.ok(Array.isArray(meta.owners) && meta.owners.length > 0, `${id} missing owners`);
+  }
 });

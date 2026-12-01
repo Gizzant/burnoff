@@ -4,8 +4,7 @@
  * Gemini, and OpenAI telemetry in burnoff.
  */
 
-import fs from 'node:fs';
-import { resolveEffectiveRates, loadCustomCeilings } from './loader.mjs';
+import { loadModelCatalog, resolveEffectiveRates, loadCustomCeilings } from './loader.mjs';
 
 export const RATE_CARD_VERSION = '2026-11-27';
 export const DEFAULT_UNMAPPED_CACHED_WEIGHT = 0.05;
@@ -14,15 +13,8 @@ const ANTHROPIC_MIN_CACHEABLE_SOURCE_URL =
   'https://platform.claude.com/docs/en/build-with-claude/prompt-caching';
 const ANTHROPIC_MIN_CACHEABLE_CHECKED_ON = '2026-11-28';
 
-let CATALOG_MODELS = Object.freeze({});
-try {
-  const parsed = JSON.parse(fs.readFileSync(new URL('./catalog.json', import.meta.url), 'utf8'));
-  if (parsed?.models && typeof parsed.models === 'object') {
-    CATALOG_MODELS = Object.freeze(parsed.models);
-  }
-} catch {
-  // ignore: fallback to built-in RATE_CARD_MODELS if catalog.json is unreadable
-}
+const BASE_CATALOG = loadModelCatalog({ customCeilings: null });
+const CATALOG_MODELS = BASE_CATALOG?.models || Object.freeze({});
 
 export const SUBSCRIPTION_QUOTA_CONSTANTS = Object.freeze({
   ARGON_CARBON_PER_USD_WEIGHT: 3.0,
@@ -73,534 +65,82 @@ function freezeSchedule(id, effectiveFromUtc, effectiveUntilUtc, standard, prior
   });
 }
 
-export const RATE_CARD_MODELS = Object.freeze({
-  'gemini-4-neon': Object.freeze({
-    modelId: 'gemini-4-neon',
-    label: 'Gemini 4 Neon',
-    cachedReadWeight: 0.05,
-    // Reference: https://ai.google.dev/gemini-api/docs/caching (explicit caching minimum input size)
-    minCacheableTokens: 4096,
-    sharedPoolCeiling: 1048576,
-    cliffThresholdTokens: null,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'neon-standard',
-        null,
-        null,
-        freezeRates(3.0, 0.15, 15.0),
-        freezeRates(5.4, 0.15, 27.0)
-      )
-    ])
-  }),
-  'gemini-4-carbon': Object.freeze({
-    modelId: 'gemini-4-carbon',
-    label: 'Gemini 4 Carbon',
-    cachedReadWeight: 0.05,
-    minCacheableTokens: 4096,
-    sharedPoolCeiling: 1048576,
-    cliffThresholdTokens: null,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'carbon-introductory-pre-2026-12-01',
-        null,
-        '2026-11-30T23:59:59Z',
-        freezeRates(2.0, 0.10, 10.0),
-        freezeRates(3.6, 0.10, 18.0)
-      ),
-      freezeSchedule(
-        'carbon-standard-from-2026-12-01',
-        '2026-12-01T00:00:00Z',
-        null,
-        freezeRates(4.0, 0.20, 20.0),
-        freezeRates(7.2, 0.20, 36.0)
-      )
-    ])
-  }),
-  'gemini-4-argon': Object.freeze({
-    modelId: 'gemini-4-argon',
-    label: 'Gemini 4 Argon',
-    cachedReadWeight: 0.05,
-    minCacheableTokens: 4096,
-    sharedPoolCeiling: 1048576,
-    cliffThresholdTokens: null,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'argon-introductory-pre-2026-12-01',
-        null,
-        '2026-11-30T23:59:59Z',
-        freezeRates(2.0, 0.10, 10.0),
-        freezeRates(3.6, 0.10, 18.0)
-      ),
-      freezeSchedule(
-        'argon-standard-from-2026-12-01',
-        '2026-12-01T00:00:00Z',
-        null,
-        freezeRates(4.0, 0.20, 20.0),
-        freezeRates(7.2, 0.20, 36.0)
-      )
-    ])
-  }),
-  'gemini-4-hydrogen': Object.freeze({
-    modelId: 'gemini-4-hydrogen',
-    label: 'Gemini 4 Hydrogen',
-    cachedReadWeight: 0.05,
-    minCacheableTokens: 4096,
-    sharedPoolCeiling: 1048576,
-    cliffThresholdTokens: null,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'hydrogen-standard',
-        null,
-        null,
-        freezeRates(1.5, 0.075, 7.5),
-        freezeRates(2.7, 0.075, 13.5)
-      )
-    ])
-  }),
-  'gemini-3.8-flash': Object.freeze({
-    modelId: 'gemini-3.8-flash',
-    label: 'Gemini 3.8 Flash',
-    cachedReadWeight: 0.10,
-    minCacheableTokens: 4096,
-    sharedPoolCeiling: 1000000,
-    cliffThresholdTokens: null,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'flash-38-pre-2027-01-01',
-        null,
-        '2026-12-31T23:59:59Z',
-        freezeRates(0.75, 0.075, 3.75),
-        freezeRates(1.35, 0.075, 6.75)
-      ),
-      freezeSchedule(
-        'flash-38-from-2027-01-01',
-        '2027-01-01T00:00:00Z',
-        null,
-        freezeRates(1.5, 0.15, 7.5),
-        freezeRates(2.7, 0.15, 13.5)
-      )
-    ])
-  }),
-  'gemini-3.1-pro': Object.freeze({
-    modelId: 'gemini-3.1-pro',
-    label: 'Gemini 3.1 Pro',
-    cachedReadWeight: 0.10,
-    minCacheableTokens: 4096,
-    sharedPoolCeiling: 1048576,
-    cliffThresholdTokens: 200000,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'gemini-3-1-pro-standard',
-        null,
-        null,
-        freezeRates(2.0, 0.20, 12.0),
-        freezeRates(2.0, 0.20, 12.0),
-        freezeRates(4.0, 0.40, 18.0)
-      )
-    ])
-  }),
-  'gemini-2.5-pro': Object.freeze({
-    modelId: 'gemini-2.5-pro',
-    label: 'Gemini 2.5 Pro',
-    cachedReadWeight: 0.10,
-    // Reference: https://ai.google.dev/gemini-api/docs/caching (Gemini 2.5 Flash/Pro minimum is 2,048)
-    minCacheableTokens: 2048,
-    sharedPoolCeiling: 1048576,
-    cliffThresholdTokens: 200000,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'gemini-2-5-pro-standard',
-        null,
-        null,
-        freezeRates(1.25, 0.125, 10.0),
-        freezeRates(1.25, 0.125, 10.0),
-        freezeRates(2.5, 0.25, 15.0)
-      )
-    ])
-  }),
-  // Reference: https://ai.google.dev/gemini-api/docs/pricing (gemini-2.5-flash $0.30 / $2.50, $0.03 cached;
-  // priority $0.54 / $4.50, $0.054 cached). See MODEL_REROUTES for the unconfirmed 2026-12-01 reroute claim.
-  'gemini-2.5-flash': Object.freeze({
-    modelId: 'gemini-2.5-flash',
-    label: 'Gemini 2.5 Flash',
-    cachedReadWeight: 0.10,
-    // Reference: https://ai.google.dev/gemini-api/docs/caching (Gemini 2.5 Flash/Pro minimum is 2,048)
-    minCacheableTokens: 2048,
-    sharedPoolCeiling: 1048576,
-    cliffThresholdTokens: null,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'gemini-2-5-flash-standard',
-        null,
-        null,
-        freezeRates(0.30, 0.03, 2.50),
-        freezeRates(0.54, 0.054, 4.50)
-      )
-    ])
-  }),
-  // Reference: https://ai.google.dev/gemini-api/docs/pricing#gemini-2.5-flash-lite (text/image/video:
-  // $0.10 / $0.40, $0.01 cached; priority $0.18 / $0.72, $0.018 cached). Not deprecated or rerouted.
-  'gemini-2.5-flash-lite': Object.freeze({
-    modelId: 'gemini-2.5-flash-lite',
-    label: 'Gemini 2.5 Flash-Lite',
-    cachedReadWeight: 0.10,
-    // Not listed on https://ai.google.dev/gemini-api/docs/caching as of 2026-11-30; 2,048 assumed to match 2.5 Flash/Pro.
-    minCacheableTokens: 2048,
-    sharedPoolCeiling: 1048576,
-    cliffThresholdTokens: null,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'gemini-2-5-flash-lite-standard',
-        null,
-        null,
-        freezeRates(0.10, 0.01, 0.40),
-        freezeRates(0.18, 0.018, 0.72)
-      )
-    ])
-  }),
-  // Reference: https://ai.google.dev/gemini-api/docs/pricing (gemini-3.5-flash-lite $0.30 / $2.50, $0.03 cached;
-  // priority $0.54 / $4.50, $0.05 cached).
-  'gemini-3.5-flash-lite': Object.freeze({
-    modelId: 'gemini-3.5-flash-lite',
-    label: 'Gemini 3.5 Flash-Lite',
-    cachedReadWeight: 0.10,
-    // Not listed on https://ai.google.dev/gemini-api/docs/caching as of 2026-11-30; 4,096 assumed to match 3.x Flash.
-    minCacheableTokens: 4096,
-    sharedPoolCeiling: 1048576,
-    cliffThresholdTokens: null,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'gemini-3-5-flash-lite-standard',
-        null,
-        null,
-        freezeRates(0.30, 0.03, 2.50),
-        freezeRates(0.54, 0.05, 4.50)
-      )
-    ])
-  }),
-  'claude-opus-5-5': Object.freeze({
-    modelId: 'claude-opus-5-5',
-    label: 'Claude Opus 5.5',
-    cachedReadWeight: 0.05,
-    minCacheableTokens: 512,
-    minCacheableSourceUrl: ANTHROPIC_MIN_CACHEABLE_SOURCE_URL,
-    minCacheableCheckedOn: ANTHROPIC_MIN_CACHEABLE_CHECKED_ON,
-    sharedPoolCeiling: 1000000,
-    cliffThresholdTokens: null,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'claude-opus-5-5-standard',
-        null,
-        null,
-        freezeRates(4.0, 0.20, 20.0, 5.0, 8.0)
-      )
-    ])
-  }),
-  'claude-sonnet-5-5': Object.freeze({
-    modelId: 'claude-sonnet-5-5',
-    label: 'Claude Sonnet 5.5',
-    cachedReadWeight: 0.05,
-    minCacheableTokens: 512,
-    minCacheableSourceUrl: ANTHROPIC_MIN_CACHEABLE_SOURCE_URL,
-    minCacheableCheckedOn: ANTHROPIC_MIN_CACHEABLE_CHECKED_ON,
-    sharedPoolCeiling: 1000000,
-    cliffThresholdTokens: null,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'claude-sonnet-5-5-standard',
-        null,
-        null,
-        freezeRates(2.0, 0.10, 10.0, 2.5, 4.0)
-      )
-    ])
-  }),
-  'claude-fable-5-1': Object.freeze({
-    modelId: 'claude-fable-5-1',
-    label: 'Claude Fable 5.1',
-    cachedReadWeight: 0.025,
-    minCacheableTokens: 512,
-    minCacheableSourceUrl: ANTHROPIC_MIN_CACHEABLE_SOURCE_URL,
-    minCacheableCheckedOn: ANTHROPIC_MIN_CACHEABLE_CHECKED_ON,
-    sharedPoolCeiling: 1000000,
-    cliffThresholdTokens: null,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'claude-fable-5-1-standard',
-        null,
-        null,
-        freezeRates(10.0, 0.25, 50.0, 12.5, 20.0)
-      )
-    ])
-  }),
-  'claude-fable-5-2': Object.freeze({
-    modelId: 'claude-fable-5-2',
-    label: 'Claude Fable 5.2',
-    cachedReadWeight: 0.025,
-    minCacheableTokens: 512,
-    minCacheableSourceUrl: ANTHROPIC_MIN_CACHEABLE_SOURCE_URL,
-    minCacheableCheckedOn: ANTHROPIC_MIN_CACHEABLE_CHECKED_ON,
-    sharedPoolCeiling: 1000000,
-    cliffThresholdTokens: null,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'claude-fable-5-2-standard',
-        null,
-        null,
-        freezeRates(8.0, 0.20, 40.0, 10.0, 16.0)
-      )
-    ])
-  }),
-  'claude-haiku-5-5': Object.freeze({
-    modelId: 'claude-haiku-5-5',
-    label: 'Claude Haiku 5.5',
-    cachedReadWeight: 0.10,
-    minCacheableTokens: 512,
-    minCacheableSourceUrl: ANTHROPIC_MIN_CACHEABLE_SOURCE_URL,
-    minCacheableCheckedOn: ANTHROPIC_MIN_CACHEABLE_CHECKED_ON,
-    sharedPoolCeiling: 1000000,
-    cliffThresholdTokens: 100000,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'claude-haiku-5-5-standard',
-        null,
-        null,
-        freezeRates(0.10, 0.01, 0.50, 0.125, 0.20),
-        freezeRates(0.10, 0.01, 0.50, 0.125, 0.20),
-        freezeRates(0.50, 0.05, 2.50, 0.625, 1.00)
-      )
-    ])
-  }),
-  'claude-opus-4-6': Object.freeze({
-    modelId: 'claude-opus-4-6',
-    label: 'Claude Opus 4.6',
-    cachedReadWeight: 0.10,
-    minCacheableTokens: 4096,
-    minCacheableSourceUrl: ANTHROPIC_MIN_CACHEABLE_SOURCE_URL,
-    minCacheableCheckedOn: ANTHROPIC_MIN_CACHEABLE_CHECKED_ON,
-    sharedPoolCeiling: 200000,
-    cliffThresholdTokens: 200000,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'claude-opus-4-6-standard',
-        null,
-        null,
-        freezeRates(5.0, 0.50, 25.0, 6.25, 10.0),
-        freezeRates(5.0, 0.50, 25.0, 6.25, 10.0),
-        freezeRates(10.0, 1.0, 37.5, 12.5, 20.0)
-      )
-    ])
-  }),
-  'claude-opus-4-5': Object.freeze({
-    modelId: 'claude-opus-4-5',
-    label: 'Claude Opus 4.5',
-    cachedReadWeight: 0.10,
-    minCacheableTokens: 4096,
-    minCacheableSourceUrl: ANTHROPIC_MIN_CACHEABLE_SOURCE_URL,
-    minCacheableCheckedOn: ANTHROPIC_MIN_CACHEABLE_CHECKED_ON,
-    sharedPoolCeiling: 200000,
-    cliffThresholdTokens: null,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'claude-opus-4-5-standard',
-        null,
-        null,
-        freezeRates(5.0, 0.50, 25.0, 6.25, 10.0),
-        freezeRates(5.0, 0.50, 25.0, 6.25, 10.0),
-        freezeRates(5.0, 0.50, 25.0, 6.25, 10.0)
-      )
-    ])
-  }),
-  'claude-sonnet-4-6': Object.freeze({
-    modelId: 'claude-sonnet-4-6',
-    label: 'Claude Sonnet 4.6',
-    cachedReadWeight: 0.10,
-    minCacheableTokens: 1024,
-    minCacheableSourceUrl: ANTHROPIC_MIN_CACHEABLE_SOURCE_URL,
-    minCacheableCheckedOn: ANTHROPIC_MIN_CACHEABLE_CHECKED_ON,
-    sharedPoolCeiling: 200000,
-    cliffThresholdTokens: 200000,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'claude-sonnet-4-6-standard',
-        null,
-        null,
-        freezeRates(3.0, 0.30, 15.0, 3.75, 6.0),
-        freezeRates(3.0, 0.30, 15.0, 3.75, 6.0),
-        freezeRates(6.0, 0.60, 22.5, 7.5, 12.0)
-      )
-    ])
-  }),
-  'claude-haiku-4-5': Object.freeze({
-    modelId: 'claude-haiku-4-5',
-    label: 'Claude Haiku 4.5',
-    cachedReadWeight: 0.10,
-    minCacheableTokens: 4096,
-    minCacheableSourceUrl: ANTHROPIC_MIN_CACHEABLE_SOURCE_URL,
-    minCacheableCheckedOn: ANTHROPIC_MIN_CACHEABLE_CHECKED_ON,
-    sharedPoolCeiling: 200000,
-    cliffThresholdTokens: null,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'claude-haiku-4-5-standard',
-        null,
-        null,
-        freezeRates(1.0, 0.10, 5.0, 1.25, 2.0)
-      )
-    ])
-  }),
-  'gpt-6.1-sol': Object.freeze({
-    modelId: 'gpt-6.1-sol',
-    label: 'GPT-6.1 Sol',
-    cachedReadWeight: 0.05,
-    // Reference: https://platform.openai.com/docs/guides/prompt-caching (caching starts at 1024 prompt tokens, in 128-token steps)
-    minCacheableTokens: 1024,
-    sharedPoolCeiling: 1048576,
-    cliffThresholdTokens: null,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'gpt-6-1-sol-standard',
-        null,
-        null,
-        freezeRates(3.0, 0.15, 15.0, 3.75, 3.75)
-      )
-    ])
-  }),
-  'gpt-5.4': Object.freeze({
-    modelId: 'gpt-5.4',
-    label: 'GPT-5.4',
-    cachedReadWeight: 0.10,
-    // Reference: https://platform.openai.com/docs/guides/prompt-caching (caching starts at 1024 prompt tokens, in 128-token steps)
-    minCacheableTokens: 1024,
-    sharedPoolCeiling: 1050000,
-    cliffThresholdTokens: 272000,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'gpt-5-4-standard',
-        null,
-        null,
-        freezeRates(2.5, 0.25, 15.0),
-        freezeRates(2.5, 0.25, 15.0),
-        freezeRates(5.0, 0.50, 22.5)
-      )
-    ])
-  }),
-  'gpt-6.2-astra': Object.freeze({
-    modelId: 'gpt-6.2-astra',
-    label: 'GPT-6.2 Astra',
-    cachedReadWeight: 0.05,
-    minCacheableTokens: 512,
-    sharedPoolCeiling: 1050000,
-    cliffThresholdTokens: 272000,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'gpt-6-2-astra-standard',
-        null,
-        null,
-        freezeRates(8.0, 0.40, 40.0, 10.0, 20.0),
-        freezeRates(8.0, 0.40, 40.0, 10.0, 20.0),
-        freezeRates(16.0, 0.80, 60.0, 20.0, 40.0)
-      )
-    ])
-  }),
-  'gpt-6.2-sol': Object.freeze({
-    modelId: 'gpt-6.2-sol',
-    label: 'GPT-6.2 Sol',
-    cachedReadWeight: 0.05,
-    minCacheableTokens: 512,
-    sharedPoolCeiling: 1050000,
-    cliffThresholdTokens: 272000,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'gpt-6-2-sol-standard',
-        null,
-        null,
-        freezeRates(2.0, 0.10, 10.0, 2.5, 5.0),
-        freezeRates(2.0, 0.10, 10.0, 2.5, 5.0),
-        freezeRates(4.0, 0.20, 15.0, 5.0, 10.0)
-      )
-    ])
-  }),
-  'gpt-6.1-terra': Object.freeze({
-    modelId: 'gpt-6.1-terra',
-    label: 'GPT-6.1 Terra',
-    cachedReadWeight: 0.05,
-    minCacheableTokens: 512,
-    sharedPoolCeiling: 1050000,
-    cliffThresholdTokens: 272000,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'gpt-6-1-terra-standard',
-        null,
-        null,
-        freezeRates(1.0, 0.05, 5.0, 1.25, 2.50),
-        freezeRates(1.0, 0.05, 5.0, 1.25, 2.50),
-        freezeRates(2.0, 0.10, 7.5, 2.50, 5.0)
-      )
-    ])
-  }),
-  'gpt-6-astra': Object.freeze({
-    modelId: 'gpt-6-astra',
-    label: 'GPT-6 Astra',
-    cachedReadWeight: 0.10,
-    minCacheableTokens: 512,
-    sharedPoolCeiling: 1050000,
-    cliffThresholdTokens: 272000,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'gpt-6-astra-standard',
-        null,
-        null,
-        freezeRates(10.0, 1.0, 50.0, 12.5, 25.0),
-        freezeRates(10.0, 1.0, 50.0, 12.5, 25.0),
-        freezeRates(20.0, 2.0, 75.0, 25.0, 50.0)
-      )
-    ])
-  }),
-  'gpt-6-luna': Object.freeze({
-    modelId: 'gpt-6-luna',
-    label: 'GPT-6 Luna',
-    cachedReadWeight: 0.10,
-    minCacheableTokens: 512,
-    sharedPoolCeiling: 1050000,
-    cliffThresholdTokens: 272000,
-    outputIncludesThinking: true,
-    schedules: Object.freeze([
-      freezeSchedule(
-        'gpt-6-luna-standard',
-        null,
-        null,
-        freezeRates(0.10, 0.01, 0.50, 0.125, 0.25),
-        freezeRates(0.10, 0.01, 0.50, 0.125, 0.25),
-        freezeRates(0.20, 0.02, 0.75, 0.25, 0.50)
-      )
-    ])
-  })
-});
+function toFrozenRateBucket(ratesObj, fallbackRates = null) {
+  const src = ratesObj && typeof ratesObj === 'object' ? ratesObj : fallbackRates || {};
+  const input = Number(src.input ?? 0);
+  const output = Number(src.output ?? 0);
+  const read = Number(src.read ?? 0);
+  const write5m = Number(src.write5m ?? input);
+  const write1h = Number(src.write1h ?? input);
+  return freezeRates(input, read, output, write5m, write1h);
+}
+
+function buildRateCardModelsFromCatalog(catalogModels = {}) {
+  const models = {};
+  for (const [catKey, spec] of Object.entries(catalogModels || {})) {
+    if (!spec || typeof spec !== 'object' || !spec.ratesPer1M) continue;
+    const modelId = spec.rateCardId || spec.id || catKey;
+    const cliffSpec = spec.pricingCliff && typeof spec.pricingCliff === 'object' ? spec.pricingCliff : null;
+    const cliffThresholdTokens =
+      typeof cliffSpec?.thresholdTokens === 'number' && cliffSpec.thresholdTokens > 0
+        ? cliffSpec.thresholdTokens
+        : null;
+    const cliffRates = cliffSpec?.ratesPer1MAboveCliff ? toFrozenRateBucket(cliffSpec.ratesPer1MAboveCliff) : null;
+
+    const schedules =
+      Array.isArray(spec.rateSchedules) && spec.rateSchedules.length > 0
+        ? spec.rateSchedules.map((sched, idx) => {
+            const std = toFrozenRateBucket(sched.ratesPer1M, spec.ratesPer1M);
+            const pri = sched.priorityRatesPer1M
+              ? toFrozenRateBucket(sched.priorityRatesPer1M, std)
+              : spec.priorityRatesPer1M
+                ? toFrozenRateBucket(spec.priorityRatesPer1M, std)
+                : std;
+            const fromUtc =
+              !sched.effectiveFrom || sched.effectiveFrom === '1970-01-01T00:00:00Z'
+                ? null
+                : sched.effectiveFrom;
+            return freezeSchedule(
+              sched.id || `${catKey}-${sched.window || `sched-${idx}`}`,
+              fromUtc,
+              sched.effectiveUntil || null,
+              std,
+              pri,
+              cliffRates
+            );
+          })
+        : [
+            (() => {
+              const std = toFrozenRateBucket(spec.ratesPer1M);
+              const pri = spec.priorityRatesPer1M ? toFrozenRateBucket(spec.priorityRatesPer1M, std) : std;
+              return freezeSchedule(`${catKey}-standard`, null, null, std, pri, cliffRates);
+            })()
+          ];
+
+    const cachedReadWeight =
+      typeof spec.multipliers?.read === 'number'
+        ? spec.multipliers.read
+        : spec.ratesPer1M.input > 0
+          ? Number((spec.ratesPer1M.read / spec.ratesPer1M.input).toFixed(4))
+          : DEFAULT_UNMAPPED_CACHED_WEIGHT;
+
+    models[modelId] = Object.freeze({
+      modelId,
+      label: spec.label || modelId,
+      cachedReadWeight,
+      minCacheableTokens: spec.minCacheableTokens ?? 4096,
+      ...(spec.minCacheableSourceUrl ? { minCacheableSourceUrl: spec.minCacheableSourceUrl } : {}),
+      ...(spec.minCacheableCheckedOn ? { minCacheableCheckedOn: spec.minCacheableCheckedOn } : {}),
+      sharedPoolCeiling: spec.sharedPoolCeiling ?? spec.contextCeiling ?? 200000,
+      cliffThresholdTokens,
+      outputIncludesThinking: spec.outputIncludesThinking !== false,
+      schedules: Object.freeze(schedules)
+    });
+  }
+  return Object.freeze(models);
+}
+
+export const RATE_CARD_MODELS = buildRateCardModelsFromCatalog(CATALOG_MODELS);
 
 function toEpochMs(rawTs, fallbackMs = Date.now()) {
   if (typeof rawTs === 'number' && Number.isFinite(rawTs)) {
@@ -822,9 +362,11 @@ function resolveCanonicalModelId(model, label) {
     if (!candidate) continue;
     if (RATE_CARD_MODELS[candidate]) return candidate;
     if (DIRECT_ALIASES[candidate]) return DIRECT_ALIASES[candidate];
+    const hyphenVersion = candidate.replace(/\./g, '-');
+    if (RATE_CARD_MODELS[hyphenVersion]) return hyphenVersion;
     const dotVersion = candidate.replace(/^([a-z-]+-\d+)-(\d+)(-.+)?$/, (_, p, minor, rest) => `${p}.${minor}${rest || ''}`);
     if (RATE_CARD_MODELS[dotVersion]) return dotVersion;
-    const altClaude = candidate.replace(/^claude-(\d+-\d+)-(opus|sonnet|haiku|fable)$/, 'claude-$2-$1');
+    const altClaude = candidate.replace(/^claude-(\d+-\d+)-(opus|sonnet|haiku|fable|mythos)$/, 'claude-$2-$1');
     if (RATE_CARD_MODELS[altClaude]) return altClaude;
     const matched = detectFamilyFromText(candidate);
     if (matched) return matched;
@@ -885,12 +427,18 @@ export function resolveModelRateCard({
   const prompt = Math.max(0, Number(promptTokens || 0));
 
   const customCeilings = (cwd || homeDir) ? loadCustomCeilings({ cwd, homeDir }) : loadCustomCeilings({});
+  const ceilingSourceMap = customCeilings && typeof customCeilings === 'object'
+    ? (customCeilings.models && typeof customCeilings.models === 'object'
+        ? customCeilings.models
+        : customCeilings.ceilings && typeof customCeilings.ceilings === 'object'
+          ? customCeilings.ceilings
+          : customCeilings)
+    : null;
   const hasCustomOverride = Boolean(
-    customCeilings &&
-      typeof customCeilings === 'object' &&
-      Object.keys(customCeilings).some((k) => {
+    ceilingSourceMap &&
+      Object.keys(ceilingSourceMap).some((k) => {
         const lk = k.toLowerCase();
-        return lk === rawModel.toLowerCase() || (canonicalId && lk === canonicalId.toLowerCase());
+        return lk === '*' || lk === rawModel.toLowerCase() || (canonicalId && lk === canonicalId.toLowerCase());
       })
   );
 
@@ -898,7 +446,8 @@ export function resolveModelRateCard({
     const loaderRates = resolveEffectiveRates(model || label || '', prompt, {
       cwd,
       homeDir,
-      timestampMs: evalTsMs
+      timestampMs: evalTsMs,
+      serviceTier
     });
     if (loaderRates && !loaderRates.unknownModel && Number.isFinite(loaderRates.inputPer1M)) {
       const weight =

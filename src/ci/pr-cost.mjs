@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getHomeDir } from '../config/paths.mjs';
+import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { DEFAULT_UNMAPPED_CACHED_WEIGHT, resolveModelRateCard, resolveSubscriptionQuotaWeight, valuateCall } from '../config/pricing.mjs';
 import { attributeUncachedTokens } from '../config/uncached-attribution.mjs';
 import { readLedgerEntries } from '../storage/ledger.mjs';
@@ -737,6 +738,12 @@ export function buildPrCostAttribution(options = {}) {
     }
   }
 
+  const loadedPolicy =
+    options.excludeUpstreamBugHeuristics === undefined ? loadBurnoffPolicy(cwd) : null;
+  const excludeUpstreamBugHeuristics = Boolean(
+    options.excludeUpstreamBugHeuristics ?? loadedPolicy?.ciBudgetGate?.excludeUpstreamBugHeuristics
+  );
+
   let wasteAttr = null;
   if (matchedAttrSteps.length >= 1) {
     const attrCalls = matchedAttrSteps.map((st, idx) => ({
@@ -768,6 +775,7 @@ export function buildPrCostAttribution(options = {}) {
     wasteAttr = attributeUncachedTokens(attrCalls, {
       claudeCodeVersion: options.claudeCodeVersion || null,
       disableExperimentalBetas: Boolean(options.disableExperimentalBetas),
+      excludeUpstreamBugHeuristics,
       env: options.env || null
     });
   }
@@ -1013,8 +1021,10 @@ export function buildPrCostAttribution(options = {}) {
         acpCustomAgentCalls
       },
       wasteRatioBasis,
+      excludeUpstreamBugHeuristics,
       grossWasteTokens,
       grossWasteRatioPct,
+      detectedUpstreamTokens: Number(wasteSummary.detectedUpstreamTokens || 0),
       excludedUpstreamTokens,
       excludedUpstreamSharePct: Number(wasteSummary.excludedUpstreamSharePct || 0),
       appendFloorTokens: Number(wasteSummary.appendFloorTokens || 0),
