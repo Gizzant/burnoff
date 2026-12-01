@@ -820,23 +820,7 @@ export function recordTurnCacheSavings(usage = {}, options = {}) {
   return { recorded: receipt.ok, turnCost, receipt: receipt.entry };
 }
 
-export function getSavedQuotaReceiptSummary(options = {}) {
-  const nowMs = Number(options.nowMs || Date.now());
-  const cutoff30d = nowMs - THIRTY_DAYS_MS;
-  const allEntries = readLedgerEntries(options);
-  const filtered = options.sessionId ? allEntries.filter((e) => e.sessionId === options.sessionId) : allEntries;
-
-  const targetSessionId =
-    options.sessionId ||
-    options.activeSessionId ||
-    (allEntries.length > 0 ? allEntries[allEntries.length - 1].sessionId : 'default');
-
-  let totalSavedTokens = 0;
-  let totalSavedUSD = 0;
-  let totalSavedWallClockSeconds = 0;
-  let legacyEntryCount = 0;
-  const byCategory = {};
-
+function createLedgerSummaryContainers() {
   const categories = {};
   for (const [bucketId, spec] of Object.entries(SAVINGS_BUCKETS)) {
     categories[bucketId] = {
@@ -850,7 +834,6 @@ export function getSavedQuotaReceiptSummary(options = {}) {
       count: 0
     };
   }
-
   const buckets = {
     avoidedWrites: {
       id: LEDGER_BUCKETS.AVOIDED_WRITE,
@@ -897,214 +880,183 @@ export function getSavedQuotaReceiptSummary(options = {}) {
       byCategory: {}
     }
   };
+  return { categories, buckets };
+}
 
-  for (const entry of filtered) {
-    const ledgerBucket = classifyLedgerBucket(entry);
-    const cat = entry.category || 'OTHER';
+/** @param {Record<string, any>} map @param {string} cat @param {number} tokens @param {number} usd */
+function addCategorySavings(map, cat, tokens, usd) {
+  if (!map[cat]) map[cat] = { savedTokens: 0, savedUSD: 0, count: 0 };
+  map[cat].savedTokens += tokens;
+  map[cat].savedUSD = Number((map[cat].savedUSD + usd).toFixed(6));
+  map[cat].count += 1;
+}
 
-    if (ledgerBucket === LEDGER_BUCKETS.REALIZED_PROMPT_BILL) {
-      const signedTokens = Number.isFinite(Number(entry.savedTokens)) ? Math.round(Number(entry.savedTokens)) : 0;
-      const signedUsd = Number.isFinite(Number(entry.savedUSD)) ? Number(entry.savedUSD) : 0;
-      buckets.realizedPromptBill.tokens += signedTokens;
-      buckets.realizedPromptBill.usd = Number((buckets.realizedPromptBill.usd + signedUsd).toFixed(6));
-      buckets.realizedPromptBill.count += 1;
-
-      if (entry.exPost && typeof entry.exPost === 'object') {
-        const hasUsdTol = entry.exPost.withinUsdTolerance !== null && entry.exPost.withinUsdTolerance !== undefined;
-        const hasTokTol = entry.exPost.withinTokenTolerance !== null && entry.exPost.withinTokenTolerance !== undefined;
-        if (hasUsdTol) {
-          buckets.realizedPromptBill.checkedToleranceCount += 1;
-          if (entry.exPost.withinUsdTolerance) buckets.realizedPromptBill.withinToleranceCount += 1;
-        } else if (hasTokTol) {
-          buckets.realizedPromptBill.checkedToleranceCount += 1;
-          if (entry.exPost.withinTokenTolerance) buckets.realizedPromptBill.withinToleranceCount += 1;
-        }
-      }
-      continue;
-    }
-
-    const tokens = Math.max(0, Number(entry.savedTokens || 0));
-    const usd = Math.max(0, Number(entry.savedUSD || 0));
-    const rawEntryWallClock = Number(entry.savedWallClockSeconds || 0);
-    const entryWallClock =
-      ledgerBucket === LEDGER_BUCKETS.AVOIDED_WRITE && Number.isFinite(rawEntryWallClock) && rawEntryWallClock > 0
-        ? rawEntryWallClock
-        : 0;
-    totalSavedTokens += tokens;
-    totalSavedUSD += usd;
-    totalSavedWallClockSeconds += entryWallClock;
-    legacyEntryCount += 1;
-
-    if (!byCategory[cat]) {
-      byCategory[cat] = { savedTokens: 0, savedUSD: 0, count: 0 };
-    }
-    byCategory[cat].savedTokens += tokens;
-    byCategory[cat].savedUSD = Number((byCategory[cat].savedUSD + usd).toFixed(6));
-    byCategory[cat].count += 1;
-
-    const bucketId = normalizeSavingsBucketId(cat);
-    const bucket = categories[bucketId];
-    if (bucket) {
-      bucket.savedTokens += tokens;
-      bucket.savedUSD = Number((bucket.savedUSD + usd).toFixed(6));
-      bucket.count += 1;
-    }
-
-    if (ledgerBucket === LEDGER_BUCKETS.PLATFORM_CACHE_DISCOUNT) {
-      buckets.platformCacheDiscount.tokens += tokens;
-      buckets.platformCacheDiscount.usd = Number((buckets.platformCacheDiscount.usd + usd).toFixed(6));
-      buckets.platformCacheDiscount.count += 1;
-      if (!buckets.platformCacheDiscount.byCategory[cat]) {
-        buckets.platformCacheDiscount.byCategory[cat] = { savedTokens: 0, savedUSD: 0, count: 0 };
-      }
-      buckets.platformCacheDiscount.byCategory[cat].savedTokens += tokens;
-      buckets.platformCacheDiscount.byCategory[cat].savedUSD = Number(
-        (buckets.platformCacheDiscount.byCategory[cat].savedUSD + usd).toFixed(6)
-      );
-      buckets.platformCacheDiscount.byCategory[cat].count += 1;
-    } else {
-      const writeUsd =
-        typeof entry.writeRateUSD === 'number' && Number.isFinite(entry.writeRateUSD) && entry.writeRateUSD >= 0
-          ? Number(entry.writeRateUSD)
-          : usd;
-      buckets.avoidedWrites.tokens += tokens;
-      buckets.avoidedWrites.usd = Number((buckets.avoidedWrites.usd + usd).toFixed(6));
-      buckets.avoidedWrites.writeRateUSD = Number((buckets.avoidedWrites.writeRateUSD + writeUsd).toFixed(6));
-      buckets.avoidedWrites.savedWallClockSeconds = Number(
-        (buckets.avoidedWrites.savedWallClockSeconds + entryWallClock).toFixed(2)
-      );
-      buckets.avoidedWrites.count += 1;
-      if (!buckets.avoidedWrites.byCategory[cat]) {
-        buckets.avoidedWrites.byCategory[cat] = { savedTokens: 0, savedUSD: 0, count: 0 };
-      }
-      buckets.avoidedWrites.byCategory[cat].savedTokens += tokens;
-      buckets.avoidedWrites.byCategory[cat].savedUSD = Number(
-        (buckets.avoidedWrites.byCategory[cat].savedUSD + usd).toFixed(6)
-      );
-      buckets.avoidedWrites.byCategory[cat].count += 1;
-    }
+/** @param {any} entry @param {any} state */
+function accumulateRealizedPromptBillEntry(entry, state) {
+  const rpb = state.buckets.realizedPromptBill;
+  const signedTokens = Number.isFinite(Number(entry.savedTokens)) ? Math.round(Number(entry.savedTokens)) : 0;
+  const signedUsd = Number.isFinite(Number(entry.savedUSD)) ? Number(entry.savedUSD) : 0;
+  rpb.tokens += signedTokens;
+  rpb.usd = Number((rpb.usd + signedUsd).toFixed(6));
+  rpb.count += 1;
+  if (!entry.exPost || typeof entry.exPost !== 'object') return;
+  const hasUsdTol = entry.exPost.withinUsdTolerance !== null && entry.exPost.withinUsdTolerance !== undefined;
+  const hasTokTol = entry.exPost.withinTokenTolerance !== null && entry.exPost.withinTokenTolerance !== undefined;
+  if (hasUsdTol) {
+    rpb.checkedToleranceCount += 1;
+    if (entry.exPost.withinUsdTolerance) rpb.withinToleranceCount += 1;
+  } else if (hasTokTol) {
+    rpb.checkedToleranceCount += 1;
+    if (entry.exPost.withinTokenTolerance) rpb.withinToleranceCount += 1;
   }
+}
 
-  let sessionSavedTokens = 0;
-  let sessionSavedUSD = 0;
-  let sessionSavedWallClockSeconds = 0;
-  let sessionEntryCount = 0;
-  let workspace30dSavedTokens = 0;
-  let workspace30dSavedUSD = 0;
-  let workspace30dWallClockSeconds = 0;
-  let workspace30dEntryCount = 0;
+/** @param {any} entry @param {any} state */
+function accumulateFilteredLedgerEntry(entry, state) {
+  const ledgerBucket = classifyLedgerBucket(entry);
+  if (ledgerBucket === LEDGER_BUCKETS.REALIZED_PROMPT_BILL) {
+    accumulateRealizedPromptBillEntry(entry, state);
+    return;
+  }
+  const cat = entry.category || 'OTHER';
+  const tokens = Math.max(0, Number(entry.savedTokens || 0));
+  const usd = Math.max(0, Number(entry.savedUSD || 0));
+  const rawWallClock = Number(entry.savedWallClockSeconds || 0);
+  const entryWallClock =
+    ledgerBucket === LEDGER_BUCKETS.AVOIDED_WRITE && Number.isFinite(rawWallClock) && rawWallClock > 0
+      ? rawWallClock
+      : 0;
+  state.totalSavedTokens += tokens;
+  state.totalSavedUSD += usd;
+  state.totalSavedWallClockSeconds += entryWallClock;
+  state.legacyEntryCount += 1;
+  addCategorySavings(state.byCategory, cat, tokens, usd);
 
-  for (const entry of allEntries) {
-    const ledgerBucket = classifyLedgerBucket(entry);
-    const ts = Number(entry.timestamp || nowMs);
-    const isTargetSession =
-      (!options.sessionId || entry.sessionId === targetSessionId) &&
-      (entry.sessionId === targetSessionId || !options.activeSessionId);
+  const bucket = state.categories[normalizeSavingsBucketId(cat)];
+  if (bucket) {
+    bucket.savedTokens += tokens;
+    bucket.savedUSD = Number((bucket.savedUSD + usd).toFixed(6));
+    bucket.count += 1;
+  }
+  if (ledgerBucket === LEDGER_BUCKETS.PLATFORM_CACHE_DISCOUNT) {
+    const pcd = state.buckets.platformCacheDiscount;
+    pcd.tokens += tokens;
+    pcd.usd = Number((pcd.usd + usd).toFixed(6));
+    pcd.count += 1;
+    addCategorySavings(pcd.byCategory, cat, tokens, usd);
+    return;
+  }
+  const writeUsd =
+    typeof entry.writeRateUSD === 'number' && Number.isFinite(entry.writeRateUSD) && entry.writeRateUSD >= 0
+      ? Number(entry.writeRateUSD)
+      : usd;
+  const aw = state.buckets.avoidedWrites;
+  aw.tokens += tokens;
+  aw.usd = Number((aw.usd + usd).toFixed(6));
+  aw.writeRateUSD = Number((aw.writeRateUSD + writeUsd).toFixed(6));
+  aw.savedWallClockSeconds = Number((aw.savedWallClockSeconds + entryWallClock).toFixed(2));
+  aw.count += 1;
+  addCategorySavings(aw.byCategory, cat, tokens, usd);
+}
 
-    if (ledgerBucket === LEDGER_BUCKETS.REALIZED_PROMPT_BILL) {
-      const signedTokens = Number.isFinite(Number(entry.savedTokens)) ? Math.round(Number(entry.savedTokens)) : 0;
-      const signedUsd = Number.isFinite(Number(entry.savedUSD)) ? Number(entry.savedUSD) : 0;
-      if (isTargetSession) {
-        buckets.realizedPromptBill.sessionTokens += signedTokens;
-        buckets.realizedPromptBill.sessionUSD = Number((buckets.realizedPromptBill.sessionUSD + signedUsd).toFixed(6));
-      }
-      if (ts >= cutoff30d) {
-        buckets.realizedPromptBill.workspace30dTokens += signedTokens;
-        buckets.realizedPromptBill.workspace30dUSD = Number(
-          (buckets.realizedPromptBill.workspace30dUSD + signedUsd).toFixed(6)
-        );
-      }
-      continue;
-    }
+/** @param {any} entry @param {any} state @param {{ targetSessionId: string, cutoff30d: number, nowMs: number, options: any }} ctx */
+function accumulateAllLedgerEntry(entry, state, { targetSessionId, cutoff30d, nowMs, options }) {
+  const ledgerBucket = classifyLedgerBucket(entry);
+  const ts = Number(entry.timestamp || nowMs);
+  const isTargetSession =
+    (!options.sessionId || entry.sessionId === targetSessionId) &&
+    (entry.sessionId === targetSessionId || !options.activeSessionId);
 
-    const tokens = Math.max(0, Number(entry.savedTokens || 0));
-    const usd = Math.max(0, Number(entry.savedUSD || 0));
-    const rawEntryWallClock = Number(entry.savedWallClockSeconds || 0);
-    const entryWallClock =
-      ledgerBucket === LEDGER_BUCKETS.AVOIDED_WRITE && Number.isFinite(rawEntryWallClock) && rawEntryWallClock > 0
-        ? rawEntryWallClock
-        : 0;
-    const bucketId = normalizeSavingsBucketId(entry.category || 'OTHER');
-
+  if (ledgerBucket === LEDGER_BUCKETS.REALIZED_PROMPT_BILL) {
+    const signedTokens = Number.isFinite(Number(entry.savedTokens)) ? Math.round(Number(entry.savedTokens)) : 0;
+    const signedUsd = Number.isFinite(Number(entry.savedUSD)) ? Number(entry.savedUSD) : 0;
+    const rpb = state.buckets.realizedPromptBill;
     if (isTargetSession) {
-      sessionSavedTokens += tokens;
-      sessionSavedUSD += usd;
-      sessionSavedWallClockSeconds += entryWallClock;
-      sessionEntryCount += 1;
-      if (categories[bucketId]) {
-        categories[bucketId].sessionSavedTokens += tokens;
-        categories[bucketId].sessionSavedUSD = Number((categories[bucketId].sessionSavedUSD + usd).toFixed(6));
-      }
-      if (ledgerBucket === LEDGER_BUCKETS.PLATFORM_CACHE_DISCOUNT) {
-        buckets.platformCacheDiscount.sessionTokens += tokens;
-        buckets.platformCacheDiscount.sessionUSD = Number((buckets.platformCacheDiscount.sessionUSD + usd).toFixed(6));
-      } else {
-        buckets.avoidedWrites.sessionTokens += tokens;
-        buckets.avoidedWrites.sessionUSD = Number((buckets.avoidedWrites.sessionUSD + usd).toFixed(6));
-        buckets.avoidedWrites.sessionSavedWallClockSeconds = Number(
-          (buckets.avoidedWrites.sessionSavedWallClockSeconds + entryWallClock).toFixed(2)
-        );
-      }
+      rpb.sessionTokens += signedTokens;
+      rpb.sessionUSD = Number((rpb.sessionUSD + signedUsd).toFixed(6));
     }
-
     if (ts >= cutoff30d) {
-      workspace30dSavedTokens += tokens;
-      workspace30dSavedUSD += usd;
-      workspace30dWallClockSeconds += entryWallClock;
-      workspace30dEntryCount += 1;
-      if (ledgerBucket === LEDGER_BUCKETS.PLATFORM_CACHE_DISCOUNT) {
-        buckets.platformCacheDiscount.workspace30dTokens += tokens;
-        buckets.platformCacheDiscount.workspace30dUSD = Number(
-          (buckets.platformCacheDiscount.workspace30dUSD + usd).toFixed(6)
-        );
-      } else {
-        buckets.avoidedWrites.workspace30dTokens += tokens;
-        buckets.avoidedWrites.workspace30dUSD = Number((buckets.avoidedWrites.workspace30dUSD + usd).toFixed(6));
-        buckets.avoidedWrites.workspace30dWallClockSeconds = Number(
-          (buckets.avoidedWrites.workspace30dWallClockSeconds + entryWallClock).toFixed(2)
-        );
-      }
+      rpb.workspace30dTokens += signedTokens;
+      rpb.workspace30dUSD = Number((rpb.workspace30dUSD + signedUsd).toFixed(6));
     }
+    return;
   }
 
-  workspace30dSavedTokens = Math.max(workspace30dSavedTokens, sessionSavedTokens, totalSavedTokens);
-  workspace30dSavedUSD = Math.max(workspace30dSavedUSD, sessionSavedUSD, totalSavedUSD);
-  workspace30dWallClockSeconds = Number(
-    Math.max(workspace30dWallClockSeconds, sessionSavedWallClockSeconds, totalSavedWallClockSeconds).toFixed(2)
+  const tokens = Math.max(0, Number(entry.savedTokens || 0));
+  const usd = Math.max(0, Number(entry.savedUSD || 0));
+  const rawWallClock = Number(entry.savedWallClockSeconds || 0);
+  const entryWallClock =
+    ledgerBucket === LEDGER_BUCKETS.AVOIDED_WRITE && Number.isFinite(rawWallClock) && rawWallClock > 0
+      ? rawWallClock
+      : 0;
+  const bucketId = normalizeSavingsBucketId(entry.category || 'OTHER');
+  const isPlatformDiscount = ledgerBucket === LEDGER_BUCKETS.PLATFORM_CACHE_DISCOUNT;
+
+  if (isTargetSession) {
+    state.sessionSavedTokens += tokens;
+    state.sessionSavedUSD += usd;
+    state.sessionSavedWallClockSeconds += entryWallClock;
+    state.sessionEntryCount += 1;
+    if (state.categories[bucketId]) {
+      state.categories[bucketId].sessionSavedTokens += tokens;
+      state.categories[bucketId].sessionSavedUSD = Number(
+        (state.categories[bucketId].sessionSavedUSD + usd).toFixed(6)
+      );
+    }
+    const targetBucket = isPlatformDiscount ? state.buckets.platformCacheDiscount : state.buckets.avoidedWrites;
+    targetBucket.sessionTokens += tokens;
+    targetBucket.sessionUSD = Number((targetBucket.sessionUSD + usd).toFixed(6));
+    if (!isPlatformDiscount) {
+      targetBucket.sessionSavedWallClockSeconds = Number(
+        (targetBucket.sessionSavedWallClockSeconds + entryWallClock).toFixed(2)
+      );
+    }
+  }
+  if (ts >= cutoff30d) {
+    state.workspace30dSavedTokens += tokens;
+    state.workspace30dSavedUSD += usd;
+    state.workspace30dWallClockSeconds += entryWallClock;
+    state.workspace30dEntryCount += 1;
+    const targetBucket = isPlatformDiscount ? state.buckets.platformCacheDiscount : state.buckets.avoidedWrites;
+    targetBucket.workspace30dTokens += tokens;
+    targetBucket.workspace30dUSD = Number((targetBucket.workspace30dUSD + usd).toFixed(6));
+    if (!isPlatformDiscount) {
+      targetBucket.workspace30dWallClockSeconds = Number(
+        (targetBucket.workspace30dWallClockSeconds + entryWallClock).toFixed(2)
+      );
+    }
+  }
+}
+
+/** @param {any} state */
+function clampWorkspace30dFloors(state) {
+  const { buckets } = state;
+  state.workspace30dSavedTokens = Math.max(
+    state.workspace30dSavedTokens,
+    state.sessionSavedTokens,
+    state.totalSavedTokens
   );
-  buckets.avoidedWrites.workspace30dTokens = Math.max(
-    buckets.avoidedWrites.workspace30dTokens,
-    buckets.avoidedWrites.sessionTokens,
-    buckets.avoidedWrites.tokens
-  );
-  buckets.avoidedWrites.workspace30dUSD = Number(
+  state.workspace30dSavedUSD = Math.max(state.workspace30dSavedUSD, state.sessionSavedUSD, state.totalSavedUSD);
+  state.workspace30dWallClockSeconds = Number(
     Math.max(
-      buckets.avoidedWrites.workspace30dUSD,
-      buckets.avoidedWrites.sessionUSD,
-      buckets.avoidedWrites.usd
-    ).toFixed(6)
-  );
-  buckets.avoidedWrites.workspace30dWallClockSeconds = Number(
-    Math.max(
-      buckets.avoidedWrites.workspace30dWallClockSeconds,
-      buckets.avoidedWrites.sessionSavedWallClockSeconds,
-      buckets.avoidedWrites.savedWallClockSeconds
+      state.workspace30dWallClockSeconds,
+      state.sessionSavedWallClockSeconds,
+      state.totalSavedWallClockSeconds
     ).toFixed(2)
   );
-  buckets.platformCacheDiscount.workspace30dTokens = Math.max(
-    buckets.platformCacheDiscount.workspace30dTokens,
-    buckets.platformCacheDiscount.sessionTokens,
-    buckets.platformCacheDiscount.tokens
+  const aw = buckets.avoidedWrites;
+  aw.workspace30dTokens = Math.max(aw.workspace30dTokens, aw.sessionTokens, aw.tokens);
+  aw.workspace30dUSD = Number(Math.max(aw.workspace30dUSD, aw.sessionUSD, aw.usd).toFixed(6));
+  aw.workspace30dWallClockSeconds = Number(
+    Math.max(aw.workspace30dWallClockSeconds, aw.sessionSavedWallClockSeconds, aw.savedWallClockSeconds).toFixed(2)
   );
-  buckets.platformCacheDiscount.workspace30dUSD = Number(
-    Math.max(
-      buckets.platformCacheDiscount.workspace30dUSD,
-      buckets.platformCacheDiscount.sessionUSD,
-      buckets.platformCacheDiscount.usd
-    ).toFixed(6)
-  );
+  const pcd = buckets.platformCacheDiscount;
+  pcd.workspace30dTokens = Math.max(pcd.workspace30dTokens, pcd.sessionTokens, pcd.tokens);
+  pcd.workspace30dUSD = Number(Math.max(pcd.workspace30dUSD, pcd.sessionUSD, pcd.usd).toFixed(6));
+}
 
-  const categoryList = Object.values(categories);
+/** @param {Record<string, any>} categories */
+function pickTopSavingsDrivers(categories) {
   let topDriver = {
     id: 'cacheReadDiscount',
     label: SAVINGS_BUCKETS.cacheReadDiscount.label,
@@ -1119,7 +1071,7 @@ export function getSavedQuotaReceiptSummary(options = {}) {
     savedTokens: 0,
     savedUSD: 0
   };
-  for (const bucket of categoryList) {
+  for (const bucket of Object.values(categories)) {
     if (
       bucket.savedTokens > topDriver.savedTokens ||
       (bucket.savedTokens === topDriver.savedTokens && bucket.savedUSD > topDriver.savedUSD)
@@ -1146,20 +1098,58 @@ export function getSavedQuotaReceiptSummary(options = {}) {
       };
     }
   }
+  return { topDriver, topBurnoffDriver };
+}
+
+/** @param {any} [options] */
+export function getSavedQuotaReceiptSummary(options = {}) {
+  const nowMs = Number(options.nowMs || Date.now());
+  const cutoff30d = nowMs - THIRTY_DAYS_MS;
+  const allEntries = readLedgerEntries(options);
+  const filtered = options.sessionId ? allEntries.filter((e) => e.sessionId === options.sessionId) : allEntries;
+  const targetSessionId =
+    options.sessionId ||
+    options.activeSessionId ||
+    (allEntries.length > 0 ? allEntries[allEntries.length - 1].sessionId : 'default');
+
+  const { categories, buckets } = createLedgerSummaryContainers();
+  const state = {
+    categories,
+    buckets,
+    byCategory: {},
+    totalSavedTokens: 0,
+    totalSavedUSD: 0,
+    totalSavedWallClockSeconds: 0,
+    legacyEntryCount: 0,
+    sessionSavedTokens: 0,
+    sessionSavedUSD: 0,
+    sessionSavedWallClockSeconds: 0,
+    sessionEntryCount: 0,
+    workspace30dSavedTokens: 0,
+    workspace30dSavedUSD: 0,
+    workspace30dWallClockSeconds: 0,
+    workspace30dEntryCount: 0
+  };
+
+  for (const entry of filtered) accumulateFilteredLedgerEntry(entry, state);
+  for (const entry of allEntries)
+    accumulateAllLedgerEntry(entry, state, { targetSessionId, cutoff30d, nowMs, options });
+  clampWorkspace30dFloors(state);
+  const { topDriver, topBurnoffDriver } = pickTopSavingsDrivers(categories);
 
   return {
-    totalSavedTokens: Math.round(totalSavedTokens),
-    totalSavedUSD: Number(totalSavedUSD.toFixed(6)),
-    totalSavedWallClockSeconds: Number(totalSavedWallClockSeconds.toFixed(2)),
-    entryCount: legacyEntryCount,
-    sessionSavedTokens: Math.round(sessionSavedTokens),
-    sessionSavedUSD: Number(sessionSavedUSD.toFixed(6)),
-    sessionSavedWallClockSeconds: Number(sessionSavedWallClockSeconds.toFixed(2)),
-    sessionEntryCount,
-    workspace30dSavedTokens: Math.round(workspace30dSavedTokens),
-    workspace30dSavedUSD: Number(workspace30dSavedUSD.toFixed(6)),
-    workspace30dWallClockSeconds: Number(workspace30dWallClockSeconds.toFixed(2)),
-    workspace30dEntryCount,
+    totalSavedTokens: Math.round(state.totalSavedTokens),
+    totalSavedUSD: Number(state.totalSavedUSD.toFixed(6)),
+    totalSavedWallClockSeconds: Number(state.totalSavedWallClockSeconds.toFixed(2)),
+    entryCount: state.legacyEntryCount,
+    sessionSavedTokens: Math.round(state.sessionSavedTokens),
+    sessionSavedUSD: Number(state.sessionSavedUSD.toFixed(6)),
+    sessionSavedWallClockSeconds: Number(state.sessionSavedWallClockSeconds.toFixed(2)),
+    sessionEntryCount: state.sessionEntryCount,
+    workspace30dSavedTokens: Math.round(state.workspace30dSavedTokens),
+    workspace30dSavedUSD: Number(state.workspace30dSavedUSD.toFixed(6)),
+    workspace30dWallClockSeconds: Number(state.workspace30dWallClockSeconds.toFixed(2)),
+    workspace30dEntryCount: state.workspace30dEntryCount,
     buckets,
     burnoffAvoidedWriteTokens: Math.round(buckets.avoidedWrites.tokens),
     burnoffAvoidedWriteUSD: Number(buckets.avoidedWrites.usd.toFixed(6)),
@@ -1170,9 +1160,9 @@ export function getSavedQuotaReceiptSummary(options = {}) {
     realizedPromptBillEntryCount: buckets.realizedPromptBill.count,
     platformCacheDiscountTokens: Math.round(buckets.platformCacheDiscount.tokens),
     platformCacheDiscountUSD: Number(buckets.platformCacheDiscount.usd.toFixed(6)),
-    byCategory,
+    byCategory: state.byCategory,
     categories,
-    categoryList,
+    categoryList: Object.values(categories),
     topDriver,
     topBurnoffDriver,
     entries: filtered

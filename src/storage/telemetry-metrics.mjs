@@ -247,6 +247,128 @@ function decodeErrorDetailsText(blob) {
   return text ? text.slice(0, 500) : null;
 }
 
+/** @param {any} db @param {string} defaultSessionId */
+function readAntigravityDbMetaAndGenMap(db, defaultSessionId) {
+  let sessionId = defaultSessionId;
+  let trajectoryType = null;
+  try {
+    const metaRow = db
+      .prepare('SELECT trajectory_id, cascade_id, trajectory_type, source FROM trajectory_meta LIMIT 1')
+      .get();
+    if (metaRow) {
+      if (metaRow.cascade_id) sessionId = String(metaRow.cascade_id);
+      if (metaRow.trajectory_type !== undefined && metaRow.trajectory_type !== null) {
+        const tt = Number(metaRow.trajectory_type);
+        if (Number.isFinite(tt)) trajectoryType = tt;
+      }
+    }
+  } catch (err) {
+    noteSuppressed('telemetry-metrics:readTrajectoryMeta', err);
+  }
+  const genMap = new Map();
+  try {
+    const genRows = db.prepare('SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL').all();
+    for (const row of genRows) {
+      genMap.set(Number(row.idx), decodeAntigravityGenMetadata(row.data));
+    }
+  } catch (err) {
+    noteSuppressed('telemetry-metrics:readGenMetadata', err);
+  }
+  return { sessionId, trajectoryType, genMap };
+}
+
+/** @param {any} db */
+function inspectAntigravityStepsSchema(db) {
+  const colNames = new Set();
+  try {
+    const cols = db.prepare('PRAGMA table_info(steps)').all();
+    for (const col of cols) {
+      if (col?.name) colNames.add(String(col.name));
+    }
+  } catch (err) {
+    noteSuppressed('telemetry-metrics:pragmaTableInfo', err);
+  }
+  return {
+    colNames,
+    hasIdx: colNames.has('idx'),
+    hasMetadata: colNames.has('metadata'),
+    hasStepType: colNames.has('step_type'),
+    hasStatus: colNames.has('status'),
+    hasErrorDetails: colNames.has('error_details')
+  };
+}
+
+/** @param {any[]} stepRows @param {any} schema @param {Map<number, any>} genMap @param {number|null} trajectoryType */
+function decodeAntigravityStepRows(stepRows, schema, genMap, trajectoryType) {
+  const steps = [];
+  const seenGenIdx = new Set();
+  const compactionStepIndices = [];
+  const errorSteps = [];
+  let pendingCompaction = false;
+
+  for (const row of stepRows) {
+    const rowIdx = Number(row.idx);
+    const meta = decodeAntigravityStepMetadata(row.metadata);
+    const stepType =
+      schema.hasStepType && row.step_type !== undefined && row.step_type !== null ? Number(row.step_type) : null;
+    const status = schema.hasStatus && row.status !== undefined && row.status !== null ? Number(row.status) : null;
+    const errorDetailsText = schema.hasErrorDetails ? decodeErrorDetailsText(row.error_details) : null;
+
+    if (stepType === 23) {
+      compactionStepIndices.push(rowIdx);
+      pendingCompaction = true;
+      continue;
+    }
+    const isModelStep = schema.hasStepType ? stepType === 15 : meta.genMetadataIdx !== null;
+    if (!isModelStep) {
+      if (errorDetailsText) errorSteps.push({ idx: rowIdx, stepType, status, errorDetailsText });
+      continue;
+    }
+
+    let gen = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 };
+    if (meta.genMetadataIdx !== null && !seenGenIdx.has(meta.genMetadataIdx)) {
+      seenGenIdx.add(meta.genMetadataIdx);
+      gen = genMap.get(meta.genMetadataIdx) || gen;
+    }
+    const tokensPerSec =
+      meta.durationMs !== null && meta.durationMs > 0 && gen.outputTokens > 0
+        ? Number((gen.outputTokens / (meta.durationMs / 1000)).toFixed(2))
+        : null;
+    steps.push({
+      idx: rowIdx,
+      stepIndex: rowIdx,
+      stepType,
+      status,
+      errorDetailsText,
+      trajectoryType,
+      hadCompactionBefore: pendingCompaction,
+      genMetadataIdx: meta.genMetadataIdx,
+      createdMs: meta.createdMs,
+      firstTokenMs: meta.firstTokenMs,
+      finishedMs: meta.finishedMs,
+      durationMs: meta.durationMs,
+      ttftMs: meta.ttftMs,
+      inputTokens: gen.inputTokens,
+      outputTokens: gen.outputTokens,
+      cacheReadTokens: gen.cacheReadTokens,
+      tokensPerSec
+    });
+    pendingCompaction = false;
+  }
+  return { steps, compactionStepIndices, errorSteps };
+}
+
+/** @param {string} resolved @param {any} DbCtor */
+function openReadOnlyAntigravityDb(resolved, DbCtor) {
+  const db = new DbCtor(resolved, { readOnly: true });
+  try {
+    db.exec?.('PRAGMA busy_timeout = 3000;');
+  } catch (err) {
+    noteSuppressed('telemetry-metrics:pragmaBusyTimeout', err);
+  }
+  return db;
+}
+
 /**
  * Reads an Antigravity conversation SQLite `.db` strictly read-only to extract
  * step `durationMs`, `ttftMs`, token counts, and `tokensPerSec`.
@@ -263,51 +385,10 @@ export function readAntigravityConversationDbMetrics(dbPath, options = {}) {
 
   let db = null;
   try {
-    db = new DbCtor(resolved, { readOnly: true });
-    try {
-      db.exec?.('PRAGMA busy_timeout = 3000;');
-    } catch (err) {
-      noteSuppressed('telemetry-metrics:pragmaBusyTimeout', err);
-    }
-    let sessionId = path.basename(resolved, '.db');
-    let trajectoryType = null;
-    try {
-      const metaRow = db
-        .prepare('SELECT trajectory_id, cascade_id, trajectory_type, source FROM trajectory_meta LIMIT 1')
-        .get();
-      if (metaRow) {
-        if (metaRow.cascade_id) sessionId = String(metaRow.cascade_id);
-        if (metaRow.trajectory_type !== undefined && metaRow.trajectory_type !== null) {
-          const tt = Number(metaRow.trajectory_type);
-          if (Number.isFinite(tt)) trajectoryType = tt;
-        }
-      }
-    } catch (err) {
-      noteSuppressed('telemetry-metrics:readTrajectoryMeta', err);
-    }
-
-    const genMap = new Map();
-    try {
-      const genRows = db.prepare('SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL').all();
-      for (const row of genRows) {
-        genMap.set(Number(row.idx), decodeAntigravityGenMetadata(row.data));
-      }
-    } catch (err) {
-      noteSuppressed('telemetry-metrics:readGenMetadata', err);
-    }
-
-    const colNames = new Set();
-    try {
-      const cols = db.prepare('PRAGMA table_info(steps)').all();
-      for (const col of cols) {
-        if (col?.name) colNames.add(String(col.name));
-      }
-    } catch (err) {
-      noteSuppressed('telemetry-metrics:pragmaTableInfo', err);
-    }
-    const hasIdx = colNames.has('idx');
-    const hasMetadata = colNames.has('metadata');
-    if (colNames.size === 0 || !hasIdx || !hasMetadata) {
+    db = openReadOnlyAntigravityDb(resolved, DbCtor);
+    const { sessionId, trajectoryType, genMap } = readAntigravityDbMetaAndGenMap(db, path.basename(resolved, '.db'));
+    const schema = inspectAntigravityStepsSchema(db);
+    if (schema.colNames.size === 0 || !schema.hasIdx || !schema.hasMetadata) {
       return {
         ok: false,
         reason: 'schema_changed_fallback',
@@ -318,85 +399,23 @@ export function readAntigravityConversationDbMetrics(dbPath, options = {}) {
         steps: []
       };
     }
-    const hasStepType = colNames.has('step_type');
-    const hasStatus = colNames.has('status');
-    const hasErrorDetails = colNames.has('error_details');
 
     const selectCols = ['idx', 'metadata'];
-    if (hasStepType) selectCols.push('step_type');
-    if (hasStatus) selectCols.push('status');
-    if (hasErrorDetails) selectCols.push('error_details');
-
+    if (schema.hasStepType) selectCols.push('step_type');
+    if (schema.hasStatus) selectCols.push('status');
+    if (schema.hasErrorDetails) selectCols.push('error_details');
     const stepRows = db
       .prepare(`SELECT ${selectCols.join(', ')} FROM steps WHERE metadata IS NOT NULL ORDER BY idx ASC`)
       .all();
-    const steps = [];
-    const seenGenIdx = new Set();
-    const compactionStepIndices = [];
-    const errorSteps = [];
-    let pendingCompaction = false;
+    const { steps, compactionStepIndices, errorSteps } = decodeAntigravityStepRows(
+      stepRows,
+      schema,
+      genMap,
+      trajectoryType
+    );
 
-    for (const row of stepRows) {
-      const rowIdx = Number(row.idx);
-      const meta = decodeAntigravityStepMetadata(row.metadata);
-      const stepType =
-        hasStepType && row.step_type !== undefined && row.step_type !== null ? Number(row.step_type) : null;
-      const status = hasStatus && row.status !== undefined && row.status !== null ? Number(row.status) : null;
-      const errorDetailsText = hasErrorDetails ? decodeErrorDetailsText(row.error_details) : null;
-
-      if (stepType === 23) {
-        compactionStepIndices.push(rowIdx);
-        pendingCompaction = true;
-        continue;
-      }
-
-      const isModelStep = hasStepType ? stepType === 15 : meta.genMetadataIdx !== null;
-      if (!isModelStep) {
-        if (errorDetailsText) {
-          errorSteps.push({ idx: rowIdx, stepType, status, errorDetailsText });
-        }
-        continue;
-      }
-
-      let gen = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 };
-      if (meta.genMetadataIdx !== null && !seenGenIdx.has(meta.genMetadataIdx)) {
-        seenGenIdx.add(meta.genMetadataIdx);
-        gen = genMap.get(meta.genMetadataIdx) || gen;
-      }
-
-      const tokensPerSec =
-        meta.durationMs !== null && meta.durationMs > 0 && gen.outputTokens > 0
-          ? Number((gen.outputTokens / (meta.durationMs / 1000)).toFixed(2))
-          : null;
-      steps.push({
-        idx: rowIdx,
-        stepIndex: rowIdx,
-        stepType,
-        status,
-        errorDetailsText,
-        trajectoryType,
-        hadCompactionBefore: pendingCompaction,
-        genMetadataIdx: meta.genMetadataIdx,
-        createdMs: meta.createdMs,
-        firstTokenMs: meta.firstTokenMs,
-        finishedMs: meta.finishedMs,
-        durationMs: meta.durationMs,
-        ttftMs: meta.ttftMs,
-        inputTokens: gen.inputTokens,
-        outputTokens: gen.outputTokens,
-        cacheReadTokens: gen.cacheReadTokens,
-        tokensPerSec
-      });
-      pendingCompaction = false;
-    }
-
-    if (
-      stepRows.length > 0 &&
-      steps.length === 0 &&
-      compactionStepIndices.length === 0 &&
-      errorSteps.length === 0 &&
-      hasStepType
-    ) {
+    const hasNoDecodedRows = steps.length === 0 && compactionStepIndices.length === 0 && errorSteps.length === 0;
+    if (stepRows.length > 0 && hasNoDecodedRows && schema.hasStepType) {
       return {
         ok: false,
         reason: 'schema_changed_fallback',
@@ -415,7 +434,7 @@ export function readAntigravityConversationDbMetrics(dbPath, options = {}) {
       dbPath: resolved,
       sessionId,
       trajectoryType,
-      hasStepType,
+      hasStepType: schema.hasStepType,
       totalRawStepRows: stepRows.length,
       compactionStepIndices,
       errorSteps,
@@ -423,13 +442,7 @@ export function readAntigravityConversationDbMetrics(dbPath, options = {}) {
       steps
     };
   } catch (err) {
-    return {
-      ok: false,
-      reason: err?.message || 'sqlite_read_error',
-      dbPath: resolved,
-      stepCount: 0,
-      steps: []
-    };
+    return { ok: false, reason: err?.message || 'sqlite_read_error', dbPath: resolved, stepCount: 0, steps: [] };
   } finally {
     if (db && typeof db.close === 'function') {
       try {

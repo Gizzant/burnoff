@@ -101,154 +101,186 @@ function pushUniqueBounded(arr, item, maxLen, sliceLen = 140) {
   arr.push(cleaned);
 }
 
-export function buildDeterministicSummary(
-  rawOutput = '',
-  { command = 'pytest', exitCode = 1, turnId = 'turn-1', maxLines = FTS5_COMPRESSOR_CONSTANTS.MAX_SUMMARY_LINES } = {}
-) {
-  const lines = String(rawOutput || '').split(/\r?\n/);
-  const family = classifyCliCommandFamily(command);
-  const queryHandleLine = `FTS5 Query Handle: npx burnoff search ${turnId} "<keyword>" (full output archived; do not re-run)`;
+/** @param {string[]} out @param {number} maxLines @param {string} queryHandleLine */
+function finalizeBoundedSummary(out, maxLines, queryHandleLine) {
+  const bounded = out.slice(0, Math.max(1, maxLines - 1));
+  bounded.push(queryHandleLine);
+  return bounded.slice(0, maxLines).join('\n');
+}
 
-  if (family === 'git') {
-    const fileHeaders = [];
-    const hunksOrMeta = [];
-    const conflictsOrErrors = [];
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      if (/^(diff --git |\+\+\+ [ab]\/|--- [ab]\/|commit [0-9a-f]{7,})/.test(line)) {
-        pushUniqueBounded(fileHeaders, line, 10);
-      } else if (/^\s*(M|A|D|R\d*|C\d*|UU|\?\?)\s+\S+/.test(rawLine)) {
-        pushUniqueBounded(fileHeaders, line, 10);
-      } else if (/^@@\s+.*\s+@@/.test(line) || /^(\d+\s+files?\s+changed|[\w./-]+\s+\|\s+\d+)/.test(line)) {
-        pushUniqueBounded(hunksOrMeta, line, 8);
-      } else if (/^(<{7}|={7}|>{7}|error:|fatal:)/i.test(line)) {
-        pushUniqueBounded(conflictsOrErrors, line, 4);
-      }
+/** @param {string[]} lines @param {string} command @param {number|string} exitCode @param {number} maxLines @param {string} queryHandleLine */
+function summarizeGitOutput(lines, command, exitCode, maxLines, queryHandleLine) {
+  const fileHeaders = [];
+  const hunksOrMeta = [];
+  const conflictsOrErrors = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^(diff --git |\+\+\+ [ab]\/|--- [ab]\/|commit [0-9a-f]{7,})/.test(line)) {
+      pushUniqueBounded(fileHeaders, line, 10);
+    } else if (/^\s*(M|A|D|R\d*|C\d*|UU|\?\?)\s+\S+/.test(rawLine)) {
+      pushUniqueBounded(fileHeaders, line, 10);
+    } else if (/^@@\s+.*\s+@@/.test(line) || /^(\d+\s+files?\s+changed|[\w./-]+\s+\|\s+\d+)/.test(line)) {
+      pushUniqueBounded(hunksOrMeta, line, 8);
+    } else if (/^(<{7}|={7}|>{7}|error:|fatal:)/i.test(line)) {
+      pushUniqueBounded(conflictsOrErrors, line, 4);
     }
-    const out = [
-      `[FTS5 Compressed CLI Output] cmd="${command}" exit_code=${exitCode} raw_lines=${lines.length}`,
-      `Git Files & Hunks (${fileHeaders.length} files, ${hunksOrMeta.length} hunks):`
-    ];
-    for (const f of fileHeaders) out.push(`  ${f}`);
-    for (const h of hunksOrMeta) out.push(`  ${h}`);
-    for (const c of conflictsOrErrors) out.push(`  ${c}`);
-    if (out.length <= 2) {
-      for (const tailLine of lines.slice(-6)) {
-        if (tailLine.trim()) out.push(`  ${tailLine.trim().slice(0, 140)}`);
-      }
-    }
-    const bounded = out.slice(0, Math.max(1, maxLines - 1));
-    bounded.push(queryHandleLine);
-    return bounded.slice(0, maxLines).join('\n');
   }
-
-  if (family === 'infra') {
-    const errors = [];
-    const stages = [];
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      if (
-        /\b(ERROR|FATAL|panic:|CrashLoopBackOff|ImagePullBackOff|ErrImagePull|OOMKilled|FAILED|fail)\b/i.test(line) ||
-        /^[✗✖X]\s+/.test(line)
-      ) {
-        pushUniqueBounded(errors, line, 12);
-      } else if (/^(#\d+\s+(?:DONE|ERROR)|Step\s+\d+\/\d+|NAME\s+READY|Successfully\s+(?:built|tagged))/i.test(line)) {
-        pushUniqueBounded(stages, line, 6);
-      }
+  const out = [
+    `[FTS5 Compressed CLI Output] cmd="${command}" exit_code=${exitCode} raw_lines=${lines.length}`,
+    `Git Files & Hunks (${fileHeaders.length} files, ${hunksOrMeta.length} hunks):`
+  ];
+  for (const f of fileHeaders) out.push(`  ${f}`);
+  for (const h of hunksOrMeta) out.push(`  ${h}`);
+  for (const c of conflictsOrErrors) out.push(`  ${c}`);
+  if (out.length <= 2) {
+    for (const tailLine of lines.slice(-6)) {
+      if (tailLine.trim()) out.push(`  ${tailLine.trim().slice(0, 140)}`);
     }
-    const out = [
-      `[FTS5 Compressed CLI Output] cmd="${command}" exit_code=${exitCode} raw_lines=${lines.length}`,
-      `Infra & Deploy Diagnostics (${errors.length} error(s), ${stages.length} stage(s)):`
-    ];
-    for (const e of errors) out.push(`  ${e}`);
-    for (const s of stages) out.push(`  ${s}`);
-    if (errors.length === 0 && stages.length === 0) {
-      for (const tailLine of lines.slice(-6)) {
-        if (tailLine.trim()) out.push(`  ${tailLine.trim().slice(0, 140)}`);
-      }
-    }
-    const bounded = out.slice(0, Math.max(1, maxLines - 1));
-    bounded.push(queryHandleLine);
-    return bounded.slice(0, maxLines).join('\n');
   }
+  return finalizeBoundedSummary(out, maxLines, queryHandleLine);
+}
 
-  if (family === 'search_list') {
-    const groups = new Map();
-    const samples = [];
-    const errors = [];
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      if (/\b(ERROR|FATAL|Exception|AccessDenied|UnauthorizedAccess)\b/i.test(line)) {
-        pushUniqueBounded(errors, line, 4, 140);
-        continue;
-      }
-      const grepMatch = line.match(/^((?:[A-Za-z]:)?[./\\\w-]+?\.[a-zA-Z0-9]{1,8}):(\d+):(.*)$/);
-      if (grepMatch) {
-        const key = grepMatch[1];
-        if (!groups.has(key)) groups.set(key, { count: 0, first: `L${grepMatch[2]}: ${grepMatch[3].trim()}` });
-        groups.get(key).count += 1;
-      } else {
-        pushUniqueBounded(samples, line, 12, 140);
-      }
+/** @param {string[]} lines @param {string} command @param {number|string} exitCode @param {number} maxLines @param {string} queryHandleLine */
+function summarizeInfraOutput(lines, command, exitCode, maxLines, queryHandleLine) {
+  const errors = [];
+  const stages = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (
+      /\b(ERROR|FATAL|panic:|CrashLoopBackOff|ImagePullBackOff|ErrImagePull|OOMKilled|FAILED|fail)\b/i.test(line) ||
+      /^[✗✖X]\s+/.test(line)
+    ) {
+      pushUniqueBounded(errors, line, 12);
+    } else if (/^(#\d+\s+(?:DONE|ERROR)|Step\s+\d+\/\d+|NAME\s+READY|Successfully\s+(?:built|tagged))/i.test(line)) {
+      pushUniqueBounded(stages, line, 6);
     }
-    const rawBytes = Buffer.byteLength(String(rawOutput || ''), 'utf8');
-    const out = [
-      `[FTS5 Compressed CLI Output] cmd="${String(command).slice(0, 80)}" exit_code=${exitCode} raw_lines=${lines.length} raw_bytes=${rawBytes}`,
-      `Search/List Summary (${groups.size} matched file(s), ${samples.length} other line(s)):`
-    ];
-    for (const e of errors) out.push(`  ! ${e}`);
-    let shown = 0;
-    for (const [fileKey, info] of groups.entries()) {
-      shown += 1;
-      if (shown > 10) {
-        out.push(`  ... +${groups.size - 10} more matched files indexed`);
-        break;
-      }
-      out.push(`  ${fileKey} (${info.count}): ${info.first}`.slice(0, 140));
-    }
-    if (groups.size === 0) {
-      for (const s of samples.slice(0, 10)) out.push(`  ${s}`);
-      if (lines.length > 10) out.push(`  ... +${lines.length - 10} more lines indexed`);
-    }
-    const bounded = out.slice(0, Math.max(1, maxLines - 1));
-    bounded.push(queryHandleLine);
-    return bounded.slice(0, maxLines).join('\n');
   }
-
-  if (family === 'generic_cli') {
-    const errors = [];
-    const nonEmpty = [];
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      if (
-        /\b(ERROR|FATAL|WARN|WARNING|Exception|AssertionError|TypeError|ReferenceError|SyntaxError|ERR!|FAILED|fail)\b/i.test(
-          line
-        ) ||
-        /^(?:ℹ\s*(?:tests|suites|pass|fail)\b|#\s*(?:tests|suites|pass|fail)\b)/i.test(line)
-      ) {
-        pushUniqueBounded(errors, line, 10, 240);
-      }
-      nonEmpty.push(line);
+  const out = [
+    `[FTS5 Compressed CLI Output] cmd="${command}" exit_code=${exitCode} raw_lines=${lines.length}`,
+    `Infra & Deploy Diagnostics (${errors.length} error(s), ${stages.length} stage(s)):`
+  ];
+  for (const e of errors) out.push(`  ${e}`);
+  for (const s of stages) out.push(`  ${s}`);
+  if (errors.length === 0 && stages.length === 0) {
+    for (const tailLine of lines.slice(-6)) {
+      if (tailLine.trim()) out.push(`  ${tailLine.trim().slice(0, 140)}`);
     }
-    const rawBytes = Buffer.byteLength(String(rawOutput || ''), 'utf8');
-    const out = [
-      `[FTS5 Compressed CLI Output] cmd="${String(command).slice(0, 80)}" exit_code=${exitCode} raw_lines=${lines.length} raw_bytes=${rawBytes}`,
-      `Diagnostics & Head/Tail Preview (${errors.length} error/warn line(s)):`
-    ];
-    for (const e of errors) out.push(`  ${e}`);
-    for (const h of nonEmpty.slice(0, 5)) pushUniqueBounded(out, `  ${h}`, maxLines - 1, 140);
-    if (nonEmpty.length > 5) {
-      for (const t of nonEmpty.slice(-5)) pushUniqueBounded(out, `  ${t}`, maxLines - 1, 140);
-    }
-    const bounded = out.slice(0, Math.max(1, maxLines - 1));
-    bounded.push(queryHandleLine);
-    return bounded.slice(0, maxLines).join('\n');
   }
+  return finalizeBoundedSummary(out, maxLines, queryHandleLine);
+}
 
+/** @param {string[]} lines @param {string} rawOutput @param {string} command @param {number|string} exitCode @param {number} maxLines @param {string} queryHandleLine */
+function summarizeSearchListOutput(lines, rawOutput, command, exitCode, maxLines, queryHandleLine) {
+  const groups = new Map();
+  const samples = [];
+  const errors = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/\b(ERROR|FATAL|Exception|AccessDenied|UnauthorizedAccess)\b/i.test(line)) {
+      pushUniqueBounded(errors, line, 4, 140);
+      continue;
+    }
+    const grepMatch = line.match(/^((?:[A-Za-z]:)?[./\\\w-]+?\.[a-zA-Z0-9]{1,8}):(\d+):(.*)$/);
+    if (grepMatch) {
+      const key = grepMatch[1];
+      if (!groups.has(key)) groups.set(key, { count: 0, first: `L${grepMatch[2]}: ${grepMatch[3].trim()}` });
+      groups.get(key).count += 1;
+    } else {
+      pushUniqueBounded(samples, line, 12, 140);
+    }
+  }
+  const rawBytes = Buffer.byteLength(String(rawOutput || ''), 'utf8');
+  const out = [
+    `[FTS5 Compressed CLI Output] cmd="${String(command).slice(0, 80)}" exit_code=${exitCode} raw_lines=${lines.length} raw_bytes=${rawBytes}`,
+    `Search/List Summary (${groups.size} matched file(s), ${samples.length} other line(s)):`
+  ];
+  for (const e of errors) out.push(`  ! ${e}`);
+  let shown = 0;
+  for (const [fileKey, info] of groups.entries()) {
+    shown += 1;
+    if (shown > 10) {
+      out.push(`  ... +${groups.size - 10} more matched files indexed`);
+      break;
+    }
+    out.push(`  ${fileKey} (${info.count}): ${info.first}`.slice(0, 140));
+  }
+  if (groups.size === 0) {
+    for (const s of samples.slice(0, 10)) out.push(`  ${s}`);
+    if (lines.length > 10) out.push(`  ... +${lines.length - 10} more lines indexed`);
+  }
+  return finalizeBoundedSummary(out, maxLines, queryHandleLine);
+}
+
+/** @param {string[]} lines @param {string} rawOutput @param {string} command @param {number|string} exitCode @param {number} maxLines @param {string} queryHandleLine */
+function summarizeGenericCliOutput(lines, rawOutput, command, exitCode, maxLines, queryHandleLine) {
+  const errors = [];
+  const nonEmpty = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (
+      /\b(ERROR|FATAL|WARN|WARNING|Exception|AssertionError|TypeError|ReferenceError|SyntaxError|ERR!|FAILED|fail)\b/i.test(
+        line
+      ) ||
+      /^(?:ℹ\s*(?:tests|suites|pass|fail)\b|#\s*(?:tests|suites|pass|fail)\b)/i.test(line)
+    ) {
+      pushUniqueBounded(errors, line, 10, 240);
+    }
+    nonEmpty.push(line);
+  }
+  const rawBytes = Buffer.byteLength(String(rawOutput || ''), 'utf8');
+  const out = [
+    `[FTS5 Compressed CLI Output] cmd="${String(command).slice(0, 80)}" exit_code=${exitCode} raw_lines=${lines.length} raw_bytes=${rawBytes}`,
+    `Diagnostics & Head/Tail Preview (${errors.length} error/warn line(s)):`
+  ];
+  for (const e of errors) out.push(`  ${e}`);
+  for (const h of nonEmpty.slice(0, 5)) pushUniqueBounded(out, `  ${h}`, maxLines - 1, 140);
+  if (nonEmpty.length > 5) {
+    for (const t of nonEmpty.slice(-5)) pushUniqueBounded(out, `  ${t}`, maxLines - 1, 140);
+  }
+  return finalizeBoundedSummary(out, maxLines, queryHandleLine);
+}
+
+const FAILING_TEST_LINE_PATTERNS = [
+  /^(FAILED|FAIL|✖|✗|✘|--- FAIL:)\s+/,
+  /^[✘✖×]\s+\d+\s+/,
+  /^\d+\)\s+(?:\[[^\]]+\]\s+›\s+|\S+)/,
+  /^_{3,}\s+.+\s+_{3,}$/,
+  /^test\s+[\w:./-]+\s+\.\.\.\s+FAILED/i,
+  /^FAIL\t\S+/,
+  /^\[ERROR\]\s+(?:Failures:|Errors:|BUILD\s+FAILURE|.+<<<\s*(?:FAILURE|ERROR)!|\S+:\d+\s+)/,
+  /^>\s+Task\s+:\S+\s+FAILED/,
+  /^.+\s+>\s+.+\s+FAILED$/,
+  /^FAILURE:\s+Build\s+failed/,
+  /^Execution\s+failed\s+for\s+task\s+':\S+'/i,
+  /^Failed\s+\S+/,
+  /^make(?:\[\d+\])?:\s*\*\*\*/,
+  /^\d+\/\d+\s+Test\s+#\d+:.+\*\*\*Failed/i,
+  /^(?:FAIL|ERROR):\s+(?:\/\/)?\S+/,
+  /^rspec\s+[\w./\\-]+:\d+/,
+  /^(?:FAILURES|ERRORS)!$/,
+  /^.+\s+\.\.\.\s+FAILED\s+\(/
+];
+
+const TEST_SUMMARY_LINE_RE =
+  /^(?:ℹ\s*(?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b|#\s*(?:tests|suites|pass|fail|cancelled|skipped|todo|ok)\b|Tests?:|Test Suites?:|Test Files?:|Ran\s+\d+\s+tests?|test result:|===+\s+\d+\s+(?:passed|failed)|\d+\s+(?:passed|passing|failed|failing)\b|PASS(?:\s+\S+)?$|ok\s+\S+\s+[\d.]+s|\[(?:INFO|ERROR)\]\s+(?:Tests\s+run:\s*\d+|BUILD\s+(?:SUCCESS|FAILURE))|\d+\s+tests?\s+completed,\s*\d+\s+failed|BUILD\s+(?:SUCCESSFUL|FAILED)|(?:Failed|Passed)!\s+-\s+Failed:\s*\d+|Build\s+(?:FAILED|succeeded)|\d+%\s+tests?\s+passed,\s*\d+\s+tests?\s+failed|Executed\s+\d+\s+out\s+of\s+\d+\s+tests?:|\d+\s+examples?,\s*\d+\s+failures?|Tests:\s*\d+,\s*Assertions:\s*\d+|OK\s+\(\d+\s+tests?|(?:ok|FAILED)\s+\|\s+\d+\s+passed\s+\|\s+\d+\s+failed)/i;
+
+const FILE_LINE_TRACE_PATTERNS = [
+  /\b[A-Za-z0-9_./\\-]+\.(?:py|ts|tsx|js|mjs|cjs|rs|go|java|kt|kts|groovy|scala|rb|php|cs|cpp|cc|cxx|c|h|hpp)(?::\d+(?::\d+)?|\[\d+,\d+\]|(?::\s*)?\(\d+,\s*\d+\)|\s*:\s*line\s+\d+)/i,
+  /\b[A-Za-z0-9_./\\-]+\.(?:ts|tsx|cs)\(\d+,\d+\):\s*error\s+(?:TS|CS)\d+/i,
+  /\bMakefile:\d+/,
+  /^\d+:\d+\s+(?:error|warning)\s+/i,
+  /\berror\[E\d+\]:/i
+];
+
+const ASSERTION_LINE_RE =
+  /^(E\s+|AssertionError:|Error:|Expected\b|Received\b|Actual\b|assert\s+|error\s+|Failed asserting|Caused by:|org\.junit|org\.opentest4j\.|kotlin\.test\.|java\.lang\.AssertionError|AssertionFailedError\b|Assert\.|\[ERROR\]\s+.*error:|>\s+(?:Compilation\s+error|Could\s+not\s+resolve|There\s+were\s+failing\s+tests))/i;
+
+/** @param {string[]} lines @param {string} family */
+function scanTestAndBuildOutputLines(lines, family) {
   const failingTests = [];
   const fileLineTraces = [];
   const assertionLines = [];
@@ -258,73 +290,29 @@ export function buildDeterministicSummary(
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line) continue;
-
     const isKotlinWarning = /^w:\s+/.test(line);
     const isKotlinError = /^e:\s+/.test(line);
 
-    if (
-      /^(FAILED|FAIL|✖|✗|✘|--- FAIL:)\s+/.test(line) ||
-      /^[✘✖×]\s+\d+\s+/.test(line) ||
-      /^\d+\)\s+(?:\[[^\]]+\]\s+›\s+|\S+)/.test(line) ||
-      /^_{3,}\s+.+\s+_{3,}$/.test(line) ||
-      /^test\s+[\w:./-]+\s+\.\.\.\s+FAILED/i.test(line) ||
-      /^FAIL\t\S+/.test(line) ||
-      /^\[ERROR\]\s+(?:Failures:|Errors:|BUILD\s+FAILURE|.+<<<\s*(?:FAILURE|ERROR)!|\S+:\d+\s+)/.test(line) ||
-      /^>\s+Task\s+:\S+\s+FAILED/.test(line) ||
-      /^.+\s+>\s+.+\s+FAILED$/.test(line) ||
-      /^FAILURE:\s+Build\s+failed/.test(line) ||
-      /^Execution\s+failed\s+for\s+task\s+':\S+'/i.test(line) ||
-      /^Failed\s+\S+/.test(line) ||
-      /^make(?:\[\d+\])?:\s*\*\*\*/.test(line) ||
-      /^\d+\/\d+\s+Test\s+#\d+:.+\*\*\*Failed/i.test(line) ||
-      /^(?:FAIL|ERROR):\s+(?:\/\/)?\S+/.test(line) ||
-      /^rspec\s+[\w./\\-]+:\d+/.test(line) ||
-      /^(?:FAILURES|ERRORS)!$/.test(line) ||
-      /^.+\s+\.\.\.\s+FAILED\s+\(/.test(line)
-    ) {
-      const cleaned = line.replace(/^_{3,}\s*|\s*_{3,}$/g, '').trim();
-      pushUniqueBounded(failingTests, cleaned, 6, 160);
+    if (FAILING_TEST_LINE_PATTERNS.some((re) => re.test(line))) {
+      pushUniqueBounded(failingTests, line.replace(/^_{3,}\s*|\s*_{3,}$/g, '').trim(), 6, 160);
     }
+    if (TEST_SUMMARY_LINE_RE.test(line)) pushUniqueBounded(summaryLines, line, 8, 200);
+    if (/\b(?:WARN|WARNING)\b[:\s]/i.test(line) || isKotlinWarning) pushUniqueBounded(warningLines, line, 4, 240);
 
-    if (
-      /^(?:ℹ\s*(?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b|#\s*(?:tests|suites|pass|fail|cancelled|skipped|todo|ok)\b|Tests?:|Test Suites?:|Test Files?:|Ran\s+\d+\s+tests?|test result:|===+\s+\d+\s+(?:passed|failed)|\d+\s+(?:passed|passing|failed|failing)\b|PASS(?:\s+\S+)?$|ok\s+\S+\s+[\d.]+s|\[(?:INFO|ERROR)\]\s+(?:Tests\s+run:\s*\d+|BUILD\s+(?:SUCCESS|FAILURE))|\d+\s+tests?\s+completed,\s*\d+\s+failed|BUILD\s+(?:SUCCESSFUL|FAILED)|(?:Failed|Passed)!\s+-\s+Failed:\s*\d+|Build\s+(?:FAILED|succeeded)|\d+%\s+tests?\s+passed,\s*\d+\s+tests?\s+failed|Executed\s+\d+\s+out\s+of\s+\d+\s+tests?:|\d+\s+examples?,\s*\d+\s+failures?|Tests:\s*\d+,\s*Assertions:\s*\d+|OK\s+\(\d+\s+tests?|(?:ok|FAILED)\s+\|\s+\d+\s+passed\s+\|\s+\d+\s+failed)/i.test(
-        line
-      )
-    ) {
-      pushUniqueBounded(summaryLines, line, 8, 200);
-    }
-
-    if (/\b(?:WARN|WARNING)\b[:\s]/i.test(line) || isKotlinWarning) {
-      pushUniqueBounded(warningLines, line, 4, 240);
-    }
-
-    if (
-      !isKotlinWarning &&
-      (/\b[A-Za-z0-9_./\\-]+\.(?:py|ts|tsx|js|mjs|cjs|rs|go|java|kt|kts|groovy|scala|rb|php|cs|cpp|cc|cxx|c|h|hpp)(?::\d+(?::\d+)?|\[\d+,\d+\]|(?::\s*)?\(\d+,\s*\d+\)|\s*:\s*line\s+\d+)/i.test(
-        line
-      ) ||
-        /\b[A-Za-z0-9_./\\-]+\.(?:ts|tsx|cs)\(\d+,\d+\):\s*error\s+(?:TS|CS)\d+/i.test(line) ||
-        /\bMakefile:\d+/.test(line) ||
-        /^\d+:\d+\s+(?:error|warning)\s+/i.test(line) ||
-        /\berror\[E\d+\]:/i.test(line) ||
-        (family === 'lint_build' &&
-          /^[A-Za-z0-9_./\\-]+\.(?:py|ts|tsx|js|mjs|cjs|rs|go|jsx|java|kt|cs|cpp|c)$/.test(line)))
-    ) {
+    const isLintBuildFile =
+      family === 'lint_build' && /^[A-Za-z0-9_./\\-]+\.(?:py|ts|tsx|js|mjs|cjs|rs|go|jsx|java|kt|cs|cpp|c)$/.test(line);
+    if (!isKotlinWarning && (FILE_LINE_TRACE_PATTERNS.some((re) => re.test(line)) || isLintBuildFile)) {
       pushUniqueBounded(fileLineTraces, line, 9, 180);
     }
-
-    if (
-      isKotlinError ||
-      /^(E\s+|AssertionError:|Error:|Expected\b|Received\b|Actual\b|assert\s+|error\s+|Failed asserting|Caused by:|org\.junit|org\.opentest4j\.|kotlin\.test\.|java\.lang\.AssertionError|AssertionFailedError\b|Assert\.|\[ERROR\]\s+.*error:|>\s+(?:Compilation\s+error|Could\s+not\s+resolve|There\s+were\s+failing\s+tests))/i.test(
-        line
-      )
-    ) {
-      pushUniqueBounded(assertionLines, line, 5, 180);
-    }
+    if (isKotlinError || ASSERTION_LINE_RE.test(line)) pushUniqueBounded(assertionLines, line, 5, 180);
   }
+  return { failingTests, fileLineTraces, assertionLines, summaryLines, warningLines };
+}
 
-  const out = [];
-  out.push(`[FTS5 Compressed CLI Output] cmd="${command}" exit_code=${exitCode} raw_lines=${lines.length}`);
+/** @param {string[]} lines @param {string} command @param {number|string} exitCode @param {any} scanned */
+function formatTestAndBuildSummary(lines, command, exitCode, scanned) {
+  const { failingTests, fileLineTraces, assertionLines, summaryLines, warningLines } = scanned;
+  const out = [`[FTS5 Compressed CLI Output] cmd="${command}" exit_code=${exitCode} raw_lines=${lines.length}`];
   if (failingTests.length === 0 && Number(exitCode) === 0) {
     out.push('Result: PASS (0 failing tests)');
     if (warningLines.length > 0) {
@@ -332,48 +320,168 @@ export function buildDeterministicSummary(
       for (const w of warningLines) out.push(`  ${w}`);
     }
     out.push('Test Summary:');
-    if (summaryLines.length > 0) {
-      for (const s of summaryLines) out.push(`  ${s}`);
-    } else if (fileLineTraces.length > 0) {
-      for (const tr of fileLineTraces.slice(0, 8)) out.push(`  ${tr}`);
-    } else {
-      for (const tailLine of lines.slice(-6)) {
-        if (tailLine.trim()) out.push(`  ${tailLine.trim().slice(0, 140)}`);
-      }
-    }
-  } else {
-    out.push(`Failing Tests (${failingTests.length}):`);
-    if (failingTests.length > 0) {
-      for (const ft of failingTests.slice(0, 6)) out.push(`  - ${ft}`);
-    } else {
-      out.push(`  - (No structured test header matched; see tracebacks below)`);
-    }
-
-    out.push(`File:Line Tracebacks & Assertions:`);
-    const combinedTraces = [...new Set([...fileLineTraces, ...assertionLines])].slice(
-      summaryLines.length > 0 ? 0 : 0,
-      summaryLines.length > 0 ? 8 : 10
-    );
-    if (combinedTraces.length > 0) {
-      for (const tr of combinedTraces) out.push(`  ${tr}`);
-    } else {
-      for (const tailLine of lines.slice(-6)) {
-        if (tailLine.trim()) out.push(`  ${tailLine.trim().slice(0, 140)}`);
-      }
-    }
-    if (warningLines.length > 0) {
-      out.push(`Warnings (${warningLines.length}):`);
-      for (const w of warningLines.slice(0, 2)) out.push(`  ${w}`);
-    }
-    if (summaryLines.length > 0) {
-      out.push('Test Summary:');
-      for (const s of summaryLines.slice(0, 4)) out.push(`  ${s}`);
-    }
+    if (summaryLines.length > 0) for (const s of summaryLines) out.push(`  ${s}`);
+    else if (fileLineTraces.length > 0) for (const tr of fileLineTraces.slice(0, 8)) out.push(`  ${tr}`);
+    else for (const tailLine of lines.slice(-6)) if (tailLine.trim()) out.push(`  ${tailLine.trim().slice(0, 140)}`);
+    return out;
   }
 
-  const bounded = out.slice(0, Math.max(1, maxLines - 1));
-  bounded.push(queryHandleLine);
-  return bounded.slice(0, maxLines).join('\n');
+  out.push(`Failing Tests (${failingTests.length}):`);
+  if (failingTests.length > 0) for (const ft of failingTests.slice(0, 6)) out.push(`  - ${ft}`);
+  else out.push(`  - (No structured test header matched; see tracebacks below)`);
+
+  out.push(`File:Line Tracebacks & Assertions:`);
+  const combinedTraces = [...new Set([...fileLineTraces, ...assertionLines])].slice(
+    0,
+    summaryLines.length > 0 ? 8 : 10
+  );
+  if (combinedTraces.length > 0) for (const tr of combinedTraces) out.push(`  ${tr}`);
+  else for (const tailLine of lines.slice(-6)) if (tailLine.trim()) out.push(`  ${tailLine.trim().slice(0, 140)}`);
+
+  if (warningLines.length > 0) {
+    out.push(`Warnings (${warningLines.length}):`);
+    for (const w of warningLines.slice(0, 2)) out.push(`  ${w}`);
+  }
+  if (summaryLines.length > 0) {
+    out.push('Test Summary:');
+    for (const s of summaryLines.slice(0, 4)) out.push(`  ${s}`);
+  }
+  return out;
+}
+
+export function buildDeterministicSummary(
+  rawOutput = '',
+  { command = 'pytest', exitCode = 1, turnId = 'turn-1', maxLines = FTS5_COMPRESSOR_CONSTANTS.MAX_SUMMARY_LINES } = {}
+) {
+  const lines = String(rawOutput || '').split(/\r?\n/);
+  const family = classifyCliCommandFamily(command);
+  const queryHandleLine = `FTS5 Query Handle: npx burnoff search ${turnId} "<keyword>" (full output archived; do not re-run)`;
+
+  if (family === 'git') return summarizeGitOutput(lines, command, exitCode, maxLines, queryHandleLine);
+  if (family === 'infra') return summarizeInfraOutput(lines, command, exitCode, maxLines, queryHandleLine);
+  if (family === 'search_list') {
+    return summarizeSearchListOutput(lines, rawOutput, command, exitCode, maxLines, queryHandleLine);
+  }
+  if (family === 'generic_cli') {
+    return summarizeGenericCliOutput(lines, rawOutput, command, exitCode, maxLines, queryHandleLine);
+  }
+
+  const scanned = scanTestAndBuildOutputLines(lines, family);
+  const out = formatTestAndBuildSummary(lines, command, exitCode, scanned);
+  return finalizeBoundedSummary(out, maxLines, queryHandleLine);
+}
+
+/** @param {string} rawStr @param {string[]} rawLines @param {number} rawTokens @param {string|number} turnId @param {Record<string, any>} [extra] */
+function buildUncompressedFts5Result(rawStr, rawLines, rawTokens, turnId, extra = {}) {
+  return {
+    compressed: false,
+    failOpen: false,
+    output: rawStr,
+    lineCount: rawLines.length,
+    rawTokens,
+    compressedTokens: rawTokens,
+    tokensSaved: 0,
+    reductionPct: 0,
+    turnId: String(turnId),
+    queryHandle: null,
+    ...extra
+  };
+}
+
+/** @param {any} db @param {any} row */
+function persistFts5ToolLogRow(db, { sessionId, turnId, command, exitCode, rawStr, retentionDays }) {
+  db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS tool_logs USING fts5(
+        session_id,
+        turn_id,
+        command,
+        exit_code,
+        raw_output,
+        created_at
+      );
+      CREATE TABLE IF NOT EXISTS tool_logs_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `);
+  const createdAt = new Date().toISOString();
+  db.prepare(
+    `
+      INSERT INTO tool_logs (session_id, turn_id, command, exit_code, raw_output, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `
+  ).run(String(sessionId), String(turnId), String(command), String(exitCode), rawStr, createdAt);
+  try {
+    pruneExpiredFts5LogsSync(db, Date.now(), Number(retentionDays ?? 30), { allowVacuum: false });
+  } catch (pruneErr) {
+    noteSuppressed('fts5:pruneExpired', pruneErr);
+  }
+}
+
+/** @param {any} ctx */
+function maybeRecordFts5LedgerSavings({
+  recordLedger,
+  tokensSaved,
+  DatabaseSync,
+  sessionId,
+  turnId,
+  command,
+  rawLines,
+  summaryLines,
+  homeDir,
+  ledgerPath
+}) {
+  if (!recordLedger || tokensSaved <= 0 || DatabaseSync) return;
+  try {
+    recordInterventionSavings(
+      {
+        sessionId: String(sessionId),
+        turnId: String(turnId),
+        dedupeId: `fts5:${sessionId}:${turnId}:${command}`,
+        category: 'CLI_FTS5_COMPRESSED',
+        savedTokens: tokensSaved,
+        detail: `FTS5 compressed "${String(command).slice(0, 60)}" (${rawLines.length} -> ${summaryLines.length} lines)`
+      },
+      { homeDir, ledgerPath }
+    );
+  } catch (err) {
+    noteSuppressed('fts5:recordSavings', err);
+  }
+}
+
+/** @param {string} rawStr @param {string[]} rawLines @param {number} rawBytes @param {number} rawTokens @param {any} opts */
+function evaluateFts5Precheck(
+  rawStr,
+  rawLines,
+  rawBytes,
+  rawTokens,
+  { forceCompress, minBytes, command, exitCode, turnId, dbPath, homeDir, minTokensSaved }
+) {
+  const meetsMinBytes = minBytes <= 0 || rawBytes >= Number(minBytes);
+  const meetsSizeThreshold =
+    meetsMinBytes &&
+    (rawLines.length > FTS5_COMPRESSOR_CONSTANTS.MIN_LINES_TO_COMPRESS ||
+      rawBytes >= FTS5_COMPRESSOR_CONSTANTS.MIN_BYTES_TO_COMPRESS);
+  if (!forceCompress && (!meetsSizeThreshold || !isCompressibleCliCommand(command))) {
+    return { skipResult: buildUncompressedFts5Result(rawStr, rawLines, rawTokens, turnId) };
+  }
+  const resolvedDbPath = dbPath || getDefaultToolLogsDbPath(homeDir);
+  const summary = buildDeterministicSummary(rawStr, {
+    command,
+    exitCode,
+    turnId,
+    maxLines: FTS5_COMPRESSOR_CONSTANTS.MAX_SUMMARY_LINES
+  });
+  if (!forceCompress && summary.length >= rawStr.length) {
+    return { skipResult: buildUncompressedFts5Result(rawStr, rawLines, rawTokens, turnId, { dbPath: resolvedDbPath }) };
+  }
+  const summaryLines = summary.split(/\r?\n/);
+  const compressedTokens = Math.ceil(summary.length / 4);
+  const tokensSaved = Math.max(0, rawTokens - compressedTokens);
+  if (!forceCompress && minTokensSaved > 0 && tokensSaved < Number(minTokensSaved)) {
+    return { skipResult: buildUncompressedFts5Result(rawStr, rawLines, rawTokens, turnId, { dbPath: resolvedDbPath }) };
+  }
+  return { resolvedDbPath, summary, summaryLines, compressedTokens, tokensSaved };
 }
 
 export function compressCliOutputFts5Sync({
@@ -396,138 +504,45 @@ export function compressCliOutputFts5Sync({
   const rawLines = rawStr.split(/\r?\n/);
   const rawBytes = Buffer.byteLength(rawStr, 'utf8');
   const rawTokens = Math.ceil(rawStr.length / 4);
-  const meetsMinBytes = minBytes <= 0 || rawBytes >= Number(minBytes);
-  const meetsSizeThreshold =
-    meetsMinBytes &&
-    (rawLines.length > FTS5_COMPRESSOR_CONSTANTS.MIN_LINES_TO_COMPRESS ||
-      rawBytes >= FTS5_COMPRESSOR_CONSTANTS.MIN_BYTES_TO_COMPRESS);
-
-  if (!forceCompress && (!meetsSizeThreshold || !isCompressibleCliCommand(command))) {
-    return {
-      compressed: false,
-      failOpen: false,
-      output: rawStr,
-      lineCount: rawLines.length,
-      rawTokens,
-      compressedTokens: rawTokens,
-      tokensSaved: 0,
-      reductionPct: 0,
-      turnId,
-      queryHandle: null
-    };
-  }
-
-  const resolvedDbPath = dbPath || getDefaultToolLogsDbPath(homeDir);
-  const summary = buildDeterministicSummary(rawStr, {
+  const precheck = evaluateFts5Precheck(rawStr, rawLines, rawBytes, rawTokens, {
+    forceCompress,
+    minBytes,
     command,
     exitCode,
     turnId,
-    maxLines: FTS5_COMPRESSOR_CONSTANTS.MAX_SUMMARY_LINES
+    dbPath,
+    homeDir,
+    minTokensSaved
   });
-  if (!forceCompress && summary.length >= rawStr.length) {
-    return {
-      compressed: false,
-      failOpen: false,
-      dbPath: resolvedDbPath,
-      output: rawStr,
-      lineCount: rawLines.length,
-      rawTokens,
-      compressedTokens: rawTokens,
-      tokensSaved: 0,
-      reductionPct: 0,
-      turnId: String(turnId),
-      queryHandle: null
-    };
-  }
-  const summaryLines = summary.split(/\r?\n/);
-  const compressedTokens = Math.ceil(summary.length / 4);
-  const tokensSaved = Math.max(0, rawTokens - compressedTokens);
-  if (!forceCompress && minTokensSaved > 0 && tokensSaved < Number(minTokensSaved)) {
-    return {
-      compressed: false,
-      failOpen: false,
-      dbPath: resolvedDbPath,
-      output: rawStr,
-      lineCount: rawLines.length,
-      rawTokens,
-      compressedTokens: rawTokens,
-      tokensSaved: 0,
-      reductionPct: 0,
-      turnId: String(turnId),
-      queryHandle: null
-    };
-  }
+  if (precheck.skipResult) return precheck.skipResult;
 
+  const { resolvedDbPath, summary, summaryLines, compressedTokens, tokensSaved } = precheck;
   let db = null;
   try {
     db = openBurnoffDb(resolvedDbPath, { readOnly: false, DatabaseSync });
     if (isSqliteUnavailable(db)) {
       db = null;
-      return {
-        compressed: false,
+      return buildUncompressedFts5Result(rawStr, rawLines, rawTokens, turnId, {
         failOpen: true,
         unavailable: true,
         reason: 'sqlite_unavailable',
-        minNodeVersion: '22.13.0',
-        output: rawStr,
-        lineCount: rawLines.length,
-        rawTokens,
-        compressedTokens: rawTokens,
-        tokensSaved: 0,
-        reductionPct: 0,
-        turnId: String(turnId),
-        queryHandle: null
-      };
+        minNodeVersion: '22.13.0'
+      });
     }
-
-    db.exec(`
-      CREATE VIRTUAL TABLE IF NOT EXISTS tool_logs USING fts5(
-        session_id,
-        turn_id,
-        command,
-        exit_code,
-        raw_output,
-        created_at
-      );
-      CREATE TABLE IF NOT EXISTS tool_logs_meta (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      );
-    `);
-
-    const createdAt = new Date().toISOString();
-    db.prepare(
-      `
-      INSERT INTO tool_logs (session_id, turn_id, command, exit_code, raw_output, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `
-    ).run(String(sessionId), String(turnId), String(command), String(exitCode), rawStr, createdAt);
-
-    try {
-      pruneExpiredFts5LogsSync(db, Date.now(), Number(retentionDays ?? 30), { allowVacuum: false });
-    } catch (pruneErr) {
-      noteSuppressed('fts5:pruneExpired', pruneErr);
-    }
+    persistFts5ToolLogRow(db, { sessionId, turnId, command, exitCode, rawStr, retentionDays });
     const reductionPct = rawTokens > 0 ? Number(((tokensSaved / rawTokens) * 100).toFixed(1)) : 0;
-
-    if (recordLedger && tokensSaved > 0 && !DatabaseSync) {
-      try {
-        recordInterventionSavings(
-          {
-            sessionId: String(sessionId),
-            turnId: String(turnId),
-            dedupeId: `fts5:${sessionId}:${turnId}:${command}`,
-            category: 'CLI_FTS5_COMPRESSED',
-            savedTokens: tokensSaved,
-            detail: `FTS5 compressed "${String(command).slice(0, 60)}" (${rawLines.length} -> ${summaryLines.length} lines)`
-          },
-          { homeDir, ledgerPath }
-        );
-      } catch (err) {
-        noteSuppressed('fts5:recordSavings', err);
-      }
-    }
-
+    maybeRecordFts5LedgerSavings({
+      recordLedger,
+      tokensSaved,
+      DatabaseSync,
+      sessionId,
+      turnId,
+      command,
+      rawLines,
+      summaryLines,
+      homeDir,
+      ledgerPath
+    });
     return {
       compressed: true,
       failOpen: false,
@@ -544,19 +559,10 @@ export function compressCliOutputFts5Sync({
       recallCommand: `npx burnoff search ${turnId} "<keyword>"`
     };
   } catch (err) {
-    return {
-      compressed: false,
+    return buildUncompressedFts5Result(rawStr, rawLines, rawTokens, turnId, {
       failOpen: true,
-      error: String(err?.message || err),
-      output: rawStr,
-      lineCount: rawLines.length,
-      rawTokens,
-      compressedTokens: rawTokens,
-      tokensSaved: 0,
-      reductionPct: 0,
-      turnId: String(turnId),
-      queryHandle: null
-    };
+      error: String(err?.message || err)
+    });
   } finally {
     try {
       if (db) db.close();

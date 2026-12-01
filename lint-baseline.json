@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "total": 277,
+  "total": 261,
   "rules": {
-    "complexity": 127,
+    "complexity": 119,
     "max-lines": 19,
-    "max-lines-per-function": 79,
+    "max-lines-per-function": 71,
     "no-control-regex": 1,
     "no-regex-spaces": 1,
     "no-unused-vars": 14,

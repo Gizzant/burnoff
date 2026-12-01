@@ -95,104 +95,72 @@ function tryReapStaleLock(lockPath, fsMod, expectedNonce = null) {
   }
 }
 
-/**
- * Executes `fn()` while holding an exclusive `O_EXCL` advisory lockfile at `${targetPath}.lock`.
- * Reaps stale locks via atomic rename+unlink (TOCTOU-safe) and backs off exponentially with jitter.
- */
-export function withFileLockSync(targetPath, fn, options = {}) {
-  if (typeof fn !== 'function') {
-    throw new TypeError('withFileLockSync requires a callback function');
-  }
-  if (!targetPath || typeof targetPath !== 'string') {
-    return fn();
-  }
+/** @param {any} err */
+function isWindowsRetryableLockErr(err) {
+  return process.platform === 'win32' && (err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES');
+}
 
-  const fsMod = options.fsModule || fs;
-  const maxWaitMs = Math.max(50, Number(options.maxWaitMs ?? DEFAULT_MAX_WAIT_MS));
-  const rawStaleMs = Number(options.staleMs ?? options.staleLockAgeMs ?? DEFAULT_STALE_MS);
-  const staleMs = Math.max(MIN_STALE_MS, Number.isFinite(rawStaleMs) ? rawStaleMs : DEFAULT_STALE_MS);
-  const rawHardStaleMs = Number(options.hardStaleMs ?? HARD_STALE_MS);
-  const hardStaleMs = Math.max(
-    staleMs,
-    Number.isFinite(rawHardStaleMs) && rawHardStaleMs > 0 ? rawHardStaleMs : HARD_STALE_MS
-  );
-  const onTimeout = options.onTimeout === 'throw' || options.onTimeout === 'fail-open' ? options.onTimeout : 'skip';
-
-  const resolvedTarget = path.resolve(targetPath);
-  const lockPath = `${resolvedTarget}.lock`;
-  const parentDir = path.dirname(lockPath);
+/** @param {any} fsMod @param {string} lockPath @param {string} payload */
+function tryCreateExclusiveLockFile(fsMod, lockPath, payload) {
+  let fd = null;
   try {
-    fsMod.mkdirSync(parentDir, { recursive: true });
+    fd = fsMod.openSync(lockPath, 'wx');
+    fsMod.writeSync(fd, payload, 0, 'utf8');
+    fsMod.closeSync(fd);
+    return null;
   } catch (err) {
-    noteSuppressed('file-lock:mkdirParent', err);
+    if (fd !== null) {
+      try {
+        fsMod.closeSync(fd);
+      } catch (closeErr) {
+        noteSuppressed('file-lock:closeAbortedFd', closeErr);
+      }
+    }
+    return err;
   }
+}
 
-  const nonce = crypto.randomBytes(8).toString('hex');
-  const payload = JSON.stringify({ pid: process.pid, createdAtMs: Date.now(), nonce });
-  const deadline = Date.now() + maxWaitMs;
-  let acquired = false;
+/** @param {string} lockPath @param {string} payload @param {any} opts */
+function acquireExclusiveLockLoop(
+  lockPath,
+  payload,
+  { fsMod, deadline, staleMs, hardStaleMs, onTimeout, fallbackValue, fn }
+) {
   let attempt = 0;
-
   while (Date.now() <= deadline) {
-    let fd = null;
-    try {
-      fd = fsMod.openSync(lockPath, 'wx');
-      fsMod.writeSync(fd, payload, 0, 'utf8');
-      fsMod.closeSync(fd);
-      fd = null;
-      acquired = true;
-      break;
-    } catch (err) {
-      if (fd !== null) {
-        try {
-          fsMod.closeSync(fd);
-        } catch (closeErr) {
-          noteSuppressed('file-lock:closeAbortedFd', closeErr);
-        }
-      }
-      const isContentionErr =
-        err?.code === 'EEXIST' ||
-        (process.platform === 'win32' && (err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES'));
-      if (!isContentionErr) {
-        if (onTimeout === 'throw') throw err;
-        if (onTimeout === 'fail-open') return fn();
-        return options.fallbackValue !== undefined ? options.fallbackValue : null;
-      }
+    const err = tryCreateExclusiveLockFile(fsMod, lockPath, payload);
+    if (!err) return { acquired: true, hasEarlyReturn: false, earlyReturn: null };
 
-      const info = inspectLockFile(lockPath, staleMs, fsMod, hardStaleMs);
-      if (info.stale) {
-        if (tryReapStaleLock(lockPath, fsMod, info.nonce)) {
-          continue;
-        }
-      }
-
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      const baseDelay = Math.min(50, 2 * 2 ** Math.min(attempt, 6));
-      const jitter = Math.floor(Math.random() * 6);
-      sleepSync(Math.min(remaining, baseDelay + jitter));
-      attempt += 1;
+    const isContentionErr = err?.code === 'EEXIST' || isWindowsRetryableLockErr(err);
+    if (!isContentionErr) {
+      if (onTimeout === 'throw') throw err;
+      return {
+        acquired: false,
+        hasEarlyReturn: true,
+        earlyReturn: onTimeout === 'fail-open' ? fn() : fallbackValue !== undefined ? fallbackValue : null
+      };
     }
+
+    const info = inspectLockFile(lockPath, staleMs, fsMod, hardStaleMs);
+    if (info.stale && tryReapStaleLock(lockPath, fsMod, info.nonce)) continue;
+
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const baseDelay = Math.min(50, 2 * 2 ** Math.min(attempt, 6));
+    sleepSync(Math.min(remaining, baseDelay + Math.floor(Math.random() * 6)));
+    attempt += 1;
   }
+  return { acquired: false, hasEarlyReturn: false, earlyReturn: null };
+}
 
-  if (!acquired) {
-    recordLockTimeout({ targetPath: lockPath, mode: onTimeout });
-    if (onTimeout === 'throw') {
-      throw new Error(`Timed out waiting for file lock: ${lockPath} (${maxWaitMs}ms)`);
-    }
-    if (onTimeout === 'fail-open') {
-      return fn();
-    }
-    return options.fallbackValue !== undefined ? options.fallbackValue : null;
-  }
-
+/** @param {string} lockPath @param {string} nonce @param {any} fsMod @param {number} hardStaleMs */
+function createLockRefresher(lockPath, nonce, fsMod, hardStaleMs) {
   let lastRefreshMs = Date.now();
-  const refreshLock = (force = false) => {
+  return (force = false) => {
     const now = Date.now();
     if (!force && now - lastRefreshMs < hardStaleMs / 3) return false;
     try {
-      const currentRaw = fsMod.readFileSync(lockPath, 'utf8');
-      const current = JSON.parse(currentRaw);
+      const current = JSON.parse(fsMod.readFileSync(lockPath, 'utf8'));
       if (current?.nonce !== nonce) return false;
       const nextPayload = JSON.stringify({ pid: process.pid, createdAtMs: now, nonce });
       const tmpRefresh = `${lockPath}.ref.${process.pid}.${now}.${Math.random().toString(36).slice(2, 6)}`;
@@ -210,71 +178,124 @@ export function withFileLockSync(targetPath, fn, options = {}) {
       return false;
     }
   };
+}
 
-  try {
-    return fn({ refreshLock });
-  } finally {
+/** @param {string} lockPath @param {any} fsMod */
+function readLockFileWithRetry(lockPath, fsMod) {
+  for (let rAttempt = 0; rAttempt < 8; rAttempt += 1) {
     try {
-      let currentRaw = null;
-      for (let rAttempt = 0; rAttempt < 8; rAttempt += 1) {
+      return fsMod.readFileSync(lockPath, 'utf8');
+    } catch (readErr) {
+      if (rAttempt < 7 && isWindowsRetryableLockErr(readErr)) {
+        sleepSync(5);
+        continue;
+      }
+      break;
+    }
+  }
+  return null;
+}
+
+/** @param {string} lockPath @param {string} nonce @param {any} fsMod */
+function releaseExclusiveLock(lockPath, nonce, fsMod) {
+  try {
+    const currentRaw = readLockFileWithRetry(lockPath, fsMod);
+    const current = currentRaw ? JSON.parse(currentRaw) : null;
+    if (current?.nonce !== nonce) return;
+
+    const relPath = `${lockPath}.rel.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+    let released = false;
+    for (let rAttempt = 0; rAttempt < 10; rAttempt += 1) {
+      try {
+        fsMod.renameSync(lockPath, relPath);
+        released = true;
         try {
-          currentRaw = fsMod.readFileSync(lockPath, 'utf8');
+          fsMod.unlinkSync(relPath);
+        } catch (unlinkErr) {
+          noteSuppressed('file-lock:unlinkReleaseTombstone', unlinkErr);
+        }
+        break;
+      } catch (relErr) {
+        if (relErr?.code === 'ENOENT') {
+          released = true;
           break;
-        } catch (readErr) {
-          if (rAttempt < 7 && (readErr?.code === 'EPERM' || readErr?.code === 'EBUSY' || readErr?.code === 'EACCES')) {
+        }
+        if (rAttempt < 9 && isWindowsRetryableLockErr(relErr)) {
+          sleepSync(5);
+          continue;
+        }
+        break;
+      }
+    }
+    if (!released) {
+      for (let uAttempt = 0; uAttempt < 8; uAttempt += 1) {
+        try {
+          fsMod.unlinkSync(lockPath);
+          break;
+        } catch (unlinkErr) {
+          if (uAttempt < 7 && isWindowsRetryableLockErr(unlinkErr)) {
             sleepSync(5);
             continue;
           }
           break;
         }
       }
-      const current = currentRaw ? JSON.parse(currentRaw) : null;
-      if (current?.nonce === nonce) {
-        const relPath = `${lockPath}.rel.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
-        let released = false;
-        for (let rAttempt = 0; rAttempt < 10; rAttempt += 1) {
-          try {
-            fsMod.renameSync(lockPath, relPath);
-            released = true;
-            try {
-              fsMod.unlinkSync(relPath);
-            } catch (unlinkErr) {
-              noteSuppressed('file-lock:unlinkReleaseTombstone', unlinkErr);
-            }
-            break;
-          } catch (relErr) {
-            if (relErr?.code === 'ENOENT') {
-              released = true;
-              break;
-            }
-            if (rAttempt < 9 && (relErr?.code === 'EPERM' || relErr?.code === 'EBUSY' || relErr?.code === 'EACCES')) {
-              sleepSync(5);
-              continue;
-            }
-            break;
-          }
-        }
-        if (!released) {
-          for (let uAttempt = 0; uAttempt < 8; uAttempt += 1) {
-            try {
-              fsMod.unlinkSync(lockPath);
-              break;
-            } catch (unlinkErr) {
-              if (
-                uAttempt < 7 &&
-                (unlinkErr?.code === 'EPERM' || unlinkErr?.code === 'EBUSY' || unlinkErr?.code === 'EACCES')
-              ) {
-                sleepSync(5);
-                continue;
-              }
-              break;
-            }
-          }
-        }
-      }
-    } catch (err) {
-      noteSuppressed('file-lock:releaseCleanup', err);
     }
+  } catch (err) {
+    noteSuppressed('file-lock:releaseCleanup', err);
+  }
+}
+
+/**
+ * Executes `fn()` while holding an exclusive `O_EXCL` advisory lockfile at `${targetPath}.lock`.
+ * Reaps stale locks via atomic rename+unlink (TOCTOU-safe) and backs off exponentially with jitter.
+ */
+export function withFileLockSync(targetPath, fn, options = {}) {
+  if (typeof fn !== 'function') throw new TypeError('withFileLockSync requires a callback function');
+  if (!targetPath || typeof targetPath !== 'string') return fn();
+
+  const fsMod = options.fsModule || fs;
+  const maxWaitMs = Math.max(50, Number(options.maxWaitMs ?? DEFAULT_MAX_WAIT_MS));
+  const rawStaleMs = Number(options.staleMs ?? options.staleLockAgeMs ?? DEFAULT_STALE_MS);
+  const staleMs = Math.max(MIN_STALE_MS, Number.isFinite(rawStaleMs) ? rawStaleMs : DEFAULT_STALE_MS);
+  const rawHardStaleMs = Number(options.hardStaleMs ?? HARD_STALE_MS);
+  const hardStaleMs = Math.max(
+    staleMs,
+    Number.isFinite(rawHardStaleMs) && rawHardStaleMs > 0 ? rawHardStaleMs : HARD_STALE_MS
+  );
+  const onTimeout = options.onTimeout === 'throw' || options.onTimeout === 'fail-open' ? options.onTimeout : 'skip';
+
+  const lockPath = `${path.resolve(targetPath)}.lock`;
+  try {
+    fsMod.mkdirSync(path.dirname(lockPath), { recursive: true });
+  } catch (err) {
+    noteSuppressed('file-lock:mkdirParent', err);
+  }
+
+  const nonce = crypto.randomBytes(8).toString('hex');
+  const payload = JSON.stringify({ pid: process.pid, createdAtMs: Date.now(), nonce });
+  const loopRes = acquireExclusiveLockLoop(lockPath, payload, {
+    fsMod,
+    deadline: Date.now() + maxWaitMs,
+    staleMs,
+    hardStaleMs,
+    onTimeout,
+    fallbackValue: options.fallbackValue,
+    fn
+  });
+  if (loopRes.hasEarlyReturn) return loopRes.earlyReturn;
+  if (!loopRes.acquired) {
+    recordLockTimeout({ targetPath: lockPath, mode: onTimeout });
+    if (onTimeout === 'throw') throw new Error(`Timed out waiting for file lock: ${lockPath} (${maxWaitMs}ms)`);
+    if (onTimeout === 'fail-open') return fn();
+    return options.fallbackValue !== undefined ? options.fallbackValue : null;
+  }
+
+  const refreshLock = createLockRefresher(lockPath, nonce, fsMod, hardStaleMs);
+  try {
+    return fn({ refreshLock });
+  } finally {
+    releaseExclusiveLock(lockPath, nonce, fsMod);
   }
 }
 
