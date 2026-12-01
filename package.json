@@ -50,9 +50,21 @@
   "scripts": {
     "test": "node scripts/run-tests.mjs",
     "test:bench": "node --test test/ipc-daemon-bench.test.mjs",
-    "lint": "eslint src bin hooks scripts",
+    "lint": "eslint src bin hooks scripts test packages/burnoff-proxy",
+    "lint:ratchet": "node scripts/lint-ratchet.mjs",
+    "format": "prettier --write src bin hooks scripts test packages/burnoff-proxy eslint.config.mjs",
+    "format:check": "prettier --check src bin hooks scripts test packages/burnoff-proxy eslint.config.mjs",
+    "typecheck": "tsc -p tsconfig.json",
     "doctor": "node bin/burnoff.mjs doctor",
     "release:check": "node scripts/release.mjs --check",
     "release": "node scripts/release.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.11",
+    "eslint": "^10.16.0",
+    "fast-check": "^4.11.0",
+    "prettier": "^3.10.1",
+    "typescript": "^7.0.2"
   }
 }

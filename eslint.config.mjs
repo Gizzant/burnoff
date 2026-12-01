@@ -1,21 +1,78 @@
+import js from '@eslint/js';
+
+const NODE_GLOBALS = {
+  AbortController: 'readonly',
+  AbortSignal: 'readonly',
+  atob: 'readonly',
+  Blob: 'readonly',
+  btoa: 'readonly',
+  Buffer: 'readonly',
+  clearImmediate: 'readonly',
+  clearInterval: 'readonly',
+  clearTimeout: 'readonly',
+  console: 'readonly',
+  crypto: 'readonly',
+  Event: 'readonly',
+  EventTarget: 'readonly',
+  fetch: 'readonly',
+  File: 'readonly',
+  FormData: 'readonly',
+  globalThis: 'readonly',
+  Headers: 'readonly',
+  Intl: 'readonly',
+  MessageChannel: 'readonly',
+  MessagePort: 'readonly',
+  performance: 'readonly',
+  process: 'readonly',
+  queueMicrotask: 'readonly',
+  ReadableStream: 'readonly',
+  Request: 'readonly',
+  Response: 'readonly',
+  setImmediate: 'readonly',
+  setInterval: 'readonly',
+  setTimeout: 'readonly',
+  structuredClone: 'readonly',
+  TextDecoder: 'readonly',
+  TextEncoder: 'readonly',
+  TransformStream: 'readonly',
+  URL: 'readonly',
+  URLSearchParams: 'readonly',
+  WritableStream: 'readonly'
+};
+
 export default [
   {
     ignores: [
       'node_modules/**',
-      'packages/burnoff-ide/node_modules/**',
-      'packages/burnoff-ide/dist/**',
-      'burnoff_eval/**'
+      'packages/burnoff-ide/**',
+      'burnoff_eval/**',
+      'test/fixtures/**'
     ]
   },
   {
-    files: ['src/**/*.mjs', 'bin/**/*.mjs', 'hooks/**/*.mjs', 'scripts/**/*.mjs'],
+    files: [
+      'src/**/*.mjs',
+      'bin/**/*.mjs',
+      'hooks/**/*.mjs',
+      'scripts/**/*.mjs',
+      'test/**/*.mjs',
+      'packages/burnoff-proxy/**/*.mjs'
+    ],
     languageOptions: {
       ecmaVersion: 2024,
-      sourceType: 'module'
+      sourceType: 'module',
+      globals: NODE_GLOBALS
     },
     rules: {
-      'no-empty': 'warn',
-      'max-lines-per-function': ['warn', { max: 100, skipBlankLines: true, skipComments: true }]
+      ...js.configs.recommended.rules,
+      'no-empty': ['warn', { allowEmptyCatch: false }],
+      'no-unused-vars': [
+        'warn',
+        { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }
+      ],
+      'max-lines-per-function': ['warn', { max: 100, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 800, skipBlankLines: true, skipComments: true }],
+      complexity: ['warn', 25]
     }
   }
 ];
