@@ -113,9 +113,9 @@ function runWorkloadLoopBreakFts5(wsDir, homeDir, coldPer1M, inputPer1M) {
     { cwd: wsDir, homeDir }
   );
   const perPostSavedTokens = Math.max(0, postRawTokens - postOutTokens);
-  // Breaking attempt #4 avoids another wasted turn (assumed ~18,000-tok turn replay avoided)
-  const avoidedRetryReplayTokens = breakerTrip.exitCode === 2 || breakerTrip.verdict?.triggered ? 18_000 : 0;
-  const savedTokens = perPostSavedTokens * 3 + avoidedRetryReplayTokens;
+  // Breaking attempt #4 avoids an assumed ~18,000-tok turn replay; kept separate from measured savings totals.
+  const assumedRetryReplayAvoidedTokens = breakerTrip.exitCode === 2 || breakerTrip.verdict?.triggered ? 18_000 : 0;
+  const savedTokens = perPostSavedTokens * 3;
   return {
     id: 'W2_LOOP_BREAK_FTS5',
     name: '3x failing test loop + PostToolUse offload (DET-04)',
@@ -126,6 +126,7 @@ function runWorkloadLoopBreakFts5(wsDir, homeDir, coldPer1M, inputPer1M) {
     breakerTrippedOnAttempt4: breakerTrip.verdict?.triggered === true,
     breakerDecision: breakerTrip.verdict?.decision || 'none',
     savedTokens,
+    assumedRetryReplayAvoidedTokens,
     coldUsdSaved: usdFromTokens(savedTokens, coldPer1M),
     cachedAmortizedUsdSaved: usdFromTokens(savedTokens, inputPer1M * CACHE_DISCOUNT_MULTIPLIER),
     outcome:
@@ -263,7 +264,7 @@ export async function runSavingsBenchmarks() {
 
 export function formatSavingsReport(res) {
   const lines = [
-    `Burnoff Reproducible Savings Benchmark (ref rate: ${res.modelReference} @ $${res.inputPer1M}/1M uncached, ${res.cacheDiscountMultiplier}x cache-read weight)`,
+    `Burnoff Synthetic Savings Scenario (offline test fixtures; ref rate: ${res.modelReference} @ $${res.inputPer1M}/1M uncached, ${res.cacheDiscountMultiplier}x cache-read weight)`,
     '',
     '| Workload | Tokens Saved | Uncached USD | 0.27x Cache USD | Outcome |',
     '| :--- | ---: | ---: | ---: | :--- |'
@@ -274,7 +275,7 @@ export function formatSavingsReport(res) {
     );
   }
   lines.push(
-    `| **Total (single session pass)** | **${res.totals.savedTokens.toLocaleString('en-US')}** | **$${res.totals.coldUsdSaved.toFixed(4)}** | **$${res.totals.cachedAmortizedUsdSaved.toFixed(4)}** | **4/4 deterministic** |`
+    `| **Total (measured synthetic pass; retry-replay assumption excluded)** | **${res.totals.savedTokens.toLocaleString('en-US')}** | **$${res.totals.coldUsdSaved.toFixed(4)}** | **$${res.totals.cachedAmortizedUsdSaved.toFixed(4)}** | **4/4 deterministic** |`
   );
   return lines.join('\n');
 }

@@ -254,6 +254,14 @@ test('Release script parity check and PR gate repo-local fallback stay enforced'
   assert.match(prGateYml, /if \[ -f bin\/burnoff\.mjs \]; then/);
   assert.match(prGateYml, /node bin\/burnoff\.mjs pr-cost/);
   assert.match(prGateYml, /node bin\/burnoff\.mjs ci-gate/);
+
+  const relSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'release.mjs'), 'utf8');
+  assert.match(relSrc, /verifyReleaseQualityGates/);
+  assert.match(relSrc, /lint:ratchet/);
+  assert.match(relSrc, /lint:filenames/);
+  assert.match(relSrc, /typecheck/);
+  assert.match(relSrc, /generate-rules-doc\.mjs/);
+  assert.match(relSrc, /golden-verdicts\.test\.mjs/);
 });
 
 test('BUG-37: release.mjs verifies per-version endpoint + gitHead and fails closed', async () => {

@@ -79,7 +79,7 @@ Hooks run locally with a **warm workspace IPC daemon enabled by default** (`BURN
 | `PostToolUse` inline `pytest` filter | `<4 KB` inline compression | **`2,343 B -> 154 B`** | Preserves `FAILED` / tracebacks verbatim ([`cli-output-filters.mjs`](src/guards/cli-output-filters.mjs)) |
 | Synthetic fixture replay (`bench-savings.mjs`) | Synthetic offline test fixtures (not live usage) | **Deterministic fixture check** | `node scripts/bench-savings.mjs` ([`bench/evidence/`](bench/evidence/README.md)) |
 
-> **Honest Measurement & Threat-Model Caveat:** Inline token estimates use `bytes / 4` (±20–40% margin on dense code/JSON); `burnoff audit` and `burnoff pr-cost` read exact provider usage tokens whenever present and mark unrecognized models as `$0 (unpriced)` without fabricating rates. `DET-01`/`DET-02` are deterministic cooperative guardrails against accidental agent mistakes—static command inspection is not an OS sandbox against intentional evasion (`eval`, shell variable indirection, or symlinks).
+> **Honest Measurement & Threat-Model Caveat:** Inline token estimates use `bytes / 4` (±20–40% margin on dense code/JSON); `burnoff audit` and `burnoff pr-cost` read exact provider usage tokens whenever present and mark unrecognized models as `$0 (unpriced)` without fabricating rates. Burnoff guards against accidental agent mistakes (`DET-01`/`DET-02`), not intentional adversaries—pair it with your client's OS sandbox.
 
 ## How Burnoff Compares
 

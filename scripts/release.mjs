@@ -327,88 +327,59 @@ export async function verifyPublishedOnNpm(
   };
 }
 
-async function runCli() {
-  const argv = process.argv.slice(2);
+export function verifyReleaseQualityGates(repoRoot = REPO_ROOT) {
+  const gates = [
+    { label: 'lint:ratchet', run: () => runNpm(['run', 'lint:ratchet'], { cwd: repoRoot }) },
+    { label: 'lint:filenames', run: () => runNpm(['run', 'lint:filenames'], { cwd: repoRoot }) },
+    { label: 'typecheck', run: () => runNpm(['run', 'typecheck'], { cwd: repoRoot }) },
+    {
+      label: 'docs:rules:check',
+      run: () => runCmd(process.execPath, ['scripts/generate-rules-doc.mjs', '--check'], { cwd: repoRoot })
+    },
+    {
+      label: 'golden-snapshot',
+      run: () => runCmd(process.execPath, ['--test', 'test/golden-verdicts.test.mjs'], { cwd: repoRoot })
+    }
+  ];
+  const errors = [];
+  for (const gate of gates) {
+    const res = gate.run();
+    if (res.status !== 0) {
+      const detail = String(res.stderr || res.stdout || '')
+        .trim()
+        .split(/\r?\n/)
+        .slice(-3)
+        .join(' | ');
+      errors.push(`${gate.label} failed (exit ${res.status})${detail ? `: ${detail}` : ''}`);
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+function handleBumpFlag(argv) {
   const bumpIdx = argv.indexOf('--bump');
-  if (bumpIdx !== -1) {
-    const target = argv[bumpIdx + 1];
-    if (!target) {
-      process.stderr.write('Usage: node scripts/release.mjs --bump <X.Y.Z>\n');
-      process.exit(1);
-    }
-    const updated = bumpVersionPins(REPO_ROOT, target);
-    process.stdout.write(
-      `Updated version pins to ${target} (${updated.length} files): ${updated.join(', ') || 'already up to date'}\n`
-    );
-    process.exit(0);
+  if (bumpIdx === -1) return false;
+  const target = argv[bumpIdx + 1];
+  if (!target) {
+    process.stderr.write('Usage: node scripts/release.mjs --bump <X.Y.Z>\n');
+    process.exit(1);
   }
+  const updated = bumpVersionPins(REPO_ROOT, target);
+  process.stdout.write(
+    `Updated version pins to ${target} (${updated.length} files): ${updated.join(', ') || 'already up to date'}\n`
+  );
+  process.exit(0);
+}
 
-  const checkOnly = argv.includes('--check');
-  const dryRun = argv.includes('--dry-run');
-  let otp = null;
+function parseOtpFlag(argv) {
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i].startsWith('--otp=')) {
-      otp = argv[i].slice('--otp='.length).trim();
-    } else if (argv[i] === '--otp' && argv[i + 1]) {
-      otp = String(argv[i + 1]).trim();
-      i += 1;
-    }
+    if (argv[i].startsWith('--otp=')) return argv[i].slice('--otp='.length).trim();
+    if (argv[i] === '--otp' && argv[i + 1]) return String(argv[i + 1]).trim();
   }
-  const parity = verifyReleaseParity(REPO_ROOT);
-  if (!parity.ok) {
-    for (const err of parity.errors) {
-      process.stderr.write(`Release parity error: ${err}\n`);
-    }
-    process.exit(1);
-  }
-  if (checkOnly) {
-    process.stdout.write(`Release parity OK for v${parity.version} (all 9 pins + hooks + CHANGELOG verified).\n`);
-    process.exit(0);
-  }
+  return null;
+}
 
-  const tag = `v${parity.version}`;
-  const trackedStatus = runCmd('git', ['status', '--porcelain', '--untracked-files=no']);
-  if (trackedStatus.status !== 0 || String(trackedStatus.stdout || '').trim() !== '') {
-    process.stderr.write(
-      `Release aborted: tracked working tree is dirty. Commit changes before releasing ${tag}.\n${trackedStatus.stdout || ''}`
-    );
-    process.exit(1);
-  }
-
-  const localTag = runCmd('git', ['rev-parse', '-q', '--verify', `refs/tags/${tag}`]);
-  if (localTag.status === 0) {
-    process.stderr.write(
-      `Release aborted: git tag ${tag} already exists locally (tags are immutable per CONTRIBUTING.md).\n`
-    );
-    process.exit(1);
-  }
-
-  process.stdout.write(`[1/5] Running full test suite for ${tag}...\n`);
-  if (runNpm(['test'], { inherit: true }).status !== 0) {
-    process.stderr.write('Release aborted: npm test failed.\n');
-    process.exit(1);
-  }
-
-  process.stdout.write(`[2/5] Verifying npm pack --dry-run...\n`);
-  if (runNpm(['pack', '--dry-run'], { inherit: true }).status !== 0) {
-    process.stderr.write('Release aborted: npm pack --dry-run failed.\n');
-    process.exit(1);
-  }
-
-  if (dryRun) {
-    process.stdout.write(`Release preflight OK for ${tag} [DRY RUN].\n`);
-    process.exit(0);
-  }
-
-  const headRes = runCmd('git', ['rev-parse', 'HEAD']);
-  const headSha = headRes.status === 0 ? String(headRes.stdout || '').trim() : '';
-  if (!headSha) {
-    process.stderr.write('Release aborted: unable to resolve git HEAD SHA.\n');
-    process.exit(1);
-  }
-
-  // Publish to npm BEFORE creating/pushing git tag so origin/main never references an unpublished version.
-  process.stdout.write(`[3/5] Publishing burnoff@${parity.version} to npm (HEAD ${headSha.slice(0, 12)})...\n`);
+async function ensurePublishedAndVerified(parity, otp, headSha) {
   const preCheck = await fetchPublishedVersionMeta(parity.version);
   if (preCheck.ok && preCheck.version === parity.version) {
     if (preCheck.gitHead !== headSha) {
@@ -422,41 +393,32 @@ async function runCli() {
     process.stdout.write(
       `  burnoff@${parity.version} is already live on npm with matching gitHead (${headSha.slice(0, 12)}).\n`
     );
-  } else {
-    const publishArgs = otp ? ['publish', `--otp=${otp}`] : ['publish'];
-    if (runNpm(publishArgs, { inherit: true }).status !== 0) {
-      process.stderr.write(
-        'Release aborted: npm publish failed (no git tag created and main was not pushed). Re-run with `npm run release -- --otp=<code>`.\n'
-      );
-      process.exit(1);
-    }
-    const verification = await verifyPublishedOnNpm(parity.version, headSha);
-    if (!verification.ok) {
-      process.stderr.write(
-        `Release aborted: could not verify burnoff@${parity.version} on npm for HEAD ${headSha} ` +
-          `(${verification.reason}: ${verification.error}). No git tag created and main was not pushed.\n`
-      );
-      process.exit(1);
-    }
-    process.stdout.write(
-      `  Verified burnoff@${parity.version} on npm (gitHead ${verification.gitHead.slice(0, 12)}, attempt ${verification.attempts}).\n`
+    return;
+  }
+  const publishArgs = otp ? ['publish', `--otp=${otp}`] : ['publish'];
+  if (runNpm(publishArgs, { inherit: true }).status !== 0) {
+    process.stderr.write(
+      'Release aborted: npm publish failed (no git tag created and main was not pushed). Re-run with `npm run release -- --otp=<code>`.\n'
     );
-  }
-
-  process.stdout.write(`[4/5] Creating annotated tag ${tag} and pushing HEAD + tag to origin...\n`);
-  if (runCmd('git', ['tag', '-a', tag, '-m', `Release ${tag}`], { inherit: true }).status !== 0) {
-    process.stderr.write(`Release error: failed to create git tag ${tag}.\n`);
     process.exit(1);
   }
-  if (runCmd('git', ['push', 'origin', 'HEAD:main', '--follow-tags'], { inherit: true }).status !== 0) {
-    process.stderr.write(`Release error: failed to push main and ${tag} to origin.\n`);
+  const verification = await verifyPublishedOnNpm(parity.version, headSha);
+  if (!verification.ok) {
+    process.stderr.write(
+      `Release aborted: could not verify burnoff@${parity.version} on npm for HEAD ${headSha} ` +
+        `(${verification.reason}: ${verification.error}). No git tag created and main was not pushed.\n`
+    );
     process.exit(1);
   }
+  process.stdout.write(
+    `  Verified burnoff@${parity.version} on npm (gitHead ${verification.gitHead.slice(0, 12)}, attempt ${verification.attempts}).\n`
+  );
+}
 
-  process.stdout.write(`[5/5] Creating GitHub Release ${tag}...\n`);
-  const tmpNotes = path.join(os.tmpdir(), `burnoff-release-notes-${parity.version}.md`);
+function createGithubRelease(tag, section) {
+  const tmpNotes = path.join(os.tmpdir(), `burnoff-release-notes-${tag}.md`);
   try {
-    fs.writeFileSync(tmpNotes, parity.section + '\n', 'utf8');
+    fs.writeFileSync(tmpNotes, section + '\n', 'utf8');
     const ghView = runCmd('gh', ['release', 'view', tag]);
     if (ghView.status !== 0) {
       const ghCreate = runCmd('gh', ['release', 'create', tag, '--title', tag, '--notes-file', tmpNotes], {
@@ -474,7 +436,89 @@ async function runCli() {
       noteSuppressed('scripts:release_unlink_tmp_notes', err);
     }
   }
+}
 
+async function runCli() {
+  const argv = process.argv.slice(2);
+  handleBumpFlag(argv);
+
+  const checkOnly = argv.includes('--check');
+  const parityOnly = argv.includes('--parity-only');
+  const dryRun = argv.includes('--dry-run');
+  const otp = parseOtpFlag(argv);
+
+  const parity = verifyReleaseParity(REPO_ROOT);
+  if (!parity.ok) {
+    for (const err of parity.errors) process.stderr.write(`Release parity error: ${err}\n`);
+    process.exit(1);
+  }
+  if (!parityOnly) {
+    const gates = verifyReleaseQualityGates(REPO_ROOT);
+    if (!gates.ok) {
+      for (const err of gates.errors) process.stderr.write(`Release gate error: ${err}\n`);
+      process.exit(1);
+    }
+  }
+  if (checkOnly) {
+    process.stdout.write(
+      `Release parity OK for v${parity.version} (all 9 pins + hooks + CHANGELOG + lint/typecheck/golden verified).\n`
+    );
+    process.exit(0);
+  }
+
+  const tag = `v${parity.version}`;
+  const trackedStatus = runCmd('git', ['status', '--porcelain', '--untracked-files=no']);
+  if (trackedStatus.status !== 0 || String(trackedStatus.stdout || '').trim() !== '') {
+    process.stderr.write(
+      `Release aborted: tracked working tree is dirty. Commit changes before releasing ${tag}.\n${trackedStatus.stdout || ''}`
+    );
+    process.exit(1);
+  }
+  if (runCmd('git', ['rev-parse', '-q', '--verify', `refs/tags/${tag}`]).status === 0) {
+    process.stderr.write(
+      `Release aborted: git tag ${tag} already exists locally (tags are immutable per CONTRIBUTING.md).\n`
+    );
+    process.exit(1);
+  }
+
+  process.stdout.write(`[1/5] Running full test suite for ${tag}...\n`);
+  if (runNpm(['test'], { inherit: true }).status !== 0) {
+    process.stderr.write('Release aborted: npm test failed.\n');
+    process.exit(1);
+  }
+  process.stdout.write(`[2/5] Verifying npm pack --dry-run...\n`);
+  if (runNpm(['pack', '--dry-run'], { inherit: true }).status !== 0) {
+    process.stderr.write('Release aborted: npm pack --dry-run failed.\n');
+    process.exit(1);
+  }
+  if (dryRun) {
+    process.stdout.write(`Release preflight OK for ${tag} [DRY RUN].\n`);
+    process.exit(0);
+  }
+
+  const headRes = runCmd('git', ['rev-parse', 'HEAD']);
+  const headSha = headRes.status === 0 ? String(headRes.stdout || '').trim() : '';
+  if (!headSha) {
+    process.stderr.write('Release aborted: unable to resolve git HEAD SHA.\n');
+    process.exit(1);
+  }
+
+  // Publish to npm BEFORE creating/pushing git tag so origin/main never references an unpublished version.
+  process.stdout.write(`[3/5] Publishing burnoff@${parity.version} to npm (HEAD ${headSha.slice(0, 12)})...\n`);
+  await ensurePublishedAndVerified(parity, otp, headSha);
+
+  process.stdout.write(`[4/5] Creating annotated tag ${tag} and pushing HEAD + tag to origin...\n`);
+  if (runCmd('git', ['tag', '-a', tag, '-m', `Release ${tag}`], { inherit: true }).status !== 0) {
+    process.stderr.write(`Release error: failed to create git tag ${tag}.\n`);
+    process.exit(1);
+  }
+  if (runCmd('git', ['push', 'origin', 'HEAD:main', '--follow-tags'], { inherit: true }).status !== 0) {
+    process.stderr.write(`Release error: failed to push main and ${tag} to origin.\n`);
+    process.exit(1);
+  }
+
+  process.stdout.write(`[5/5] Creating GitHub Release ${tag}...\n`);
+  createGithubRelease(tag, parity.section);
   process.stdout.write(`Released burnoff@${parity.version} (${tag}) across npm, git tag, and GitHub Releases.\n`);
 }
 

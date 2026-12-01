@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "total": 211,
+  "total": 210,
   "rules": {
-    "complexity": 112,
+    "complexity": 111,
     "max-lines": 18,
     "max-lines-per-function": 32,
     "no-control-regex": 1,

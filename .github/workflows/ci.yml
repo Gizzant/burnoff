@@ -58,3 +58,33 @@ jobs:
 
       - name: Verify live multi-OS hook execution (HOOKS-FIRE)
         run: node scripts/verify-hooks-fire.mjs
+
+  pr-size:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
+      - name: Check 600-line PR soft cap
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const out = execFileSync("git", ["diff", "--numstat", process.env.BASE_SHA + "..." + process.env.HEAD_SHA], { encoding: "utf8" });
+            const ignore = /^(?:test\/fixtures\/|docs\/RULES\.md$|lint-baseline\.json$|package-lock\.json$|CHANGELOG\.md$)/;
+            let changed = 0;
+            for (const line of out.split(/\r?\n/)) {
+              const [add, del, file] = line.split("\t");
+              if (!file || ignore.test(file)) continue;
+              changed += (Number(add) || 0) + (Number(del) || 0);
+            }
+            console.log(`Non-generated PR diff size: ${changed} changed lines (soft cap: 600).`);
+            if (changed > 600) {
+              console.log(`::warning::PR changes ${changed} lines outside fixtures/generated files (soft cap: 600). Consider splitting into smaller PRs.`);
+            }
+          '
