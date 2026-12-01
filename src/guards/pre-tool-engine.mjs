@@ -839,26 +839,44 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
   let sightseeingMode = false;
   let discoveryCallsTotal = Number(priorSnap?.discoveryCallsTotal || 0);
   let discoveryCallsSinceLastMutation = Number(priorSnap?.discoveryCallsSinceLastMutation || 0);
+  let discoveryDelta = 0;
+  let resetDiscoveryStreak = false;
   let mutationCallsTotal = Number(priorSnap?.mutationCallsTotal || 0);
+  let mutationDelta = 0;
   const priorEditedFiles = Array.isArray(priorSnap?.editedFiles) ? [...priorSnap.editedFiles] : [];
   let editedFiles = [...priorEditedFiles];
+  let newEditedFile = null;
   let imageReadCount = Number(priorSnap?.imageReadCount || 0);
+  let imageDelta = 0;
   let pdfReadCount = Number(priorSnap?.pdfReadCount || 0);
+  let pdfDelta = 0;
   let mediaReadCount = Number(priorSnap?.mediaReadCount ?? priorSnap?.imageReadCount ?? 0);
+  let mediaDelta = 0;
   let mediaReadTotalBytes = Number(priorSnap?.mediaReadTotalBytes || 0);
+  let mediaBytesDelta = 0;
   let trivialEditStreak = Number(priorSnap?.trivialEditStreak || 0);
+  let trivialEditDelta = 0;
+  let trivialEditReset = false;
   let nonMcpTurnCount = Number(priorSnap?.nonMcpTurnCount || 0);
+  let nonMcpDelta = 0;
+  let resetNonMcp = false;
   let mcpCallsTotal = Number(priorSnap?.mcpCallsTotal || 0);
+  let mcpDelta = 0;
   let lastMcpIdleWarnTurn = Number(priorSnap?.lastMcpIdleWarnTurn || 0);
   let lastDet15WarnCount = Number(priorSnap?.lastDet15WarnCount || 0);
   let serialSingleReadStreak = Number(priorSnap?.serialSingleReadStreak || 0);
+  let serialDelta = 0;
+  let resetSerial = false;
   let lastSerialReadTailKey = String(priorSnap?.lastSerialReadTailKey || '');
   let det19WarnedCommitTs = priorSnap?.det19WarnedCommitTs ?? null;
   let cmdRerunTracker = priorSnap?.cmdRerunTracker || null;
   let sleepPollStreak = Number(priorSnap?.sleepPollStreak || 0);
   let lastSleepPollWarnCount = Number(priorSnap?.lastSleepPollWarnCount || 0);
+  let rerunTrackerTouched = false;
+  let pollTrackerTouched = false;
 
   if (isDiscoveryTool) {
+    discoveryDelta = 1;
     discoveryCallsTotal += 1;
     discoveryCallsSinceLastMutation += 1;
     if (!isSubagent && canonical.transcriptPath) {
@@ -871,9 +889,11 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
         );
         if (tailMeta.toolCallCount >= 2) {
           serialSingleReadStreak = 0;
+          resetSerial = true;
           lastSerialReadTailKey = tailKey;
         } else if (tailMeta.toolCallCount === 1 && Number(tailMeta.totalPromptTokens || 0) >= 50_000) {
           if (!tailKey || tailKey !== lastSerialReadTailKey) {
+            serialDelta = 1;
             serialSingleReadStreak += 1;
             if (tailKey) lastSerialReadTailKey = tailKey;
           }
@@ -882,9 +902,13 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     }
   } else if (isMutationTool) {
     discoveryCallsSinceLastMutation = 0;
+    resetDiscoveryStreak = true;
     serialSingleReadStreak = 0;
+    resetSerial = true;
+    mutationDelta = 1;
     mutationCallsTotal += 1;
     if (normRelTarget && !editedFiles.includes(normRelTarget)) {
+      newEditedFile = normRelTarget;
       editedFiles = [...editedFiles, normRelTarget].slice(-32);
     }
   }
@@ -934,9 +958,15 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       1024 * 1024,
       Number(options.mediaEvictionMaxBytes ?? guardsCfg.mediaEvictionMaxBytes ?? 15 * 1024 * 1024)
     );
+    mediaDelta = 1;
     mediaReadCount += 1;
-    if (isRasterImageRead) imageReadCount += 1;
-    else pdfReadCount += 1;
+    if (isRasterImageRead) {
+      imageDelta = 1;
+      imageReadCount += 1;
+    } else {
+      pdfDelta = 1;
+      pdfReadCount += 1;
+    }
 
     let mediaBytes = 0;
     let statFound = false;
@@ -952,6 +982,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     if (!statFound) {
       mediaBytes = Math.max(0, Number(event.mediaBytes ?? tIn.mediaBytes ?? 0) || 0);
     }
+    mediaBytesDelta = mediaBytes;
     mediaReadTotalBytes += mediaBytes;
 
     if (mediaReadCount >= mediaEvictionMaxCount || mediaReadTotalBytes >= mediaEvictionMaxBytes) {
@@ -1020,8 +1051,10 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
   const changedLines = isMutationTool ? countChangedLinesForEdit(toolName, tIn) : 0;
   if (isMutationTool && rawPath && !isRulesOrMcpTarget) {
     if (changedLines > 0 && changedLines <= 5) {
+      trivialEditDelta = 1;
       trivialEditStreak += 1;
     } else if (changedLines > 5) {
+      trivialEditReset = true;
       trivialEditStreak = 0;
     }
 
@@ -1137,6 +1170,8 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     cmdRerunTracker = null;
     sleepPollStreak = 0;
     lastSleepPollWarnCount = 0;
+    rerunTrackerTouched = true;
+    pollTrackerTouched = true;
   } else if (isShellInvocation && command && !isSubagent) {
     const cmdEval = evaluateRepeatedCommandFilter({
       command,
@@ -1144,6 +1179,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
       threshold: options.cmdRefilterThreshold ?? guardsCfg.cmdRefilterThreshold
     });
     cmdRerunTracker = cmdEval.nextTracker;
+    rerunTrackerTouched = true;
     if (cmdEval.finding) {
       advisoryNotice = appendAdvisory(advisoryNotice, cmdEval.finding);
     }
@@ -1156,6 +1192,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     });
     sleepPollStreak = pollEval.nextSleepPollStreak;
     lastSleepPollWarnCount = pollEval.nextLastSleepPollWarnCount;
+    pollTrackerTouched = true;
     for (const finding of pollEval.findings) {
       advisoryNotice = appendAdvisory(advisoryNotice, finding);
     }
@@ -1168,8 +1205,9 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
     homeDir: options.homeDir,
     effectiveTtlMs,
     nowMs: telemetryNowMs,
-    explicitModel: explicitEventModel,
-    explicitEffort,
+    explicitModel: isSubagent ? '' : explicitEventModel,
+    explicitEffort: isSubagent ? '' : explicitEffort,
+    isSubagent,
     env: options.env
   });
   for (const finding of prefixEval.findings) {
@@ -1184,9 +1222,12 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
 
   // BO-MCP-11: Idle MCP schema bloat runtime counter
   if (isMcpTool) {
+    mcpDelta = 1;
     mcpCallsTotal += 1;
+    resetNonMcp = true;
     nonMcpTurnCount = 0;
   } else {
+    nonMcpDelta = 1;
     nonMcpTurnCount += 1;
     if (
       shouldPersistState &&
@@ -1235,33 +1276,50 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
               [subagentToolUseId, telemetryNowMs]
             ]);
           }
+          const curEditedFiles = Array.isArray(base.editedFiles) ? [...base.editedFiles] : [];
+          const nextEditedFiles =
+            newEditedFile && !curEditedFiles.includes(newEditedFile)
+              ? [...curEditedFiles, newEditedFile].slice(-32)
+              : curEditedFiles;
+          const nextPrefixPatch = prefixEval.nextStatePatch ? { ...prefixEval.nextStatePatch } : {};
+          if (isSubagent) {
+            delete nextPrefixPatch.recentModels;
+          }
           return {
             ...base,
-            ...prefixEval.nextStatePatch,
+            ...nextPrefixPatch,
             schemaVersion: '1.0.0',
             sessionId,
-            discoveryCallsTotal,
-            discoveryCallsSinceLastMutation,
-            mutationCallsTotal,
-            editedFiles,
-            imageReadCount,
-            pdfReadCount,
-            mediaReadCount,
-            mediaReadTotalBytes,
-            trivialEditStreak,
-            nonMcpTurnCount,
-            mcpCallsTotal,
-            lastMcpIdleWarnTurn,
-            lastDet15WarnCount,
-            serialSingleReadStreak,
-            cmdRerunTracker,
-            sleepPollStreak,
-            lastSleepPollWarnCount,
+            discoveryCallsTotal: Number(base.discoveryCallsTotal || 0) + discoveryDelta,
+            discoveryCallsSinceLastMutation: resetDiscoveryStreak
+              ? 0
+              : Number(base.discoveryCallsSinceLastMutation || 0) + discoveryDelta,
+            mutationCallsTotal: Number(base.mutationCallsTotal || 0) + mutationDelta,
+            editedFiles: nextEditedFiles,
+            imageReadCount: Number(base.imageReadCount || 0) + imageDelta,
+            pdfReadCount: Number(base.pdfReadCount || 0) + pdfDelta,
+            mediaReadCount: Number(base.mediaReadCount ?? base.imageReadCount ?? 0) + mediaDelta,
+            mediaReadTotalBytes: Number(base.mediaReadTotalBytes || 0) + mediaBytesDelta,
+            trivialEditStreak: trivialEditReset
+              ? 0
+              : Number(base.trivialEditStreak || 0) + trivialEditDelta,
+            nonMcpTurnCount: resetNonMcp ? 0 : Number(base.nonMcpTurnCount || 0) + nonMcpDelta,
+            mcpCallsTotal: Number(base.mcpCallsTotal || 0) + mcpDelta,
+            lastMcpIdleWarnTurn: Math.max(Number(base.lastMcpIdleWarnTurn || 0), lastMcpIdleWarnTurn),
+            lastDet15WarnCount: Math.max(Number(base.lastDet15WarnCount || 0), lastDet15WarnCount),
+            serialSingleReadStreak: resetSerial
+              ? 0
+              : Math.max(0, Number(base.serialSingleReadStreak || 0) + serialDelta),
+            cmdRerunTracker: rerunTrackerTouched ? cmdRerunTracker : (base.cmdRerunTracker ?? null),
+            sleepPollStreak: pollTrackerTouched ? sleepPollStreak : Number(base.sleepPollStreak || 0),
+            lastSleepPollWarnCount: pollTrackerTouched
+              ? lastSleepPollWarnCount
+              : Number(base.lastSleepPollWarnCount || 0),
             ...(lastSerialReadTailKey ? { lastSerialReadTailKey } : {}),
             ...(det19WarnedCommitTs !== null ? { det19WarnedCommitTs } : {}),
             ...(observedTtlTier || event.cacheTtlTier ? { cacheTtlTier: ttlTier } : {}),
-            ...(explicitEventModel ? { lastModel: explicitEventModel } : {}),
-            ...(explicitEffort ? { lastEffort: explicitEffort } : {}),
+            ...(!isSubagent && explicitEventModel ? { lastModel: explicitEventModel } : {}),
+            ...(!isSubagent && explicitEffort ? { lastEffort: explicitEffort } : {}),
             ...(isSubagentDispatchTool
               ? {
                   lastSubagentSpawnAtMs: telemetryNowMs,

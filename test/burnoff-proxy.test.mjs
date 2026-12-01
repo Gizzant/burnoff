@@ -222,3 +222,141 @@ test('burnoff-proxy strips transfer-encoding and sets exact content-length on ch
     await new Promise((resolve) => upstream.close(resolve));
   }
 });
+
+test('burnoff-proxy handles Anthropic array-form tool_result, ignores unrecognized prose, enforces body cap, and aborts cleanly', async () => {
+  const noisyPytest = [
+    'collected 45 items',
+    ...Array.from({ length: 45 }, (_, i) => `tests/test_arr_${i}.py::test_fn_${i} PASSED`),
+    'FAILED tests/test_arr.py::test_boom - AssertionError: fail'
+  ].join('\n');
+  const unknownProse = Array.from({ length: 40 }, (_, i) => `prose status line ${i}: regular text without errors`).join('\n');
+
+  const history = new Map();
+  const turn1 = {
+    model: 'claude-sonnet-5-5',
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'tu_arr', content: [{ type: 'text', text: noisyPytest }] },
+          { type: 'tool_result', tool_use_id: 'tu_prose', content: unknownProse }
+        ]
+      }
+    ]
+  };
+  const r1 = transformProxyRequestBody(turn1, { compressedHistory: history });
+  assert.equal(r1.compressedBlocks, 1);
+  assert.ok(r1.body.messages[0].content[0].content[0].text.length < noisyPytest.length);
+  assert.equal(r1.body.messages[0].content[1].content, unknownProse);
+
+  // Turn 2 replays array-form compression identically
+  const turn2 = {
+    model: 'claude-sonnet-5-5',
+    messages: [
+      ...turn1.messages,
+      { role: 'assistant', content: [{ type: 'text', text: 'Next check' }] },
+      { role: 'user', content: [{ type: 'text', text: 'Continue' }] }
+    ]
+  };
+  const r2 = transformProxyRequestBody(turn2, { compressedHistory: history });
+  assert.equal(r2.replayedBlocks, 1);
+  assert.equal(
+    r2.body.messages[0].content[0].content[0].text,
+    r1.body.messages[0].content[0].content[0].text
+  );
+
+  // 413 payload limit + post-header upstream error handling (no appended JSON)
+  let dropUpstreamSocket = false;
+  let upstreamAborted = false;
+  const upstream = http.createServer((req, res) => {
+    req.on('aborted', () => {
+      upstreamAborted = true;
+    });
+    res.on('close', () => {
+      if (!res.writableEnded) upstreamAborted = true;
+    });
+    if (dropUpstreamSocket) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('data: hello\n\n');
+      setTimeout(() => req.socket?.destroy(), 15);
+      return;
+    }
+    req.resume();
+  });
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const upPort = upstream.address().port;
+  const proxy = createBurnoffProxyServer({
+    targetUrl: `http://127.0.0.1:${upPort}`,
+    maxBodyBytes: 256
+  });
+  await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+  const proxyPort = proxy.address().port;
+
+  try {
+    const bigResp = await fetch(`http://127.0.0.1:${proxyPort}/v1/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pad: 'x'.repeat(512) })
+    });
+    assert.equal(bigResp.status, 413);
+    const bigJson = await bigResp.json();
+    assert.equal(bigJson.error, 'burnoff_proxy_payload_too_large');
+
+    // Client disconnect destroys upstream request cleanly
+    await new Promise((resolve) => {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: proxyPort,
+          path: '/v1/messages',
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Content-Length': '2' }
+        },
+        (res) => {
+          res.on('error', () => {});
+          res.resume();
+        }
+      );
+      req.on('error', () => {});
+      req.end('{}');
+      setTimeout(() => {
+        req.destroy();
+        setTimeout(resolve, 60);
+      }, 25);
+    });
+    assert.equal(upstreamAborted, true);
+
+    // Post-header upstream error closes without appending JSON error body
+    dropUpstreamSocket = true;
+    const partialText = await new Promise((resolve) => {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: proxyPort,
+          path: '/v1/messages',
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Content-Length': '2' }
+        },
+        (res) => {
+          let buf = '';
+          let settled = false;
+          const done = () => {
+            if (settled) return;
+            settled = true;
+            resolve(buf);
+          };
+          res.on('data', (d) => { buf += d.toString('utf8'); });
+          res.on('end', done);
+          res.on('error', done);
+          res.on('close', done);
+        }
+      );
+      req.on('error', () => resolve(''));
+      req.end('{}');
+    });
+    assert.equal(/burnoff_proxy_upstream_error/.test(partialText), false);
+  } finally {
+    await new Promise((resolve) => proxy.close(resolve));
+    await new Promise((resolve) => upstream.close(resolve));
+  }
+});

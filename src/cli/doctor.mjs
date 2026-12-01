@@ -16,7 +16,8 @@ import {
   hasNativeNodeSqlite,
   getHomeDir,
   getBurnoffHomeDir,
-  getBurnoffCacheDir
+  getBurnoffCacheDir,
+  getBurnoffRunDir
 } from '../config/paths.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { getAtomicIoMetrics } from '../storage/atomic-io.mjs';
@@ -577,6 +578,68 @@ function reapStaleCacheFiles(dirPath, cutoffMs, skipNames = new Set()) {
   return { removedFiles, reclaimedBytes };
 }
 
+function isPidAliveForGc(pid) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 0) return false;
+  try {
+    process.kill(num, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function reapStaleRunFiles(runDir, nowMs, staleLockAgeMs = 5 * 60 * 1000) {
+  let removedFiles = 0;
+  let reclaimedBytes = 0;
+  if (!runDir || !fs.existsSync(runDir)) {
+    return { removedFiles, reclaimedBytes };
+  }
+  let entries = [];
+  try {
+    entries = fs.readdirSync(runDir, { withFileTypes: true });
+  } catch {
+    return { removedFiles, reclaimedBytes };
+  }
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const full = path.join(runDir, entry.name);
+    if (entry.name.startsWith('daemon-spawn-') && entry.name.endsWith('.lock')) {
+      try {
+        const st = fs.statSync(full);
+        if (nowMs - st.mtimeMs >= staleLockAgeMs) {
+          fs.unlinkSync(full);
+          removedFiles += 1;
+          reclaimedBytes += st.size;
+        }
+      } catch {
+        // ignore: concurrent removal
+      }
+      continue;
+    }
+    if (entry.name.startsWith('daemon-') && entry.name.endsWith('.pid')) {
+      try {
+        const st = fs.statSync(full);
+        let alive = false;
+        try {
+          const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
+          alive = isPidAliveForGc(parsed?.pid);
+        } catch {
+          alive = false;
+        }
+        if (!alive) {
+          fs.unlinkSync(full);
+          removedFiles += 1;
+          reclaimedBytes += st.size;
+        }
+      } catch {
+        // ignore: concurrent removal
+      }
+    }
+  }
+  return { removedFiles, reclaimedBytes };
+}
+
 function enforceIdxCacheCap(cacheDir, maxIdxFiles = 100) {
   let removedFiles = 0;
   let reclaimedBytes = 0;
@@ -689,6 +752,7 @@ export async function runDoctor(options = {}) {
       }
     }
     const ledgerRotation = rotateMonthlyLedger({ homeDir: explicitHomeDir, nowMs });
+    const runFilesReaped = reapStaleRunFiles(getBurnoffRunDir(explicitHomeDir), nowMs);
     gcResult = {
       performed: true,
       maxCacheAgeDays,
@@ -698,13 +762,15 @@ export async function runDoctor(options = {}) {
         idxCapReaped.removedFiles +
         wsCacheReaped.removedFiles +
         wsArtifactsReaped.removedFiles +
-        agStateRemoved,
+        agStateRemoved +
+        runFilesReaped.removedFiles,
       reclaimedBytes:
         homeCacheReaped.reclaimedBytes +
         idxCapReaped.reclaimedBytes +
         wsCacheReaped.reclaimedBytes +
         wsArtifactsReaped.reclaimedBytes +
-        agStateBytes,
+        agStateBytes +
+        runFilesReaped.reclaimedBytes,
       ledgerRotation
     };
   }

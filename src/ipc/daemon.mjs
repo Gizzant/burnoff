@@ -8,6 +8,7 @@
 import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import {
   resolveIpcPath,
   formatJsonRpcResponse,
@@ -37,43 +38,71 @@ export class BurnoffDaemon {
     this.options = options;
     this.ipcPath = resolveIpcPath(options);
     this.markerPath = null;
+    this.authToken = typeof options.authToken === 'string' && options.authToken ? options.authToken : null;
     this.server = null;
     this.methods = new Map();
     this.activeSockets = new Set();
     this.sessionQueues = new Map();
-    this.mtimeCache = new Map();
     this.startedAt = null;
     this.lastActivityAt = null;
     this.idleTimeoutMs = resolveIdleTimeoutMs(options);
     this._idleTimer = null;
+    this._signalCleanupHandlers = null;
     this.requestCount = 0;
 
     this._registerDefaultMethods();
   }
 
-  /**
-   * Reads and caches parsed file contents keyed by `(mtimeMs, size)` so repeated warm RPCs
-   * avoid re-parsing unchanged `.burnoff.yaml`, MCP configs, or transcript tails.
-   */
-  readCachedByMtime(filePath, parserFn = (raw) => raw) {
-    try {
-      const st = fs.statSync(filePath);
-      const cached = this.mtimeCache.get(filePath);
-      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
-        return cached.value;
+  _hasValidAuthToken(candidate) {
+    if (!this.authToken) return true;
+    if (typeof candidate !== 'string' || !candidate) return false;
+    const expectedBuf = Buffer.from(this.authToken, 'utf8');
+    const candidateBuf = Buffer.from(candidate, 'utf8');
+    if (expectedBuf.length !== candidateBuf.length) return false;
+    return crypto.timingSafeEqual(candidateBuf, expectedBuf);
+  }
+
+  _cleanupRunFilesSync() {
+    if (this.markerPath) {
+      try {
+        if (fs.existsSync(this.markerPath)) {
+          fs.unlinkSync(this.markerPath);
+        }
+      } catch (err) {
+        void err; // ignore: best-effort Windows daemon marker unlink on shutdown
       }
-      const raw = fs.readFileSync(filePath, 'utf8');
-      const value = parserFn(raw);
-      if (this.mtimeCache.size >= 256) {
-        const oldestKey = this.mtimeCache.keys().next().value;
-        this.mtimeCache.delete(oldestKey);
-      }
-      this.mtimeCache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, value });
-      return value;
-    } catch {
-      this.mtimeCache.delete(filePath);
-      return null;
+      this.markerPath = null;
     }
+    if (process.platform !== 'win32' && this.ipcPath) {
+      try {
+        if (fs.existsSync(this.ipcPath)) {
+          fs.unlinkSync(this.ipcPath);
+        }
+      } catch (err) {
+        void err; // ignore: best-effort socket unlink on shutdown
+      }
+    }
+  }
+
+  _attachProcessCleanupHandlers() {
+    if (this._signalCleanupHandlers) return;
+    const onExit = () => this._cleanupRunFilesSync();
+    const onSig = () => {
+      this._cleanupRunFilesSync();
+    };
+    process.on('exit', onExit);
+    process.on('SIGINT', onSig);
+    process.on('SIGTERM', onSig);
+    this._signalCleanupHandlers = { onExit, onSig };
+  }
+
+  _detachProcessCleanupHandlers() {
+    if (!this._signalCleanupHandlers) return;
+    const { onExit, onSig } = this._signalCleanupHandlers;
+    process.off('exit', onExit);
+    process.off('SIGINT', onSig);
+    process.off('SIGTERM', onSig);
+    this._signalCleanupHandlers = null;
   }
 
   _armIdleTimer() {
@@ -278,6 +307,14 @@ export class BurnoffDaemon {
             }
 
             const id = msg.id !== undefined ? msg.id : null;
+            if (!this._hasValidAuthToken(msg.authToken)) {
+              if (!socket.destroyed) {
+                socket.write(
+                  formatJsonRpcError(id, JSON_RPC_ERRORS.INVALID_REQUEST, 'Unauthorized IPC request')
+                );
+              }
+              return;
+            }
             const method = msg.method;
             if (!method || typeof method !== 'string') {
               if (!socket.destroyed) {
@@ -329,8 +366,14 @@ export class BurnoffDaemon {
         this.startedAt = Date.now();
         this.lastActivityAt = this.startedAt;
         this._armIdleTimer();
-        if (process.platform === 'win32' && !this.options.ipcPath && !process.env.BURNOFF_IPC_PATH) {
+        const shouldWriteMarker =
+          (process.platform === 'win32' && !this.options.ipcPath && !process.env.BURNOFF_IPC_PATH) ||
+          Boolean(this.options.requireAuthToken);
+        if (shouldWriteMarker) {
           try {
+            if (!this.authToken) {
+              this.authToken = crypto.randomBytes(16).toString('hex');
+            }
             const markerPath = resolveFastDaemonMarkerPath({
               cwd: this.options.cwd,
               homeDir: this.options.homeDir
@@ -338,12 +381,17 @@ export class BurnoffDaemon {
             fs.mkdirSync(path.dirname(markerPath), { recursive: true });
             fs.writeFileSync(
               markerPath,
-              JSON.stringify({ pid: process.pid, ipcPath: this.ipcPath, startedAt: this.startedAt }),
-              'utf8'
+              JSON.stringify({
+                pid: process.pid,
+                ipcPath: this.ipcPath,
+                startedAt: this.startedAt,
+                authToken: this.authToken
+              }),
+              { encoding: 'utf8', mode: 0o600 }
             );
             this.markerPath = markerPath;
           } catch (err) {
-            void err; // ignore: non-fatal Windows daemon marker write
+            void err; // ignore: non-fatal daemon marker write
           }
         }
         if (process.platform !== 'win32') {
@@ -353,6 +401,7 @@ export class BurnoffDaemon {
             void err; // ignore: non-fatal chmod on Unix socket
           }
         }
+        this._attachProcessCleanupHandlers();
         resolve(this);
       });
     });
@@ -363,6 +412,7 @@ export class BurnoffDaemon {
       clearTimeout(this._idleTimer);
       this._idleTimer = null;
     }
+    this._detachProcessCleanupHandlers();
     for (const socket of this.activeSockets) {
       try {
         socket.destroy();
@@ -371,35 +421,17 @@ export class BurnoffDaemon {
       }
     }
     this.activeSockets.clear();
-    this.mtimeCache.clear();
 
     return new Promise((resolve) => {
       if (!this.server) {
+        this._cleanupRunFilesSync();
         resolve();
         return;
       }
       const srv = this.server;
       this.server = null;
       srv.close(() => {
-        if (this.markerPath) {
-          try {
-            if (fs.existsSync(this.markerPath)) {
-              fs.unlinkSync(this.markerPath);
-            }
-          } catch (err) {
-            void err; // ignore: best-effort Windows daemon marker unlink on shutdown
-          }
-          this.markerPath = null;
-        }
-        if (process.platform !== 'win32') {
-          try {
-            if (fs.existsSync(this.ipcPath)) {
-              fs.unlinkSync(this.ipcPath);
-            }
-          } catch (err) {
-            void err; // ignore: best-effort socket unlink on shutdown
-          }
-        }
+        this._cleanupRunFilesSync();
         resolve();
       });
     });

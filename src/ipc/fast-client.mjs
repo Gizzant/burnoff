@@ -20,6 +20,23 @@ function normalizeHomePath(raw = '') {
   return String(raw || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
 }
 
+function normalizeWorkspacePath(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^file:\/\//i.test(s)) {
+    try {
+      return fileURLToPath(s);
+    } catch {
+      try {
+        return decodeURIComponent(s.replace(/^file:\/\/\/?/i, ''));
+      } catch {
+        return s.replace(/^file:\/\/\/?/i, '');
+      }
+    }
+  }
+  return s;
+}
+
 /**
  * Ensures sandboxed tests overriding `HOME`/`USERPROFILE` never accidentally connect to a live
  * host daemon pipe unless `BURNOFF_IPC_PATH` is explicitly set.
@@ -53,7 +70,7 @@ export function resolveFastIpcPipePath(options = {}) {
   }
 
   const platform = options.platform || process.platform;
-  const wsTarget = path.resolve(options.cwd || process.cwd());
+  const wsTarget = path.resolve(normalizeWorkspacePath(options.cwd || '') || process.cwd());
   const wsHash = crypto.createHash('sha1').update(wsTarget.toLowerCase()).digest('hex').slice(0, 10);
 
   if (platform === 'win32') {
@@ -105,7 +122,7 @@ function isPidAliveFast(pid) {
  * so cold hook invocations can verify daemon absence synchronously in <1ms without named-pipe connect timeouts.
  */
 export function resolveFastDaemonMarkerPath(options = {}) {
-  const wsTarget = path.resolve(options.cwd || process.cwd());
+  const wsTarget = path.resolve(normalizeWorkspacePath(options.cwd || '') || process.cwd());
   const wsHash = crypto.createHash('sha1').update(wsTarget.toLowerCase()).digest('hex').slice(0, 10);
   const burnoffHome = options.homeDir
     ? path.join(path.resolve(options.homeDir), '.burnoff')
@@ -124,13 +141,15 @@ function sendRawDaemonRpc(method, params = {}, options = {}) {
     Array.isArray(params?.event?.workspacePaths) && params.event.workspacePaths[0]
       ? String(params.event.workspacePaths[0])
       : params?.event?.workspacePath;
-  const derivedCwd =
-    options.cwd || params?.event?.cwd || eventWs || params?.input?.cwd || params?.cwd;
+  const derivedCwd = normalizeWorkspacePath(
+    options.cwd || params?.event?.cwd || eventWs || params?.input?.cwd || params?.cwd || ''
+  );
   const effectiveOptions = derivedCwd ? { ...options, cwd: derivedCwd } : options;
   const pipePath = resolveFastIpcPipePath(effectiveOptions);
   if (!pipePath) {
     return Promise.resolve(null);
   }
+  let authToken = typeof options.authToken === 'string' && options.authToken ? options.authToken : null;
   if (process.platform === 'win32') {
     if (!options.ipcPath && !process.env.BURNOFF_IPC_PATH) {
       const markerPath = resolveFastDaemonMarkerPath(effectiveOptions);
@@ -141,6 +160,9 @@ function sendRawDaemonRpc(method, params = {}, options = {}) {
       try {
         const parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
         alive = isPidAliveFast(parsed?.pid);
+        if (alive && !authToken && typeof parsed?.authToken === 'string' && parsed.authToken) {
+          authToken = parsed.authToken;
+        }
       } catch (err) {
         void err; // ignore: unreadable daemon marker treated as stale
         alive = false;
@@ -214,7 +236,14 @@ function sendRawDaemonRpc(method, params = {}, options = {}) {
         connectTimer = null;
       }
       try {
-        const frame = JSON.stringify({ jsonrpc: '2.0', id: 1, method: String(method), params }) + '\n';
+        const payloadObj = {
+          jsonrpc: '2.0',
+          id: 1,
+          method: String(method),
+          params,
+          ...(authToken ? { authToken } : {})
+        };
+        const frame = JSON.stringify(payloadObj) + '\n';
         socket.write(frame);
       } catch (writeErr) {
         void writeErr; // ignore: broken pipe falls back to cold path
@@ -270,7 +299,7 @@ export async function tryFastDaemonRpc(method, params = {}, options = {}) {
 }
 
 function resolveAutoDaemonSpawnGuardPath(options = {}) {
-  const wsTarget = path.resolve(options.cwd || process.cwd());
+  const wsTarget = path.resolve(normalizeWorkspacePath(options.cwd || '') || process.cwd());
   const wsHash = crypto.createHash('sha1').update(wsTarget.toLowerCase()).digest('hex').slice(0, 10);
   const burnoffHome = options.homeDir
     ? path.join(path.resolve(options.homeDir), '.burnoff')
@@ -282,11 +311,17 @@ function resolveAutoDaemonSpawnGuardPath(options = {}) {
 
 function readAutoDaemonPolicyFlag(cwd) {
   if (!cwd) return null;
-  for (const name of ['.burnoff.yaml', '.burnoff.yml']) {
+  for (const name of ['.burnoff.yaml', '.burnoff.yml', '.burnoff.json']) {
     const p = path.join(cwd, name);
     try {
       if (!fs.existsSync(p)) continue;
       const text = fs.readFileSync(p, 'utf8');
+      if (name === '.burnoff.json') {
+        const parsed = JSON.parse(text);
+        if (parsed?.autoStart === false) return false;
+        if (parsed?.autoStart === true) return true;
+        return null;
+      }
       if (/^\s*autoStart\s*:\s*false\b/m.test(text)) return false;
       if (/^\s*autoStart\s*:\s*true\b/m.test(text)) return true;
       return null;

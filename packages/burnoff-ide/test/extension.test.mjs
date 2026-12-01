@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -131,6 +132,7 @@ test('readLocalLedgerSummary and readWorkspacePauseState read 7d receipts and so
         JSON.stringify({ timestamp: nowMs - 8 * 86400_000, savedTokens: 99999, savedUSD: 5 }),
         JSON.stringify({ timestamp: nowMs - 2 * 86400_000, savedTokens: 12000, savedUSD: 0.036, turnId: 't1' }),
         JSON.stringify({ timestamp: nowMs - 2 * 86400_000, savedTokens: 12000, savedUSD: 0.036, turnId: 't1' }),
+        JSON.stringify({ timestamp: nowMs - 4000_000, savedTokens: 2000, savedUSD: 0.004, category: 'CACHE_READ_DISCOUNT', ledgerBucket: 'platform_cache_discount', turnId: 't_disc' }),
         JSON.stringify({ timestamp: nowMs - 3600_000, savedTokens: 4500, savedUSD: 0.015 }),
         'corrupt-line'
       ].join('\n'),
@@ -139,9 +141,9 @@ test('readLocalLedgerSummary and readWorkspacePauseState read 7d receipts and so
 
     const summary = readLocalLedgerSummary({ homeDir: tmpDir, days: 7, nowMs });
     assert.equal(summary.ok, true);
-    assert.equal(summary.savedTokens, 16500);
+    assert.equal(summary.savedTokens, 18500);
     assert.equal(summary.guardCount, 2);
-    assert.equal(formatTokensCompact(summary.savedTokens), '16.5k');
+    assert.equal(formatTokensCompact(summary.savedTokens), '18.5k');
 
     const repoDir = path.join(tmpDir, 'repo');
     const snoozeDir = path.join(repoDir, '.claude', 'cache');
@@ -158,6 +160,21 @@ test('readLocalLedgerSummary and readWorkspacePauseState read 7d receipts and so
 
     const expired = readWorkspacePauseState({ cwd: repoDir, homeDir: tmpDir, nowMs: nowMs + 20 * 60_000 });
     assert.equal(expired.paused, false);
+
+    // Antigravity workspace pause state uses 10-char lowercased SHA-1 hash under ~/.burnoff/state/<wsHash>/
+    const agRepoDir = path.join(tmpDir, 'AgMixedCaseRepo');
+    const wsHash = crypto.createHash('sha1').update(path.resolve(agRepoDir).toLowerCase()).digest('hex').slice(0, 10);
+    const agStateDir = path.join(tmpDir, '.burnoff', 'state', wsHash);
+    fs.mkdirSync(agStateDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(agStateDir, 'burnoff_snoozes.json'),
+      JSON.stringify({ softPause: { expiresAtMs: nowMs + 9 * 60_000, reason: 'ag-pause' } }),
+      'utf8'
+    );
+    const agPaused = readWorkspacePauseState({ cwd: agRepoDir, homeDir: tmpDir, nowMs });
+    assert.equal(agPaused.paused, true);
+    assert.equal(agPaused.remainingMinutes, 9);
+    assert.equal(agPaused.reason, 'ag-pause');
   } finally {
     if (prevBurnoffHome !== undefined) process.env.BURNOFF_HOME = prevBurnoffHome;
     fs.rmSync(tmpDir, { recursive: true, force: true });

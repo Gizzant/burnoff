@@ -134,7 +134,7 @@ Every single file path read or written by Burnoff in production (`src/config/loc
 | **DET-01 / 02 / 03** (Shell, Windows `\`, secret & file guards) | Yes | Yes (`decision: deny \| ask`) |
 | **DET-04 / 09 / 10 / 20** (Loop, thrash, rewrite & scope-lock breakers) | Yes (`PermissionDenied`/`Stop` wired) | Yes (`PostToolUse.error` + TTL) |
 | **DET-06** (Bounded file-read clamp & overlap trim) | Yes (`updatedInput`) | Yes (`overwrite` + clear `reason`) |
-| **Inline CLI Filters + FTS5 + Local Proxy** | Yes (`PostToolUse` + `burnoff search`) | Yes via `burnoff proxy` (`PostToolUse` `{}`) |
+| **Inline CLI Filters + FTS5 + Local Proxy** | Yes (`PostToolUse` + `burnoff search`) | `PostToolUse` `{}` only (`burnoff proxy` targets Anthropic API) |
 | **IDE / Quota HUD** | Terminal `statusLine` | [`burnoff.burnoff-ide`](https://open-vsx.org/extension/burnoff/burnoff-ide) ([`packages/burnoff-ide/`](packages/burnoff-ide/README.md)) |
 | **Turn-0 Lint & FinOps (`audit`, `pr-cost`, `ci-gate`)** | Yes | Yes (workspace-scoped + `schema_changed_fallback`) |
 

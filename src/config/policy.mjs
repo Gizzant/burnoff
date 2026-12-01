@@ -105,22 +105,40 @@ function stripInlineComment(line) {
   let inDouble = false;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
-    if (ch === '\'' && !inDouble) inSingle = !inSingle;
-    else if (ch === '"' && !inSingle) inDouble = !inDouble;
-    else if (ch === '#' && !inSingle && !inDouble) {
-      if (i === 0 || /\s/.test(line[i - 1])) {
-        return line.slice(0, i);
+    if (inDouble) {
+      if (ch === '\\' && i + 1 < line.length) {
+        i += 1;
+        continue;
       }
+      if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (inSingle) {
+      if (ch === '\'') {
+        if (line[i + 1] === '\'') {
+          i += 1;
+          continue;
+        }
+        inSingle = false;
+      }
+      continue;
+    }
+    if (ch === '\'') inSingle = true;
+    else if (ch === '"') inDouble = true;
+    else if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
+      return line.slice(0, i);
     }
   }
   return line;
 }
 
-/** Splits an inline YAML list body on commas that are outside single/double quotes. */
-function splitInlineYamlList(inner) {
+/** Splits an inline YAML flow list or map body on top-level commas outside quotes and brackets. */
+function splitInlineYamlFlow(inner) {
   const parts = [];
   let cur = '';
   let quote = null;
+  let braceDepth = 0;
+  let bracketDepth = 0;
   for (let i = 0; i < inner.length; i++) {
     const ch = inner[i];
     if (quote) {
@@ -128,7 +146,7 @@ function splitInlineYamlList(inner) {
       if (ch === '\\' && quote === '"' && i + 1 < inner.length) {
         cur += inner[++i];
       } else if (ch === quote) {
-        if (quote === "'" && inner[i + 1] === "'") {
+        if (quote === '\'' && inner[i + 1] === '\'') {
           cur += inner[++i];
         } else {
           quote = null;
@@ -136,45 +154,130 @@ function splitInlineYamlList(inner) {
       }
       continue;
     }
-    if (ch === '"' || ch === "'") {
+    if (ch === '"' || ch === '\'') {
       quote = ch;
       cur += ch;
-    } else if (ch === ',') {
+    } else if (ch === '{') {
+      braceDepth += 1;
+      cur += ch;
+    } else if (ch === '}') {
+      if (braceDepth === 0) {
+        throw new SyntaxError('Invalid YAML flow value: unmatched "}"');
+      }
+      braceDepth -= 1;
+      cur += ch;
+    } else if (ch === '[') {
+      bracketDepth += 1;
+      cur += ch;
+    } else if (ch === ']') {
+      if (bracketDepth === 0) {
+        throw new SyntaxError('Invalid YAML flow value: unmatched "]"');
+      }
+      bracketDepth -= 1;
+      cur += ch;
+    } else if (ch === ',' && braceDepth === 0 && bracketDepth === 0) {
       parts.push(cur);
       cur = '';
     } else {
       cur += ch;
     }
   }
+  if (quote || braceDepth !== 0 || bracketDepth !== 0) {
+    throw new SyntaxError('Invalid YAML flow value: unterminated quote or delimiter');
+  }
   parts.push(cur);
   return parts;
+}
+
+function findTopLevelColon(entry) {
+  let quote = null;
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  for (let i = 0; i < entry.length; i++) {
+    const ch = entry[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < entry.length) {
+        i += 1;
+      } else if (ch === quote) {
+        if (quote === '\'' && entry[i + 1] === '\'') {
+          i += 1;
+        } else {
+          quote = null;
+        }
+      }
+      continue;
+    }
+    if (ch === '"' || ch === '\'') quote = ch;
+    else if (ch === '{') braceDepth += 1;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    else if (ch === '[') bracketDepth += 1;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === ':' && braceDepth === 0 && bracketDepth === 0) {
+      return i;
+    }
+  }
+  return -1;
 }
 
 function parseScalar(raw) {
   const s = String(raw ?? '').trim();
   if (!s) return '';
-  if (
-    (s.startsWith('"') && s.endsWith('"') && s.length >= 2) ||
-    (s.startsWith('\'') && s.endsWith('\'') && s.length >= 2)
-  ) {
-    return s.slice(1, -1);
+  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
+    return JSON.parse(s);
+  }
+  if (s.startsWith('\'') && s.endsWith('\'') && s.length >= 2) {
+    return s.slice(1, -1).replace(/''/g, '\'');
+  }
+  if (/^[|>](?:[+-]?\d*)?$/.test(s)) {
+    throw new SyntaxError(`Unsupported YAML block scalar indicator "${s}" (use inline strings or JSON)`);
+  }
+  if (/^[&*!]\S*/.test(s)) {
+    throw new SyntaxError(`Unsupported YAML anchor, alias, or tag "${s}"`);
   }
   if (s === 'true') return true;
   if (s === 'false') return false;
   if (s === 'null' || s === '~') return null;
-  if (/^-?\d+(?:\.\d+)?$/.test(s)) return Number(s);
+  if (/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(s)) return Number(s);
   if (s.startsWith('[') && s.endsWith(']')) {
     const inner = s.slice(1, -1).trim();
     if (!inner) return [];
-    return splitInlineYamlList(inner).map((part) => parseScalar(part));
+    const parts = splitInlineYamlFlow(inner);
+    if (parts.length > 1 && !parts[parts.length - 1].trim()) parts.pop();
+    return parts.map((part) => parseScalar(part));
+  }
+  if (s.startsWith('{') && s.endsWith('}')) {
+    const inner = s.slice(1, -1).trim();
+    if (!inner) return {};
+    const entries = splitInlineYamlFlow(inner);
+    if (entries.length > 1 && !entries[entries.length - 1].trim()) entries.pop();
+    const out = {};
+    for (const rawEntry of entries) {
+      const entry = rawEntry.trim();
+      const colonIdx = findTopLevelColon(entry);
+      if (colonIdx === -1) {
+        throw new SyntaxError(`Invalid YAML flow mapping entry "${entry}" (missing ':')`);
+      }
+      const rawKey = entry.slice(0, colonIdx).trim();
+      const rawVal = entry.slice(colonIdx + 1).trim();
+      const key =
+        (rawKey.startsWith('"') && rawKey.endsWith('"') && rawKey.length >= 2) ||
+        (rawKey.startsWith('\'') && rawKey.endsWith('\'') && rawKey.length >= 2)
+          ? String(parseScalar(rawKey))
+          : rawKey;
+      if (!key) {
+        throw new SyntaxError('Invalid YAML flow mapping empty key');
+      }
+      out[key] = rawVal === '' ? null : parseScalar(rawVal);
+    }
+    return out;
   }
   return s;
 }
 
 /**
  * Zero-dependency YAML subset parser with automatic JSON fallback.
- * Supports nested maps via indentation, scalars (bool/number/string/null), inline lists `[a, b]`,
- * and block lists (`- item`).
+ * Supports nested maps via indentation, inline flow maps `{ k: v }`, scalars (bool/number/string/null),
+ * inline lists `[a, b]`, document markers (`---`, `...`), and block lists (`- item`).
  */
 export function parseSimpleYaml(text = '') {
   const trimmed = String(text || '').trim();
@@ -196,6 +299,7 @@ export function parseSimpleYaml(text = '') {
     }
     const indent = rawLine.match(/^ */)[0].length;
     const content = rawLine.trim();
+    if (content === '---' || content === '...') continue;
 
     const isListItem = content === '-' || content.startsWith('- ');
     while (stack.length > 1) {
@@ -296,8 +400,10 @@ export function clearBurnoffPolicyCache() {
   POLICY_CACHE.clear();
 }
 
+const POLICY_FILENAMES = ['.burnoff.yaml', '.burnoff.yml', '.burnoff.json'];
+
 /**
- * Loads `.burnoff.yaml` (or `.burnoff.yml`) from `cwd` and merges with `DEFAULT_POLICY`.
+ * Loads `.burnoff.yaml`, `.burnoff.yml`, or `.burnoff.json` from `cwd` and merges with `DEFAULT_POLICY`.
  */
 export function loadBurnoffPolicy(cwd = process.cwd()) {
   const baseDir = path.resolve(cwd || process.cwd());
@@ -310,10 +416,7 @@ export function loadBurnoffPolicy(cwd = process.cwd()) {
         if (st.mtimeMs === cached.mtimeMs) {
           return cached.value;
         }
-      } else if (
-        !fs.existsSync(path.join(baseDir, '.burnoff.yaml')) &&
-        !fs.existsSync(path.join(baseDir, '.burnoff.yml'))
-      ) {
+      } else if (!POLICY_FILENAMES.some((name) => fs.existsSync(path.join(baseDir, name)))) {
         return cached.value;
       }
     } catch {
@@ -321,7 +424,7 @@ export function loadBurnoffPolicy(cwd = process.cwd()) {
     }
   }
 
-  for (const name of ['.burnoff.yaml', '.burnoff.yml']) {
+  for (const name of POLICY_FILENAMES) {
     const candidate = path.join(baseDir, name);
     if (!fs.existsSync(candidate)) continue;
     let mtimeMs = 0;

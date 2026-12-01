@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import {
   suppressSqliteExperimentalWarning,
   ensureSupportedNodeVersion
@@ -46,45 +47,55 @@ const BOOLEAN_FLAGS = new Set([
   'no-statusline',
   'global',
   'force',
+  'once',
+  'no-block',
   'help',
   'version'
 ]);
 
+const PARSE_ARGS_OPTIONS = Object.fromEntries(
+  Array.from(BOOLEAN_FLAGS, (name) => {
+    if (name === 'help') return [name, { type: 'boolean', short: 'h' }];
+    if (name === 'version') return [name, { type: 'boolean', short: 'v' }];
+    return [name, { type: 'boolean' }];
+  })
+);
+
 function parseCliArgs(argv = []) {
+  const normalized = argv.map((a) => String(a ?? ''));
+  const { tokens } = parseArgs({
+    args: normalized,
+    options: PARSE_ARGS_OPTIONS,
+    strict: false,
+    allowPositionals: true,
+    tokens: true
+  });
   const positionals = [];
   const flags = {};
-  for (let i = 0; i < argv.length; i++) {
-    const arg = String(argv[i] ?? '');
-    if (arg === '--') {
-      const trailing = argv.slice(i + 1).map((a) => String(a ?? ''));
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok.kind === 'option-terminator') {
+      const trailing = tokens.slice(i + 1).map((t) => String(t.value ?? t.rawName ?? ''));
       positionals.push(...trailing);
       flags.__rest = trailing;
       break;
     }
-    if (!arg.startsWith('-')) {
-      positionals.push(arg);
+    if (tok.kind === 'positional') {
+      positionals.push(tok.value);
       continue;
     }
-    if (arg === '-h' || arg === '--help') {
-      flags.help = true;
-      continue;
-    }
-    if (arg === '-v' || arg === '--version') {
-      flags.version = true;
-      continue;
-    }
-    if (arg.startsWith('--')) {
-      const eq = arg.indexOf('=');
-      if (eq !== -1) {
-        flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+    if (tok.kind === 'option') {
+      if (tok.inlineValue) {
+        flags[tok.name] = tok.value ?? true;
+      } else if (BOOLEAN_FLAGS.has(tok.name)) {
+        flags[tok.name] = true;
       } else {
-        const key = arg.slice(2);
-        const next = argv[i + 1];
-        if (!BOOLEAN_FLAGS.has(key) && next !== undefined && !String(next).startsWith('-')) {
-          flags[key] = next;
+        const next = tokens[i + 1];
+        if (next && next.kind === 'positional') {
+          flags[tok.name] = next.value;
           i += 1;
         } else {
-          flags[key] = true;
+          flags[tok.name] = true;
         }
       }
     }
@@ -126,6 +137,7 @@ function formatHelp() {
     '  team-digest [--days 7] [--json]           Generate 5-line Engineering Manager spend & savings digest',
     '  search <turnId> [keyword]                 Query archived FTS5 tool outputs',
     '  daemon <start|stop|status> [--foreground] Manage warm workspace-scoped IPC daemon',
+    '  proxy [--port 8787] [--host 127.0.0.1] [--target <url>] [--once]  Start cache-preserving local HTTP proxy',
     '',
     'Options:',
     '  -h, --help                                Show this help message',
@@ -804,11 +816,16 @@ async function handleBypass(positionals, flags, io) {
   io.stderr.write(
     `[Burnoff bypass] Running directly outside hook read clamps: ${cmdArgs.join(' ')}\n`
   );
-  const run = spawnSync(cmdArgs[0], cmdArgs.slice(1), {
-    cwd,
-    encoding: 'utf8',
-    windowsHide: true
-  });
+  const spawnOpts = { cwd, encoding: 'utf8', windowsHide: true };
+  let run = spawnSync(cmdArgs[0], cmdArgs.slice(1), spawnOpts);
+  if (
+    run.error &&
+    process.platform === 'win32' &&
+    (run.error.code === 'ENOENT' || run.error.code === 'EINVAL')
+  ) {
+    const comSpec = process.env.ComSpec || 'cmd.exe';
+    run = spawnSync(comSpec, ['/d', '/s', '/c', ...cmdArgs], spawnOpts);
+  }
   if (run.stdout) io.stdout.write(run.stdout);
   if (run.stderr) io.stderr.write(run.stderr);
   if (run.error) {

@@ -68,6 +68,7 @@ export function readLocalLedgerSummary({ homeDir = os.homedir(), days = 7, nowMs
     let savedUSD = 0;
     let guardCount = 0;
     const seenKeys = new Set();
+    const PLATFORM_DISCOUNT_CATEGORIES = new Set(['CACHE_READ_DISCOUNT', 'CACHE_HIT_PRESERVED']);
     for (const line of raw.split(/\r?\n/)) {
       const trimmed = line.trim();
       if (!trimmed) continue;
@@ -85,7 +86,13 @@ export function readLocalLedgerSummary({ homeDir = os.homedir(), days = 7, nowMs
         if (seenKeys.has(key)) continue;
         seenKeys.add(key);
       }
-      guardCount += 1;
+      const catUpper = String(entry.category || '').trim().toUpperCase();
+      const bucket = String(entry.ledgerBucket || '').trim().toLowerCase();
+      const isPlatformDiscount =
+        bucket === 'platform_cache_discount' || PLATFORM_DISCOUNT_CATEGORIES.has(catUpper);
+      if (!isPlatformDiscount) {
+        guardCount += 1;
+      }
       const tok = Number(entry.savedTokens || 0);
       if (Number.isFinite(tok) && tok > 0) savedTokens += tok;
       const usd = Number(entry.savedUSD || 0);
@@ -106,7 +113,7 @@ export function readWorkspacePauseState({ cwd = process.cwd(), homeDir = os.home
   const candidates = [];
   if (cwd) {
     candidates.push(path.join(cwd, '.claude', 'cache', 'burnoff_snoozes.json'));
-    const wsHash = crypto.createHash('sha256').update(path.resolve(cwd)).digest('hex').slice(0, 16);
+    const wsHash = crypto.createHash('sha1').update(path.resolve(cwd).toLowerCase()).digest('hex').slice(0, 10);
     const baseHome = process.env.BURNOFF_HOME || path.join(homeDir, '.burnoff');
     candidates.push(path.join(baseHome, 'state', wsHash, 'burnoff_snoozes.json'));
   }

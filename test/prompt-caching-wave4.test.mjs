@@ -342,6 +342,7 @@ test('#17 attributeUncachedTokens, auditClaudeSessions, and formatAuditReport su
 // ============================================================================
 
 test('#16 catalog.json documents per-model Gemini minCacheableTokens (2.5 = 2048, 3.x/4 = 4096) and rate cards resolve it', () => {
+  const preRerouteMs = Date.parse('2026-11-15T00:00:00Z');
   const catalog = JSON.parse(
     fs.readFileSync(path.resolve('src/config/catalog.json'), 'utf8')
   );
@@ -356,7 +357,7 @@ test('#16 catalog.json documents per-model Gemini minCacheableTokens (2.5 = 2048
       'https://ai.google.dev/gemini-api/docs/caching',
       `${id} minCacheableSourceUrl`
     );
-    assert.equal(resolveModelRateCard({ model: id }).minCacheableTokens, expectedFloor(id), `${id} rate card`);
+    assert.equal(resolveModelRateCard({ model: id, timestampMs: preRerouteMs }).minCacheableTokens, expectedFloor(id), `${id} rate card`);
   }
 });
 

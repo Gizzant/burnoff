@@ -207,11 +207,12 @@ test('fast mode: attribution counts only the first activation and keeps fast -> 
 // ============================================================================
 
 test('gemini-2.5-pro uses the documented 2,048-token cache minimum; 3.x stays at 4,096', () => {
+  const preRerouteMs = Date.parse('2026-11-15T00:00:00Z');
   const catalog = JSON.parse(fs.readFileSync(path.resolve('src/config/catalog.json'), 'utf8'));
   assert.equal(catalog.models['gemini-2-5-pro'].minCacheableTokens, 2048);
-  assert.equal(resolveModelRateCard({ model: 'gemini-2-5-pro' }).minCacheableTokens, 2048);
-  assert.equal(resolveModelRateCard({ model: 'gemini-2.5-pro' }).minCacheableTokens, 2048);
-  assert.equal(resolveModelRateCard({ model: 'gemini-3-1-pro' }).minCacheableTokens, 4096);
+  assert.equal(resolveModelRateCard({ model: 'gemini-2-5-pro', timestampMs: preRerouteMs }).minCacheableTokens, 2048);
+  assert.equal(resolveModelRateCard({ model: 'gemini-2.5-pro', timestampMs: preRerouteMs }).minCacheableTokens, 2048);
+  assert.equal(resolveModelRateCard({ model: 'gemini-3-1-pro', timestampMs: preRerouteMs }).minCacheableTokens, 4096);
 
   // A 3,000-token prompt is cacheable on 2.5 Pro (no sub-threshold report) but sub-threshold on 3.1 Pro.
   const t0 = 1_700_000_000;

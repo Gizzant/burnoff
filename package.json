@@ -48,7 +48,7 @@
   ],
   "dependencies": {},
   "scripts": {
-    "test": "node --test --test-concurrency=1",
+    "test": "node scripts/run-tests.mjs",
     "test:bench": "node --test test/ipc-daemon-bench.test.mjs",
     "doctor": "node bin/burnoff.mjs doctor",
     "release:check": "node scripts/release.mjs --check",

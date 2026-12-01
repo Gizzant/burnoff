@@ -5,7 +5,26 @@
  * renders verdicts strictly in Antigravity's `exitCode: 0` JSON stdout contract.
  */
 
+import { fileURLToPath } from 'node:url';
+
 export const CLIENT_ID = 'antigravity';
+
+function normalizeWorkspaceUriOrPath(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^file:\/\//i.test(s)) {
+    try {
+      return fileURLToPath(s);
+    } catch {
+      try {
+        return decodeURIComponent(s.replace(/^file:\/\/\/?/i, ''));
+      } catch {
+        return s.replace(/^file:\/\/\/?/i, '');
+      }
+    }
+  }
+  return s;
+}
 
 const ANTIGRAVITY_TOOL_MAP = Object.freeze({
   run_command: 'Bash',
@@ -160,9 +179,9 @@ export function normalize(payload = {}, options = {}) {
   const canonicalToolName = mapToolName(rawToolName, rawArgs);
 
   const firstWorkspace = Array.isArray(payload.workspacePaths) && payload.workspacePaths[0]
-    ? String(payload.workspacePaths[0])
+    ? normalizeWorkspaceUriOrPath(payload.workspacePaths[0])
     : '';
-  const cwd = String(payload.cwd || firstWorkspace || options.cwd || '');
+  const cwd = normalizeWorkspaceUriOrPath(payload.cwd || firstWorkspace || options.cwd || '');
   const hasErrorStr = typeof payload.error === 'string' && payload.error.trim().length > 0;
 
   return {

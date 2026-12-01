@@ -747,6 +747,7 @@ export function evaluatePrefixIntegrity({
   nowMs = Date.now(),
   explicitModel = '',
   explicitEffort = '',
+  isSubagent = false,
   env = undefined
 } = {}) {
   const mcpFingerprint = computeMcpConfigFingerprint(cwd, homeDir);
@@ -757,8 +758,8 @@ export function evaluatePrefixIntegrity({
   const transcriptPath = String(event.transcript_path || event.transcriptPath || '').trim();
   const incomingFastMode = resolveObservedFastMode(event, { cwd, homeDir, transcriptPath });
   const toolsetHash = String(event.toolsetHash || event.toolset_hash || '').trim();
-  const incomingModel = resolveModel(event, explicitModel);
-  const incomingEffort = resolveEffort(event, explicitEffort, env);
+  const incomingModel = isSubagent ? '' : resolveModel(event, explicitModel);
+  const incomingEffort = isSubagent ? '' : resolveEffort(event, explicitEffort, env);
   const effectiveModel = incomingModel || String(prior?.lastModel || '');
   const effectiveEffort = incomingEffort || String(prior?.lastEffort || '');
   const incomingStreamKey =

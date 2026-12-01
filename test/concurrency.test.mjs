@@ -224,7 +224,7 @@ test('BUG-07 & BUG-08: ledger appends lock against rotation and JsonlFallbackDat
     recordSavingsReceipt({ sessionId: 's-old', savedTokens: 100, timestamp: oldMs }, { ledgerPath, nowMs: oldMs });
     rotateMonthlyLedger({ ledgerPath, nowMs });
     recordSavingsReceipt({ sessionId: 's-cur', savedTokens: 250, timestamp: nowMs }, { ledgerPath, nowMs });
-    const entries = readLedgerEntries({ ledgerPath });
+    const entries = readLedgerEntries({ ledgerPath, nowMs });
     assert.equal(entries.length, 2);
 
     // BUG-08: two independent fallback instances mutating the same file preserve both inserts
