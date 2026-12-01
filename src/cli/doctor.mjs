@@ -28,7 +28,7 @@ import {
   pruneExpiredFts5LogsSync
 } from '../storage/fts5-archive.mjs';
 import { getSavedQuotaReceiptSummary, rotateMonthlyLedger } from '../storage/ledger.mjs';
-import { openBurnoffDb, resolveFallbackDbPath } from '../storage/sqlite-client.mjs';
+import { detectLegacyFallbackDb, isSqliteUnavailable, openBurnoffDb } from '../storage/sqlite-client.mjs';
 import { sendDaemonRpc, resolveFastIpcPipePath } from '../ipc/fast-client.mjs';
 import { resolvePostOutputMode } from '../guards/post-tool-engine.mjs';
 import { compareSemver } from '../config/semver.mjs';
@@ -709,11 +709,16 @@ export async function runDoctor(options = {}) {
   if (options.gc) {
     const retentionDays = Number(policy?.postTool?.retentionDays ?? 30);
     let fts5Pruned = { skipped: true, deletedRows: 0, vacuumed: false };
-    if (fs.existsSync(fts5DbPath) || fs.existsSync(resolveFallbackDbPath(fts5DbPath))) {
+    if (fs.existsSync(fts5DbPath)) {
       let db = null;
       try {
         db = openBurnoffDb(fts5DbPath, { readOnly: false });
-        fts5Pruned = pruneExpiredFts5LogsSync(db, nowMs, retentionDays, { force: true, allowVacuum: true });
+        if (isSqliteUnavailable(db)) {
+          db = null;
+          fts5Pruned = { skipped: true, reason: 'sqlite_unavailable', deletedRows: 0, vacuumed: false };
+        } else {
+          fts5Pruned = pruneExpiredFts5LogsSync(db, nowMs, retentionDays, { force: true, allowVacuum: true });
+        }
       } finally {
         if (db) {
           try { db.close(); } catch (err) { void err; /* ignore: db close guard */ }
@@ -793,6 +798,7 @@ export async function runDoctor(options = {}) {
       ? 'FAIL'
       : (!nativeSqlite || policy.parseError || !anyHooksInstalled || hooksDegraded ? 'WARN' : 'OK');
 
+  const legacyFallback = detectLegacyFallbackDb(fts5DbPath);
   return {
     ok: nodeSupported && !hasMissingTargets,
     status,
@@ -806,7 +812,7 @@ export async function runDoctor(options = {}) {
     },
     sqlite: {
       nativeFts5: nativeSqlite,
-      mode: nativeSqlite ? 'node:sqlite' : 'jsonl_fallback'
+      mode: nativeSqlite ? 'node:sqlite' : 'unavailable (requires Node >= 22.13)'
     },
     policy: {
       sourcePath: policy.sourcePath,
@@ -829,7 +835,8 @@ export async function runDoctor(options = {}) {
     },
     fts5: {
       dbPath: fts5DbPath,
-      exists: fs.existsSync(fts5DbPath) || fs.existsSync(resolveFallbackDbPath(fts5DbPath)),
+      exists: fs.existsSync(fts5DbPath),
+      legacyFallbackPath: legacyFallback.exists ? legacyFallback.path : null,
       ...fts5Stats
     },
     ledger: {
@@ -878,6 +885,11 @@ export function formatDoctorReport(report = {}) {
     `  Ledger        : $${Number(report.ledger?.avoidedWriteUSD || 0).toFixed(4)} avoided | $${Number(report.ledger?.platformCacheUSD || 0).toFixed(4)} cache discount (${report.ledger?.entryCount ?? 0} receipts)`,
     `  Atomic I/O    : ${report.atomicIo?.renameRetries ?? 0} rename retries, ${report.atomicIo?.renameExhausted ?? 0} exhausted, ${report.atomicIo?.lockTimeoutSkips ?? 0} writes skipped on lock timeout`
   ];
+  if (report.fts5?.legacyFallbackPath) {
+    lines.push(
+      `  Legacy DB     : ${report.fts5.legacyFallbackPath} (legacy json-v1 file retained on disk; FTS5 now requires Node >=22.13)`
+    );
+  }
   if (report.hooks?.targetHealth?.checked && !report.hooks.targetHealth.ok) {
     lines.push(`  Claude Target : FAIL (${report.hooks.targetHealth.error || 'missing hook target'})`);
   }

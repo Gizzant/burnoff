@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import { URL } from 'node:url';
-import { applyDeterministicCliFilter } from '../guards/cli-output-filters.mjs';
+import { applyDeterministicCliFilter } from '../../../src/guards/cli-output-filters.mjs';
 
 const DEFAULT_MAX_HISTORY_ENTRIES = 1024;
 const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024;

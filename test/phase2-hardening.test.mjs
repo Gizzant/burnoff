@@ -205,16 +205,16 @@ test('Phase 2.5 & 2.6: subagents do not contaminate parent lastModel/BO-MOD-02, 
     );
     assert.equal(pingPong, false);
 
-    // CLI help mentions proxy & proxy --once exits 0 immediately
+    // CLI help omits removed proxy command, and `burnoff proxy` points to packages/burnoff-proxy
     const helpIo = makeIoCapture();
     const helpCode = await runCli(['--help'], helpIo);
     assert.equal(helpCode, 0);
-    assert.match(helpIo.read().stdout, /^\s+proxy\s+/m);
+    assert.equal(/^\s+proxy\s+/m.test(helpIo.read().stdout), false);
 
     const proxyIo = makeIoCapture();
-    const proxyCode = await runCli(['proxy', '--port', '0', '--once'], proxyIo);
-    assert.equal(proxyCode, 0);
-    assert.match(proxyIo.read().stdout, /Burnoff cache-preserving proxy listening/);
+    const proxyCode = await runCli(['proxy'], proxyIo);
+    assert.equal(proxyCode, 1);
+    assert.match(proxyIo.read().stderr, /packages\/burnoff-proxy/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -108,12 +108,6 @@ export const BURNOFF_LOCAL_PATHS_MANIFEST = Object.freeze([
     retention: 'Incremental transcript parse caches (`0600`); TTL-pruned & LRU-capped (100 max) by `burnoff doctor --gc`'
   },
   {
-    path: '~/.burnoff/cache/tool_logs_fallback.json',
-    scope: 'user-home',
-    access: 'read-write (Node 20 fallback)',
-    retention: 'Node 20 LTS JSON fallback store when `node:sqlite` is absent (`0600`); 30-day retention prune'
-  },
-  {
     path: '~/.burnoff/state/<hash>/',
     scope: 'user-home',
     access: 'read-write',

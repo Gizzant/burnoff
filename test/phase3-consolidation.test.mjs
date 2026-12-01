@@ -21,10 +21,9 @@ import {
 } from '../src/guards/read-clamp.mjs';
 import {
   compressCliOutputFts5Sync,
-  getDefaultToolLogsDbPath,
-  pruneExpiredFts5LogsSync
+  getDefaultToolLogsDbPath
 } from '../src/storage/fts5-archive.mjs';
-import { JsonlFallbackDatabaseSync, openBurnoffDb } from '../src/storage/sqlite-client.mjs';
+import { getDatabaseSyncClass, openBurnoffDb } from '../src/storage/sqlite-client.mjs';
 import { findLiteLlmEntry, mergeLiteLlmPricingIntoCatalog } from '../scripts/sync-litellm-pricing.mjs';
 
 test('Phase 3.1: RATE_CARD_MODELS derives from catalog.json, supports priority tier in loader, and reconciles audit.mjs', () => {
@@ -179,7 +178,11 @@ test('Phase 3.2: shared resolveGitDir, compileGlobRegExp, JSONC parser, and read
   }
 });
 
-test('Phase 3.3: live PostToolUse FTS5 prune defers VACUUM to burnoff doctor --gc', async () => {
+test('Phase 3.3: live PostToolUse FTS5 prune defers VACUUM to burnoff doctor --gc', async (t) => {
+  if (!getDatabaseSyncClass()) {
+    t.skip('requires node:sqlite (Node >= 22.13)');
+    return;
+  }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-p3-vacuum-'));
   try {
     const dbPath = getDefaultToolLogsDbPath(tmpDir);
@@ -245,37 +248,6 @@ test('Phase 3.3: live PostToolUse FTS5 prune defers VACUUM to burnoff doctor --g
       assert.equal(flag?.value, '0');
     } finally {
       dbAfterGc.close();
-    }
-
-    // Node 20 fallback adapter parity: SQL literals in tool_logs_meta INSERT & WHERE queries
-    const fbDbPath = path.join(tmpDir, 'fallback-check.db');
-    const fbDb = new JsonlFallbackDatabaseSync(fbDbPath, { readOnly: false });
-    try {
-      fbDb.exec('CREATE VIRTUAL TABLE IF NOT EXISTS tool_logs USING fts5(session_id, turn_id, command, exit_code, raw_output, created_at);');
-      const oldIso = new Date(Date.now() - 45 * 86_400_000).toISOString();
-      const stmt = fbDb.prepare(
-        'INSERT INTO tool_logs (session_id, turn_id, command, exit_code, raw_output, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-      );
-      for (let i = 0; i < 505; i += 1) {
-        stmt.run('s-fb', `old-fb-${i}`, 'npm test', '0', `old row ${i}`, oldIso);
-      }
-      const deferredRes = pruneExpiredFts5LogsSync(fbDb, Date.now(), 30, { allowVacuum: false });
-      assert.equal(deferredRes.deletedRows, 505);
-      assert.equal(deferredRes.vacuumed, false);
-      assert.equal(deferredRes.vacuumPending, true);
-      assert.equal(
-        fbDb.prepare("SELECT value FROM tool_logs_meta WHERE key = 'vacuum_needed'").get()?.value,
-        '1'
-      );
-
-      const gcRes = pruneExpiredFts5LogsSync(fbDb, Date.now(), 30, { force: true, allowVacuum: true });
-      assert.equal(gcRes.vacuumed, true);
-      assert.equal(
-        fbDb.prepare("SELECT value FROM tool_logs_meta WHERE key = 'vacuum_needed'").get()?.value,
-        '0'
-      );
-    } finally {
-      fbDb.close();
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

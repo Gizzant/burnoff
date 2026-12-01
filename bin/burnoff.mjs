@@ -134,9 +134,8 @@ function formatHelp() {
     '  export [--since <7d|ISO-date|sha>] [--base <ref>] [--format json|csv] [--out <file>]  Export PR attribution for CI budget gate',
     '  ci-gate [--strict] [--summary <file>] [--github-annotations] Enforce .burnoff.yaml ciBudgetGate thresholds (advisory warn by default; pass --strict to block)',
     '  team-digest [--days 7] [--json]           Generate 5-line Engineering Manager spend & savings digest',
-    '  search <turnId> [keyword]                 Query archived FTS5 tool outputs',
+    '  search <turnId> [keyword]                 Query archived FTS5 tool outputs (requires Node >= 22.13)',
     '  daemon <start|stop|status> [--foreground] Manage warm workspace-scoped IPC daemon',
-    '  proxy [--port 8787] [--host 127.0.0.1] [--target <url>] [--once]  Start cache-preserving local HTTP proxy',
     '',
     'Options:',
     '  -h, --help                                Show this help message',
@@ -491,9 +490,23 @@ async function handleSearch(positionals, flags, io) {
       }
     }
   }
+  if (res?.unavailable) {
+    if (flags.json) {
+      io.stdout.write(JSON.stringify(res, null, 2) + '\n');
+    } else {
+      io.stderr.write('burnoff search requires Node >= 22.13 (built-in node:sqlite unavailable).\n');
+      if (res.legacyFallbackPath) {
+        io.stderr.write(`Note: legacy json-v1 fallback file retained on disk at ${res.legacyFallbackPath}.\n`);
+      }
+    }
+    return 1;
+  }
   if (flags.json) {
     io.stdout.write(JSON.stringify(res, null, 2) + '\n');
     return 0;
+  }
+  if (res?.legacyFallbackPath) {
+    io.stderr.write(`Note: legacy json-v1 fallback file retained on disk at ${res.legacyFallbackPath}.\n`);
   }
   if (!res.matchedLines || res.matchedLines.length === 0) {
     io.stdout.write('No matching archived FTS5 tool log lines found.\n');
@@ -949,36 +962,6 @@ async function handleProbeUsage(flags, io) {
   return res.ok ? 0 : 1;
 }
 
-async function handleProxy(flags, io) {
-  const { createBurnoffProxyServer } = await import('../src/proxy/burnoff-proxy.mjs');
-  const port = Number(flags.port || 8787);
-  const host = typeof flags.host === 'string' && flags.host ? flags.host : '127.0.0.1';
-  const targetUrl =
-    typeof flags.target === 'string' && flags.target
-      ? flags.target
-      : 'https://api.anthropic.com';
-  const server = createBurnoffProxyServer({ targetUrl });
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, host, resolve);
-  });
-  const addr = server.address();
-  const actualPort = typeof addr === 'object' && addr ? addr.port : port;
-  io.stdout.write(
-    `Burnoff cache-preserving proxy listening on http://${host}:${actualPort} -> ${targetUrl}\n`
-  );
-  if (flags.once || flags['no-block']) {
-    await new Promise((resolve) => server.close(resolve));
-    return 0;
-  }
-  await new Promise((resolve) => {
-    const shutdown = () => server.close(resolve);
-    process.once('SIGINT', shutdown);
-    process.once('SIGTERM', shutdown);
-  });
-  return 0;
-}
-
 /**
  * Dispatches Burnoff CLI commands and returns an exit code.
  */
@@ -1041,7 +1024,8 @@ export async function runCli(argv = process.argv.slice(2), io = { stdout: proces
     case 'daemon':
       return handleDaemon(positionals, flags, io);
     case 'proxy':
-      return handleProxy(flags, io);
+      io.stderr.write('burnoff proxy has moved to packages/burnoff-proxy/ (standalone MIT package).\n');
+      return 1;
     default:
       io.stderr.write(`Unknown command "${cmd}". Run "burnoff --help" for usage.\n`);
       return 1;

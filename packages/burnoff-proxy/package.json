@@ -1,0 +1,15 @@
+{
+  "name": "burnoff-proxy",
+  "version": "0.1.0",
+  "description": "Local cache-preserving HTTP proxy for Burnoff inline CLI output filtering.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./src/burnoff-proxy.mjs",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "dependencies": {},
+  "scripts": {
+    "test": "node --test test/burnoff-proxy.test.mjs"
+  }
+}

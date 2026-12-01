@@ -17,7 +17,7 @@ import {
   pruneExpiredFts5LogsSync,
   searchToolLogsFts5
 } from '../src/storage/fts5-archive.mjs';
-import { openBurnoffDb, resolveFallbackDbPath } from '../src/storage/sqlite-client.mjs';
+import { getDatabaseSyncClass, openBurnoffDb } from '../src/storage/sqlite-client.mjs';
 import { readLedgerEntries } from '../src/storage/ledger.mjs';
 import { runDoctor, formatDoctorReport } from '../src/cli/doctor.mjs';
 
@@ -170,18 +170,16 @@ test('PostToolUse FTS5 compression preserves 100% critical errors and indexes se
     }
 
     const dbPath = path.join(tmpDir, '.burnoff', 'cache', 'tool_logs_fts5.db');
-    assert.equal(fs.existsSync(dbPath) || fs.existsSync(resolveFallbackDbPath(dbPath)), true);
-    assert.equal(fs.existsSync(path.join(tmpDir, '.claude', 'cache', 'tool_logs_fts5.db')), false);
-    assert.equal(
-      fs.existsSync(resolveFallbackDbPath(path.join(tmpDir, '.claude', 'cache', 'tool_logs_fts5.db'))),
-      false
-    );
-    const searchRes = await searchToolLogsFts5(dbPath, {
-      turnId,
-      keyword: 'test_token_rotation'
-    });
-    assert.ok(searchRes.matchedLines.length >= 1, 'FTS5 search must find archived error line');
-    assert.ok(searchRes.matchedLines.some((m) => m.text.includes('test_token_rotation')));
+    if (getDatabaseSyncClass()) {
+      assert.equal(fs.existsSync(dbPath), true);
+      assert.equal(fs.existsSync(path.join(tmpDir, '.claude', 'cache', 'tool_logs_fts5.db')), false);
+      const searchRes = await searchToolLogsFts5(dbPath, {
+        turnId,
+        keyword: 'test_token_rotation'
+      });
+      assert.ok(searchRes.matchedLines.length >= 1, 'FTS5 search must find archived error line');
+      assert.ok(searchRes.matchedLines.some((m) => m.text.includes('test_token_rotation')));
+    }
   } finally {
     if (prevMode === undefined) delete process.env.BURNOFF_POST_OUTPUT_MODE;
     else process.env.BURNOFF_POST_OUTPUT_MODE = prevMode;
@@ -209,7 +207,11 @@ test('BUG-07: doctor reports active postOutputMode from policy or env', async ()
   }
 });
 
-test('pruneExpiredFts5LogsSync deletes >30-day rows and runs VACUUM when >=500 rows deleted', () => {
+test('pruneExpiredFts5LogsSync deletes >30-day rows and runs VACUUM when >=500 rows deleted', (t) => {
+  if (!getDatabaseSyncClass()) {
+    t.skip('requires node:sqlite (Node >= 22.13)');
+    return;
+  }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-prune-'));
   try {
     const dbPath = path.join(tmpDir, 'tool_logs_fts5.db');

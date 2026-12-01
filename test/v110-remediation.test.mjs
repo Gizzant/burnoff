@@ -30,8 +30,9 @@ import {
   getFts5CompressionStats
 } from '../src/storage/fts5-archive.mjs';
 import {
-  JsonlFallbackDatabaseSync,
-  resolveFallbackDbPath
+  detectLegacyFallbackDb,
+  isSqliteUnavailable,
+  openBurnoffDb
 } from '../src/storage/sqlite-client.mjs';
 import { runDoctor } from '../src/cli/doctor.mjs';
 import { initBurnoff } from '../src/cli/init.mjs';
@@ -520,37 +521,37 @@ test('BUG-23: tab-indented or malformed .burnoff.yaml sets parseError and makes 
   }
 });
 
-test('BUG-24: JsonlFallbackDatabaseSync writes atomically to tool_logs_fallback.json without clobbering .db', async () => {
-  const tmpDir = makeTmp('burnoff-bug24-');
+test('Option A: missing node:sqlite returns typed unavailable result and retains legacy json-v1 fallback file with notice', async () => {
+  const tmpDir = makeTmp('burnoff-sqlite-unavail-');
   const prevNoSqlite = process.env.BURNOFF_FORCE_NO_SQLITE;
   process.env.BURNOFF_FORCE_NO_SQLITE = '1';
   try {
-    const dbPath = path.join(tmpDir, 'tool_logs_fts5.db');
-    const fallbackPath = resolveFallbackDbPath(dbPath);
-    assert.equal(path.basename(fallbackPath), 'tool_logs_fallback.json');
+    const cacheDir = path.join(tmpDir, '.burnoff', 'cache');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const dbPath = path.join(cacheDir, 'tool_logs_fts5.db');
+    const legacyFallbackPath = path.join(cacheDir, 'tool_logs_fallback.json');
+    fs.writeFileSync(legacyFallbackPath, '{"fallbackFormat":"json-v1","tables":{}}', 'utf8');
 
-    // Simulate existing native SQLite header at .db path
-    fs.writeFileSync(dbPath, 'SQLite format 3\0', 'utf8');
+    const db = openBurnoffDb(dbPath);
+    assert.equal(isSqliteUnavailable(db), true);
+    assert.equal(db.reason, 'sqlite_unavailable');
 
-    const db = new JsonlFallbackDatabaseSync(dbPath);
-    db.exec('CREATE VIRTUAL TABLE IF NOT EXISTS tool_logs USING fts5(session_id, turn_id, command, exit_code, raw_output, created_at);');
-    db.prepare('INSERT INTO tool_logs (session_id, turn_id, command, exit_code, raw_output, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run('s1', 't-fb-1', 'npm test', '1', 'AssertionError: expected 1 to equal 2', new Date().toISOString());
-    db.close();
+    const legacyInfo = detectLegacyFallbackDb(dbPath);
+    assert.equal(legacyInfo.exists, true);
 
-    assert.equal(fs.readFileSync(dbPath, 'utf8'), 'SQLite format 3\0');
-    assert.equal(fs.existsSync(fallbackPath), true);
+    const stats = getFts5CompressionStats(dbPath, { homeDir: tmpDir });
+    assert.equal(stats.active, false);
+    assert.equal(stats.unavailable, true);
 
-    const stats = getFts5CompressionStats(dbPath, { DatabaseSync: JsonlFallbackDatabaseSync });
-    assert.equal(stats.logCount, 1);
+    const searchRes = await searchToolLogsFts5(dbPath, { turnId: 't1', keyword: 'err', homeDir: tmpDir });
+    assert.equal(searchRes.unavailable, true);
+    assert.equal(searchRes.legacyFallbackPath, legacyFallbackPath);
+    assert.equal(fs.existsSync(legacyFallbackPath), true);
 
-    const searchRes = await searchToolLogsFts5(dbPath, {
-      turnId: 't-fb-1',
-      keyword: 'AssertionError',
-      DatabaseSync: JsonlFallbackDatabaseSync
-    });
-    assert.equal(searchRes.hits.length, 1);
-    assert.equal(searchRes.hits[0].turnId, 't-fb-1');
+    const doc = await runDoctor({ cwd: tmpDir, homeDir: tmpDir, skipDaemonCheck: true, skipHookHealth: true });
+    assert.equal(doc.sqlite.nativeFts5, false);
+    assert.match(doc.sqlite.mode, /unavailable/i);
+    assert.equal(doc.fts5.legacyFallbackPath, legacyFallbackPath);
   } finally {
     if (prevNoSqlite !== undefined) process.env.BURNOFF_FORCE_NO_SQLITE = prevNoSqlite;
     else delete process.env.BURNOFF_FORCE_NO_SQLITE;

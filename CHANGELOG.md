@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.4.0] - Unreleased
+
+### Breaking Changes
+- **CI Spend Gate Honesty & Exit Codes (`src/ci/ci-gate.mjs`, `src/ci/pr-cost.mjs`, `src/ci/pr-summary.mjs`, `src/config/policy.mjs`):**
+  - Unknown/unpriced models now fail `ci-gate --strict` / `mode: enforce` with `UNPRICED_USAGE` when `maxPrCostUsd` is set (unless `unknownModelRateUsdPer1M` is configured). Bare tier aliases (`opus`, `sonnet`, `haiku`) and missing model IDs are reported in `unpricedModels` with `assumedModel`.
+  - Attribution windows now anchor at `git merge-base` commit time and prefer transcript `gitBranch` metadata; excluded usage is reported in `excludedSessions` / `excludedTokens` / `excludedCostUsd` and fails `--strict` / `enforce` with `UNATTRIBUTED_USAGE` when exceeding `maxUnattributedPct` (default `20%`). `sessionCount` counts only sessions with attributed tokens (`matchedSessionCount` preserves discovered count).
+  - Non-finite or negative summary fields (`estimatedCostUsd`, `totalTokens`, `sessionCount`) fail with `INVALID_SUMMARY`; invalid or unknown `.burnoff.yaml` `ciBudgetGate` keys fail under `--strict` / `enforce` (`INVALID_POLICY`) and warn otherwise. Bumped PR summary format to `burnoff-pr-summary/v2` (`v1` remains readable).
+- **Removed Fallback SQL Emulator (`src/storage/sqlite-client.mjs`, `src/storage/fts5-archive.mjs`, `src/cli/doctor.mjs`, `bin/burnoff.mjs`):** Deleted `JsonlFallbackDatabaseSync` and the in-memory FTS5 polyfill. When `node:sqlite` is unavailable (Node `< 22.13`), `openBurnoffDb` returns `{ unavailable: true }`, `burnoff search` exits `1` explaining `Node >= 22.13` is required, and hooks/guards remain unaffected. Any existing `tool_logs_fallback.json` file is left untouched on disk with a notice.
+- **Extracted `burnoff proxy` (`packages/burnoff-proxy/`):** Moved `src/proxy/burnoff-proxy.mjs` out of core into `packages/burnoff-proxy/`; `burnoff proxy` in core CLI now prints a pointer to `packages/burnoff-proxy/` and exits `1`.
+
+### Fixed & Changed
+- **Settings Safety (`src/cli/init.mjs`, `bin/burnoff.mjs`):** `init` and `uninstall` now refuse unparseable, non-object, JSONC-only (comments/trailing commas), or invalid `hooks.*` settings files without modifying or deleting them, create rolling `<name>.burnoff-bak` (`0600`) backups before modifying existing files, and only unlink empty settings files that Burnoff created (`createdByBurnoff` manifest).
+- **File Locks & Ledger Ordering (`src/storage/file-lock.mjs`, `src/storage/atomic-io.mjs`, `src/storage/ledger.mjs`, `src/guards/snooze.mjs`):** Live-PID locks are no longer reaped at 5s age (60s hard ceiling with `refreshLock()` support), lock timeouts are tracked in `atomicIoMetrics` and `burnoff doctor`, non-hook CLI/rotation callers throw on timeout, and `recordInterventionSavings` appends the ledger entry before writing the dedupe key.
+- **Shared Shell Walker (`src/guards/shell-walker.mjs`, `src/guards/shell-guard.mjs`, `src/guards/phase5-detectors.mjs`, `hooks/hook-io.mjs`):** Unified `DET-01` and `DET-02` on `walkCommands()` (unwrapping `sudo`, `timeout`, `nice`, `doas`, `env`, `busybox`, `xargs`, control flow, literal variables, heredocs, and POSIX `.\env`), narrowed `src/generated` and `~/.ssh/*.pub` false positives, added `realpathSync` symlink checks in `DET-02` and bounded-read fast-path, and added a JSONL bypass corpus + ESLint config (`eslint.config.mjs`).
+
 ## [2.3.0] - 2026-11-30
 
 ### Added

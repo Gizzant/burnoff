@@ -29,7 +29,6 @@ Burnoff only reads or writes local workspace and user-home files inside explicit
 | Concurrent subagent scope locks | `<repo>/.claude/locks/active_scopes.json` | Read-write (`DET-20`); 120s TTL, released on PostToolUse / PostToolUseFailure / SubagentStop / PermissionDenied / Stop |
 | Workspace snooze & pause state | `<repo>/.claude/cache/burnoff_snoozes.json` | Read-write (`0600`, git-excluded; Antigravity copy in `~/.burnoff/state/<hash>/burnoff_snoozes.json`) |
 | Incremental transcript parse index | `~/.burnoff/cache/*.idx.json` | Read-write (`0600`); TTL-pruned & LRU-capped (100 max) by `burnoff doctor --gc` |
-| Node 20 LTS FTS5 JSON fallback | `~/.burnoff/cache/tool_logs_fallback.json` | Read-write (`0600`) on Node `<22.13` without `node:sqlite`; 30-day retention prune |
 | Antigravity workspace state | `~/.burnoff/state/<hash>/` | Read-write (`0600`): `burnoff_breaker_state_*`, `read_snapshots_*`, `active_scopes.json`, `burnoff_snoozes.json` |
 | Warm IPC daemon socket | `~/.burnoff/run/*.sock` | Enabled by default (`BURNOFF_AUTO_DAEMON=0` opt-out); `/tmp/bo-*.sock` (`0600`) or `\\.\pipe\burnoff-*`, 15m idle reap |
 | Warm daemon PID & spawn lock | `~/.burnoff/run/daemon-*.pid` | Read-write (`0600`, plus `daemon-spawn-*.lock`); cleaned up on daemon exit |

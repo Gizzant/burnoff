@@ -9,7 +9,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getHomeDir, getBurnoffCacheDir } from '../config/paths.mjs';
-import { openBurnoffDb, resolveFallbackDbPath } from './sqlite-client.mjs';
+import {
+  detectLegacyFallbackDb,
+  getDatabaseSyncClass,
+  isSqliteUnavailable,
+  openBurnoffDb
+} from './sqlite-client.mjs';
 import { recordInterventionSavings } from './ledger.mjs';
 import { redactSecretsPure } from '../guards/credential-scrubber.mjs';
 
@@ -453,6 +458,24 @@ export function compressCliOutputFts5Sync({
   let db = null;
   try {
     db = openBurnoffDb(resolvedDbPath, { readOnly: false, DatabaseSync });
+    if (isSqliteUnavailable(db)) {
+      db = null;
+      return {
+        compressed: false,
+        failOpen: true,
+        unavailable: true,
+        reason: 'sqlite_unavailable',
+        minNodeVersion: '22.13.0',
+        output: rawStr,
+        lineCount: rawLines.length,
+        rawTokens,
+        compressedTokens: rawTokens,
+        tokensSaved: 0,
+        reductionPct: 0,
+        turnId: String(turnId),
+        queryHandle: null
+      };
+    }
 
     db.exec(`
       CREATE VIRTUAL TABLE IF NOT EXISTS tool_logs USING fts5(
@@ -613,13 +636,40 @@ export async function searchToolLogsFts5(dbPath, {
   DatabaseSync = null
 } = {}) {
   const resolvedDbPath = dbPath || getDefaultToolLogsDbPath(homeDir);
-  if (!fs.existsSync(resolvedDbPath) && !fs.existsSync(resolveFallbackDbPath(resolvedDbPath))) {
-    return { hits: [], matchedLines: [] };
+  const legacyFallback = detectLegacyFallbackDb(resolvedDbPath);
+  const hasSqlite = Boolean(DatabaseSync || getDatabaseSyncClass());
+  if (!hasSqlite) {
+    return {
+      hits: [],
+      matchedLines: [],
+      unavailable: true,
+      reason: 'sqlite_unavailable',
+      minNodeVersion: '22.13.0',
+      ...(legacyFallback.exists ? { legacyFallbackPath: legacyFallback.path } : {})
+    };
+  }
+  if (!fs.existsSync(resolvedDbPath)) {
+    return {
+      hits: [],
+      matchedLines: [],
+      ...(legacyFallback.exists ? { legacyFallbackPath: legacyFallback.path } : {})
+    };
   }
 
   let db = null;
   try {
     db = openBurnoffDb(resolvedDbPath, { readOnly: true, DatabaseSync });
+    if (isSqliteUnavailable(db)) {
+      db = null;
+      return {
+        hits: [],
+        matchedLines: [],
+        unavailable: true,
+        reason: 'sqlite_unavailable',
+        minNodeVersion: '22.13.0',
+        ...(legacyFallback.exists ? { legacyFallbackPath: legacyFallback.path } : {})
+      };
+    }
     const cleanKeyword = String(keyword || '').replace(/[^A-Za-z0-9_./:-]/g, ' ').trim();
     const maxLimit = Math.max(1, Number(limit) || 10);
     const cleanTurnId = turnId ? String(turnId) : '';
@@ -695,13 +745,37 @@ export async function searchFts5Logs(options = {}) {
 
 export function getFts5CompressionStats(dbPath = null, { DatabaseSync = null, homeDir = null } = {}) {
   const resolvedDbPath = dbPath || getDefaultToolLogsDbPath(homeDir);
-  if (!fs.existsSync(resolvedDbPath) && !fs.existsSync(resolveFallbackDbPath(resolvedDbPath))) {
+  const hasSqlite = Boolean(DatabaseSync || getDatabaseSyncClass());
+  if (!hasSqlite) {
+    return {
+      active: false,
+      unavailable: true,
+      reason: 'sqlite_unavailable',
+      minNodeVersion: '22.13.0',
+      logCount: 0,
+      savedTokens: 0,
+      formattedSavedK: '0.0k'
+    };
+  }
+  if (!fs.existsSync(resolvedDbPath)) {
     return { active: true, logCount: 0, savedTokens: 0, formattedSavedK: '0.0k' };
   }
 
   let db = null;
   try {
     db = openBurnoffDb(resolvedDbPath, { readOnly: true, DatabaseSync });
+    if (isSqliteUnavailable(db)) {
+      db = null;
+      return {
+        active: false,
+        unavailable: true,
+        reason: 'sqlite_unavailable',
+        minNodeVersion: '22.13.0',
+        logCount: 0,
+        savedTokens: 0,
+        formattedSavedK: '0.0k'
+      };
+    }
     const row = db.prepare(`
       SELECT count(*) as count, coalesce(sum(length(raw_output)), 0) as totalBytes
       FROM tool_logs

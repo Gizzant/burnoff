@@ -14,7 +14,7 @@ Built-in `/cost` and `/compact` tell you what you spent after the fact; **Burnof
 
 ![Burnoff DET-06 Read-clamp demo](docs/assets/read-clamp-demo.gif)
 
-*Reproducible evidence in [`HOOKS-FIRE.md`](HOOKS-FIRE.md) and [`bench/evidence/`](bench/evidence/README.md) (`304/304` tests passing; `pytest` inline filter `2,343 B -> 154 B`; warm daemon RPC `8.87 ms` median on Windows 11).*
+*Reproducible evidence in [`HOOKS-FIRE.md`](HOOKS-FIRE.md) and [`bench/evidence/`](bench/evidence/README.md) (`npm test` passing; `pytest` inline filter `2,343 B -> 154 B`; warm daemon RPC `8.87 ms` median on Windows 11).*
 
 ## Zero-Commitment Quickstart (`< 30 Seconds`)
 
@@ -77,7 +77,7 @@ Hooks run locally with a **warm workspace IPC daemon enabled by default** (`BURN
 | End-to-end `node hooks/pre-tool-use.mjs` (warm daemon) | Full spawned Node hook (`~49.5 ms` raw Node startup floor + warm daemon RPC) | **`80.7–82.6 ms` median** | 7-run `Bash`/`Read` warm-daemon check ([`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)) |
 | Cold `PreToolUse` CLI subprocess | Fallback when daemon cold | **`120–133 ms`** | `node scripts/verify-hooks-fire.mjs` ([`HOOKS-FIRE.md`](HOOKS-FIRE.md)) |
 | `PostToolUse` inline `pytest` filter | `<4 KB` inline compression | **`2,343 B -> 154 B`** | Preserves `FAILED` / tracebacks verbatim ([`cli-output-filters.mjs`](src/guards/cli-output-filters.mjs)) |
-| Multi-workload savings replay | Offline deterministic suite | **`65,825` est. tokens saved** | `node scripts/bench-savings.mjs` ([`bench/evidence/`](bench/evidence/README.md)) |
+| Synthetic fixture replay (`bench-savings.mjs`) | Synthetic offline test fixtures (not live usage) | **Deterministic fixture check** | `node scripts/bench-savings.mjs` ([`bench/evidence/`](bench/evidence/README.md)) |
 
 > **Honest Measurement & Threat-Model Caveat:** Inline token estimates use `bytes / 4` (±20–40% margin on dense code/JSON); `burnoff audit` and `burnoff pr-cost` read exact provider usage tokens whenever present and mark unrecognized models as `$0 (unpriced)` without fabricating rates. `DET-01`/`DET-02` are deterministic cooperative guardrails against accidental agent mistakes—static command inspection is not an OS sandbox against intentional evasion (`eval`, shell variable indirection, or symlinks).
 
@@ -89,12 +89,12 @@ Hooks run locally with a **warm workspace IPC daemon enabled by default** (`BURN
 | **Ring-0 Secret & Destructive Shell Blocks** | **Yes (Win & POSIX)** | Partial permissions | Gateway/manual only | No | No |
 | **Prompt-Cache Invalidation Forensics** | **Yes (6-bucket audit)** | No | No | Counts tokens | `CacheAligner` |
 | **Turn-0 `CLAUDE.md` / `.mcp.json` Lint & PR CI Gate** | **Yes (`ci-gate`, `pr-cost`)** | No | No | No | No |
-| **Inline CLI Filters + FTS5 Search + Local Proxy** | **Yes (`burnoff proxy`)** | Auto-compact ~95% | Yes (`<25 ms` / FTS5) | No | Yes (`0.21 ms` proxy) |
+| **Inline CLI Filters + FTS5 Search** | **Yes (`PostToolUse` + `burnoff search`)** | Auto-compact ~95% | Yes (`<25 ms` / FTS5) | No | Yes (`0.21 ms` proxy) |
 | **License & Telemetry** | **100% MIT, `0` network** | Proprietary | `BUSL-1.1` / `ELv2` | MIT (opt-out ping) | `Apache-2.0` (Python) |
 
 ## Permanent MIT Core & Complete Local File Audit
 
-- **Permanent MIT Core & Zero-Telemetry Pledge:** Burnoff's core CLI, deterministic hooks (`DET-01`..`20`), inline CLI filters, local `burnoff proxy`, OpenVSX companion (`packages/burnoff-ide/`), Turn-0 linter, and CI budget gate will remain **100% MIT-licensed forever** with **zero outbound runtime network requests** and **zero runtime npm dependencies**.
+- **Permanent MIT Core & Zero-Telemetry Pledge:** Burnoff's core CLI, deterministic hooks (`DET-01`..`20`), inline CLI filters, OpenVSX companion (`packages/burnoff-ide/`), Turn-0 linter, and CI budget gate will remain **100% MIT-licensed forever** with **zero outbound runtime network requests** and **zero runtime npm dependencies**. Standalone local proxy lives in [`packages/burnoff-proxy/`](packages/burnoff-proxy/README.md).
 - **Security & Trust Docs:** See [`SECURITY.md`](SECURITY.md), [`SPONSORS.md`](SPONSORS.md), and [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 Every single file path read or written by Burnoff in production (`src/config/local-paths-manifest.mjs`):
@@ -110,7 +110,6 @@ Every single file path read or written by Burnoff in production (`src/config/loc
 | `~/.burnoff/cache/tool_logs_fts5.db` | User home (read-write) | Local FTS5 index (`0600`); 30-day TTL & `burnoff doctor --gc` prune |
 | `~/.burnoff/cache/burnoff_last_gc.json` | User home (read-write) | Garbage-collection timestamp marker (`0600`) |
 | `~/.burnoff/cache/*.idx.json` | User home (read-write) | Incremental transcript parse caches (`0600`); TTL-pruned & LRU-capped (100 max) by `burnoff doctor --gc` |
-| `~/.burnoff/cache/tool_logs_fallback.json` | User home (read-write) | Node 20 LTS JSON fallback store when `node:sqlite` is absent (`0600`); 30-day retention prune |
 | `~/.burnoff/state/<hash>/baton_<sid>.json` | User home (read-write) | Compaction restoration baton (`0600`, max `3,584 B`, `24h` expiry, consumed atomically once) |
 | `<repo>/.claude/cache/burnoff_breaker_state_<sid>.json` | Workspace (read-write) | Session loop/snooze/pause state (`0600`, git-excluded); reaped via `burnoff doctor --gc` |
 | `<repo>/.claude/cache/burnoff_snoozes.json` | Workspace (read-write) | Workspace snooze & `softPause` state (`0600`, git-excluded) |
@@ -127,14 +126,14 @@ Every single file path read or written by Burnoff in production (`src/config/loc
 | `~/.gemini/antigravity/` | User home (read-only) | Antigravity transcripts/SQLite DBs opened read-only by `preview`, `audit`, and `pr-cost` |
 
 <details>
-<summary>Full Client Capability Matrix (Claude Code, Google Antigravity CLI & Local Proxy)</summary>
+<summary>Full Client Capability Matrix (Claude Code & Google Antigravity CLI)</summary>
 
 | Capability | Claude Code | Google Antigravity |
 | :--- | :---: | :---: |
 | **DET-01 / 02 / 03** (Shell, Windows `\`, secret & file guards) | Yes | Yes (`decision: deny \| ask`) |
 | **DET-04 / 09 / 10 / 20** (Loop, thrash, rewrite & scope-lock breakers) | Yes (`PermissionDenied`/`Stop` wired) | Yes (`PostToolUse.error` + TTL) |
 | **DET-06** (Bounded file-read clamp & overlap trim) | Yes (`updatedInput`) | Yes (`overwrite` + clear `reason`) |
-| **Inline CLI Filters + FTS5 + Local Proxy** | Yes (`PostToolUse` + `burnoff search`) | `PostToolUse` `{}` only (`burnoff proxy` targets Anthropic API) |
+| **Inline CLI Filters + FTS5 Search** | Yes (`PostToolUse` + `burnoff search`) | `PostToolUse` `{}` only |
 | **IDE / Quota HUD** | Terminal `statusLine` | [`burnoff.burnoff-ide`](https://open-vsx.org/extension/burnoff/burnoff-ide) ([`packages/burnoff-ide/`](packages/burnoff-ide/README.md)) |
 | **Turn-0 Lint & FinOps (`audit`, `pr-cost`, `ci-gate`)** | Yes | Yes (workspace-scoped + `schema_changed_fallback`) |
 
@@ -153,8 +152,7 @@ Every single file path read or written by Burnoff in production (`src/config/loc
 | `burnoff audit [--startup [--ci] [--strict] [--github-annotations]]` | Audit local sessions (`BO-READ-01`, `BO-CMP-02`) or lint Turn-0 configs & subagents (`BO-CFG-24..26`). |
 | `burnoff probe-usage [--samples 3] [--interval-sec 90] [--json]` | Opt-in local Antigravity `/usage` 5h quota sampler for A/B experiments (`0` direct network calls). |
 | `burnoff pr-cost [--base main] [--write-summary [file]]` / `burnoff ci-gate` | Attribute branch spend, export zero-secret `.burnoff-ci/pr-summary.json`, & enforce `.burnoff.yaml` CI thresholds. |
-| `burnoff team-digest [--days 7]` / `burnoff search <turnId> [kw]` | 5-line EM spend summary & FTS5 log search. |
-| `burnoff proxy [--port 8787] [--target <url>]` | Start cache-preserving local HTTP proxy compressing uncached `tool_result` outputs. |
+| `burnoff team-digest [--days 7]` / `burnoff search <turnId> [kw]` | 5-line EM spend summary & FTS5 log search (requires Node >= 22.13). |
 | `burnoff daemon <start\|stop\|status>` | Inspect or manage the auto-spawned workspace IPC daemon. |
 
 </details>
@@ -210,6 +208,6 @@ ciBudgetGate:
 
 ## Requirements, Plugin & License
 
-- **Node.js `>=20.19.0`** (`Node.js >=22.13.0` recommended for built-in `node:sqlite` FTS5 indexing; locked JSON fallback runs automatically on earlier `>=20.19` releases).
+- **Node.js `>=20.19.0`** for hooks, guards, and startup/cost audits; **`Node.js >=22.13.0`** required for built-in `node:sqlite` FTS5 archiving (`burnoff search`) and Antigravity conversation DB metrics.
 - **Plugin & Status Line Docs:** [`docs/CLAUDE_CODE_PLUGIN.md`](docs/CLAUDE_CODE_PLUGIN.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md)
 - **License:** MIT — see [LICENSE](LICENSE).

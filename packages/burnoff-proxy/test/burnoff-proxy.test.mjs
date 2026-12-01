@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createBurnoffProxyServer, transformProxyRequestBody } from '../src/proxy/burnoff-proxy.mjs';
+import { createBurnoffProxyServer, transformProxyRequestBody } from '../src/burnoff-proxy.mjs';
 
 test('burnoff-proxy preserves system & cache_control prefixes bit-for-bit while filtering uncached tool_result blocks', async () => {
   const systemPrompt = [{ type: 'text', text: 'Immutable system prompt', cache_control: { type: 'ephemeral' } }];

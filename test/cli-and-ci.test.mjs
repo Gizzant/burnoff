@@ -10,7 +10,7 @@ import { getBurnoffHomeDir, hasNativeNodeSqlite } from '../src/config/paths.mjs'
 import { buildPrCostAttribution, formatPrAttributionMarkdown } from '../src/ci/pr-cost.mjs';
 import { evaluateCiBudgetGate } from '../src/ci/ci-gate.mjs';
 import { buildTeamDigest, formatTeamDigest } from '../src/ci/team-digest.mjs';
-import { openBurnoffDb } from '../src/storage/sqlite-client.mjs';
+import { getDatabaseSyncClass, openBurnoffDb } from '../src/storage/sqlite-client.mjs';
 import { recordSavingsReceipt } from '../src/storage/ledger.mjs';
 import { runCli } from '../bin/burnoff.mjs';
 
@@ -100,18 +100,20 @@ test('doctor --gc prunes expired FTS5 rows, reaps stale cache files, and rotates
     const nowMs = Date.parse('2026-11-26T18:00:00Z');
     const oldIso = new Date(nowMs - 45 * 86_400_000).toISOString();
     const ftsDbPath = path.join(homeCacheDir, 'tool_logs_fts5.db');
-    const db = openBurnoffDb(ftsDbPath, { readOnly: false });
-    try {
-      db.exec(`
-        CREATE VIRTUAL TABLE IF NOT EXISTS tool_logs USING fts5(
-          session_id, turn_id, command, exit_code, raw_output, created_at
-        );
-      `);
-      db.prepare(
-        'INSERT INTO tool_logs (session_id, turn_id, command, exit_code, raw_output, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-      ).run('s1', 'turn-old', 'pytest', '0', 'stale output', oldIso);
-    } finally {
-      db.close();
+    if (getDatabaseSyncClass()) {
+      const db = openBurnoffDb(ftsDbPath, { readOnly: false });
+      try {
+        db.exec(`
+          CREATE VIRTUAL TABLE IF NOT EXISTS tool_logs USING fts5(
+            session_id, turn_id, command, exit_code, raw_output, created_at
+          );
+        `);
+        db.prepare(
+          'INSERT INTO tool_logs (session_id, turn_id, command, exit_code, raw_output, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+        ).run('s1', 'turn-old', 'pytest', '0', 'stale output', oldIso);
+      } finally {
+        db.close();
+      }
     }
 
     const ledgerPath = path.join(homeDir, '.burnoff', 'ledger', 'burnoff_ledger.jsonl');
@@ -283,29 +285,31 @@ test('team-digest formats strictly 5 lines and burnoff search CLI awaits FTS5 re
     assert.match(nonEmptyLines[0], /^1\. Burnoff 7d Spend:/);
     assert.match(nonEmptyLines[4], /^5\. Policy Gate Status:/);
 
-    const dbPath = path.join(tmpDir, 'search.db');
-    const db = openBurnoffDb(dbPath, { readOnly: false });
-    try {
-      db.exec(`
-        CREATE VIRTUAL TABLE IF NOT EXISTS tool_logs USING fts5(
-          session_id, turn_id, command, exit_code, raw_output, created_at
-        );
-      `);
-      db.prepare(
-        'INSERT INTO tool_logs (session_id, turn_id, command, exit_code, raw_output, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-      ).run('s1', 'turn-cli-99', 'npm test', '1', 'line ok\nError: needle_found_here\nline tail', new Date().toISOString());
-    } finally {
-      db.close();
-    }
+    if (getDatabaseSyncClass()) {
+      const dbPath = path.join(tmpDir, 'search.db');
+      const db = openBurnoffDb(dbPath, { readOnly: false });
+      try {
+        db.exec(`
+          CREATE VIRTUAL TABLE IF NOT EXISTS tool_logs USING fts5(
+            session_id, turn_id, command, exit_code, raw_output, created_at
+          );
+        `);
+        db.prepare(
+          'INSERT INTO tool_logs (session_id, turn_id, command, exit_code, raw_output, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+        ).run('s1', 'turn-cli-99', 'npm test', '1', 'line ok\nError: needle_found_here\nline tail', new Date().toISOString());
+      } finally {
+        db.close();
+      }
 
-    const out = makeCaptureStream();
-    const err = makeCaptureStream();
-    const code = await runCli(['search', 'turn-cli-99', 'needle_found_here', '--db', dbPath], {
-      stdout: out.stream,
-      stderr: err.stream
-    });
-    assert.equal(code, 0);
-    assert.match(out.read(), /\[turn-cli-99:L2\] Error: needle_found_here/);
+      const out = makeCaptureStream();
+      const err = makeCaptureStream();
+      const code = await runCli(['search', 'turn-cli-99', 'needle_found_here', '--db', dbPath], {
+        stdout: out.stream,
+        stderr: err.stream
+      });
+      assert.equal(code, 0);
+      assert.match(out.read(), /\[turn-cli-99:L2\] Error: needle_found_here/);
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
