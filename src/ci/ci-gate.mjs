@@ -10,8 +10,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
+import { getCatalogMetadata } from '../config/pricing.mjs';
 import { buildPrCostAttribution } from './pr-cost.mjs';
-import { PR_SUMMARY_FORMAT, SUPPORTED_PR_SUMMARY_FORMATS, readPrSummary } from './pr-summary.mjs';
+import { SUPPORTED_PR_SUMMARY_FORMATS, readPrSummary, resolvePrReportSource } from './pr-summary.mjs';
 
 export const DEFAULT_CI_BUDGET_POLICY = Object.freeze({
   maxPrCostUsd: 15.0,
@@ -26,7 +27,10 @@ export const DEFAULT_CI_BUDGET_POLICY = Object.freeze({
   mode: 'advisory',
   failOnMissingTranscripts: false,
   unknownModelRateUsdPer1M: null,
-  maxUnattributedPct: 20
+  maxUnattributedPct: 20,
+  perUserDailyUsd: null,
+  teamWeeklyUsd: null,
+  maxReconciliationGapPct: 25
 });
 
 function toFiniteNumber(value) {
@@ -35,108 +39,92 @@ function toFiniteNumber(value) {
   return Number.isFinite(n) ? n : null;
 }
 
+const NUMERIC_POLICY_KEYS = [
+  'maxPrCostUsd',
+  'maxPrTokens',
+  'maxRing0Violations',
+  'maxUnattributedPct',
+  'maxReconciliationGapPct'
+];
+
+const NULLABLE_NUMERIC_POLICY_KEYS = [
+  'maxPrQuotaUnits',
+  'unknownModelRateUsdPer1M',
+  'perUserDailyUsd',
+  'teamWeeklyUsd'
+];
+
+function applyPolicyLayer(merged, layer) {
+  if (!layer || typeof layer !== 'object') return;
+  for (const key of NUMERIC_POLICY_KEYS) {
+    const val = toFiniteNumber(layer[key]);
+    if (val !== null) merged[key] = val;
+  }
+  for (const key of NULLABLE_NUMERIC_POLICY_KEYS) {
+    if (layer[key] === null) merged[key] = null;
+    else {
+      const val = toFiniteNumber(layer[key]);
+      if (val !== null) merged[key] = val;
+    }
+  }
+  const minHit = toFiniteNumber(layer.minCacheHitPct);
+  const missRatio = toFiniteNumber(layer.maxCacheMissRatio);
+  if (minHit !== null) merged.minCacheHitPct = minHit;
+  else if (missRatio !== null) merged.minCacheHitPct = Math.round((1 - Math.min(1, Math.max(0, missRatio))) * 100);
+
+  const maxWastePct = toFiniteNumber(layer.maxWasteRatioPct);
+  const maxWasteRatio = toFiniteNumber(layer.maxWasteRatio);
+  if (maxWastePct !== null) merged.maxWasteRatioPct = maxWastePct;
+  else if (maxWasteRatio !== null) {
+    merged.maxWasteRatioPct =
+      maxWasteRatio <= 1 ? Math.round(Math.max(0, maxWasteRatio) * 100) : Math.round(maxWasteRatio);
+  }
+
+  const basis = typeof layer.wasteRatioBasis === 'string' ? layer.wasteRatioBasis.trim().toLowerCase() : '';
+  if (basis === 'gross' || basis === 'actionable') merged.wasteRatioBasis = basis;
+  if (typeof layer.excludeUpstreamBugHeuristics === 'boolean') {
+    merged.excludeUpstreamBugHeuristics = layer.excludeUpstreamBugHeuristics;
+  }
+  if (typeof layer.failOnMissingTranscripts === 'boolean') {
+    merged.failOnMissingTranscripts = layer.failOnMissingTranscripts;
+  }
+  const qm = typeof layer.quotaGateMode === 'string' ? layer.quotaGateMode.trim().toLowerCase() : '';
+  if (qm === 'warn' || qm === 'fail') merged.quotaGateMode = qm;
+  if (typeof layer.mode === 'string' && layer.mode.trim()) merged.mode = layer.mode.trim().toLowerCase();
+}
+
+function resolveGatePolicyModes(merged, loaded, filePolicy, overrides) {
+  const hasExplicitMissing =
+    (loaded.exists && !loaded.parseError && typeof filePolicy?.failOnMissingTranscripts === 'boolean') ||
+    typeof overrides?.failOnMissingTranscripts === 'boolean';
+  const env = globalThis.process?.env;
+  const isCiEnv = Boolean(overrides?.isCi ?? (env?.CI || env?.GITHUB_ACTIONS));
+  if (!hasExplicitMissing) merged.failOnMissingTranscripts = Boolean(isCiEnv && overrides?.strict === true);
+  if (overrides?.strict === true) merged.mode = 'enforce';
+  if (merged.mode !== 'advisory' && merged.mode !== 'enforce') merged.mode = 'advisory';
+  if (merged.quotaGateMode !== 'warn' && merged.quotaGateMode !== 'fail') merged.quotaGateMode = 'warn';
+  return merged;
+}
+
 /**
  * Loads `.burnoff.yaml` `ciBudgetGate` policy merged with explicit CLI overrides.
  * Supports both percentage thresholds (`minCacheHitPct`, `maxWasteRatioPct`) and
  * ratio keys (`maxCacheMissRatio`, `maxWasteRatio`).
  */
 export function loadCiBudgetPolicy(cwd, overrides = {}) {
-  const repoDir = path.resolve(cwd || process.cwd());
-  const loaded = loadBurnoffPolicy(repoDir);
-  const filePolicy =
-    loaded.exists && !loaded.parseError
-      ? loaded.rawCiBudgetGate && typeof loaded.rawCiBudgetGate === 'object'
-        ? loaded.rawCiBudgetGate
-        : loaded.ciBudgetGate && typeof loaded.ciBudgetGate === 'object'
-          ? loaded.ciBudgetGate
-          : {}
-      : {};
-
+  const loaded = loadBurnoffPolicy(path.resolve(cwd || process.cwd()));
+  const validFile = loaded.exists && !loaded.parseError;
+  const filePolicy = validFile ? loaded.rawCiBudgetGate || loaded.ciBudgetGate || {} : {};
   const merged = { ...DEFAULT_CI_BUDGET_POLICY };
-
-  const applyLayer = (layer) => {
-    if (!layer || typeof layer !== 'object') return;
-    if (toFiniteNumber(layer.maxPrCostUsd) !== null) {
-      merged.maxPrCostUsd = toFiniteNumber(layer.maxPrCostUsd);
-    }
-    if (toFiniteNumber(layer.maxPrTokens) !== null) {
-      merged.maxPrTokens = toFiniteNumber(layer.maxPrTokens);
-    }
-    if (toFiniteNumber(layer.minCacheHitPct) !== null) {
-      merged.minCacheHitPct = toFiniteNumber(layer.minCacheHitPct);
-    } else if (toFiniteNumber(layer.maxCacheMissRatio) !== null) {
-      const missRatio = Math.min(1, Math.max(0, toFiniteNumber(layer.maxCacheMissRatio)));
-      merged.minCacheHitPct = Math.round((1 - missRatio) * 100);
-    }
-    if (toFiniteNumber(layer.maxWasteRatioPct) !== null) {
-      merged.maxWasteRatioPct = toFiniteNumber(layer.maxWasteRatioPct);
-    } else if (toFiniteNumber(layer.maxWasteRatio) !== null) {
-      const r = toFiniteNumber(layer.maxWasteRatio);
-      merged.maxWasteRatioPct = r <= 1 ? Math.round(Math.max(0, r) * 100) : Math.round(r);
-    }
-    if (layer.wasteRatioBasis !== undefined && layer.wasteRatioBasis !== null) {
-      const basis = String(layer.wasteRatioBasis).trim().toLowerCase();
-      if (basis === 'gross' || basis === 'actionable') {
-        merged.wasteRatioBasis = basis;
-      }
-    }
-    if (typeof layer.excludeUpstreamBugHeuristics === 'boolean') {
-      merged.excludeUpstreamBugHeuristics = layer.excludeUpstreamBugHeuristics;
-    }
-    if (toFiniteNumber(layer.maxRing0Violations) !== null) {
-      merged.maxRing0Violations = toFiniteNumber(layer.maxRing0Violations);
-    }
-    if (layer.maxPrQuotaUnits === null) {
-      merged.maxPrQuotaUnits = null;
-    } else if (toFiniteNumber(layer.maxPrQuotaUnits) !== null) {
-      merged.maxPrQuotaUnits = toFiniteNumber(layer.maxPrQuotaUnits);
-    }
-    if (layer.quotaGateMode !== undefined && layer.quotaGateMode !== null) {
-      const qm = String(layer.quotaGateMode).trim().toLowerCase();
-      if (qm === 'warn' || qm === 'fail') {
-        merged.quotaGateMode = qm;
-      }
-    }
-    if (typeof layer.failOnMissingTranscripts === 'boolean') {
-      merged.failOnMissingTranscripts = layer.failOnMissingTranscripts;
-    }
-    if (layer.unknownModelRateUsdPer1M === null) {
-      merged.unknownModelRateUsdPer1M = null;
-    } else if (toFiniteNumber(layer.unknownModelRateUsdPer1M) !== null) {
-      merged.unknownModelRateUsdPer1M = toFiniteNumber(layer.unknownModelRateUsdPer1M);
-    }
-    if (toFiniteNumber(layer.maxUnattributedPct) !== null) {
-      merged.maxUnattributedPct = toFiniteNumber(layer.maxUnattributedPct);
-    }
-    if (layer.mode !== undefined && layer.mode !== null) {
-      merged.mode = String(layer.mode).toLowerCase();
-    }
-  };
-
-  const hasFileFailOnMissing =
-    loaded.exists && !loaded.parseError && typeof filePolicy?.failOnMissingTranscripts === 'boolean';
-  const hasOverrideFailOnMissing = typeof overrides?.failOnMissingTranscripts === 'boolean';
-  const isCiEnv = Boolean(overrides?.isCi ?? (globalThis.process?.env?.CI || globalThis.process?.env?.GITHUB_ACTIONS));
-
-  if (loaded.exists) {
-    applyLayer(filePolicy);
+  if (validFile && loaded.budget && typeof loaded.budget === 'object') {
+    applyPolicyLayer(merged, {
+      perUserDailyUsd: loaded.budget.perUserDailyUsd,
+      teamWeeklyUsd: loaded.budget.teamWeeklyUsd
+    });
   }
-  applyLayer(overrides);
-
-  if (!hasFileFailOnMissing && !hasOverrideFailOnMissing) {
-    merged.failOnMissingTranscripts = Boolean(isCiEnv && overrides?.strict === true);
-  }
-
-  if (overrides?.strict === true) {
-    merged.mode = 'enforce';
-  }
-  if (merged.mode !== 'advisory' && merged.mode !== 'enforce') {
-    merged.mode = 'advisory';
-  }
-  if (merged.quotaGateMode !== 'warn' && merged.quotaGateMode !== 'fail') {
-    merged.quotaGateMode = 'warn';
-  }
-  return merged;
+  if (loaded.exists) applyPolicyLayer(merged, filePolicy);
+  applyPolicyLayer(merged, overrides);
+  return resolveGatePolicyModes(merged, loaded, filePolicy, overrides);
 }
 
 function resolveGateInputPathAttribution(absIn, cwd, options, policy) {
@@ -290,6 +278,9 @@ function extractGateMetrics(summary, policy) {
       estimatedCostUsd,
       reconciledCostUsd,
       effectiveCostUsd,
+      providerPerUserDailyUsd: finiteOrNull(summary.providerPerUserDailyUsd),
+      providerTeamWeeklyUsd: finiteOrNull(summary.providerTeamWeeklyUsd),
+      providerSource: typeof summary.providerSource === 'string' ? summary.providerSource : null,
       attributionVariancePct: finiteOrNull(summary.attributionVariancePct),
       ...extractWasteAndQuotaGateMetrics(summary, policy),
       totalTokens,
@@ -508,8 +499,61 @@ const CI_GATE_RULES = [
           ruleId: 'MAX_RING0_VIOLATIONS',
           actual: metrics.ring0Violations,
           limit: policy.maxRing0Violations,
-          message: `Ring-0 guardrail violations (${metrics.ring0Violations}) exceed allowed maximum (${policy.maxRing0Violations})`
+          message: `Safety backstop violations (${metrics.ring0Violations}) exceed allowed maximum (${policy.maxRing0Violations})`
         });
+      }
+    }
+  },
+  {
+    id: 'PER_USER_DAILY_USD',
+    evaluate({ metrics, policy, violations }) {
+      if (policy.perUserDailyUsd !== null && metrics.providerPerUserDailyUsd !== null) {
+        if (metrics.providerPerUserDailyUsd > policy.perUserDailyUsd) {
+          violations.push({
+            ruleId: 'PER_USER_DAILY_USD',
+            actual: metrics.providerPerUserDailyUsd,
+            limit: policy.perUserDailyUsd,
+            message: `Provider-reported per-user daily spend $${metrics.providerPerUserDailyUsd.toFixed(4)} exceeds limit $${policy.perUserDailyUsd.toFixed(2)}`
+          });
+        }
+      }
+    }
+  },
+  {
+    id: 'TEAM_WEEKLY_USD',
+    evaluate({ metrics, policy, violations }) {
+      if (policy.teamWeeklyUsd !== null && metrics.providerTeamWeeklyUsd !== null) {
+        if (metrics.providerTeamWeeklyUsd > policy.teamWeeklyUsd) {
+          violations.push({
+            ruleId: 'TEAM_WEEKLY_USD',
+            actual: metrics.providerTeamWeeklyUsd,
+            limit: policy.teamWeeklyUsd,
+            message: `Provider-reported team weekly spend $${metrics.providerTeamWeeklyUsd.toFixed(4)} exceeds limit $${policy.teamWeeklyUsd.toFixed(2)}`
+          });
+        }
+      }
+    }
+  },
+  {
+    id: 'RECONCILIATION_GAP',
+    evaluate({ metrics, policy, notices, violations }) {
+      if (
+        metrics.reconciledCostUsd !== null &&
+        metrics.estimatedCostUsd > 0 &&
+        metrics.reconciledCostUsd > 0 &&
+        metrics.attributionVariancePct !== null &&
+        Math.abs(metrics.attributionVariancePct) > policy.maxReconciliationGapPct
+      ) {
+        const msg = `Self-reported ($${metrics.estimatedCostUsd.toFixed(4)}) vs provider-reported ($${metrics.reconciledCostUsd.toFixed(4)}) gap is ${metrics.attributionVariancePct}% (exceeds ${policy.maxReconciliationGapPct}%).`;
+        notices.push({ code: 'RECONCILIATION_GAP', message: msg });
+        if (policy.mode === 'enforce') {
+          violations.push({
+            ruleId: 'RECONCILIATION_GAP',
+            actual: Math.abs(metrics.attributionVariancePct),
+            limit: policy.maxReconciliationGapPct,
+            message: msg
+          });
+        }
       }
     }
   }
@@ -562,6 +606,53 @@ function resolveGateVerdictAndAnnotations({
   return { verdict, exitCode, annotations };
 }
 
+function resolveRawSummaryObject(attribution) {
+  if (attribution?.summary && typeof attribution.summary === 'object' && !Array.isArray(attribution.summary)) {
+    return attribution.summary;
+  }
+  if (attribution && typeof attribution === 'object' && !Array.isArray(attribution)) {
+    return attribution;
+  }
+  return null;
+}
+
+function collectPolicyIssues(loadedPolicy) {
+  const issues = [];
+  if (loadedPolicy.exists && loadedPolicy.parseError) {
+    issues.push(
+      `Failed to parse ${path.basename(loadedPolicy.sourcePath || '.burnoff.yaml')}: ${loadedPolicy.parseErrorMessage || 'Invalid YAML syntax'}`
+    );
+  }
+  if (Array.isArray(loadedPolicy.unknownGateKeys) && loadedPolicy.unknownGateKeys.length > 0) {
+    issues.push(`Unknown ciBudgetGate key(s): ${loadedPolicy.unknownGateKeys.join(', ')}`);
+  }
+  return issues;
+}
+
+function appendGateTrustAndFreshnessNotices({ notices, attribution, pricingMeta, policy, options, source }) {
+  const pushUnique = (code, message) => {
+    if (!notices.some((n) => n.code === code)) notices.push({ code, message });
+  };
+  if (pricingMeta?.stale) {
+    pushUnique(
+      'STALE_PRICE_CATALOG',
+      `Price catalog is ${pricingMeta.ageDays} days old (prices as of ${pricingMeta.catalogDate}); dollar estimates may be stale.`
+    );
+  }
+  if (attribution?.parseCoverage?.unreliableCost) {
+    pushUnique(
+      'PARSE_COVERAGE_LOW',
+      `${attribution.parseCoverage.unrecognizedPct}% of transcript lines not recognised; cost figures marked unreliable.`
+    );
+  }
+  if ((policy.mode === 'enforce' || options.strict === true) && source === 'self-reported') {
+    pushUnique(
+      'SELF_REPORTED_ADVISORY_IN_EFFECT',
+      'Source is self-reported (developer-generated); --strict / mode: enforce checks ran, but enforcement is advisory in effect until a provider-reported or ci-generated source is supplied.'
+    );
+  }
+}
+
 /**
  * Evaluates a PR branch or attribution report against the Burnoff CI Token-Budget Gate.
  */
@@ -573,35 +664,30 @@ export function evaluateCiBudgetGate(options = {}) {
     ...(options.strict ? { strict: true, mode: 'enforce' } : {})
   };
   const policy = loadCiBudgetPolicy(cwd, policyOverrides);
-  const policyIssues = [];
-  if (loadedPolicy.exists && loadedPolicy.parseError) {
-    policyIssues.push(
-      `Failed to parse ${path.basename(loadedPolicy.sourcePath || '.burnoff.yaml')}: ${loadedPolicy.parseErrorMessage || 'Invalid YAML syntax'}`
-    );
-  }
-  if (Array.isArray(loadedPolicy.unknownGateKeys) && loadedPolicy.unknownGateKeys.length > 0) {
-    policyIssues.push(`Unknown ciBudgetGate key(s): ${loadedPolicy.unknownGateKeys.join(', ')}`);
-  }
+  const policyIssues = collectPolicyIssues(loadedPolicy);
 
   const resolvedAttr = resolveGateAttribution(options, cwd, policy);
   if (!resolvedAttr.ok) return resolvedAttr.errorResult;
 
   const attribution = resolvedAttr.attribution;
-  const rawSummary =
-    attribution?.summary && typeof attribution.summary === 'object' && !Array.isArray(attribution.summary)
-      ? attribution.summary
-      : attribution && typeof attribution === 'object' && !Array.isArray(attribution)
-        ? attribution
-        : null;
-
+  const rawSummary = resolveRawSummaryObject(attribution);
   const summaryValidationErrors = validateGateSummary(rawSummary);
   const extracted = extractGateMetrics(rawSummary || {}, policy);
+  const pricingMeta = attribution?.pricingMeta || getCatalogMetadata({ nowMs: options.nowMs });
+  const source = resolvePrReportSource(
+    options.source ??
+      attribution?.source ??
+      (extracted.metrics.reconciledCostUsd !== null ? 'provider-reported' : undefined)
+  );
+  const notices = collectUniqueAttributionNotices(attribution);
+  appendGateTrustAndFreshnessNotices({ notices, attribution, pricingMeta, policy, options, source });
   const gateCtx = {
     options,
     policy,
+    source,
     policyIssues,
     summaryValidationErrors,
-    notices: collectUniqueAttributionNotices(attribution),
+    notices,
     violations: [],
     quotaWarningTriggered: false,
     policyWarningTriggered: false,
@@ -621,12 +707,70 @@ export function evaluateCiBudgetGate(options = {}) {
     ok: verdict !== 'FAIL',
     verdict,
     exitCode,
+    source,
+    pricingMeta,
     policy,
     metrics: gateCtx.metrics,
     notices: gateCtx.notices,
     violations: gateCtx.violations,
     annotations
   };
+}
+
+function formatCiGateCostDisplay(metrics, priceMeta) {
+  if (
+    typeof metrics.reconciledCostUsd === 'number' &&
+    metrics.reconciledCostUsd >= Number(metrics.estimatedCostUsd || 0)
+  ) {
+    return `$${metrics.reconciledCostUsd.toFixed(4)} (provider-reported)`;
+  }
+  const stalePart = priceMeta.stale ? `, STALE ${priceMeta.ageDays}d old` : '';
+  return `$${Number(metrics.estimatedCostUsd || 0).toFixed(4)} (est., prices as of ${priceMeta.catalogDate}${stalePart})`;
+}
+
+function buildCiGateQuotaRow(policy, metrics, result, violatedSet) {
+  if (policy.maxPrQuotaUnits === null || policy.maxPrQuotaUnits === undefined) return null;
+  const hasNotice = (result.notices || []).some(
+    (n) => n.code === 'MAX_PR_QUOTA_UNITS' || n.code === 'MISSING_TRANSCRIPTS'
+  );
+  const quotaStatus =
+    violatedSet.has('MAX_PR_QUOTA_UNITS') || violatedSet.has('MISSING_TRANSCRIPTS')
+      ? result.verdict
+      : hasNotice
+        ? 'WARN'
+        : 'PASS';
+  return `| \`MAX_PR_QUOTA_UNITS\` | \`${Number(metrics.estimatedQuotaUnits || 0).toFixed(2)} Q-units\` (est.) | \`<=${Number(policy.maxPrQuotaUnits).toFixed(2)} Q-units\` (\`mode: ${policy.quotaGateMode || 'warn'}\`) | **${quotaStatus}** |`;
+}
+
+function appendCiGateWasteBreakdown(lines, metrics) {
+  if (typeof metrics.grossWasteTokens !== 'number' && typeof metrics.actionableWasteTokens !== 'number') return;
+  const upstreamNotes = [];
+  if (Number(metrics.appendFloorTokens || 0) > 0) {
+    upstreamNotes.push(`append_floor: ${Number(metrics.appendFloorTokens).toLocaleString('en-US')}`);
+  }
+  if (metrics.evictionByPattern && typeof metrics.evictionByPattern === 'object') {
+    const entries = Object.entries(metrics.evictionByPattern);
+    if (entries.length > 0) upstreamNotes.push(entries.map(([k, v]) => `${k}: ${v}`).join(', '));
+  }
+  const upstreamDetail = upstreamNotes.length > 0 ? ` (${upstreamNotes.join('; ')})` : '';
+  const grossPct = metrics.grossWasteRatioPct ?? metrics.wasteRatioPct ?? 0;
+  const actPct = metrics.actionableWasteRatioPct ?? metrics.wasteRatioPct ?? 0;
+  lines.push(
+    '',
+    '#### Waste Attribution Breakdown',
+    '',
+    '| Basis | Tokens | Share of Total |',
+    '| :--- | :---: | :---: |',
+    `| **Gross Waste** | \`${Number(metrics.grossWasteTokens || 0).toLocaleString('en-US')}\` | \`${grossPct}%\` |`,
+    `| **Excluded (Attributed to Upstream)** | \`${Number(metrics.excludedUpstreamTokens || 0).toLocaleString('en-US')}\`${upstreamDetail} | \`-\` |`,
+    `| **Actionable Waste** | \`${Number(metrics.actionableWasteTokens || 0).toLocaleString('en-US')}\` | \`${actPct}%\` |`
+  );
+}
+
+function appendGateItemsSection(lines, heading, items, keyField) {
+  if (!Array.isArray(items) || items.length === 0) return;
+  lines.push('', `#### ${heading}`, '');
+  for (const item of items) lines.push(`- **${item[keyField]}**: ${item.message}`);
 }
 
 /**
@@ -636,81 +780,30 @@ export function formatCiGateMarkdown(result = {}) {
   const m = result.metrics || {};
   const p = result.policy || DEFAULT_CI_BUDGET_POLICY;
   const violatedSet = new Set((result.violations || []).map((v) => v.ruleId));
-
   const statusTag = (ruleId) => (violatedSet.has(ruleId) ? result.verdict : 'PASS');
-  const costDisplay =
-    typeof m.reconciledCostUsd === 'number' && m.reconciledCostUsd > Number(m.estimatedCostUsd || 0)
-      ? `$${m.reconciledCostUsd.toFixed(4)} (reconciled)`
-      : `$${Number(m.estimatedCostUsd || 0).toFixed(4)}`;
-
+  const priceMeta = result.pricingMeta || getCatalogMetadata();
   const basis = p.wasteRatioBasis || m.wasteRatioBasis || 'actionable';
+  const source = resolvePrReportSource(result.source);
+  const headingTitle = source === 'self-reported' ? 'Burnoff PR Spend Report' : 'Burnoff PR Spend Gate';
   const lines = [
-    `### Burnoff CI / PR Token-Budget Gate: **${result.verdict || 'UNKNOWN'}** (\`mode: ${p.mode}\`)`,
+    `### ${headingTitle}: **${result.verdict || 'UNKNOWN'}** (\`source: ${source}\`, \`mode: ${p.mode}\`)`,
     '',
     '| Check | Actual | Limit | Status |',
     '| :--- | :---: | :---: | :---: |',
-    `| \`MAX_PR_COST_USD\` | \`${costDisplay}\` | \`<=$${Number(p.maxPrCostUsd).toFixed(2)}\` | **${statusTag('MAX_PR_COST_USD')}** |`,
     `| \`MAX_PR_TOKENS\` | \`${Number(m.totalTokens || 0).toLocaleString('en-US')}\` | \`<=${Number(p.maxPrTokens).toLocaleString('en-US')}\` | **${statusTag('MAX_PR_TOKENS')}** |`,
+    `| \`MAX_PR_COST_USD\` | \`${formatCiGateCostDisplay(m, priceMeta)}\` | \`<=$${Number(p.maxPrCostUsd).toFixed(2)}\` | **${statusTag('MAX_PR_COST_USD')}** |`,
     `| \`MIN_CACHE_HIT_PCT\` | \`${m.cacheHitPct ?? 0}%\` | \`>=${p.minCacheHitPct}%\` | **${statusTag('MIN_CACHE_HIT_PCT')}** |`,
     `| \`MAX_WASTE_RATIO_PCT\` | \`${m.wasteRatioPct ?? 0}%\` (\`${basis}\`) | \`<=${p.maxWasteRatioPct}%\` | **${statusTag('MAX_WASTE_RATIO_PCT')}** |`,
     `| \`MAX_RING0_VIOLATIONS\` | \`${m.ring0Violations ?? 0}\` | \`<=${p.maxRing0Violations}\` | **${statusTag('MAX_RING0_VIOLATIONS')}** |`
   ];
-
-  if (p.maxPrQuotaUnits !== null && p.maxPrQuotaUnits !== undefined) {
-    const quotaStatus = violatedSet.has('MAX_PR_QUOTA_UNITS')
-      ? result.verdict
-      : violatedSet.has('MISSING_TRANSCRIPTS')
-        ? result.verdict
-        : (result.notices || []).some((n) => n.code === 'MAX_PR_QUOTA_UNITS' || n.code === 'MISSING_TRANSCRIPTS')
-          ? 'WARN'
-          : 'PASS';
-    lines.push(
-      `| \`MAX_PR_QUOTA_UNITS\` | \`${Number(m.estimatedQuotaUnits || 0).toFixed(2)} Q-units\` (est.) | \`<=${Number(p.maxPrQuotaUnits).toFixed(2)} Q-units\` (\`mode: ${p.quotaGateMode || 'warn'}\`) | **${quotaStatus}** |`
-    );
-  }
-
-  lines.push(
-    '',
-    `Estimated Quota Burn: ${Number(m.estimatedQuotaUnits || 0).toFixed(2)} Q-units (${m.quotaWeightsDisclosure || 'est.; weights: Carbon/Argon 3.0x, sdk-cli 1.8x heuristic, baseline 1.0x'})`
-  );
-
-  if (typeof m.grossWasteTokens === 'number' || typeof m.actionableWasteTokens === 'number') {
-    const patternEntries =
-      m.evictionByPattern && typeof m.evictionByPattern === 'object' ? Object.entries(m.evictionByPattern) : [];
-    const upstreamNotes = [];
-    if (Number(m.appendFloorTokens || 0) > 0) {
-      upstreamNotes.push(`append_floor: ${Number(m.appendFloorTokens).toLocaleString('en-US')}`);
-    }
-    if (patternEntries.length > 0) {
-      upstreamNotes.push(patternEntries.map(([k, v]) => `${k}: ${v}`).join(', '));
-    }
-    const upstreamDetail = upstreamNotes.length > 0 ? ` (${upstreamNotes.join('; ')})` : '';
-    lines.push(
-      '',
-      '#### Waste Attribution Breakdown',
-      '',
-      '| Basis | Tokens | Share of Total |',
-      '| :--- | :---: | :---: |',
-      `| **Gross Waste** | \`${Number(m.grossWasteTokens || 0).toLocaleString('en-US')}\` | \`${m.grossWasteRatioPct ?? m.wasteRatioPct ?? 0}%\` |`,
-      `| **Excluded (Attributed to Upstream)** | \`${Number(m.excludedUpstreamTokens || 0).toLocaleString('en-US')}\`${upstreamDetail} | \`-\` |`,
-      `| **Actionable Waste** | \`${Number(m.actionableWasteTokens || 0).toLocaleString('en-US')}\` | \`${m.actionableWasteRatioPct ?? m.wasteRatioPct ?? 0}%\` |`
-    );
-  }
-
-  if (Array.isArray(result.notices) && result.notices.length > 0) {
-    lines.push('', '#### Notices', '');
-    for (const n of result.notices) {
-      lines.push(`- **${n.code}**: ${n.message}`);
-    }
-  }
-
-  if (Array.isArray(result.violations) && result.violations.length > 0) {
-    lines.push('', '#### Violations', '');
-    for (const v of result.violations) {
-      lines.push(`- **${v.ruleId}**: ${v.message}`);
-    }
-  }
-
+  const quotaRow = buildCiGateQuotaRow(p, m, result, violatedSet);
+  if (quotaRow) lines.push(quotaRow);
+  const disclosure =
+    m.quotaWeightsDisclosure || 'est.; weights: Carbon/Argon 3.0x, sdk-cli 1.8x heuristic, baseline 1.0x';
+  lines.push('', `Estimated Quota Burn: ${Number(m.estimatedQuotaUnits || 0).toFixed(2)} Q-units (${disclosure})`);
+  appendCiGateWasteBreakdown(lines, m);
+  appendGateItemsSection(lines, 'Notices', result.notices, 'code');
+  appendGateItemsSection(lines, 'Violations', result.violations, 'ruleId');
   return lines.join('\n') + '\n';
 }
 

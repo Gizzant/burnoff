@@ -8,7 +8,9 @@ import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { computeTotalPromptTokens } from '../config/loader.mjs';
 import { resolveEffortLevel } from '../config/effort.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
+import { appendFireLogEntry, classifyOpClass, sanitizeFireTarget } from '../storage/fire-log.mjs';
 import { readBreakerStateSnapshot, updateBreakerStateAtomicSync } from './loop-breaker.mjs';
+import { detectExternalSafetyGuards } from './external-guard-detect.mjs';
 import { normalizeShellCommandInput } from './shell-walker.mjs';
 import { consumeMatchingAskSnoozeAtomicSync, getWorkspacePauseStatus, matchesSnoozeEntry } from './snooze.mjs';
 
@@ -96,10 +98,43 @@ function findSnoozeMatch({ options, verdict, targetText, evalNowMs, shouldPersis
 
 // Resolves interactive `ask` verdicts against active workspace soft pause & session/workspace snoozes.
 // Security invariant: NEVER invoke for `deny` / `exitCode: 2` verdicts.
-function createEvaluateAskWithSnooze({ options, softPause, finalize, shouldPersistState, sessionId, cwdOptions }) {
+function createEvaluateAskWithSnooze({
+  options,
+  softPause,
+  finalize,
+  shouldPersistState,
+  sessionId,
+  cwdOptions,
+  baseCwd,
+  toolName,
+  command,
+  rawPath
+}) {
+  const recordOverride = (verdict, evalNowMs) => {
+    if (!shouldPersistState || !verdict?.detectorId) return;
+    appendFireLogEntry(
+      {
+        ts: evalNowMs,
+        sessionId,
+        ruleId: verdict.detectorId,
+        action: 'override',
+        tool: toolName,
+        target: sanitizeFireTarget({ command, filePath: rawPath, cwd: baseCwd }),
+        opClass: classifyOpClass({
+          ruleId: verdict.detectorId,
+          subType: verdict.subType || '',
+          tool: toolName,
+          command,
+          filePath: rawPath
+        })
+      },
+      { ...cwdOptions, cwd: baseCwd }
+    );
+  };
   return (verdict, targetText = '') => {
     const evalNowMs = options.nowMs ?? Date.now();
     if (softPause?.active) {
+      recordOverride(verdict, evalNowMs);
       const remMins = Math.max(1, Math.ceil((softPause.remainingMs || 0) / 60_000));
       return {
         snoozed: true,
@@ -131,6 +166,7 @@ function createEvaluateAskWithSnooze({ options, softPause, finalize, shouldPersi
       cwdOptions
     });
     if (match?.matched) {
+      recordOverride(verdict, evalNowMs);
       return {
         snoozed: true,
         response: finalize({
@@ -268,6 +304,18 @@ export function buildPreToolContext(event, options, client, adapter, canonical, 
   const tIn = canonical.toolInput || {};
   const { explicitEffort, effortTier } = resolveEffortContext(event, canonical, priorSnap, options);
   const modes = resolveEventIdentityAndModes(canonical, event, options, guardsCfg, sessionId);
+  const rawSafetyMode = String(options.safetyGuards ?? guardsCfg.safety ?? 'auto')
+    .trim()
+    .toLowerCase();
+  const safetyGuardMode = rawSafetyMode === 'on' || rawSafetyMode === 'off' ? rawSafetyMode : 'auto';
+  const externalSafetyGuards =
+    options.externalSafetyGuards ??
+    (safetyGuardMode === 'auto'
+      ? detectExternalSafetyGuards({ cwd: baseCwd, homeDir: options.homeDir, noCache: Boolean(options.noCache) })
+      : { detected: false, guards: [], sources: [] });
+
+  const command = normalizeShellCommandInput(tIn.command ?? tIn.CommandLine ?? tIn.cmd ?? event.command ?? '');
+  const rawPath = resolveTargetFilePath(tIn, event);
 
   return {
     event,
@@ -283,13 +331,15 @@ export function buildPreToolContext(event, options, client, adapter, canonical, 
     baseCwd,
     policy,
     guardsCfg,
+    safetyGuardMode,
+    externalSafetyGuards,
     shouldPersistState,
     canRecordLedger,
     priorSnap,
     softPause,
     tIn,
-    command: normalizeShellCommandInput(tIn.command ?? tIn.CommandLine ?? tIn.cmd ?? event.command ?? ''),
-    rawPath: resolveTargetFilePath(tIn, event),
+    command,
+    rawPath,
     ...modes,
     explicitEffort,
     effortTier,
@@ -302,7 +352,11 @@ export function buildPreToolContext(event, options, client, adapter, canonical, 
       finalize,
       shouldPersistState,
       sessionId,
-      cwdOptions
+      cwdOptions,
+      baseCwd,
+      toolName,
+      command,
+      rawPath
     }),
     appendAdvisory: createAppendAdvisory(softPause)
   };

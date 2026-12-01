@@ -10,6 +10,7 @@ import { setWorkspacePauseAtomicSync } from '../src/guards/snooze.mjs';
 import { renderBurnoffStatusLine } from '../scripts/burnoff-statusline.mjs';
 import { RULE_LIST } from '../src/config/rule-registry.mjs';
 import { renderRulesMarkdown } from '../scripts/generate-rules-doc.mjs';
+import { renderTestedVersionsMarkdown } from '../scripts/generate-tested-versions.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -368,6 +369,18 @@ test('CLI commands, rule registry table, and relative markdown links stay in syn
     assert.equal(rulesDoc.includes(`| ${entry.id} |`), true, `docs/RULES.md missing rule ${entry.id}`);
   }
   assert.equal(rulesDoc, renderRulesMarkdown(), 'docs/RULES.md drifted from RULE_LIST');
+  assert.equal(
+    readme.includes(renderTestedVersionsMarkdown()),
+    true,
+    'README.md tested-versions table drifted from test/fixtures/transcripts/manifest.json'
+  );
+
+  const retiredPositioningRe = /\bRing-0\b|fail-closed|firewall|hard[\s-]block/i;
+  for (const relDoc of ['README.md', 'SECURITY.md', 'SPONSORS.md', 'docs/launch/LAUNCH_KIT.md']) {
+    const content = fs.readFileSync(path.join(REPO_ROOT, relDoc), 'utf8');
+    const match = content.match(retiredPositioningRe);
+    assert.equal(match, null, `${relDoc} must not use retired positioning term: ${match?.[0]}`);
+  }
 
   for (const docPath of [readmePath, rulesDocPath]) {
     const body = fs.readFileSync(docPath, 'utf8');

@@ -1,6 +1,10 @@
 /**
  * @file src/guards/rules/hard-safety.mjs
  * Stage 1 (`hard_safety`) PreToolUse rules: DET-20, DET-01, DET-02, BO-SEC-09, and DET-03.
+ *
+ * W2 Feature Freeze: DET-01, DET-02, and DET-03 are maintained as an accident backstop only
+ * (regression/corpus fixes only; no new safety rules). In `guards.safety: "auto"`, DET-01/02
+ * defer to advisory when dedicated guards (`dcg`, `cc-safety-net`) are installed.
  */
 
 import { evaluateScopeAndQuotaBrake } from '../loop-breaker.mjs';
@@ -64,6 +68,24 @@ const det20ScopeLock = {
   }
 };
 
+function deferSafetyVerdictIfExternalGuard(ctx, ruleId, rawResult) {
+  if (!rawResult || !rawResult.verdict) return rawResult;
+  if (ctx.safetyGuardMode === 'auto' && ctx.externalSafetyGuards?.detected) {
+    const guardList = ctx.externalSafetyGuards.guards.join(', ');
+    return {
+      action: 'advisory',
+      verdict: {
+        ...rawResult.verdict,
+        decision: 'allow',
+        deferredToExternalGuard: ctx.externalSafetyGuards.guards[0],
+        deferredGuards: ctx.externalSafetyGuards.guards,
+        reason: `[Burnoff ${ruleId} Deferred to ${guardList}] ${rawResult.verdict.reason}`
+      }
+    };
+  }
+  return rawResult;
+}
+
 /** @type {import('../../types.mjs').Rule} */
 const det01Destructive = {
   id: 'DET-01',
@@ -78,7 +100,7 @@ const det01Destructive = {
 
   evaluate(ctx) {
     const { event, options, toolName, guardsCfg, priorSnap, command, lastUserInput } = ctx;
-    if (guardsCfg.det01Enabled === false || !command) return null;
+    if (ctx.safetyGuardMode === 'off' || guardsCfg.det01Enabled === false || !command) return null;
 
     const verdict = evaluateDet01GitAndShellSafety({
       toolName,
@@ -93,13 +115,13 @@ const det01Destructive = {
     });
     if (!verdict?.triggered) return null;
 
-    return {
+    return deferSafetyVerdictIfExternalGuard(ctx, 'DET-01', {
       verdict,
       snoozeTarget: command,
       recordLedgerOnDeny: true,
       ledgerCategory: 'RING0_VIOLATION_BLOCKED',
       ring0Violation: true
-    };
+    });
   }
 };
 
@@ -117,7 +139,7 @@ const det02Secrets = {
 
   evaluate(ctx) {
     const { options, toolName, baseCwd, guardsCfg, rawPath, command, guardMode, flightMode } = ctx;
-    if (guardsCfg.det02Enabled === false) return null;
+    if (ctx.safetyGuardMode === 'off' || guardsCfg.det02Enabled === false) return null;
 
     const verdict = evaluateDet02SecretBoundary({
       toolName,
@@ -131,13 +153,13 @@ const det02Secrets = {
     });
     if (!verdict?.triggered) return null;
 
-    return {
+    return deferSafetyVerdictIfExternalGuard(ctx, 'DET-02', {
       verdict,
       snoozeTarget: rawPath || command,
       recordLedgerOnDeny: true,
       ledgerCategory: 'RING0_VIOLATION_BLOCKED',
       ring0Violation: true
-    };
+    });
   }
 };
 
@@ -192,7 +214,7 @@ const det03ProtectedFiles = {
 
   evaluate(ctx) {
     const { guardsCfg, toolName, rawPath } = ctx;
-    if (guardsCfg.det03Enabled === false) return null;
+    if (ctx.safetyGuardMode === 'off' || guardsCfg.det03Enabled === false) return null;
 
     const verdict = evaluateDet03ProtectedFilesAskGate({
       toolName,

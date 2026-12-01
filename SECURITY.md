@@ -1,12 +1,12 @@
 # Security Policy & Privacy Guarantees
 
-Burnoff (`burnoff`) is a local-first safety firewall, circuit breaker, and context-hygiene linter for Claude Code and Google Antigravity.
+Burnoff (`burnoff`) is a local-first token-waste circuit breaker, read clamp, prompt-cache forensics tool, and context-hygiene linter for Claude Code and Google Antigravity.
 
 ## Security & Network Model
 
-- **Zero outbound network calls.** Burnoff makes no HTTP, HTTPS, WebSocket, telemetry, analytics, or update-check requests at install time, hook runtime, daemon runtime, or CLI audit time.
+- **Zero outbound network calls.** Burnoff makes no HTTP, HTTPS, WebSocket, telemetry, analytics, or update-check requests at install time, hook runtime, daemon runtime, or CLI audit time. (An optional standalone usage fetcher in `packages/burnoff-usage-fetch/` runs separately in CI and never shares runtime dependencies with core.)
 - **Zero runtime npm dependencies.** `package.json` declares `"dependencies": {}` and relies exclusively on built-in Node.js modules (`node:fs`, `node:path`, `node:sqlite`, `node:net`, `node:crypto`, `node:child_process`).
-- **Ring-0 fail-closed cooperative guardrails.** Hard blocks for destructive shell/Git commands (`DET-01`), secret & credential boundaries (`DET-02` for `.env`, PEM/SSH keys, token dumps), and subagent quota hard brakes (`DET-20`) are never bypassed by `burnoff pause`, `burnoff allow`, or legacy aliases (`allow-once`, `snooze`, `bypass --grant`). Concurrent subagent scope-lock conflicts (`DET-20`) default to `ask` (overridable via `burnoff allow DET-20` or `burnoff pause`, or hard-denied via `guards.scopeLockStrictDeny: true`). **Threat-model scope:** `DET-01`/`DET-02` are deterministic static command/path guardrails designed to guard against agent accidents and common shell wrappers, not adversaries. Out of scope: base64/`eval` decoding of opaque data and interpreters (e.g. Python/Node) deleting files or reading secrets via library calls. Pair Burnoff with your client's OS sandbox for security isolation.
+- **Accident backstop (`guards.safety: auto | on | off`).** Destructive shell/Git commands (`DET-01`), secret & credential boundaries (`DET-02` for `.env`, PEM/SSH keys, token dumps), and subagent quota limits (`DET-20`) act as a cooperative default-on backstop that cannot be silently snoozed when enabled via `burnoff pause` or `burnoff allow`. Under `guards.safety: auto` (default), Burnoff automatically defers `DET-01`/`DET-02` to advisory mode when a dedicated guard (`dcg` or `cc-safety-net`) is detected in your hooks. Concurrent subagent scope-lock conflicts (`DET-20`) default to `ask` (overridable via `burnoff allow DET-20` or `burnoff pause`, or denied via `guards.scopeLockStrictDeny: true`). `BO-CFG-28` (`burnoff audit --startup`) checks OS sandbox posture. **Threat-model scope:** `DET-01`/`DET-02` are deterministic static command/path patterns designed to catch agent accidents and common shell wrappers, not adversaries. Out of scope: base64/`eval` decoding of opaque data and interpreters (e.g. Python/Node) deleting files or reading secrets via library calls. Pair Burnoff with your client's OS sandbox for security isolation.
 
 ## Local Filesystem Paths
 
@@ -49,7 +49,7 @@ Burnoff only reads or writes local workspace and user-home files inside explicit
 
 ## Reporting a Vulnerability
 
-If you discover a Ring-0 bypass (e.g., an unhandled destructive shell command pattern or secret read vector) or another security issue:
+If you discover an accident-backstop bypass (e.g., an unhandled destructive shell command pattern or secret read vector) or another security issue:
 
 1. **Do not** open a public issue with exploit payloads against live credentials.
 2. Report privately via [GitHub Security Advisories](https://github.com/Gizzant/burnoff/security/advisories/new) on `Gizzant/burnoff`.

@@ -742,6 +742,10 @@ function normalizeOtelGenAiSpan(rawSpan) {
       ? Number((outputTokens / (durationMs / 1000)).toFixed(2))
       : null;
 
+  const costUsd = parseFinitePos(
+    attrs['gen_ai.usage.cost'] ?? attrs['gen_ai.usage.cost_usd'] ?? attrs['cost_usd'] ?? rawSpan.costUsd
+  );
+
   return {
     name: rawSpan.name ? String(rawSpan.name) : null,
     model: model ? String(model) : null,
@@ -749,6 +753,7 @@ function normalizeOtelGenAiSpan(rawSpan) {
     outputTokens,
     cacheReadTokens,
     cacheCreationTokens,
+    costUsd,
     durationMs,
     ttftMs,
     tokensPerSec
@@ -963,6 +968,7 @@ export function aggregateTelemetryMetrics({
   let otelOutputTokens = 0;
   let otelCacheReadTokens = 0;
   let otelCacheCreationTokens = 0;
+  let otelCostUsd = 0;
   const otelModels = new Set();
 
   for (const span of otelSpans) {
@@ -970,6 +976,9 @@ export function aggregateTelemetryMetrics({
     otelOutputTokens += Number(span.outputTokens || 0);
     otelCacheReadTokens += Number(span.cacheReadTokens || 0);
     otelCacheCreationTokens += Number(span.cacheCreationTokens || 0);
+    if (Number.isFinite(Number(span.costUsd)) && Number(span.costUsd) > 0) {
+      otelCostUsd += Number(span.costUsd);
+    }
     if (span.model) otelModels.add(span.model);
   }
 
@@ -987,6 +996,7 @@ export function aggregateTelemetryMetrics({
       outputTokens: otelOutputTokens,
       cacheReadTokens: otelCacheReadTokens,
       cacheCreationTokens: otelCacheCreationTokens,
+      costUsd: otelCostUsd > 0 ? Number(otelCostUsd.toFixed(4)) : null,
       models: Array.from(otelModels)
     },
     antigravityDb: {

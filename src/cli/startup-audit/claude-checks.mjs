@@ -42,6 +42,7 @@ import {
   auditClaudeConfigDirAncestorLeak,
   auditCodeIntelPluginBinaries
 } from './hook-audit.mjs';
+import { auditClaudeSafetyPosture } from './posture-check.mjs';
 
 export function loadClaudeStartupInputs({
   homeDir,
@@ -468,7 +469,8 @@ export function collectClaudeStartupLints(ctx) {
     ...promptCachingEnv.lints,
     ...configDirLeak.lints,
     ...codeIntelPlugins.lints,
-    ...modelSwitchConfig.lints
+    ...modelSwitchConfig.lints,
+    ...(ctx.safetyPosture?.lints || [])
   );
   appendClaudeVersionAndConfigLints(lints, ctx);
   return lints;
@@ -582,6 +584,7 @@ function evaluateClaudeHooksAndModelChecks({
   paths,
   scopedRulesFiles,
   settingsLayers,
+  layers,
   telemetry,
   env,
   isRepoOnly,
@@ -636,6 +639,7 @@ function evaluateClaudeHooksAndModelChecks({
     startupTaxTokensPerTurn: mcpStartupTax.startupTaxTokensPerTurn,
     file: 'env'
   });
+  const safetyPosture = auditClaudeSafetyPosture({ hostPlatform, layers, paths, isRepoOnly });
   return {
     volatilePrefix,
     hookInjectionAudit,
@@ -643,7 +647,8 @@ function evaluateClaudeHooksAndModelChecks({
     configDirLeak,
     codeIntelPlugins,
     modelSwitchConfig,
-    mcpProxyAndMetaTool
+    mcpProxyAndMetaTool,
+    safetyPosture
   };
 }
 
@@ -739,7 +744,8 @@ export function buildClaudeStartupAuditResult({
         configDirLeak: secondary.configDirLeak,
         codeIntelPlugins: secondary.codeIntelPlugins,
         modelSwitchConfig: secondary.modelSwitchConfig,
-        mcpProxyAndMetaTool: secondary.mcpProxyAndMetaTool
+        mcpProxyAndMetaTool: secondary.mcpProxyAndMetaTool,
+        safetyPosture: secondary.safetyPosture
       }
     },
     rulesAudit: {

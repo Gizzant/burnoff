@@ -1,69 +1,71 @@
-# Burnoff `v2.0.0` Launch Kit (Drafts — Not Yet Posted)
+# Burnoff `v2.3.0` Launch Kit (Drafts — Not Yet Posted)
 
-> All items below are pre-staged drafts for user review and manual publishing after `npm publish` / `git push`.
+> **HOLD POSTING** until real-session replay corpus numbers (`n >= 1`) are populated in [`docs/BENCHMARKS.md`](../BENCHMARKS.md).
+>
+> All items below are pre-staged drafts for user review and manual publishing after real-session evidence lands and `npm publish` / `git push` completes.
 
 ---
 
 ## 1. Show HN Draft
 
 **Title:**
-`Show HN: Burnoff – Zero-dep local safety & token firewall for Claude Code (<15ms hooks)`
+`Show HN: Burnoff – Break AI coding retry loops, clamp file reads, and debug prompt-cache invalidation (0 deps)`
 
 **Maker Comment:**
-Hey HN — I built Burnoff (`Gizzant/burnoff`, MIT, 0 npm dependencies) after watching AI coding agents repeatedly read 800-line log files into warm context, burn tokens retrying the exact same failing test 5 times, and occasionally try to `cat .env` or `git push --force`.
+Hey HN — Burnoff stops coding agents from wasting tokens: it breaks retry and edit-thrash loops, clamps oversized file reads, and shows what invalidated your prompt cache (`Gizzant/burnoff`, MIT, `0` npm dependencies, zero runtime network calls).
 
-Most tools in this space either sit behind an HTTPS proxy or only summarize CLI stdout. Burnoff installs natively into Claude Code (`PreToolUse` / `PostToolUse` / `SessionStart`, plus experimental Google Antigravity CLI support) with zero network calls and zero MITM:
+Most tools in this space sit behind a proxy or only count spend after the fact. Burnoff installs natively into Claude Code (`PreToolUse` / `PostToolUse` / `SessionStart`, plus Google Antigravity CLI support) with zero MITM:
 
-1. **Preview in 3s without installing anything:** `npx burnoff` scans local session transcripts strictly read-only and prints where tokens actually leaked over the last 7 days.
-2. **Sub-15 ms warm local IPC daemon:** `SessionStart` spawns a workspace-scoped local pipe/socket daemon (`p50 ~8 ms`) with a 15-minute idle timeout, falling back to cold hooks cleanly.
-3. **Ring-0 hard blocks + bounded `Read` clamps (`DET-01`..`20`):** Blocks `.env`/credential reads and destructive git/rm commands (`exit 2`), clamps non-code file reads to `<=250 lines / 16 KB` via `updatedInput`, offloads huge test outputs into local SQLite FTS5, and breaks 3x identical failure loops.
-4. **Pause without disabling safety:** `burnoff pause 15m` silences interactive ask gates & clamps while keeping Ring-0 secret/destructive denials armed.
+1. **Preview in 3s without installing anything:** `npx burnoff` scans local session transcripts strictly read-only and prints token waste and prompt-cache invalidation causes over the last 7 days, or `burnoff replay <transcript>` tests rules offline on existing logs.
+2. **Loop & thrash breakers + bounded `Read` clamps (`DET-04/06/09/10/20`):** Stops 3x identical failing retries (`DET-04`), edit-thrash cycles (`DET-09`), clamps oversized file reads to `<=250 lines / 16 KB` via `updatedInput`, and offloads verbose test output into local SQLite FTS5.
+3. **Sub-15 ms warm local IPC daemon:** `SessionStart` spawns a workspace-scoped local pipe/socket daemon (`p50 ~8.87 ms` RPC on Windows 11) with a 15-minute idle timeout, falling back to cold hooks cleanly.
+4. **Honest measurement & accident backstop:** Leads with tokens everywhere (with dated estimates and OpenTelemetry `gen_ai.cost` support when present) and auto-defers its accident backstop (`DET-01`/`DET-02`) whenever `dcg` or `cc-safety-net` is already installed.
 
-Repo: https://github.com/Gizzant/burnoff (benchmark reproduction script at `scripts/bench-savings.mjs`). Happy to answer questions about Claude Code hook contracts, prompt-cache math, or cross-OS named pipes in zero-dep Node!
+Repo: https://github.com/Gizzant/burnoff. Happy to answer questions about Claude Code hook contracts, prompt-cache math, or cross-OS named pipes in zero-dep Node!
 
 ---
 
 ## 2. `r/ClaudeCode` Post Draft
 
 **Title:**
-`I built a 0-dependency MIT local safety & token firewall for Claude Code — 3s read-only audit + <15ms hooks`
+`Burnoff (v2.3.0): 0-dep local tool that breaks 3x retry loops, clamps giant Read calls, and explains prompt-cache misses`
 
 **Body:**
-If you've ever watched Claude Code read a 70 KB log file repeatedly, loop 4 times on the same broken test, or load `>16 KB` of eager MCP schemas on turn 0, I put together **Burnoff (`v2.0.0`)** to stop it locally.
+Burnoff stops coding agents from wasting tokens: it breaks retry and edit-thrash loops, clamps oversized file reads, and shows what invalidated your prompt cache—all locally with `0` runtime npm deps and `0` telemetry.
 
-Try the read-only 7-day audit first without editing `.claude/` or installing any dependencies:
+Try the read-only 7-day audit first without editing `.claude/` or installing any dependencies (or run `burnoff replay <transcript.jsonl>` on any session file):
 ```bash
 npx burnoff
 ```
 
-If it catches real waste, wire hooks + a compact footer (`burnoff | 7d saved: ...`) in one command:
+If it catches real waste, wire hooks (`core` preset by default on new installs) + a compact footer in one command:
 ```bash
 npx burnoff init
 ```
 
 - Keeps `git status` completely clean (`.claude/settings.local.json` excluded via `.git/info/exclude`)
-- Hard-blocks `.env` reads and `git push --force` (`DET-01`/`DET-02`) even if you run `burnoff pause 15m`
+- Auto-defers accidental-destruction/secret patterns (`DET-01`/`DET-02`) when `dcg` or `cc-safety-net` is installed, and warns via `BO-CFG-28` if OS sandboxing is disabled
 - Cleanly removes itself with `npx burnoff uninstall`
 
-Feedback on noise levels or default rules is super welcome (`det09Action` & verbose prompt coaches are now quiet by default in `v2.0.0`).
+Feedback on noise levels or default rules is super welcome (`preset: core` ships the 8 highest-signal rules with documented `<10%` false-positive override targets).
 
 ---
 
-## 3. 12-Second X / Twitter Video Script (`DET-08` `.skip()` Guard Demo)
+## 3. 12-Second X / Twitter Video Script (`DET-04` Loop-Breaker Demo)
 
-- **0:00–0:03:** Split screen — left: Claude Code prompt *"Fix the failing checkout test"*; right: `npx burnoff init` already active (`7d saved` status line visible).
-- **0:03–0:07:** Agent attempts to cheat by replacing `test('charges tax', ...)` with `test.skip('charges tax', ...)` via `Edit`.
-- **0:07–0:10:** `[Burnoff DET-08 Test Integrity Guard]` intercepts `PreToolUse` BEFORE disk write (`exit 2` / interactive confirm: *"Blocked attempt to weaken test assertion with `.skip()`"*).
-- **0:10–0:12:** Agent fixes the actual bug instead; end card: `npx burnoff` · `github.com/Gizzant/burnoff` (`0 deps · MIT · <15ms`).
+- **0:00–0:03:** Split screen — left: Claude Code agent runs `pytest tests/test_checkout.py` and hits `AssertionError`; right: `npx burnoff init` status line active.
+- **0:03–0:07:** Agent retries the exact same failing command 3 times without reading or editing code.
+- **0:07–0:10:** `[Burnoff DET-04]` intercepts attempt #4 in `PreToolUse` BEFORE spawning Python again, instructing the agent to inspect the diff / fixture instead.
+- **0:10–0:12:** Agent fixes the root cause in 1 edit; end card: `npx burnoff` · `github.com/Gizzant/burnoff` (`0 deps · MIT · tokens first`).
 
 ---
 
 ## 4. Phase-2 GitHub RFC Issue Drafts
 
-### RFC #1: Remote PR Transcript Sync Action for Ephemeral GitHub Runners
+### RFC #1: Provider Billing Reconciliation & Ephemeral CI Agent Workflows
 - **Labels:** `enhancement`, `rfc`, `ci-gate`
-- **Summary:** Ephemeral GitHub Actions runners lack developers' local `~/.claude/projects/` transcripts unless `.burnoff-ci/provider-usage.json` is uploaded. Propose a tiny zero-secret commit/PR note summary exporter (`burnoff pr-cost --write-summary`) so teams get `ci-gate` PR comments cleanly without exposing raw prompts.
+- **Summary:** Developer-generated `.burnoff-ci/pr-summary.json` is informational (`source: self-reported`). Teams wanting verified spend enforcement can run `packages/burnoff-usage-fetch` (`source: provider-reported`) or `.github/workflows/burnoff-ci-agent-session.yml` (`source: ci-generated`).
 
 ### RFC #2: Signed `.burnoff.org.yaml` Policy Packs & Team Dashboard (Phase-2 Commercial / OSS Split)
 - **Labels:** `rfc`, `enterprise`, `roadmap`
-- **Summary:** Keep 100% of hooks, `DET-01`..`20`, `audit`, `pr-cost`, and `ci-gate` MIT forever; gather design-partner feedback via `docs/DESIGN_PARTNER_INTAKE.md` on multi-repo signed policy distribution and org spend digests.
+- **Summary:** Keep 100% of hooks, `DET-01`..`20`, `audit`, `replay`, `evidence`, `pr-cost`, and `ci-gate` MIT forever; gather design-partner feedback via `docs/DESIGN_PARTNER_INTAKE.md` on multi-repo signed policy distribution and org spend digests.

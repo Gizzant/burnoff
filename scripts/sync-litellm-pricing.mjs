@@ -13,6 +13,8 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const CATALOG_PATH = path.join(REPO_ROOT, 'src', 'config', 'catalog.json');
 const DEFAULT_LITELLM_URL =
   'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
+export const LITELLM_SOURCE_NAME = 'LiteLLM model_prices_and_context_window.json';
+export const LITELLM_SOURCE_URL = DEFAULT_LITELLM_URL;
 
 function toPer1M(perTokenVal) {
   const n = Number(perTokenVal);
@@ -78,7 +80,8 @@ function applyLiteLlmRatesToBucket(ratesObj, inputPer1M, outputPer1M, readPer1M,
 export function mergeLiteLlmPricingIntoCatalog(
   catalog,
   litellmData,
-  checkedDate = new Date().toISOString().slice(0, 10)
+  checkedDate = new Date().toISOString().slice(0, 10),
+  options = {}
 ) {
   if (!catalog || typeof catalog !== 'object' || !catalog.models) {
     throw new Error('Invalid catalog.json structure');
@@ -110,10 +113,18 @@ export function mergeLiteLlmPricingIntoCatalog(
     } else {
       changed = applyLiteLlmRatesToBucket(spec.ratesPer1M, inputPer1M, outputPer1M, readPer1M, write5mPer1M);
     }
-    if (changed) {
+    if (changed || options.stampAllMatched === true) {
+      spec.source = LITELLM_SOURCE_NAME;
+      spec.sourceUrl = LITELLM_SOURCE_URL;
+      spec.verifiedAt = checkedDate;
       spec.dateRead = checkedDate;
-      updatedModels.push(modelId);
+      if (changed) updatedModels.push(modelId);
     }
+  }
+  if (updatedModels.length > 0) {
+    catalog.source = LITELLM_SOURCE_NAME;
+    catalog.dateRead = checkedDate;
+    catalog.catalogVersion = checkedDate;
   }
   return { catalog, updatedModels };
 }

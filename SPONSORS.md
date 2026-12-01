@@ -1,6 +1,6 @@
 # Sponsoring Burnoff
 
-Burnoff is **100% MIT-licensed** and ships with **zero runtime dependencies** and **zero outbound telemetry**. Every deterministic circuit breaker (`DET-01`..`DET-20`), bounded file-read guard, Turn-0 startup config linter, warm IPC daemon, status line, and PR cost CI gate in this repository stays free and open-source permanently.
+Burnoff is **100% MIT-licensed** and ships with **zero runtime dependencies** and **zero outbound telemetry**. Every deterministic circuit breaker (`DET-01`..`DET-20`), bounded file-read guard, Turn-0 startup config linter, warm IPC daemon, status line, and PR spend report in this repository stays free and open-source permanently.
 
 ## Permanent MIT Core & Zero-Telemetry Pledge
 

@@ -89,8 +89,16 @@ function formatAuditCoreAndCompactionLines(report, lines) {
   }
 }
 
+function formatPriceDateSuffix(pricingMeta) {
+  if (!pricingMeta?.catalogDate) return 'estimate';
+  return pricingMeta.stale
+    ? `estimate, prices as of ${pricingMeta.catalogDate}, STALE ${pricingMeta.ageDays}d old`
+    : `estimate, prices as of ${pricingMeta.catalogDate}`;
+}
+
 function formatAuditHeadlineLines(report) {
   const t = report.totals || {};
+  const priceTag = formatPriceDateSuffix(report.pricingMeta);
   const quotaTag =
     t.normalizedQuotaBurnUnits !== undefined
       ? ` | Quota Burn: ${fmtUsd(t.normalizedQuotaBurnUnits, 2)} Q-units (${fmtUsd(t.effectiveQuotaMultiplier ?? 1, 2)}x)`
@@ -100,9 +108,22 @@ function formatAuditHeadlineLines(report) {
   const lines = [
     `Burnoff Session Audit (${t.sessions ?? 0} sessions, ${t.turns ?? 0} steps)`,
     `  Total Tokens   : ${(t.totalTokens ?? 0).toLocaleString('en-US')} (cache hit ${t.cacheHitPct ?? 0}%)`,
-    `  Estimated Cost : $${fmtUsd(t.estimatedCostUsd, 4)} | pricing-cliff turns=${t.cliffTurns ?? 0} | rewind branches=${t.rewindBranches ?? 0}${rewindTokensTag}${quotaTag}`,
-    `  Guard Savings  : $${fmtUsd(report.ledger?.avoidedWriteUSD, 4)} avoided (${fmtInt(report.ledger?.avoidedWriteTokens)} tok)`
+    `  Estimated Cost : $${fmtUsd(t.estimatedCostUsd, 4)} (${priceTag}) | pricing-cliff turns=${t.cliffTurns ?? 0} | rewind branches=${t.rewindBranches ?? 0}${rewindTokensTag}${quotaTag}`,
+    `  Guard Savings  : ${fmtInt(report.ledger?.avoidedWriteTokens)} tok avoided (~$${fmtUsd(report.ledger?.avoidedWriteUSD, 4)} ${priceTag})`
   ];
+  if (report.antigravityCostExperimental) {
+    lines.push('  Antigravity    : cost attribution is experimental (guards and read clamps are stable).');
+  }
+  if (t.costSource === 'otel') {
+    lines.push(
+      `  Cost Source    : OTel gen_ai spans preferred (transcript est. $${fmtUsd(t.transcriptEstimatedCostUsd, 4)})`
+    );
+  }
+  if (report.parseCoverage && report.parseCoverage.totalLines > 0 && report.parseCoverage.unreliableCost) {
+    lines.push(
+      `  Parse Coverage : WARN ${report.parseCoverage.unrecognizedPct}% of transcript lines not recognised (cost figures unreliable; run \`burnoff doctor --format-report\`)`
+    );
+  }
   formatAuditCoreAndCompactionLines(report, lines);
   const rtLine = formatAuditRoundTripLine(report.roundTripSummary);
   if (rtLine) lines.push(rtLine);
@@ -296,6 +317,22 @@ function formatGuardrailPressureLines(report) {
         `      - [${ex.ruleId}] "${String(ex.blockedCommand || '').slice(0, 80)}" -> "${String(ex.retriedCommand || '').slice(0, 80)}"`
       );
     }
+  }
+  if (Array.isArray(gp.overrideRatesByRule) && gp.overrideRatesByRule.length > 0) {
+    const budget = gp.overrideRateBudgetPct ?? 10;
+    const rateSummary = gp.overrideRatesByRule
+      .slice(0, 5)
+      .map(
+        (r) => `${r.ruleId}=${r.overrideRatePct}% (${r.overrides}/${r.fires})${r.overBudget ? ' [OVER BUDGET]' : ''}`
+      )
+      .join(', ');
+    lines.push(`    Override Rate: ${rateSummary} (budget <${budget}%)`);
+  }
+  const rtClamp = gp.readClampExtraRoundTrips;
+  if (rtClamp && rtClamp.clampFires > 0) {
+    lines.push(
+      `    Clamp Retries: ${rtClamp.extraRoundTrips}/${rtClamp.clampFires} (${rtClamp.extraRoundTripRatePct}%) extra same-file read(s) within ${rtClamp.windowCalls || 5} calls`
+    );
   }
   if (Array.isArray(gp.topSessions) && gp.topSessions.length > 0) {
     lines.push(

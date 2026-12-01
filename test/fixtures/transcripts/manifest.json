@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "1.0.0",
+  "fixtures": [
+    {
+      "client": "Claude Code",
+      "clientKey": "claude-code",
+      "clientVersion": "2.1.332",
+      "fixture": "test/fixtures/transcripts/claude-sample.jsonl",
+      "schemaRev": 4,
+      "costSupport": "Full (transcript + OTel spans)",
+      "notes": "PreSkillShellCommand + worktree dedup + prompt-cache 6-bucket attribution"
+    },
+    {
+      "client": "Google Antigravity",
+      "clientKey": "antigravity",
+      "clientVersion": "1.5.18",
+      "fixture": "test/fixtures/transcripts/antigravity-sample.jsonl",
+      "schemaRev": 1,
+      "costSupport": "Experimental (JSONL + SQLite DB fallback)",
+      "notes": "PLANNER_RESPONSE + CHECKPOINT + tool_calls"
+    }
+  ]
+}

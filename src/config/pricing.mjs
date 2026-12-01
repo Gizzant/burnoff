@@ -3,6 +3,7 @@
  * Single Burnoff pricing engine facade re-exporting model resolution, rate cards, and valuation.
  */
 
+export { CATALOG_STALE_DAYS, getCatalogMetadata } from './loader.mjs';
 export {
   DEFAULT_UNMAPPED_CACHED_WEIGHT,
   MODEL_REROUTES,

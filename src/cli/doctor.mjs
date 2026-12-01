@@ -44,6 +44,8 @@ import {
   isGitTrackedFile
 } from './init.mjs';
 import { checkHookHealth, formatHookHealthLines } from './hook-health.mjs';
+import { buildDoctorFormatReport } from './format-report.mjs';
+import { detectExternalSafetyGuards } from '../guards/external-guard-detect.mjs';
 
 function extractAllCommands(groups) {
   const cmds = [];
@@ -793,7 +795,9 @@ function buildDoctorReportPayload({
   fts5Stats,
   ledgerSummary,
   atomicIo,
-  gcResult
+  gcResult,
+  safetyBackstop,
+  parseCoverage
 }) {
   const legacyFallback = detectLegacyFallbackDb(fts5DbPath);
   return {
@@ -814,6 +818,9 @@ function buildDoctorReportPayload({
     policy: {
       sourcePath: policy.sourcePath,
       exists: policy.exists,
+      preset: policy.preset || 'all',
+      presetExplicit: Boolean(policy.presetExplicit),
+      presetMigrationNote: policy.presetMigrationNote || null,
       parseError: Boolean(policy.parseError),
       parseErrorMessage: policy.parseErrorMessage || null,
       guardMode: policy.guards?.mode || 'guard',
@@ -849,6 +856,8 @@ function buildDoctorReportPayload({
       inMemory: getSuppressedDiagnosticsSnapshot(),
       persisted: readPersistedDiagnosticsSummary({ homeDir: explicitHomeDir })
     },
+    safetyBackstop,
+    parseCoverage,
     gc: gcResult
   };
 }
@@ -904,6 +913,21 @@ export async function runDoctor(options = {}) {
     hookHealth
   });
 
+  const externalGuards = detectExternalSafetyGuards({ cwd, homeDir, noCache: true });
+  const safetyBackstop = {
+    mode: policy.guards?.safety || 'auto',
+    externalGuards: externalGuards.guards,
+    summary: 'Catches common accidents (DET-01/02/03), is not a sandbox -- pair it with one.',
+    windowsNote:
+      process.platform === 'win32'
+        ? 'Core features are tested on native Windows in CI; run `burnoff audit --startup` to inspect client sandbox posture.'
+        : 'Run `burnoff audit --startup` to inspect client sandbox posture.'
+  };
+
+  const parseCoverageReport = options.skipFormatCoverage
+    ? null
+    : buildDoctorFormatReport({ cwd, homeDir: explicitHomeDir || homeDir, limit: 5 });
+
   return buildDoctorReportPayload({
     nodeSupported,
     hasMissingTargets,
@@ -922,7 +946,9 @@ export async function runDoctor(options = {}) {
     fts5Stats,
     ledgerSummary,
     atomicIo,
-    gcResult
+    gcResult,
+    safetyBackstop,
+    parseCoverage: parseCoverageReport
   });
 }
 
@@ -969,13 +995,14 @@ export function formatDoctorReport(report = {}) {
     `  Node.js       : v${report.node?.version || 'unknown'} (${report.node?.supported ? 'supported' : `requires >=${report.node?.minVersion}`})`,
     `  SQLite FTS5   : ${report.sqlite?.mode || 'unknown'}`,
     `  Burnoff Home  : ${report.burnoffHome || ''}`,
-    `  Policy        : ${report.policy?.exists ? report.policy.sourcePath : 'defaults (no .burnoff.yaml)'} [mode=${report.policy?.guardMode || 'guard'}, postOutputMode=${report.policy?.postOutputMode || 'replace'}]`,
+    `  Policy        : ${report.policy?.exists ? report.policy.sourcePath : 'defaults (no .burnoff.yaml)'} [preset=${report.policy?.preset || 'all'}, mode=${report.policy?.guardMode || 'guard'}, postOutputMode=${report.policy?.postOutputMode || 'replace'}]`,
     `  Claude Hooks  : ${claudeLine} | git exclude=${report.hooks?.gitExcludeProtected ? 'yes' : 'no'}`,
     `  Antigravity   : ${agBase}${agProbe}${agTrackedWarn}`,
     `  Warm Daemon   : ${report.daemon?.running ? `running (pid=${report.daemon.pid})` : 'stopped (cold fallback active)'}`,
     `  FTS5 Archive  : ${report.fts5?.logCount ?? 0} logs (~${report.fts5?.formattedSavedK || '0.0k'} tok compressed)`,
     `  Ledger        : $${Number(report.ledger?.avoidedWriteUSD || 0).toFixed(4)} avoided | $${Number(report.ledger?.platformCacheUSD || 0).toFixed(4)} cache discount (${report.ledger?.entryCount ?? 0} receipts)`,
     `  Atomic I/O    : ${report.atomicIo?.renameRetries ?? 0} rename retries, ${report.atomicIo?.renameExhausted ?? 0} exhausted, ${report.atomicIo?.lockTimeoutSkips ?? 0} writes skipped on lock timeout`,
+    `  Safety Backstop: mode=${report.safetyBackstop?.mode || 'auto'}${Array.isArray(report.safetyBackstop?.externalGuards) && report.safetyBackstop.externalGuards.length ? ` (deferring to ${report.safetyBackstop.externalGuards.join(', ')})` : ''} -- ${report.safetyBackstop?.summary || 'Catches common accidents, is not a sandbox -- pair it with one.'}`,
     formatDiagnosticsLine(report.diagnostics)
   ];
   if (report.fts5?.legacyFallbackPath) {
@@ -997,6 +1024,16 @@ export function formatDoctorReport(report = {}) {
   if (report.gc?.performed) {
     lines.push(
       `  GC            : pruned=${report.gc.fts5Pruned?.deletedRows ?? 0} FTS5 rows, reaped=${report.gc.reapedCacheFiles} cache files (${report.gc.reclaimedBytes} bytes), rotated=${report.gc.ledgerRotation?.rotatedCount ?? 0} ledger entries`
+    );
+  }
+  if (report.policy?.presetMigrationNote) {
+    lines.push(`  Preset Note   : ${report.policy.presetMigrationNote}`);
+  }
+  if (report.parseCoverage && report.parseCoverage.totalLines > 0) {
+    const pc = report.parseCoverage;
+    const warnSuffix = pc.unreliableCost ? ' [WARN: >1% unrecognized — run `burnoff doctor --format-report`]' : '';
+    lines.push(
+      `  Parse Coverage: ${pc.unrecognizedPct}% unrecognized (${pc.unrecognizedLines}/${pc.totalLines} lines)${warnSuffix}`
     );
   }
   if (report.hookHealth) {

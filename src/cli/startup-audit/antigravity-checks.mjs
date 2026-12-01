@@ -492,7 +492,8 @@ export function buildAntigravityStartupAuditResult({
         coldSubagentTax: agentAndCold.coldSubagentTax,
         deprecatedModelsAndFlags,
         strictJsonSyntax,
-        volatilePrefix
+        volatilePrefix,
+        safetyPosture: agentAndCold.safetyPosture
       }
     },
     rulesAudit: {

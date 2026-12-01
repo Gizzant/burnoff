@@ -1,7 +1,7 @@
 {
   "schemaVersion": "2026.11.15",
   "catalogVersion": "2026-11-15",
-  "source": "OpenRouter /api/v1/models (2026-11-15) & Claude Code 2.1.325 bakedCatalog",
+  "source": "LiteLLM model_prices_and_context_window.json (synced weekly; initial seed 2026-11-15)",
   "dateRead": "2026-11-15",
   "defaultModel": "claude-sonnet-5-5",
   "cacheWriteMultipliers": {

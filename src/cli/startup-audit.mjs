@@ -75,6 +75,7 @@ import {
   evaluateAntigravityAgentsAndColdTax,
   buildAntigravityStartupAuditResult
 } from './startup-audit/antigravity-checks.mjs';
+import { auditAntigravitySafetyPosture } from './startup-audit/posture-check.mjs';
 import {
   formatClaudeStartupAuditReport,
   formatAntigravityStartupAuditReport,
@@ -319,6 +320,13 @@ export function runAntigravityStartupAudit({
     installedSkillCount: mcpAcp.installedSkillCount,
     installedPluginCount: mcpAcp.installedPluginCount
   });
+  const safetyPosture = auditAntigravitySafetyPosture({
+    hostPlatform,
+    projectSettings: agInputs.projectSettings,
+    userSettings: agInputs.userSettings,
+    paths
+  });
+  agentAndCold.safetyPosture = safetyPosture;
   const lints = [
     ...agInputs.strictJsonSyntax.lints,
     ...agInputs.volatilePrefix.lints,
@@ -332,6 +340,7 @@ export function runAntigravityStartupAudit({
       acpManifestMaxBytes: ANTIGRAVITY_ACP_STDIO_MANIFEST_MAX_BYTES
     }),
     ...agentAndCold.lints,
+    ...safetyPosture.lints,
     // BO-CFG-16: project .agents/skills + user ~/.agents/skills (Antigravity v2.36.0+) frontmatter and ~/.gemini shadowing.
     ...auditAntigravitySkillDirs({
       cwd: paths.cwd || cwd,

@@ -12,6 +12,13 @@ import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { redactSecretsPure } from '../config/credential-scrubber.mjs';
 import { atomicWriteFileSync } from './atomic-io.mjs';
 import { noteSuppressed } from './diagnostics.mjs';
+import {
+  OVERRIDE_RATE_BUDGET_PCT,
+  computeOverrideRatesByRule,
+  detectReadClampExtraRoundTrips
+} from './fire-log-metrics.mjs';
+
+export { OVERRIDE_RATE_BUDGET_PCT, computeOverrideRatesByRule, detectReadClampExtraRoundTrips };
 
 export const FIRE_LOG_FILENAME = 'fires.jsonl';
 export const FIRE_LOG_ROTATED_FILENAME = 'fires.1.jsonl';
@@ -366,6 +373,14 @@ export function extractActionFromResult(res = {}, ruleId = null) {
   if (res.verdict?.decision === 'ask' || perm === 'ask') {
     return 'ask';
   }
+  if (
+    res.verdict?.action === 'clamp' ||
+    res.verdict?.decision === 'clamp' ||
+    hso?.updatedInput ||
+    parsedOut?.updatedInput
+  ) {
+    return 'clamp';
+  }
   const hasAdvisorySignal = Boolean(
     res.verdict?.triggered || hso?.additionalContext || parsedOut?.systemMessage || parsedOut?.additionalContext
   );
@@ -676,6 +691,7 @@ export function detectRetriesAfterBlock({
 
   let count = 0;
   const examples = [];
+  const matches = [];
 
   for (const [sid, blocks] of blocksBySession.entries()) {
     const rawCalls =
@@ -732,6 +748,7 @@ export function detectRetriesAfterBlock({
         if (!targetsOverlap(blockTargetNorm, candidateText)) continue;
 
         count += 1;
+        matches.push({ sessionId: sid, ruleId: String(block.ruleId || ''), opClass: blockOpClass });
         if (examples.length < 3) {
           examples.push({
             sessionId: sid,
@@ -746,7 +763,7 @@ export function detectRetriesAfterBlock({
     }
   }
 
-  return { count, examples };
+  return { count, examples, matches };
 }
 
 /**
@@ -816,13 +833,26 @@ export function summarizeGuardrailPressure({ fireEntries = [], sessionToolCallsB
     fireEntries,
     sessionToolCallsBySession
   });
+  const overrideRatesByRule = computeOverrideRatesByRule({
+    fireEntries,
+    retryMatches: retriesAfterBlock.matches
+  });
+  const readClampExtraRoundTrips = detectReadClampExtraRoundTrips({
+    fireEntries,
+    sessionToolCallsBySession,
+    normalizeCall: normalizeToolCallRecord
+  });
+  const totalNonOverrideFires = fireEntries.filter((e) => e && e.ruleId && e.action !== 'override').length;
 
   return {
     source: 'local fire log',
-    totalFires: fireEntries.length,
+    totalFires: totalNonOverrideFires,
+    overrideRateBudgetPct: OVERRIDE_RATE_BUDGET_PCT,
     topRules,
     topTargets,
-    retriesAfterBlock,
+    retriesAfterBlock: { count: retriesAfterBlock.count, examples: retriesAfterBlock.examples },
+    overrideRatesByRule,
+    readClampExtraRoundTrips,
     topSessions
   };
 }

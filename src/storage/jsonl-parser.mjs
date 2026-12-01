@@ -11,10 +11,20 @@ import crypto from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { atomicWriteFileSync } from './atomic-io.mjs';
 import { noteSuppressed } from './diagnostics.mjs';
+import {
+  CLAUDE_KNOWN_FIELDS,
+  CLAUDE_KNOWN_TYPES,
+  createParseCoverageTracker,
+  finalizeParseCoverage,
+  isRecognizedClaudeEntry,
+  mergeParseCoverage,
+  recordParsedEntryCoverage,
+  recordUnrecognizedLine
+} from './parse-coverage.mjs';
 import { getHomeDir, getBurnoffCacheDir, getClaudeProjectsDir, canonicalizePath } from '../config/paths.mjs';
 
 export const SCHEMA_REV = 4;
-export const ATTRIBUTION_SCHEMA_REV = 1;
+export const ATTRIBUTION_SCHEMA_REV = 2;
 export const DEFAULT_CLAUDE_TAIL_BYTES = 8 * 1024 * 1024;
 const PREFIX_HASH_BYTES = 4096;
 
@@ -242,19 +252,33 @@ function consolidateStreamingAssistantChunks(activeChain) {
 export function stitchClaudeCodeDag(jsonlLinesOrContent = []) {
   const rawArr =
     typeof jsonlLinesOrContent === 'string'
-      ? jsonlLinesOrContent.split(/\r?\n/).filter(Boolean)
+      ? jsonlLinesOrContent.split(/\r?\n/).filter((l) => l.trim().length > 0)
       : Array.isArray(jsonlLinesOrContent)
         ? jsonlLinesOrContent
         : [];
+  const covTracker = createParseCoverageTracker({
+    client: 'claude-code',
+    knownTypes: CLAUDE_KNOWN_TYPES,
+    knownFields: CLAUDE_KNOWN_FIELDS
+  });
   const entries = rawArr
     .map((item) => {
-      if (typeof item !== 'string') return item;
-      try {
-        return JSON.parse(item);
-      } catch (err) {
-        noteSuppressed('jsonl-parser:stitchDagLine', err);
+      let obj = item;
+      if (typeof item === 'string') {
+        try {
+          obj = JSON.parse(item);
+        } catch (err) {
+          noteSuppressed('jsonl-parser:stitchDagLine', err);
+          recordUnrecognizedLine(covTracker, 'invalid_json');
+          return null;
+        }
+      }
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+        recordUnrecognizedLine(covTracker, 'non_object');
         return null;
       }
+      recordParsedEntryCoverage(covTracker, obj, { recognized: isRecognizedClaudeEntry(obj) });
+      return obj;
     })
     .filter(Boolean);
 
@@ -284,7 +308,8 @@ export function stitchClaudeCodeDag(jsonlLinesOrContent = []) {
     inferredSystemPromptTokens: graph.inferredSystemPromptTokens,
     sessionEntrypoint: graph.sessionEntrypoint,
     toolsUsed: graph.toolsUsed,
-    compactRawIndices: graph.compactRawIndices
+    compactRawIndices: graph.compactRawIndices,
+    parseCoverage: finalizeParseCoverage(covTracker)
   };
 }
 
@@ -946,7 +971,8 @@ export function parseClaudeCodeJsonl(rawContent = '') {
     sessionTitle: state.sessionTitle,
     workspacePath: state.workspacePath,
     entrypoint: state.latestEntrypoint || dag.sessionEntrypoint || null,
-    toolsUsed: state.latestToolsUsed
+    toolsUsed: state.latestToolsUsed,
+    parseCoverage: dag.parseCoverage || null
   };
 }
 
@@ -1045,7 +1071,8 @@ function makeIncrementalTranscriptResult(fields) {
     sessionTitle: fields.sessionTitle || '',
     workspacePath: fields.workspacePath || '',
     entrypoint: fields.entrypoint || null,
-    toolsUsed: Array.isArray(fields.toolsUsed) ? fields.toolsUsed : []
+    toolsUsed: Array.isArray(fields.toolsUsed) ? fields.toolsUsed : [],
+    parseCoverage: fields.parseCoverage || null
   };
 }
 
@@ -1160,7 +1187,8 @@ function tryAppendIncrementalSlice({
     toolsUsed:
       Array.isArray(parsedAppend.toolsUsed) && parsedAppend.toolsUsed.length > 0
         ? parsedAppend.toolsUsed
-        : cached.toolsUsed
+        : cached.toolsUsed,
+    parseCoverage: mergeParseCoverage([cached.parseCoverage, parsedAppend.parseCoverage].filter(Boolean))
   };
   const updatedCachePayload = { ...makeIncrementalTranscriptResult(fields), mtimeMs: stat.mtimeMs };
   persistIncrementalCacheEntry(cacheFile, updatedCachePayload, isReadOnly, 'jsonl-parser:writeAppendedCache');
@@ -1215,7 +1243,8 @@ function parseFullClaudeTailContent(
     sessionTitle: parsedClaude.sessionTitle,
     workspacePath: parsedClaude.workspacePath,
     entrypoint: parsedClaude.entrypoint,
-    toolsUsed: parsedClaude.toolsUsed
+    toolsUsed: parsedClaude.toolsUsed,
+    parseCoverage: parsedClaude.parseCoverage
   };
   persistIncrementalCacheEntry(
     cacheFile,

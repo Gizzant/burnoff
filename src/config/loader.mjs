@@ -8,6 +8,26 @@ const customCeilingsCache = new Map();
 const CUSTOM_CEILINGS_TTL_MS = 500;
 
 export const UNKNOWN_MODEL_ID = 'unknown';
+export const CATALOG_STALE_DAYS = 45;
+
+/**
+ * Returns catalog date, source, age in days, and staleness (>45 days) for price provenance.
+ * @param {{ nowMs?: number, catalog?: Record<string, any> }} [options]
+ */
+export function getCatalogMetadata(options = {}) {
+  const catalog = options.catalog || loadModelCatalog(options);
+  const catalogDate = String(catalog?.dateRead || catalog?.catalogVersion || '2026-11-15');
+  const dateMs = Date.parse(`${catalogDate}T00:00:00Z`);
+  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+  const ageDays = Number.isFinite(dateMs) ? Math.max(0, Math.floor((nowMs - dateMs) / 86_400_000)) : 0;
+  return {
+    catalogDate,
+    source: String(catalog?.source || ''),
+    ageDays,
+    stale: ageDays > CATALOG_STALE_DAYS,
+    staleThresholdDays: CATALOG_STALE_DAYS
+  };
+}
 
 export function loadModelCatalog(options = {}) {
   if (!cachedBaseCatalog) {

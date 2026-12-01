@@ -1,0 +1,18 @@
+{
+  "name": "burnoff-usage-fetch",
+  "version": "0.1.0",
+  "description": "Standalone CI fetcher for provider-reported Claude Code Analytics Admin API and OpenTelemetry usage exports (feeds burnoff --provider-usage).",
+  "type": "module",
+  "license": "MIT",
+  "author": "Gizzant",
+  "bin": {
+    "burnoff-usage-fetch": "bin/burnoff-usage-fetch.mjs"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "dependencies": {},
+  "scripts": {
+    "test": "node --test test/fetch-usage.test.mjs"
+  }
+}

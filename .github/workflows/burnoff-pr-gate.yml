@@ -1,4 +1,4 @@
-name: Burnoff PR Cost & CI Budget Gate
+name: Burnoff PR Spend Report
 
 on:
   pull_request:
@@ -40,9 +40,10 @@ jobs:
             npx -y burnoff@2.3.0 pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --markdown --out .burnoff-ci/pr-cost.md
           fi
 
-      # Advisory by default: PR cost attribution is warned unless blocked via `--strict`
-      # or `.burnoff.yaml` (`ciBudgetGate.mode: enforce` + `failOnMissingTranscripts: true`).
-      - name: Run Advisory CI Token-Budget Gate
+      # Advisory PR spend report by default: self-reported summaries (.burnoff-ci/pr-summary.json)
+      # inform reviewers but cannot enforce against edits/omissions. Supply --provider-usage
+      # (.burnoff-ci/provider-usage.json) or run in CI-generated mode with --strict to enforce.
+      - name: Run Burnoff PR Spend Report (Advisory)
         id: gate
         run: |
           if [ -f bin/burnoff.mjs ]; then

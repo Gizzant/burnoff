@@ -48,6 +48,7 @@ const BOOLEAN_FLAGS = new Set([
   'once',
   'no-block',
   'exclude-upstream-bugs',
+  'format-report',
   'help',
   'version'
 ]);
@@ -113,24 +114,26 @@ function writeOut(text, outPath, stream = process.stdout) {
 
 function formatHelp() {
   return [
-    `burnoff v${getPackageVersion()} — Deterministic circuit breakers, bounded file-read guards, and CI spend gates for Claude Code & Google Antigravity`,
+    `burnoff v${getPackageVersion()} — Loop & thrash breakers, bounded file-read clamps, prompt-cache forensics, and startup-config lint for Claude Code & Google Antigravity`,
     '',
     'Usage:',
     '  burnoff <command> [options]',
     '',
     'Commands:',
     '  preview [--days 7] [--client auto|claude|antigravity|both] [--json]  3s read-only preview receipt (default)',
-    '  init [--client claude|antigravity|both|auto] [--global] [--force] [--no-statusline] [--dry-run] [--cwd <dir>]  Install Burnoff hooks & statusline',
+    '  init [--client claude|antigravity|both|auto] [--preset core|all] [--global] [--force] [--no-statusline] [--dry-run] [--cwd <dir>]  Install Burnoff hooks & statusline',
     '  uninstall [--client claude|antigravity|both|auto] [--global] [--dry-run] [--cwd <dir>]  Remove Burnoff hooks',
-    '  doctor [--gc] [--json]                    Run Node/SQLite/hooks/daemon/FTS5/ledger diagnostics',
+    '  doctor [--gc] [--format-report] [--json]   Run diagnostics or emit value-stripped format-drift report',
     '  audit [--startup [--ci] [--strict] [--github-annotations]] [--client auto|claude|antigravity|both] [--session <file>] [--otel <path>] [--json]  Audit transcripts or Turn-0 config',
+    '  replay <transcript> [--preset core|all] [--json]  Replay a recorded session offline and verify cache forensics',
+    '  evidence export [--days 30] [--out <file>] [--json]  Export anonymized fire/override/clamp evidence locally',
     '  probe-usage [--samples 3] [--interval-sec 90] [--json]  Opt-in Antigravity /usage 5h quota sampler for A/B checks',
-    '  pause [15m|1h|status|off] [--client claude|antigravity|both|auto] [--json]  Soft-pause ask gates & read clamps (Ring-0 denies stay active)',
+    '  pause [15m|1h|status|off] [--client claude|antigravity|both|auto] [--json]  Soft-pause ask gates & read clamps (safety backstop stays active)',
     '  allow [DET-ID|slug|*] [--scope <substr>] [--ttl <dur>|--minutes <N>] [--list|--clear] | -- <cmd...>  Scoped ask override or direct command run (aliases: allow-once, snooze, bypass)',
     '  hook <pre|post|session|prompt>            Run a hook handler on stdin JSON (for smoke tests & shims)',
-    '  pr-cost [--base main] [--expected-head-sha <sha>] [--client auto|claude|antigravity|both] [--write-summary [file]] [--summary <file>] [--json|--markdown] Attribute branch commits to AI cost',
-    '  export [--since <7d|ISO-date|sha>] [--base <ref>] [--format json|csv] [--out <file>]  Export PR attribution for CI budget gate',
-    '  ci-gate [--strict] [--summary <file>] [--github-annotations] Enforce .burnoff.yaml ciBudgetGate thresholds (advisory warn by default; pass --strict to block)',
+    '  pr-cost [--base main] [--source self-reported|provider-reported|ci-generated] [--provider-usage <file>] [--write-summary [file]] [--summary <file>] [--json|--markdown]  Build PR spend report',
+    '  export [--since <7d|ISO-date|sha>] [--base <ref>] [--format json|csv] [--out <file>]  Export PR attribution JSON/CSV',
+    '  ci-gate [--strict] [--source ...] [--summary <file>] [--github-annotations]  Evaluate .burnoff.yaml PR spend policy (advisory by default)',
     '  team-digest [--days 7] [--json]           Generate 5-line Engineering Manager spend & savings digest',
     '  search <turnId> [keyword]                 Query archived FTS5 tool outputs (requires Node >= 22.13)',
     '  daemon <start|stop|status> [--foreground] Manage warm workspace-scoped IPC daemon',
@@ -151,7 +154,8 @@ async function handleInit(flags, io) {
     global: Boolean(flags.global),
     force: Boolean(flags.force),
     noStatusline: Boolean(flags['no-statusline']),
-    dryRun: Boolean(flags['dry-run'])
+    dryRun: Boolean(flags['dry-run']),
+    preset: typeof flags.preset === 'string' ? flags.preset : 'core'
   });
   if (!res.ok) {
     if (flags.json) {
@@ -220,6 +224,17 @@ async function handleUninstall(flags, io) {
 }
 
 async function handleDoctor(flags, io) {
+  if (flags['format-report']) {
+    const { buildDoctorFormatReport, formatDoctorFormatReportText } = await import('../src/cli/format-report.mjs');
+    const driftReport = buildDoctorFormatReport({
+      cwd: flags.cwd || process.cwd(),
+      homeDir: flags.home || undefined,
+      limit: flags.limit ? Number(flags.limit) : undefined
+    });
+    const text = flags.json ? JSON.stringify(driftReport, null, 2) + '\n' : formatDoctorFormatReportText(driftReport);
+    writeOut(text, flags.out, io.stdout);
+    return 0;
+  }
   const { runDoctor, formatDoctorReport } = await import('../src/cli/doctor.mjs');
   const report = await runDoctor({
     cwd: flags.cwd || process.cwd(),
@@ -295,6 +310,7 @@ async function handlePrCost(flags, io) {
     excludeUpstreamBugHeuristics: flags['exclude-upstream-bugs'] ? true : undefined,
     providerUsagePath: typeof flags['provider-usage'] === 'string' ? flags['provider-usage'] : undefined,
     summaryPath: typeof flags.summary === 'string' ? flags.summary : undefined,
+    source: typeof flags.source === 'string' ? flags.source : undefined,
     expectedHeadSha:
       typeof flags['expected-head-sha'] === 'string' && flags['expected-head-sha'].trim()
         ? flags['expected-head-sha'].trim()
@@ -376,7 +392,16 @@ async function handleExport(flags, io) {
 
 async function handleCiGate(flags, io) {
   const { evaluateCiBudgetGate, formatCiGateMarkdown } = await import('../src/ci/ci-gate.mjs');
-  for (const strFlag of ['base', 'head', 'input', 'summary', 'waste-basis', 'provider-usage', 'quota-gate-mode']) {
+  for (const strFlag of [
+    'base',
+    'head',
+    'input',
+    'summary',
+    'waste-basis',
+    'provider-usage',
+    'quota-gate-mode',
+    'source'
+  ]) {
     if (flags[strFlag] !== undefined && typeof flags[strFlag] !== 'string') {
       io.stderr.write(`Burnoff ci-gate error: --${strFlag} requires a value\n`);
       return 1;
@@ -401,6 +426,7 @@ async function handleCiGate(flags, io) {
     wasteRatioBasis: typeof flags['waste-basis'] === 'string' ? flags['waste-basis'] : undefined,
     excludeUpstreamBugHeuristics: flags['exclude-upstream-bugs'] ? true : undefined,
     providerUsagePath: typeof flags['provider-usage'] === 'string' ? flags['provider-usage'] : undefined,
+    source: typeof flags.source === 'string' ? flags.source : undefined,
     maxPrQuotaUnits,
     quotaGateMode: typeof flags['quota-gate-mode'] === 'string' ? flags['quota-gate-mode'] : undefined,
     strict: Boolean(flags.strict)
@@ -853,7 +879,7 @@ async function handlePause(positionals, flags, io) {
     } else if (activeEntry?.active) {
       const remMins = Math.max(1, Math.ceil((activeEntry.remainingMs || 0) / 60_000));
       io.stdout.write(
-        `Burnoff soft-paused (${remMins}m remaining, expires=${new Date(activeEntry.expiresAtMs).toISOString()}; Ring-0 blocks remain active).\n`
+        `Burnoff soft-paused (${remMins}m remaining, expires=${new Date(activeEntry.expiresAtMs).toISOString()}; safety backstop stays active).\n`
       );
     } else {
       io.stdout.write('Burnoff pause status: active protection (not paused).\n');
@@ -889,7 +915,7 @@ async function handlePause(positionals, flags, io) {
   } else {
     const mins = Math.max(1, Math.round(durationMs / 60_000));
     io.stdout.write(
-      `Burnoff soft-paused for ${mins}m (expires=${new Date(first.pause.expiresAtMs).toISOString()}; Ring-0 DET-01/DET-02/DET-20 hard blocks remain active).\n`
+      `Burnoff soft-paused for ${mins}m (expires=${new Date(first.pause.expiresAtMs).toISOString()}; DET-01/DET-02/DET-20 safety backstop remains active).\n`
     );
   }
   return 0;
@@ -961,6 +987,47 @@ async function handleProbeUsage(flags, io) {
   return res.ok ? 0 : 1;
 }
 
+async function handleReplay(positionals, flags, io) {
+  const { replayTranscriptSession, formatReplayReport } = await import('../src/cli/replay.mjs');
+  const transcriptPath = positionals[1];
+  const report = replayTranscriptSession(transcriptPath, {
+    cwd: flags.cwd || undefined,
+    preset: typeof flags.preset === 'string' ? flags.preset : 'core'
+  });
+  if (!report.ok) {
+    io.stderr.write(`Burnoff replay error: ${report.error || 'failed'}\n`);
+    return 1;
+  }
+  const text = flags.json ? JSON.stringify(report, null, 2) + '\n' : formatReplayReport(report);
+  writeOut(text, flags.out, io.stdout);
+  return 0;
+}
+
+async function handleEvidence(positionals, flags, io) {
+  const sub = String(positionals[1] || 'export')
+    .trim()
+    .toLowerCase();
+  if (sub !== 'export') {
+    io.stderr.write('Usage: burnoff evidence export [--days 30] [--out <file>] [--json]\n');
+    return 1;
+  }
+  const { writeEvidenceExport } = await import('../src/cli/evidence.mjs');
+  const outPath = typeof flags.out === 'string' ? flags.out : undefined;
+  const payload = writeEvidenceExport({
+    cwd: flags.cwd || process.cwd(),
+    homeDir: flags.home || undefined,
+    days: flags.days ? Number(flags.days) : 30,
+    client: typeof flags.client === 'string' ? flags.client : 'auto',
+    outPath: flags.json && !outPath ? undefined : outPath
+  });
+  if (flags.json || !outPath) {
+    io.stdout.write(JSON.stringify(payload, null, 2) + '\n');
+  } else {
+    io.stdout.write(`Wrote anonymized evidence export (${payload.totalFires} fires) to ${payload.writtenPath}\n`);
+  }
+  return 0;
+}
+
 /**
  * Dispatches Burnoff CLI commands and returns an exit code.
  */
@@ -1022,6 +1089,10 @@ export async function runCli(argv = process.argv.slice(2), io = { stdout: proces
       return handleSearch(positionals, flags, io);
     case 'daemon':
       return handleDaemon(positionals, flags, io);
+    case 'replay':
+      return handleReplay(positionals, flags, io);
+    case 'evidence':
+      return handleEvidence(positionals, flags, io);
     default:
       io.stderr.write(`Unknown command "${cmd}". Run "burnoff --help" for usage.\n`);
       return 1;

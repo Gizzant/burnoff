@@ -18,10 +18,18 @@ import { atomicWriteFileSync } from '../storage/atomic-io.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
 
 export const PR_SUMMARY_FORMAT_V1 = 'burnoff-pr-summary/v1';
-export const PR_SUMMARY_FORMAT = 'burnoff-pr-summary/v2';
-export const SUPPORTED_PR_SUMMARY_FORMATS = new Set([PR_SUMMARY_FORMAT_V1, PR_SUMMARY_FORMAT]);
+export const PR_SUMMARY_FORMAT_V2 = 'burnoff-pr-summary/v2';
+export const PR_SUMMARY_FORMAT_V3 = 'burnoff-pr-summary/v3';
+export const PR_SUMMARY_FORMAT = PR_SUMMARY_FORMAT_V3;
+export const SUPPORTED_PR_SUMMARY_FORMATS = new Set([PR_SUMMARY_FORMAT_V1, PR_SUMMARY_FORMAT_V2, PR_SUMMARY_FORMAT_V3]);
+export const PR_REPORT_SOURCES = Object.freeze(['self-reported', 'provider-reported', 'ci-generated']);
 export const PR_ATTRIBUTION_FORMAT = 'burnoff-pr-attribution/v1';
 export const DEFAULT_PR_SUMMARY_REL_PATH = '.burnoff-ci/pr-summary.json';
+
+export function resolvePrReportSource(rawSource) {
+  const s = typeof rawSource === 'string' ? rawSource.trim().toLowerCase() : '';
+  return PR_REPORT_SOURCES.includes(s) ? s : 'self-reported';
+}
 
 const SUMMARY_ALLOWED_KEYS = Object.freeze([
   'sessionCount',
@@ -39,6 +47,9 @@ const SUMMARY_ALLOWED_KEYS = Object.freeze([
   'cacheHitPct',
   'estimatedCostUsd',
   'reconciledCostUsd',
+  'providerPerUserDailyUsd',
+  'providerTeamWeeklyUsd',
+  'providerSource',
   'attributionVariancePct',
   'estimatedSavedUsd',
   'estimatedQuotaUnits',
@@ -230,6 +241,7 @@ function isSingleSummaryOnlyCommit(cwd, docHeadSha, expectedHeadSha, absSummaryP
 export function computePrSummaryDigest(doc = {}) {
   const payload = canonicalizeValue({
     format: doc.format,
+    ...(doc.format === PR_SUMMARY_FORMAT_V3 && doc.source ? { source: doc.source } : {}),
     headSha: doc.headSha ?? null,
     base: doc.base ?? 'main',
     head: doc.head ?? 'HEAD',
@@ -241,6 +253,48 @@ export function computePrSummaryDigest(doc = {}) {
   return crypto.createHash('sha256').update(JSON.stringify(payload), 'utf8').digest('hex');
 }
 
+function pickObjectSummaryField(key, val) {
+  if (key === 'quotaBreakdown' && val && typeof val === 'object') {
+    return {
+      unit: typeof val.unit === 'string' ? val.unit : 'Q-units',
+      estimated: Boolean(val.estimated),
+      totalQuotaUnits: Number(val.totalQuotaUnits || 0),
+      effectiveMultiplier: Number(val.effectiveMultiplier || 1),
+      elevatedModels: Array.isArray(val.elevatedModels) ? val.elevatedModels.map(String).sort() : [],
+      sdkCliCalls: Number(val.sdkCliCalls || 0),
+      acpCustomAgentCalls: Number(val.acpCustomAgentCalls || 0)
+    };
+  }
+  if (key === 'evictionByPattern' && val && typeof val === 'object') {
+    const cleanPatterns = {};
+    for (const [pk, pv] of Object.entries(val)) {
+      if (Number.isFinite(Number(pv))) cleanPatterns[String(pk)] = Number(pv);
+    }
+    return cleanPatterns;
+  }
+  if (key === 'unpricedModels' && Array.isArray(val)) {
+    return val
+      .filter((item) => item && typeof item === 'object')
+      .map((item) => ({
+        model: scrubTextField(item.model || 'unknown', 120).text,
+        tokens: Number(item.tokens || 0),
+        calls: Number(item.calls || 0),
+        ...(item.assumedModel ? { assumedModel: scrubTextField(item.assumedModel, 120).text } : {})
+      }));
+  }
+  if (key === 'excludedSessions' && Array.isArray(val)) {
+    return val
+      .filter((item) => item && typeof item === 'object')
+      .map((item) => ({
+        reason: scrubTextField(item.reason || 'out-of-window', 40).text,
+        tokens: Number(item.tokens || 0),
+        costUsd: Number(item.costUsd || 0),
+        calls: Number(item.calls || 0)
+      }));
+  }
+  return undefined;
+}
+
 function pickSummaryFields(rawSummary = {}) {
   const out = {};
   for (const key of SUMMARY_ALLOWED_KEYS) {
@@ -250,42 +304,9 @@ function pickSummaryFields(rawSummary = {}) {
       out[key] = val;
     } else if (typeof val === 'string') {
       out[key] = scrubTextField(val, 240).text;
-    } else if (key === 'quotaBreakdown' && val && typeof val === 'object') {
-      out[key] = {
-        unit: typeof val.unit === 'string' ? val.unit : 'Q-units',
-        estimated: Boolean(val.estimated),
-        totalQuotaUnits: Number(val.totalQuotaUnits || 0),
-        effectiveMultiplier: Number(val.effectiveMultiplier || 1),
-        elevatedModels: Array.isArray(val.elevatedModels) ? val.elevatedModels.map(String).sort() : [],
-        sdkCliCalls: Number(val.sdkCliCalls || 0),
-        acpCustomAgentCalls: Number(val.acpCustomAgentCalls || 0)
-      };
-    } else if (key === 'evictionByPattern' && val && typeof val === 'object') {
-      const cleanPatterns = {};
-      for (const [pk, pv] of Object.entries(val)) {
-        if (Number.isFinite(Number(pv))) {
-          cleanPatterns[String(pk)] = Number(pv);
-        }
-      }
-      out[key] = cleanPatterns;
-    } else if (key === 'unpricedModels' && Array.isArray(val)) {
-      out[key] = val
-        .filter((item) => item && typeof item === 'object')
-        .map((item) => ({
-          model: scrubTextField(item.model || 'unknown', 120).text,
-          tokens: Number(item.tokens || 0),
-          calls: Number(item.calls || 0),
-          ...(item.assumedModel ? { assumedModel: scrubTextField(item.assumedModel, 120).text } : {})
-        }));
-    } else if (key === 'excludedSessions' && Array.isArray(val)) {
-      out[key] = val
-        .filter((item) => item && typeof item === 'object')
-        .map((item) => ({
-          reason: scrubTextField(item.reason || 'out-of-window', 40).text,
-          tokens: Number(item.tokens || 0),
-          costUsd: Number(item.costUsd || 0),
-          calls: Number(item.calls || 0)
-        }));
+    } else {
+      const picked = pickObjectSummaryField(key, val);
+      if (picked !== undefined) out[key] = picked;
     }
   }
   return out;
@@ -379,8 +400,10 @@ export function buildPrSummary(report, options = {}) {
         ? report.headSha
         : (resolveGitHeadSha(cwd, head) ?? (commits.length ? commits[commits.length - 1].sha || null : null));
 
+  const source = resolvePrReportSource(options.source ?? report.source);
   const doc = {
     format: PR_SUMMARY_FORMAT,
+    source,
     generatedAt: report.generatedAt || new Date().toISOString(),
     headSha,
     base,
@@ -398,7 +421,7 @@ export function buildPrSummary(report, options = {}) {
     topCostFiles
   };
 
-  doc.integrity = {
+  doc.checksum = {
     algorithm: 'sha256',
     digest: computePrSummaryDigest(doc)
   };
@@ -422,10 +445,11 @@ export function writePrSummary(report, options = {}) {
     return {
       ok: true,
       format: PR_SUMMARY_FORMAT,
+      source: doc.source,
       path: targetPath,
       relativePath: sanitizeRepoPath(targetPath, cwd) || DEFAULT_PR_SUMMARY_REL_PATH,
       headSha: doc.headSha,
-      digest: doc.integrity.digest,
+      digest: doc.checksum.digest,
       redactedCount: doc.privacy.redactedCount,
       summary: doc
     };
@@ -480,11 +504,12 @@ export function readPrSummary(summaryPath, options = {}) {
 
   if (options.verifyIntegrity !== false) {
     const expectedDigest = computePrSummaryDigest(doc);
+    const checksumObj = doc.checksum || doc.integrity;
     if (
-      !doc.integrity ||
-      doc.integrity.algorithm !== 'sha256' ||
-      typeof doc.integrity.digest !== 'string' ||
-      doc.integrity.digest !== expectedDigest
+      !checksumObj ||
+      checksumObj.algorithm !== 'sha256' ||
+      typeof checksumObj.digest !== 'string' ||
+      checksumObj.digest !== expectedDigest
     ) {
       return {
         ok: false,
@@ -528,6 +553,7 @@ export function readPrSummary(summaryPath, options = {}) {
   const commits = (Array.isArray(doc.commits) ? doc.commits : []).map((c) => sanitizeCommitRow(c).row);
   const topCostFiles = sanitizeTopCostFiles(doc.topCostFiles, cwd);
   const relativePath = sanitizeRepoPath(absPath, cwd) || DEFAULT_PR_SUMMARY_REL_PATH;
+  const checksumObj = doc.checksum || doc.integrity;
 
   return {
     ok: true,
@@ -537,10 +563,11 @@ export function readPrSummary(summaryPath, options = {}) {
     report: {
       ok: true,
       format: PR_ATTRIBUTION_FORMAT,
-      source: 'pr-summary',
+      source: resolvePrReportSource(doc.source),
+      hydratedFrom: 'pr-summary',
       summaryFormat: doc.format,
       summarySourcePath: relativePath,
-      summaryDigest: doc.integrity?.digest || null,
+      summaryDigest: checksumObj?.digest || null,
       headSha: doc.headSha ?? null,
       staleSummary: stale,
       generatedAt: doc.generatedAt || null,
@@ -558,7 +585,11 @@ export function readPrSummary(summaryPath, options = {}) {
 export default {
   PR_SUMMARY_FORMAT,
   PR_SUMMARY_FORMAT_V1,
+  PR_SUMMARY_FORMAT_V2,
+  PR_SUMMARY_FORMAT_V3,
   SUPPORTED_PR_SUMMARY_FORMATS,
+  PR_REPORT_SOURCES,
+  resolvePrReportSource,
   DEFAULT_PR_SUMMARY_REL_PATH,
   resolveGitHeadSha,
   computePrSummaryDigest,

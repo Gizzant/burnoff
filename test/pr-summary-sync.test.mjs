@@ -94,12 +94,14 @@ test('buildPrSummary strips secrets, author PII, OS home paths, local settings, 
     const raw = JSON.stringify(summary);
 
     assert.equal(summary.format, PR_SUMMARY_FORMAT);
+    assert.equal(summary.source, 'self-reported');
     assert.equal(summary.privacy.zeroSecrets, true);
     assert.equal(summary.privacy.promptsIncluded, false);
     assert.equal(summary.privacy.localPathsStripped, true);
     assert.ok(summary.privacy.redactedCount >= 3);
-    assert.match(summary.integrity.digest, /^[0-9a-f]{64}$/);
-    assert.equal(computePrSummaryDigest(summary), summary.integrity.digest);
+    assert.match(summary.checksum.digest, /^[0-9a-f]{64}$/);
+    assert.equal(computePrSummaryDigest(summary), summary.checksum.digest);
+    assert.equal('integrity' in summary, false);
 
     assert.equal(raw.includes(fakeAnthropicKey), false);
     assert.equal(raw.includes(fakeGithubPat), false);
@@ -196,7 +198,8 @@ test('producer -> ephemeral CI runner round-trip: pr-cost --write-summary hydrat
     assert.equal(ciCode, 0, ciErr.read());
 
     const hydrated = JSON.parse(ciOut.read());
-    assert.equal(hydrated.source, 'pr-summary');
+    assert.equal(hydrated.source, 'self-reported');
+    assert.equal(hydrated.hydratedFrom, 'pr-summary');
     assert.equal(hydrated.staleSummary, false);
     assert.equal(hydrated.summary.totalTokens, writePayload.summary.totalTokens);
     assert.equal(hydrated.summary.estimatedCostUsd, writePayload.summary.estimatedCostUsd);
@@ -204,7 +207,8 @@ test('producer -> ephemeral CI runner round-trip: pr-cost --write-summary hydrat
     assert.equal(hydrated.summary.estimatedQuotaUnits, writePayload.summary.estimatedQuotaUnits);
 
     const md = formatPrAttributionMarkdown(hydrated);
-    assert.match(md, /\*\*Attribution Source\*\*/);
+    assert.match(md, /\*\*Source\*\*/);
+    assert.match(md, /self-reported/);
     assert.match(md, /pr-summary/);
 
     const gateRes = evaluateCiBudgetGate({
@@ -216,6 +220,11 @@ test('producer -> ephemeral CI runner round-trip: pr-cost --write-summary hydrat
     });
     assert.equal(gateRes.verdict, 'PASS');
     assert.equal(gateRes.exitCode, 0);
+    assert.equal(gateRes.source, 'self-reported');
+    assert.ok(
+      gateRes.notices.some((n) => n.code === 'SELF_REPORTED_ADVISORY_IN_EFFECT'),
+      'Expected SELF_REPORTED_ADVISORY_IN_EFFECT notice when --strict runs on self-reported summary'
+    );
     assert.equal(
       gateRes.notices.some((n) => n.code === 'MISSING_TRANSCRIPTS'),
       false
@@ -387,7 +396,8 @@ test('stale summary emits STALE_PR_SUMMARY notice and supports custom --write-su
       providerUsagePath: usagePath
     });
     assert.equal(hydrated.ok, true);
-    assert.equal(hydrated.source, 'pr-summary');
+    assert.equal(hydrated.source, 'provider-reported');
+    assert.equal(hydrated.hydratedFrom, 'pr-summary');
     assert.equal(hydrated.staleSummary, true);
     assert.equal(hydrated.summary.reconciledCostUsd, 1.25);
 

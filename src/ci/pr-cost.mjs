@@ -16,6 +16,7 @@ import { loadBurnoffPolicy } from '../config/policy.mjs';
 import {
   DEFAULT_UNMAPPED_CACHED_WEIGHT,
   detectAssumedModelAlias,
+  getCatalogMetadata,
   resolveModelRateCard,
   resolveSubscriptionQuotaWeight,
   valuateCall
@@ -32,6 +33,8 @@ import {
 } from '../storage/telemetry-metrics.mjs';
 import {
   PR_SUMMARY_FORMAT,
+  PR_REPORT_SOURCES,
+  resolvePrReportSource,
   DEFAULT_PR_SUMMARY_REL_PATH,
   buildPrSummary,
   writePrSummary,
@@ -78,46 +81,30 @@ export function sanitizeRelativeRepoPath(rawPath = '', cwd = '') {
   return normalized;
 }
 
-function readProviderUsageExportUsd(providerUsagePath) {
-  if (!providerUsagePath || typeof providerUsagePath !== 'string') return null;
-  const abs = path.resolve(providerUsagePath);
-  if (!fs.existsSync(abs)) {
-    throw new Error(`Provider usage export not found: ${abs}`);
-  }
-  const parsed = JSON.parse(fs.readFileSync(abs, 'utf8'));
-  const numField = (obj) => {
-    if (!obj || typeof obj !== 'object') return null;
-    for (const k of ['totalCostUsd', 'total_cost_usd', 'costUsd', 'cost_usd', 'amountUsd', 'amount_usd']) {
-      if (obj[k] !== undefined && obj[k] !== null && Number.isFinite(Number(obj[k]))) {
-        return Number(obj[k]);
-      }
+function pickUsdField(
+  obj,
+  keys = ['totalCostUsd', 'total_cost_usd', 'costUsd', 'cost_usd', 'amountUsd', 'amount_usd']
+) {
+  if (!obj || typeof obj !== 'object') return null;
+  for (const k of keys) {
+    if (obj[k] !== undefined && obj[k] !== null && Number.isFinite(Number(obj[k]))) {
+      return Number(obj[k]);
     }
-    return null;
-  };
-  const direct = numField(parsed);
-  if (direct !== null) return direct;
+  }
+  return null;
+}
 
-  const list = Array.isArray(parsed)
-    ? parsed
-    : Array.isArray(parsed?.records)
-      ? parsed.records
-      : Array.isArray(parsed?.usage)
-        ? parsed.usage
-        : Array.isArray(parsed?.data)
-          ? parsed.data
-          : null;
-  if (!list) return null;
-
+function sumProviderUsageList(list) {
   let total = 0;
   let found = false;
   for (const item of list) {
-    const v = numField(item);
+    const v = pickUsdField(item);
     if (v !== null) {
       total += v;
       found = true;
     } else if (Array.isArray(item?.results)) {
       for (const r of item.results) {
-        const rv = numField(r);
+        const rv = pickUsdField(r);
         if (rv !== null) {
           total += rv;
           found = true;
@@ -128,24 +115,66 @@ function readProviderUsageExportUsd(providerUsagePath) {
   return found ? Number(total.toFixed(4)) : null;
 }
 
+function readProviderUsageExport(providerUsagePath) {
+  if (!providerUsagePath || typeof providerUsagePath !== 'string') return null;
+  const abs = path.resolve(providerUsagePath);
+  if (!fs.existsSync(abs)) {
+    throw new Error(`Provider usage export not found: ${abs}`);
+  }
+  const parsed = JSON.parse(fs.readFileSync(abs, 'utf8'));
+  const direct = pickUsdField(parsed);
+  const list = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed?.records)
+      ? parsed.records
+      : Array.isArray(parsed?.usage)
+        ? parsed.usage
+        : Array.isArray(parsed?.data)
+          ? parsed.data
+          : null;
+  const totalCostUsd = direct !== null ? direct : list ? sumProviderUsageList(list) : null;
+  if (totalCostUsd === null) return null;
+  return {
+    totalCostUsd: Number(totalCostUsd.toFixed(4)),
+    perUserDailyUsd: pickUsdField(parsed, ['perUserDailyUsd', 'per_user_daily_usd']),
+    teamWeeklyUsd: pickUsdField(parsed, ['teamWeeklyUsd', 'team_weekly_usd']),
+    provider: typeof parsed?.provider === 'string' ? parsed.provider : null
+  };
+}
+
+function resolveAttributionReportSource(options = {}, hasProviderUsage = false) {
+  if (typeof options.source === 'string' && PR_REPORT_SOURCES.includes(options.source.trim().toLowerCase())) {
+    return resolvePrReportSource(options.source);
+  }
+  if (process.env.BURNOFF_CI_GENERATED === '1') return 'ci-generated';
+  if (hasProviderUsage) return 'provider-reported';
+  return 'self-reported';
+}
+
 function applyProviderUsageToReport(report, providerUsagePath) {
   if (!providerUsagePath) return { ok: true, report };
   try {
-    const rawProviderUsd = readProviderUsageExportUsd(providerUsagePath);
-    if (typeof rawProviderUsd === 'number' && Number.isFinite(rawProviderUsd)) {
+    const usage = readProviderUsageExport(providerUsagePath);
+    if (usage && Number.isFinite(usage.totalCostUsd)) {
       const estimatedCostUsd = Number(report?.summary?.estimatedCostUsd || 0);
-      const reconciledCostUsd = Number(rawProviderUsd.toFixed(4));
+      const reconciledCostUsd = usage.totalCostUsd;
       const attributionVariancePct =
         reconciledCostUsd > 0
           ? Number((((estimatedCostUsd - reconciledCostUsd) / reconciledCostUsd) * 100).toFixed(2))
           : 0;
+      const nextSource = report.source === 'ci-generated' ? 'ci-generated' : 'provider-reported';
       return {
         ok: true,
         report: {
           ...report,
+          source: nextSource,
+          providerUsageApplied: true,
           summary: {
             ...(report.summary || {}),
             reconciledCostUsd,
+            providerPerUserDailyUsd: usage.perUserDailyUsd,
+            providerTeamWeeklyUsd: usage.teamWeeklyUsd,
+            providerSource: usage.provider,
             attributionVariancePct
           }
         }
@@ -338,57 +367,17 @@ export function collectGitBranchCommits(
   }
 }
 
-function extractStepFields(step = {}, cwd = '') {
-  const usage = step.tokenUsage || {};
-  const inTok = Number(
-    step.uncachedTokens ??
-      step.uncachedInputTokens ??
-      step.freshInputTokens ??
-      step.inputTokens ??
-      step.input_tokens ??
-      usage.freshInputTokens ??
-      usage.inputTokens ??
-      0
-  );
-  const cacheWrite5mTok = Number(
-    step.cacheWrite5mTokens ??
-      step.write5mTokens ??
-      step.cache_write_5m_tokens ??
-      step.cacheCreationEphemeral5mInputTokens ??
-      usage.cacheWrite5mTokens ??
-      usage.cacheCreationEphemeral5mInputTokens ??
-      0
-  );
-  const cacheWrite1hTok = Number(
-    step.cacheWrite1hTokens ??
-      step.write1hTokens ??
-      step.cache_write_1h_tokens ??
-      step.cacheCreationEphemeral1hInputTokens ??
-      usage.cacheWrite1hTokens ??
-      usage.cacheCreationEphemeral1hInputTokens ??
-      0
-  );
-  const cacheCreationTok = Number(
-    step.cacheCreationTokens ?? step.cache_creation_input_tokens ?? usage.cacheCreationTokens ?? 0
-  );
-  const cacheWriteTok = Math.max(cacheCreationTok, cacheWrite5mTok + cacheWrite1hTok);
-  const cacheReadTok = Number(step.cacheReadTokens ?? step.cache_read_input_tokens ?? usage.cacheReadTokens ?? 0);
-  const rawOutTok = Number(step.outputTokens ?? step.output_tokens ?? usage.outputTokens ?? 0);
-  const thinkTok = Number(step.thinkingTokens ?? step.thinking_tokens ?? usage.thinkingTokens ?? 0);
-  const stepModel = step.model || step.modelId || usage.model || null;
-  const rateCard = stepModel ? resolveModelRateCard({ model: stepModel, label: step.label || '' }) : null;
-  const includesThinking =
-    step.outputIncludesThinking !== undefined
-      ? Boolean(step.outputIncludesThinking)
-      : rateCard
-        ? rateCard.outputIncludesThinking !== false
-        : true;
-  const outTok = includesThinking ? rawOutTok : rawOutTok + thinkTok;
-  const hasExplicitWaste = step.wasteTokens !== undefined || step.wastedTokens !== undefined;
-  const wasteTok = Number(step.wasteTokens ?? step.wastedTokens ?? 0);
-  const rawTs = step.timestampMs ?? step.createdAt ?? step.created_at ?? step.timestamp ?? null;
-  const tsMs = typeof rawTs === 'number' ? rawTs : rawTs ? Date.parse(String(rawTs)) : NaN;
+function firstDefinedNumber(objs, keys) {
+  for (const obj of objs) {
+    if (!obj || typeof obj !== 'object') continue;
+    for (const key of keys) {
+      if (obj[key] !== undefined && obj[key] !== null) return Number(obj[key]);
+    }
+  }
+  return 0;
+}
 
+function collectStepTouchedFiles(step, cwd) {
   const filesTouched = new Set();
   const explicitFile = step.filePath || step.path || step.targetFile;
   if (explicitFile) {
@@ -404,31 +393,32 @@ function extractStepFields(step = {}, cwd = '') {
       if (clean) filesTouched.add(clean);
     }
   }
+  return Array.from(filesTouched);
+}
 
+function resolveStepOutputTokens(step, usage, rawOutTok, thinkTok, stepModel) {
+  if (step.outputIncludesThinking !== undefined) {
+    return step.outputIncludesThinking ? rawOutTok : rawOutTok + thinkTok;
+  }
+  const rateCard = stepModel ? resolveModelRateCard({ model: stepModel, label: step.label || '' }) : null;
+  const includesThinking = rateCard ? rateCard.outputIncludesThinking !== false : true;
+  return includesThinking ? rawOutTok : rawOutTok + thinkTok;
+}
+
+function isStepRing0(step) {
+  if (step.ring0Violation) return true;
   const detector = String(step.detector || step.detectorId || '').toUpperCase();
-  const isRing0 =
-    Boolean(step.ring0Violation) ||
-    Boolean(step.blocked && RING0_DETECTORS.has(detector)) ||
-    (step.decision === 'deny' && RING0_DETECTORS.has(detector));
+  if (!RING0_DETECTORS.has(detector)) return false;
+  return Boolean(step.blocked || step.decision === 'deny');
+}
 
+function extractStepMetadataFlags(step, cacheWrite1hTok) {
   return {
-    model: step.model || step.modelId || usage.model || null,
-    label: step.label || null,
-    gitBranch: step.gitBranch || step.branch || null,
-    sessionId: step.sessionId || step.conv || 'default',
-    stepIndex: step.stepIndex ?? null,
-    inTok,
-    cacheWrite5mTok,
-    cacheWrite1hTok,
-    cacheCreationTok,
-    cacheWriteTok,
-    cacheReadTok,
-    outTok,
-    thinkingTok: thinkTok,
-    wasteTok,
-    hasExplicitWaste,
-    totalTok: inTok + cacheWriteTok + cacheReadTok + outTok,
-    tsMs: Number.isFinite(tsMs) ? tsMs : null,
+    tsMs: (() => {
+      const rawTs = step.timestampMs ?? step.createdAt ?? step.created_at ?? step.timestamp ?? null;
+      const parsed = typeof rawTs === 'number' ? rawTs : rawTs ? Date.parse(String(rawTs)) : NaN;
+      return Number.isFinite(parsed) ? parsed : null;
+    })(),
     hadCompactionBefore: Boolean(step.hadCompactionBefore),
     isCompactSummary: Boolean(step.isCompactSummary),
     isCompactionBoundary: Boolean(step.isCompactionBoundary),
@@ -449,9 +439,60 @@ function extractStepFields(step = {}, cwd = '') {
       step.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS === '1' ||
       step.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS === 'true'
     ),
-    cacheTtlTier: step.cacheTtlTier || (cacheWrite1hTok > 0 ? '1h' : '5m'),
-    filesTouched: Array.from(filesTouched),
-    isRing0
+    cacheTtlTier: step.cacheTtlTier || (cacheWrite1hTok > 0 ? '1h' : '5m')
+  };
+}
+
+function extractStepFields(step = {}, cwd = '') {
+  const usage = step.tokenUsage || {};
+  const srcs = [step, usage];
+  const inTok = firstDefinedNumber(srcs, [
+    'uncachedTokens',
+    'uncachedInputTokens',
+    'freshInputTokens',
+    'inputTokens',
+    'input_tokens'
+  ]);
+  const cacheWrite5mTok = firstDefinedNumber(srcs, [
+    'cacheWrite5mTokens',
+    'write5mTokens',
+    'cache_write_5m_tokens',
+    'cacheCreationEphemeral5mInputTokens'
+  ]);
+  const cacheWrite1hTok = firstDefinedNumber(srcs, [
+    'cacheWrite1hTokens',
+    'write1hTokens',
+    'cache_write_1h_tokens',
+    'cacheCreationEphemeral1hInputTokens'
+  ]);
+  const cacheCreationTok = firstDefinedNumber(srcs, ['cacheCreationTokens', 'cache_creation_input_tokens']);
+  const cacheWriteTok = Math.max(cacheCreationTok, cacheWrite5mTok + cacheWrite1hTok);
+  const cacheReadTok = firstDefinedNumber(srcs, ['cacheReadTokens', 'cache_read_input_tokens']);
+  const rawOutTok = firstDefinedNumber(srcs, ['outputTokens', 'output_tokens']);
+  const thinkTok = firstDefinedNumber(srcs, ['thinkingTokens', 'thinking_tokens']);
+  const stepModel = step.model || step.modelId || usage.model || null;
+  const outTok = resolveStepOutputTokens(step, usage, rawOutTok, thinkTok, stepModel);
+
+  return {
+    model: stepModel,
+    label: step.label || null,
+    gitBranch: step.gitBranch || step.branch || null,
+    sessionId: step.sessionId || step.conv || 'default',
+    stepIndex: step.stepIndex ?? null,
+    inTok,
+    cacheWrite5mTok,
+    cacheWrite1hTok,
+    cacheCreationTok,
+    cacheWriteTok,
+    cacheReadTok,
+    outTok,
+    thinkingTok: thinkTok,
+    wasteTok: Number(step.wasteTokens ?? step.wastedTokens ?? 0),
+    hasExplicitWaste: step.wasteTokens !== undefined || step.wastedTokens !== undefined,
+    totalTok: inTok + cacheWriteTok + cacheReadTok + outTok,
+    ...extractStepMetadataFlags(step, cacheWrite1hTok),
+    filesTouched: collectStepTouchedFiles(step, cwd),
+    isRing0: isStepRing0(step)
   };
 }
 
@@ -462,88 +503,104 @@ function computeStepCostUsd(inTok, cacheReadTok, outTok, pricePerMillionUsd = 3.
   );
 }
 
-function computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, pathOpts = {}) {
-  const unknownRate =
-    pathOpts.unknownModelRateUsdPer1M !== null &&
-    pathOpts.unknownModelRateUsdPer1M !== undefined &&
-    Number.isFinite(Number(pathOpts.unknownModelRateUsdPer1M)) &&
-    Number(pathOpts.unknownModelRateUsdPer1M) >= 0
-      ? Number(pathOpts.unknownModelRateUsdPer1M)
-      : null;
-  const val = valuateCall({
-    model: st?.model || null,
-    label: st?.label || null,
-    timestampMs: st?.tsMs ?? null,
-    uncachedTokens: st?.inTok || 0,
-    cachedTokens: st?.cacheReadTok || 0,
-    cacheWrite5mTokens: st?.cacheWrite5mTok || 0,
-    cacheWrite1hTokens: st?.cacheWrite1hTok || 0,
-    cacheCreationTokens: st?.cacheCreationTok || 0,
-    outputTokens: st?.outTok || 0,
-    entrypoint: st?.entrypoint || null,
-    effort: st?.effort || '',
-    thinkingEffort: st?.thinkingEffort || '',
-    acpCustomAgent: Boolean(st?.acpCustomAgent),
-    clientVersion: st?.clientVersion || null,
+function resolveUnknownRate(pathOpts) {
+  const raw = pathOpts.unknownModelRateUsdPer1M;
+  if (raw === null || raw === undefined) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function valuateUnknownStep(st, val, unknownRate) {
+  if (unknownRate !== null) {
+    const rateUsd = ((st.totalTok || 0) / 1_000_000) * unknownRate;
+    return {
+      usd: rateUsd,
+      unknownModel: true,
+      pricedViaUnknownRate: true,
+      unknownModelId: String(st.model),
+      quotaUnits: Number((rateUsd * (val.quotaWeight?.combinedQuotaMultiplier || 1)).toFixed(6)),
+      quotaWeight: val.quotaWeight
+    };
+  }
+  return {
+    usd: 0,
+    unknownModel: true,
+    pricedViaUnknownRate: false,
+    unknownModelId: String(st.model),
+    quotaUnits: 0,
+    quotaWeight: val.quotaWeight
+  };
+}
+
+function buildValuateCallInput(step, pathOpts) {
+  return {
+    model: step.model || null,
+    label: step.label || null,
+    timestampMs: step.tsMs ?? null,
+    uncachedTokens: step.inTok || 0,
+    cachedTokens: step.cacheReadTok || 0,
+    cacheWrite5mTokens: step.cacheWrite5mTok || 0,
+    cacheWrite1hTokens: step.cacheWrite1hTok || 0,
+    cacheCreationTokens: step.cacheCreationTok || 0,
+    outputTokens: step.outTok || 0,
+    entrypoint: step.entrypoint || null,
+    effort: step.effort || '',
+    thinkingEffort: step.thinkingEffort || '',
+    acpCustomAgent: Boolean(step.acpCustomAgent),
+    clientVersion: step.clientVersion || null,
     cwd: pathOpts.cwd ?? null,
     homeDir: pathOpts.homeDir ?? null
+  };
+}
+
+function computeOverrideStepValuation(step, pricePerMillionUsd, hasExplicitPriceOverride) {
+  const usd = computeStepCostUsd(
+    step.inTok || 0,
+    step.cacheReadTok || 0,
+    step.outTok || 0,
+    pricePerMillionUsd,
+    step.cacheWriteTok || 0
+  );
+  const quotaWeight = resolveSubscriptionQuotaWeight({
+    model: step.model || '',
+    label: step.label || '',
+    timestampMs: step.tsMs ?? null,
+    effort: step.effort || '',
+    thinkingEffort: step.thinkingEffort || '',
+    entrypoint: step.entrypoint || null,
+    acpCustomAgent: Boolean(step.acpCustomAgent),
+    clientVersion: step.clientVersion || null
   });
-  if (!hasExplicitPriceOverride && st?.model) {
+  const missingInfo =
+    !hasExplicitPriceOverride && !step.model ? { assumedModel: 'fallback-3usd-per-1m', modelLabel: '(missing)' } : {};
+  return {
+    usd,
+    unknownModel: false,
+    ...missingInfo,
+    quotaUnits: Number((usd * (quotaWeight?.combinedQuotaMultiplier || 1)).toFixed(6)),
+    quotaWeight
+  };
+}
+
+function computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, pathOpts = {}) {
+  const step = st || {};
+  const val = valuateCall(buildValuateCallInput(step, pathOpts));
+  if (!hasExplicitPriceOverride && step.model) {
     if (val.totalEstimatedUsd !== null) {
-      const aliasInfo = detectAssumedModelAlias(st.model, val.card?.modelId);
+      const aliasInfo = detectAssumedModelAlias(step.model, val.card?.modelId);
+      const mult = val.quotaWeight?.combinedQuotaMultiplier || 1;
       return {
         usd: val.totalEstimatedUsd,
         unknownModel: false,
         assumedModel: aliasInfo.isAssumed ? aliasInfo.assumedModel : null,
-        modelLabel: String(st.model),
-        quotaUnits:
-          val.normalizedQuotaBurnUnits ??
-          Number((val.totalEstimatedUsd * (val.quotaWeight?.combinedQuotaMultiplier || 1)).toFixed(6)),
+        modelLabel: String(step.model),
+        quotaUnits: val.normalizedQuotaBurnUnits ?? Number((val.totalEstimatedUsd * mult).toFixed(6)),
         quotaWeight: val.quotaWeight
       };
     }
-    if (unknownRate !== null) {
-      const rateUsd = ((st?.totalTok || 0) / 1_000_000) * unknownRate;
-      const quotaWeight = val.quotaWeight;
-      return {
-        usd: rateUsd,
-        unknownModel: true,
-        pricedViaUnknownRate: true,
-        unknownModelId: String(st.model),
-        quotaUnits: Number((rateUsd * (quotaWeight?.combinedQuotaMultiplier || 1)).toFixed(6)),
-        quotaWeight
-      };
-    }
-    return {
-      usd: 0,
-      unknownModel: true,
-      pricedViaUnknownRate: false,
-      unknownModelId: String(st.model),
-      quotaUnits: 0,
-      quotaWeight: val.quotaWeight
-    };
+    return valuateUnknownStep(step, val, resolveUnknownRate(pathOpts));
   }
-  const usd = computeStepCostUsd(
-    st?.inTok || 0,
-    st?.cacheReadTok || 0,
-    st?.outTok || 0,
-    pricePerMillionUsd,
-    st?.cacheWriteTok || 0
-  );
-  const quotaWeight = resolveSubscriptionQuotaWeight({
-    model: st?.model || '',
-    label: st?.label || '',
-    timestampMs: st?.tsMs ?? null,
-    effort: st?.effort || '',
-    thinkingEffort: st?.thinkingEffort || '',
-    entrypoint: st?.entrypoint || null,
-    acpCustomAgent: Boolean(st?.acpCustomAgent),
-    clientVersion: st?.clientVersion || null
-  });
-  const quotaUnits = Number((usd * (quotaWeight?.combinedQuotaMultiplier || 1)).toFixed(6));
-  const missingInfo =
-    !hasExplicitPriceOverride && !st?.model ? { assumedModel: 'fallback-3usd-per-1m', modelLabel: '(missing)' } : {};
-  return { usd, unknownModel: false, ...missingInfo, quotaUnits, quotaWeight };
+  return computeOverrideStepValuation(step, pricePerMillionUsd, hasExplicitPriceOverride);
 }
 
 function loadPrSummaryWithProviderUsage(summaryPath, options, cwd, base, head) {
@@ -982,18 +1039,41 @@ function distributeInferredWasteAcrossCommits(commitRows, explicitWasteTokens, s
 }
 
 function resolveProviderReconciliation(providerUsagePath, estimatedCostUsd, base, head) {
-  if (!providerUsagePath) return { ok: true, reconciledCostUsd: null, attributionVariancePct: null };
+  if (!providerUsagePath) {
+    return {
+      ok: true,
+      reconciledCostUsd: null,
+      attributionVariancePct: null,
+      providerPerUserDailyUsd: null,
+      providerTeamWeeklyUsd: null,
+      providerSource: null
+    };
+  }
   try {
-    const rawProviderUsd = readProviderUsageExportUsd(providerUsagePath);
-    if (typeof rawProviderUsd !== 'number' || !Number.isFinite(rawProviderUsd)) {
-      return { ok: true, reconciledCostUsd: null, attributionVariancePct: null };
+    const usage = readProviderUsageExport(providerUsagePath);
+    if (!usage || !Number.isFinite(usage.totalCostUsd)) {
+      return {
+        ok: true,
+        reconciledCostUsd: null,
+        attributionVariancePct: null,
+        providerPerUserDailyUsd: null,
+        providerTeamWeeklyUsd: null,
+        providerSource: null
+      };
     }
-    const reconciledCostUsd = Number(rawProviderUsd.toFixed(4));
+    const reconciledCostUsd = usage.totalCostUsd;
     const attributionVariancePct =
       reconciledCostUsd > 0
         ? Number((((estimatedCostUsd - reconciledCostUsd) / reconciledCostUsd) * 100).toFixed(2))
         : 0;
-    return { ok: true, reconciledCostUsd, attributionVariancePct };
+    return {
+      ok: true,
+      reconciledCostUsd,
+      attributionVariancePct,
+      providerPerUserDailyUsd: usage.perUserDailyUsd,
+      providerTeamWeeklyUsd: usage.teamWeeklyUsd,
+      providerSource: usage.provider
+    };
   } catch (err) {
     return { ok: false, errorResult: { ok: false, error: err?.message || String(err), base, head } };
   }
@@ -1123,6 +1203,9 @@ function buildPrSummaryBlock({
     cacheHitPct: cacheDenom > 0 ? Math.round((sums.cache / cacheDenom) * 100) : 0,
     estimatedCostUsd,
     reconciledCostUsd: recon.reconciledCostUsd,
+    providerPerUserDailyUsd: recon.providerPerUserDailyUsd ?? null,
+    providerTeamWeeklyUsd: recon.providerTeamWeeklyUsd ?? null,
+    providerSource: recon.providerSource ?? null,
     attributionVariancePct: recon.attributionVariancePct,
     estimatedSavedUsd: Number(ledgerSavedUsd.toFixed(4)),
     estimatedQuotaUnits: Number(sums.quotaUnits.toFixed(4)),
@@ -1162,7 +1245,8 @@ function buildPrSummaryBlock({
 }
 
 function formatPrAttributionResult(args) {
-  const { effectiveBase, head, sinceInfo, fallbackUsed, fileAggMap, wasteAttr, sessionMergeNotices, helpers } = args;
+  const { effectiveBase, head, sinceInfo, fallbackUsed, fileAggMap, wasteAttr, sessionMergeNotices, helpers, source } =
+    args;
   const unpricedModels = Array.from(helpers.tracker.unpricedModelMap.values());
   const excludedSessions = Array.from(helpers.tracker.excludedMap.values());
   const excludedCostUsd = Number(helpers.tracker.excludedCostUsd.toFixed(4));
@@ -1174,6 +1258,8 @@ function formatPrAttributionResult(args) {
   return {
     ok: true,
     format: PR_ATTRIBUTION_FORMAT,
+    source: resolvePrReportSource(source),
+    pricingMeta: getCatalogMetadata({ nowMs: args.nowMs }),
     generatedAt: new Date().toISOString(),
     base: effectiveBase,
     head,
@@ -1322,6 +1408,7 @@ export function buildPrCostAttribution(options = {}) {
 
   const recon = resolveProviderReconciliation(options.providerUsagePath, Number(sums.costUsd.toFixed(4)), base, head);
   if (!recon.ok) return recon.errorResult;
+  const source = resolveAttributionReportSource(options, recon.reconciledCostUsd !== null);
 
   return formatPrAttributionResult({
     effectiveBase,
@@ -1339,6 +1426,8 @@ export function buildPrCostAttribution(options = {}) {
     sessionMergeNotices,
     helpers,
     recon,
+    source,
+    nowMs: options.nowMs,
     excludeUpstreamBugHeuristics: cfg.excludeUpstreamBugHeuristics,
     wasteRatioBasis,
     grossWasteTokens,
@@ -1385,55 +1474,30 @@ function formatUpstreamBreakdownTag(s = {}) {
   return parts.length > 0 ? ` [${parts.join('; ')}]` : '';
 }
 
-/**
- * Formats PR cost attribution as clean PR comment Markdown with zero local paths.
- */
-export function formatPrAttributionMarkdown(report = {}) {
-  const s = report.summary || {};
-  const basis = s.wasteRatioBasis || 'actionable';
-  const hasWasteBreakdown = typeof s.grossWasteTokens === 'number' || typeof s.actionableWasteTokens === 'number';
-  const grossTok = s.grossWasteTokens ?? s.estimatedWasteTokens ?? 0;
-  const grossPct = s.grossWasteRatioPct ?? s.wasteRatioPct ?? 0;
-  const exclTok = s.excludedUpstreamTokens ?? 0;
-  const actTok = s.actionableWasteTokens ?? s.estimatedWasteTokens ?? 0;
-  const actPct = s.actionableWasteRatioPct ?? s.wasteRatioPct ?? 0;
-  const lines = [
-    `### Burnoff PR Token & Cost Attribution (\`${report.base || 'main'}..${report.head || 'HEAD'}\`)`,
-    '',
-    '| Metric | Value |',
-    '| :--- | :--- |',
-    `| **Commits / Files Changed** | \`${s.totalCommits ?? 0}\` commits · \`${s.totalFilesChanged ?? 0}\` files (\`+${s.totalAdditions ?? 0} / -${s.totalDeletions ?? 0}\`) |`,
-    ...(report.source === 'pr-summary'
-      ? [
-          `| **Attribution Source** | \`pr-summary\` (\`${report.summarySourcePath || DEFAULT_PR_SUMMARY_REL_PATH}\`, \`sha256:${String(report.summaryDigest || '').slice(0, 12)}\`) |`
-        ]
-      : []),
-    `| **Total Attributed Tokens** | \`${((s.totalTokens || 0) / 1000).toFixed(1)}k\` |`,
-    `| **Cache Hit Rate** | \`${s.cacheHitPct ?? 0}%\` |`,
-    `| **Estimated PR AI Cost** | \`$${Number(s.estimatedCostUsd || 0).toFixed(4)}\` (\`$${Number(s.usdPer100Loc || 0).toFixed(4)} / 100 LOC\`) |`,
-    ...(typeof s.reconciledCostUsd === 'number'
-      ? [
-          `| **Provider Reconciled Cost** | \`$${s.reconciledCostUsd.toFixed(4)}\` (\`${(s.attributionVariancePct || 0) >= 0 ? '+' : ''}${s.attributionVariancePct ?? 0}%\` variance) |`
-        ]
-      : []),
-    `| **Estimated Quota Burn** | \`${Number(s.estimatedQuotaUnits || 0).toFixed(2)} Q-units\` (${s.quotaWeightsDisclosure || 'est.; weights: Carbon/Argon 3.0x, sdk-cli 1.8x heuristic, baseline 1.0x'}) |`,
-    `| **Preventable Waste Ratio** | \`${s.wasteRatioPct ?? 0}%\` (\`${((s.estimatedWasteTokens || 0) / 1000).toFixed(1)}k\` tok, basis: \`${basis}\`) |`,
-    ...(hasWasteBreakdown
-      ? [
-          `| **Waste Breakdown (Gross / Upstream / Actionable)** | Gross \`${grossPct}%\` (\`${(grossTok / 1000).toFixed(1)}k\`) · Attributed to Upstream \`${(exclTok / 1000).toFixed(1)}k\`${formatUpstreamBreakdownTag(s)} · Actionable \`${actPct}%\` (\`${(actTok / 1000).toFixed(1)}k\`) |`
-        ]
-      : []),
-    `| **Estimated Saved USD** | \`$${Number(s.estimatedSavedUsd || 0).toFixed(4)}\` |`,
-    `| **Ring-0 Violations** | \`${s.ring0Violations ?? 0}\` |`
-  ];
+function formatPrSourceDetail(report) {
+  const sourceLabel = resolvePrReportSource(report.source);
+  if (report.hydratedFrom === 'pr-summary') {
+    const p = report.summarySourcePath || DEFAULT_PR_SUMMARY_REL_PATH;
+    return `\`${sourceLabel}\` (\`${p}\`, \`sha256:${String(report.summaryDigest || '').slice(0, 12)}\`)`;
+  }
+  return sourceLabel === 'self-reported'
+    ? `\`${sourceLabel}\` (developer-generated; informational only)`
+    : `\`${sourceLabel}\``;
+}
 
+function formatPrCostRow(s, priceTag) {
+  if (typeof s.reconciledCostUsd === 'number') {
+    const v = s.attributionVariancePct || 0;
+    return `| **Provider-Reported Cost** | \`$${s.reconciledCostUsd.toFixed(4)}\` (est. was \`$${Number(s.estimatedCostUsd || 0).toFixed(4)}\`, \`${v >= 0 ? '+' : ''}${v}%\` variance) |`;
+  }
+  return `| **Estimated PR AI Cost** | \`$${Number(s.estimatedCostUsd || 0).toFixed(4)}\` (${priceTag}; \`$${Number(s.usdPer100Loc || 0).toFixed(4)} / 100 LOC\`) |`;
+}
+
+function appendPrDetailTables(lines, report) {
   if (Array.isArray(report.notices) && report.notices.length > 0) {
     lines.push('', '#### Notices', '');
-    for (const n of report.notices) {
-      lines.push(`- **${n.code}**: ${n.message}`);
-    }
+    for (const n of report.notices) lines.push(`- **${n.code}**: ${n.message}`);
   }
-
   const cleanFiles = (Array.isArray(report.topCostFiles) ? report.topCostFiles : [])
     .map((f) => ({ ...f, filePath: sanitizeRelativeRepoPath(f.filePath) }))
     .filter((f) => f.filePath && !isExcludedLocalToolPath(f.filePath));
@@ -1451,7 +1515,6 @@ export function formatPrAttributionMarkdown(report = {}) {
       );
     }
   }
-
   if (Array.isArray(report.commits) && report.commits.length > 0) {
     lines.push(
       '',
@@ -1466,7 +1529,47 @@ export function formatPrAttributionMarkdown(report = {}) {
       );
     }
   }
+}
 
+function formatWasteBreakdownRow(s) {
+  if (typeof s.grossWasteTokens !== 'number' && typeof s.actionableWasteTokens !== 'number') return null;
+  const fallbackTok = s.estimatedWasteTokens ?? 0;
+  const fallbackPct = s.wasteRatioPct ?? 0;
+  const grossTok = ((s.grossWasteTokens ?? fallbackTok) / 1000).toFixed(1);
+  const grossPct = s.grossWasteRatioPct ?? fallbackPct;
+  const exclTok = ((s.excludedUpstreamTokens ?? 0) / 1000).toFixed(1);
+  const actTok = ((s.actionableWasteTokens ?? fallbackTok) / 1000).toFixed(1);
+  const actPct = s.actionableWasteRatioPct ?? fallbackPct;
+  return `| **Waste Breakdown (Gross / Upstream / Actionable)** | Gross \`${grossPct}%\` (\`${grossTok}k\`) · Attributed to Upstream \`${exclTok}k\`${formatUpstreamBreakdownTag(s)} · Actionable \`${actPct}%\` (\`${actTok}k\`) |`;
+}
+
+/**
+ * Formats PR cost attribution as clean PR comment Markdown with zero local paths.
+ */
+export function formatPrAttributionMarkdown(report = {}) {
+  const s = report.summary || {};
+  const priceMeta = report.pricingMeta || getCatalogMetadata();
+  const priceTag = `estimate, prices as of ${priceMeta.catalogDate}${priceMeta.stale ? `, STALE ${priceMeta.ageDays}d old` : ''}`;
+  const quotaDisclosure =
+    s.quotaWeightsDisclosure || 'est.; weights: Carbon/Argon 3.0x, sdk-cli 1.8x heuristic, baseline 1.0x';
+  const wasteBreakdownRow = formatWasteBreakdownRow(s);
+  const lines = [
+    `### Burnoff PR Spend Report (\`${report.base || 'main'}..${report.head || 'HEAD'}\`)`,
+    '',
+    '| Metric | Value |',
+    '| :--- | :--- |',
+    `| **Source** | ${formatPrSourceDetail(report)} |`,
+    `| **Commits / Files Changed** | \`${s.totalCommits ?? 0}\` commits · \`${s.totalFilesChanged ?? 0}\` files (\`+${s.totalAdditions ?? 0} / -${s.totalDeletions ?? 0}\`) |`,
+    `| **Total Attributed Tokens** | \`${((s.totalTokens || 0) / 1000).toFixed(1)}k\` |`,
+    `| **Cache Hit Rate** | \`${s.cacheHitPct ?? 0}%\` |`,
+    formatPrCostRow(s, priceTag),
+    `| **Estimated Quota Burn** | \`${Number(s.estimatedQuotaUnits || 0).toFixed(2)} Q-units\` (${quotaDisclosure}) |`,
+    `| **Preventable Waste Ratio** | \`${s.wasteRatioPct ?? 0}%\` (\`${((s.estimatedWasteTokens || 0) / 1000).toFixed(1)}k\` tok, basis: \`${s.wasteRatioBasis || 'actionable'}\`) |`,
+    ...(wasteBreakdownRow ? [wasteBreakdownRow] : []),
+    `| **Estimated Saved USD** | \`$${Number(s.estimatedSavedUsd || 0).toFixed(4)}\` (${priceTag}) |`,
+    `| **Safety Backstop Violations** | \`${s.ring0Violations ?? 0}\` |`
+  ];
+  appendPrDetailTables(lines, report);
   return lines.join('\n') + '\n';
 }
 

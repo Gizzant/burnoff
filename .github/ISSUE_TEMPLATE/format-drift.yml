@@ -1,0 +1,24 @@
+name: Transcript Format Drift Report
+description: Report unrecognized Claude Code or Antigravity transcript shapes (`burnoff doctor --format-report`)
+title: "[format-drift]: "
+labels: ["format-drift", "parser"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting transcript format drift! Run `burnoff doctor --format-report` locally — it emits **only** client version, unknown entry types, and unknown field names/type shapes (all values, prompts, and file paths are stripped).
+  - type: input
+    id: client_version
+    attributes:
+      label: Client & Version
+      description: e.g., Claude Code 2.1.335 or Antigravity 1.6.0
+    validations:
+      required: true
+  - type: textarea
+    id: format_report
+    attributes:
+      label: Output of `burnoff doctor --format-report` (or `--json`)
+      description: Paste the terminal or JSON output below. Double-check that no personal info was added manually.
+      render: text
+    validations:
+      required: true

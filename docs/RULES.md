@@ -2,7 +2,7 @@
 
 > Auto-generated from `src/config/rule-registry.mjs` (`node scripts/generate-rules-doc.mjs`). Do not edit manually.
 
-Registered rules: **78**
+Registered rules: **79**
 
 | ID | Domain | Category | Severity | Action | Summary |
 | --- | --- | --- | --- | --- | --- |
@@ -48,6 +48,7 @@ Registered rules: **78**
 | BO-CFG-25 | startup_audit | exclude_defaults | warn | advisory | Antigravity custom agent missing excludeDefaultComponents opportunity |
 | BO-CFG-26 | startup_audit | cold_subagent_tax | warn | advisory | Cold Subagent Prompt Tax across uncached child tool schemas/instructions |
 | BO-CFG-27 | startup_audit | config_dir_walk | warn | advisory | Custom CLAUDE_CONFIG_DIR still walking parent directory instructions/hooks |
+| BO-CFG-28 | startup_audit | safety_posture | info | advisory | Client sandbox & credential deny-rule posture check (non-blocking) |
 | BO-MCP-05 | mcp | schema_bloat | warn | advisory | MCP tool definition (>64-char name / oversized schema) bloat risk |
 | BO-MCP-06 | mcp | dynamic_tools | warn | advisory | Dynamic MCP tool/prompt list mutation invalidating cached prefix |
 | BO-MCP-07 | mcp | unused_servers | warn | advisory | Excessive configured MCP servers contributing eager context schema tax |

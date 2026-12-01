@@ -335,9 +335,9 @@ test('3c: invalid summary metrics fail with INVALID_SUMMARY, unknown/unparseable
     assert.equal(gateV1.verdict, 'PASS');
     assert.equal(gateV1.exitCode, 0);
 
-    // New summaries write v2 format
-    assert.equal(PR_SUMMARY_FORMAT, 'burnoff-pr-summary/v2');
-    const attrV2 = buildPrCostAttribution({
+    // New summaries write v3 format with checksum & source
+    assert.equal(PR_SUMMARY_FORMAT, 'burnoff-pr-summary/v3');
+    const attrV3 = buildPrCostAttribution({
       cwd: tmpDir,
       readSessions: false,
       readLedger: false,
@@ -353,8 +353,11 @@ test('3c: invalid summary metrics fail with INVALID_SUMMARY, unknown/unparseable
         }
       ]
     });
-    const written = writePrSummary(attrV2, { cwd: tmpDir });
-    assert.equal(written.summary.format, 'burnoff-pr-summary/v2');
+    const written = writePrSummary(attrV3, { cwd: tmpDir });
+    assert.equal(written.summary.format, 'burnoff-pr-summary/v3');
+    assert.equal(written.summary.source, 'self-reported');
+    assert.ok(written.summary.checksum?.digest);
+    assert.equal('integrity' in written.summary, false);
   } finally {
     clearBurnoffPolicyCache();
     fs.rmSync(tmpDir, { recursive: true, force: true });

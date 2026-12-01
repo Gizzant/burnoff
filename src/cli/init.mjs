@@ -886,13 +886,19 @@ function formatInitBurnoffResponse({
   warnings,
   excludePath,
   excludeUpdated,
-  refusedFiles
+  refusedFiles,
+  options
 }) {
+  const rawPreset = String(options?.preset || 'core')
+    .trim()
+    .toLowerCase();
+  const preset = rawPreset === 'all' ? 'all' : 'core';
   const baseResult = {
     dryRun,
     cwd,
     clients,
     global: isGlobal,
+    preset,
     settingsPath,
     statusLineWired: claudeRes.statusLineWired,
     antigravityHooksPath: agRes.antigravityHooksPath,

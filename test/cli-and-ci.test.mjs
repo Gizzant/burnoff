@@ -246,7 +246,7 @@ test('pr-cost scrubs local paths, reconciles --provider-usage, and ci-gate enfor
     const md = formatPrAttributionMarkdown(report);
     assert.equal(/settings\.local\.json/.test(md), false);
     assert.equal(/Users\/alice/i.test(md), false);
-    assert.match(md, /Provider Reconciled Cost/);
+    assert.match(md, /Provider-Reported Cost/);
 
     const advisoryGate = evaluateCiBudgetGate({ cwd: tmpDir, attribution: report });
     assert.equal(advisoryGate.verdict, 'WARN');

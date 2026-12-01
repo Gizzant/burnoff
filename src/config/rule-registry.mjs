@@ -306,6 +306,14 @@ export const RULE_LIST = Object.freeze([
     'advisory',
     'Custom CLAUDE_CONFIG_DIR still walking parent directory instructions/hooks'
   ),
+  def(
+    'BO-CFG-28',
+    'startup_audit',
+    'safety_posture',
+    'info',
+    'advisory',
+    'Client sandbox & credential deny-rule posture check (non-blocking)'
+  ),
 
   // --- MCP Audit Rules (BO-MCP-*) ---
   def(
@@ -596,6 +604,41 @@ export const RULE_LIST = Object.freeze([
 ]);
 
 export const RULE_REGISTRY = Object.freeze(Object.fromEntries(RULE_LIST.map((r) => [r.id, r])));
+
+export const CORE_PRESET_RULE_IDS = Object.freeze(
+  new Set([
+    'DET-01',
+    'DET-02',
+    'DET-03',
+    'DET-04',
+    'DET-06',
+    'DET-09',
+    'DET-10',
+    'DET-11',
+    'DET-12',
+    'BO-PFX-01',
+    ...RULE_LIST.filter((r) => r.domain === 'startup_audit' || r.domain === 'mcp').map((r) => r.id)
+  ])
+);
+
+export const RULE_PRESETS = Object.freeze({
+  core: CORE_PRESET_RULE_IDS,
+  all: null
+});
+
+/**
+ * Returns true if `ruleId` is active under the given preset (`'core'` or `'all'`).
+ * @param {string} ruleId
+ * @param {string} [preset]
+ */
+export function isRuleEnabledInPreset(ruleId = '', preset = 'all') {
+  if (String(preset || 'all').toLowerCase() !== 'core') return true;
+  return CORE_PRESET_RULE_IDS.has(
+    String(ruleId || '')
+      .trim()
+      .toUpperCase()
+  );
+}
 
 /**
  * Returns frozen metadata for a `DET-*` or `BO-*` rule ID, or `null` if unknown.

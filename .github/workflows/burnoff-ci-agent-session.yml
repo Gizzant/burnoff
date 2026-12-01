@@ -1,0 +1,35 @@
+name: Burnoff CI-Generated Agent Session Gate (Example)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ci-agent-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+
+      # When the coding agent executes directly on the CI runner (for example a review or fix bot),
+      # the transcript is produced on the runner where developers cannot edit it first.
+      # That makes `--source ci-generated` + `--strict` genuinely enforceable per PR.
+      - name: Compute CI-Generated PR Spend Attribution
+        env:
+          BURNOFF_CI_GENERATED: '1'
+        run: |
+          mkdir -p .burnoff-ci
+          npx -y burnoff@2.3.0 pr-cost --source ci-generated --base "origin/${{ github.base_ref || 'main' }}" --json --out .burnoff-ci/pr-cost.json
+
+      - name: Enforce Burnoff CI Spend Gate
+        run: |
+          npx -y burnoff@2.3.0 ci-gate --input .burnoff-ci/pr-cost.json --source ci-generated --strict --github-annotations

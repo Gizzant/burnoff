@@ -9,6 +9,15 @@ import path from 'node:path';
 import { getHomeDir, resolveAntigravityConfigPaths } from '../config/paths.mjs';
 import { readBoundedTailUtf8 } from './jsonl-parser.mjs';
 import { noteSuppressed } from './diagnostics.mjs';
+import {
+  ANTIGRAVITY_KNOWN_FIELDS,
+  ANTIGRAVITY_KNOWN_TYPES,
+  createParseCoverageTracker,
+  finalizeParseCoverage,
+  isRecognizedAntigravityEntry,
+  recordParsedEntryCoverage,
+  recordUnrecognizedLine
+} from './parse-coverage.mjs';
 
 function unwrapQuotedArgString(val) {
   if (typeof val !== 'string') return val;
@@ -143,6 +152,11 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
   }
 
   const lines = rawContent.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const covTracker = createParseCoverageTracker({
+    client: 'antigravity',
+    knownTypes: ANTIGRAVITY_KNOWN_TYPES,
+    knownFields: ANTIGRAVITY_KNOWN_FIELDS
+  });
   const steps = [];
   let sessionTitle = '';
   let lastModel = null;
@@ -157,9 +171,14 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
       entry = JSON.parse(lines[i]);
     } catch (err) {
       noteSuppressed('antigravity-parser:parseTranscriptLine', err);
+      recordUnrecognizedLine(covTracker, 'invalid_json');
       continue;
     }
-    if (!entry || typeof entry !== 'object') continue;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      recordUnrecognizedLine(covTracker, 'non_object');
+      continue;
+    }
+    recordParsedEntryCoverage(covTracker, entry, { recognized: isRecognizedAntigravityEntry(entry) });
 
     if (entry.type === 'USER_INPUT' && !sessionTitle && entry.content) {
       sessionTitle = extractSessionTitleFromUserInput(entry.content);
@@ -263,6 +282,7 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
     compactionCheckpoints,
     browserCheckpoints,
     toolsUsed: Array.from(toolsUsedSet),
+    parseCoverage: finalizeParseCoverage(covTracker),
     steps
   };
 }

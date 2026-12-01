@@ -3,6 +3,7 @@
  * Central PreToolUse rule dispatch list and stage-ordered runner.
  */
 
+import { isRuleEnabledInPreset } from '../../config/rule-registry.mjs';
 import { recordSavingsReceipt } from '../../storage/ledger.mjs';
 import { HARD_SAFETY_RULES } from './hard-safety.mjs';
 import { LOOP_AND_EDIT_RULES } from './loop-and-edit.mjs';
@@ -143,6 +144,34 @@ export function selectHighestPrecedenceVerdict(verdicts = []) {
   return best;
 }
 
+const RULE_EXPLICIT_POLICY_KEY = Object.freeze({
+  'DET-05': 'subagentFanoutEnabled',
+  'DET-07': 'det07Enabled',
+  'DET-08': 'det08Enabled',
+  'DET-13': 'det13Enabled',
+  'DET-14': 'det14Enabled',
+  'DET-15': 'explorationBudgetCalls',
+  'DET-17': 'det17Enabled',
+  'DET-20': 'scopeLockEnabled'
+});
+
+function shouldEvaluateRuleForPreset(rule, ctx) {
+  const preset = String(ctx.options?.preset || ctx.policy?.preset || 'all').toLowerCase();
+  if (isRuleEnabledInPreset(rule.id, preset)) return true;
+  const overrideKey = RULE_EXPLICIT_POLICY_KEY[rule.id];
+  if (
+    overrideKey &&
+    Array.isArray(ctx.policy?.explicitGuardKeys) &&
+    ctx.policy.explicitGuardKeys.includes(overrideKey)
+  ) {
+    return true;
+  }
+  if (overrideKey && ctx.options && ctx.options[overrideKey] !== undefined) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Evaluates registered PreToolUse rules in stage order, merging advisories and
  * returning immediately on terminal `deny`, unsnoozed `ask`, or `clamp` responses.
@@ -159,6 +188,7 @@ export function runPreToolRules(ctx, options = {}) {
     if (stage === 'telemetry_and_habits') prepareTelemetryState(ctx);
     for (const rule of rules) {
       if (!rule || rule.hook !== hookName || rule.stage !== stage) continue;
+      if (!shouldEvaluateRuleForPreset(rule, ctx)) continue;
       if (!matchesRuleTools(rule.tools, ctx.toolName)) continue;
 
       const evalResult = unwrapRuleEvaluation(rule.evaluate(ctx), rule);

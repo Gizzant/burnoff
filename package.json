@@ -1,7 +1,7 @@
 {
   "name": "burnoff",
   "version": "2.3.0",
-  "description": "Deterministic circuit breakers, bounded file-read guards, and CI spend gates for Claude Code and Google Antigravity.",
+  "description": "Stop coding agents from wasting tokens: loop & edit-thrash breakers, bounded file-read clamps, prompt-cache forensics, and startup-config lint for Claude Code and Google Antigravity.",
   "type": "module",
   "license": "MIT",
   "author": "Gizzant",
@@ -19,9 +19,10 @@
     "google-antigravity",
     "hooks",
     "circuit-breaker",
-    "finops",
-    "ci-gate",
-    "guardrails"
+    "prompt-cache",
+    "loop-detection",
+    "token-usage",
+    "finops"
   ],
   "bin": {
     "burnoff": "bin/burnoff.mjs"

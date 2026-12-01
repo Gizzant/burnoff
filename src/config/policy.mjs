@@ -3,8 +3,10 @@ import path from 'node:path';
 import { debugConfigSuppressed } from './paths.mjs';
 
 export const DEFAULT_POLICY = Object.freeze({
+  preset: /** @type {'core' | 'all'} */ ('all'),
   guards: Object.freeze({
     mode: 'guard',
+    safety: /** @type {'auto' | 'on' | 'off'} */ ('auto'),
     det01Enabled: true,
     det02Enabled: true,
     det03Enabled: true,
@@ -88,7 +90,22 @@ export const DEFAULT_POLICY = Object.freeze({
     mode: 'advisory',
     failOnMissingTranscripts: false,
     unknownModelRateUsdPer1M: null,
-    maxUnattributedPct: 20
+    maxUnattributedPct: 20,
+    perUserDailyUsd: /** @type {number | null} */ (null),
+    teamWeeklyUsd: /** @type {number | null} */ (null),
+    perUserDailyTokens: /** @type {number | null} */ (null),
+    teamWeeklyTokens: /** @type {number | null} */ (null),
+    maxReconciliationGapPct: 25
+  }),
+  pricing: Object.freeze({
+    overrides: /** @type {Record<string, any>} */ (Object.freeze({}))
+  }),
+  budget: Object.freeze({
+    maxSessionTokens: /** @type {number | null} */ (null),
+    perUserDailyTokens: /** @type {number | null} */ (null),
+    teamWeeklyTokens: /** @type {number | null} */ (null),
+    perUserDailyUsd: /** @type {number | null} */ (null),
+    teamWeeklyUsd: /** @type {number | null} */ (null)
   })
 });
 
@@ -98,6 +115,7 @@ export const KNOWN_CI_BUDGET_GATE_KEYS = Object.freeze(
 
 function cloneDefaultPolicy() {
   return {
+    preset: DEFAULT_POLICY.preset,
     guards: {
       ...DEFAULT_POLICY.guards,
       secretAllow: [...DEFAULT_POLICY.guards.secretAllow]
@@ -107,7 +125,9 @@ function cloneDefaultPolicy() {
       neverClampExt: [...DEFAULT_POLICY.readClamp.neverClampExt]
     },
     postTool: { ...DEFAULT_POLICY.postTool },
-    ciBudgetGate: { ...DEFAULT_POLICY.ciBudgetGate }
+    ciBudgetGate: { ...DEFAULT_POLICY.ciBudgetGate },
+    pricing: { overrides: {} },
+    budget: { ...DEFAULT_POLICY.budget }
   };
 }
 
@@ -379,10 +399,19 @@ function mergePolicy(base, override) {
   const result = cloneDefaultPolicy();
   if (!override || typeof override !== 'object') return result;
 
-  for (const section of ['guards', 'readClamp', 'postTool', 'ciBudgetGate']) {
+  for (const section of ['guards', 'readClamp', 'postTool', 'ciBudgetGate', 'budget']) {
     if (override[section] && typeof override[section] === 'object' && !Array.isArray(override[section])) {
       result[section] = { ...result[section], ...override[section] };
     }
+  }
+  if (override.pricing && typeof override.pricing === 'object' && !Array.isArray(override.pricing)) {
+    const rawOverrides = override.pricing.overrides;
+    result.pricing = {
+      ...result.pricing,
+      ...override.pricing,
+      overrides:
+        rawOverrides && typeof rawOverrides === 'object' && !Array.isArray(rawOverrides) ? { ...rawOverrides } : {}
+    };
   }
   if (Array.isArray(result.guards.secretAllow)) {
     result.guards.secretAllow = result.guards.secretAllow.map((item) => String(item || '').trim()).filter(Boolean);
@@ -406,7 +435,29 @@ function mergePolicy(base, override) {
       result[k] = v;
     }
   }
+  const rawSafety = String(result.guards?.safety ?? 'auto')
+    .trim()
+    .toLowerCase();
+  result.guards.safety = rawSafety === 'on' || rawSafety === 'off' ? rawSafety : 'auto';
+  const rawPreset = String(override.preset ?? override.guards?.preset ?? process.env.BURNOFF_PRESET ?? 'all')
+    .trim()
+    .toLowerCase();
+  result.preset = rawPreset === 'core' ? 'core' : 'all';
   return result;
+}
+
+function resolvePolicyPresetMeta(parsed, exists) {
+  const explicitRaw = parsed?.preset ?? parsed?.guards?.preset ?? process.env.BURNOFF_PRESET;
+  const presetExplicit = explicitRaw !== undefined && explicitRaw !== null && String(explicitRaw).trim() !== '';
+  const explicitGuardKeys =
+    parsed?.guards && typeof parsed.guards === 'object' && !Array.isArray(parsed.guards)
+      ? Object.keys(parsed.guards)
+      : [];
+  const presetMigrationNote =
+    exists && !presetExplicit
+      ? 'No preset set in .burnoff.yaml; keeping `all` rules for existing install compatibility. Set `preset: core` to run the leaner 4-feature core.'
+      : null;
+  return { presetExplicit, explicitGuardKeys, presetMigrationNote };
 }
 
 const POLICY_CACHE = new Map();
@@ -457,8 +508,10 @@ export function loadBurnoffPolicy(cwd = process.cwd()) {
           ? { ...parsed.ciBudgetGate }
           : {};
       const unknownGateKeys = Object.keys(rawCiBudgetGate).filter((k) => !KNOWN_CI_BUDGET_GATE_KEYS.has(k));
+      const presetMeta = resolvePolicyPresetMeta(parsed, true);
       const value = {
         ...mergePolicy(DEFAULT_POLICY, parsed),
+        ...presetMeta,
         rawCiBudgetGate,
         unknownGateKeys,
         sourcePath: candidate,
@@ -482,8 +535,15 @@ export function loadBurnoffPolicy(cwd = process.cwd()) {
     }
   }
 
+  const envPreset = String(process.env.BURNOFF_PRESET || '')
+    .trim()
+    .toLowerCase();
   const value = {
     ...cloneDefaultPolicy(),
+    preset: /** @type {'core' | 'all'} */ (envPreset === 'core' ? 'core' : 'all'),
+    presetExplicit: envPreset === 'core' || envPreset === 'all',
+    explicitGuardKeys: /** @type {string[]} */ ([]),
+    presetMigrationNote: /** @type {string | null} */ (null),
     sourcePath: null,
     exists: false
   };

@@ -17,7 +17,8 @@ import { getSavedQuotaReceiptSummary } from '../storage/ledger.mjs';
 import { readFireLogEntries, summarizeGuardrailPressure } from '../storage/fire-log.mjs';
 import { attributeUncachedTokens, normalizeCacheTokenAccounting } from '../config/uncached-attribution.mjs';
 import { detectHarnessQuirks } from '../config/harness-quirks.mjs';
-import { valuateCall, valuateBatch } from '../config/pricing.mjs';
+import { getCatalogMetadata, valuateCall, valuateBatch } from '../config/pricing.mjs';
+import { mergeParseCoverage } from '../storage/parse-coverage.mjs';
 import { resolveCustomGatewayBaseUrl } from '../guards/prefix-guard.mjs';
 import {
   discoverAntigravityConversationDbs,
@@ -360,6 +361,7 @@ function buildSummarizedSessionRecord(meta, parsed, acc, derived, steps, session
     },
     _steps: steps,
     _stepTimings: derived.stepTimings,
+    _parseCoverage: parsed?.parseCoverage || null,
     attributionCalls: acc.attributionCalls,
     uncachedAttribution: derived.uncachedAttribution
   };
@@ -1029,6 +1031,49 @@ function computeAuditAttributionAndQuirks(
   return { valuation, uncachedAttribution, harnessQuirks, gatewayDiagnostics };
 }
 
+function applyParseCoverageAndOtelCost({ sessions, telemetry, totals, allNotices, options, explicitHomeDir }) {
+  const parseCoverage = mergeParseCoverage(sessions.map((s) => s._parseCoverage).filter(Boolean));
+  if (parseCoverage.unreliableCost) {
+    const clientSummary =
+      Object.entries(parseCoverage.byClient || {})
+        .map(([c, info]) => `${c}${info.clientVersion ? ` v${info.clientVersion}` : ''}`)
+        .join(', ') || 'transcript';
+    allNotices.push({
+      code: 'PARSE_COVERAGE_LOW',
+      message: `${parseCoverage.unrecognizedPct}% of transcript lines not recognised (${clientSummary}); cost figures marked unreliable.`
+    });
+  }
+  totals.costSource = 'transcript';
+  const otel = telemetry?.otel;
+  const otelTokSum =
+    Number(otel?.inputTokens || 0) +
+    Number(otel?.outputTokens || 0) +
+    Number(otel?.cacheReadTokens || 0) +
+    Number(otel?.cacheCreationTokens || 0);
+  if (otel && otel.spanCount > 0 && (Number(otel.costUsd || 0) > 0 || otelTokSum > 0)) {
+    let otelCostUsd = Number(otel.costUsd || 0);
+    if (!(otelCostUsd > 0)) {
+      const otelModel = otel.models?.[0] || sessions[0]?.modelId || 'claude-sonnet-5-5';
+      const val = valuateCall({
+        model: otelModel,
+        uncachedTokens: Number(otel.inputTokens || 0),
+        cachedTokens: Number(otel.cacheReadTokens || 0),
+        cacheCreationTokens: Number(otel.cacheCreationTokens || 0),
+        outputTokens: Number(otel.outputTokens || 0),
+        cwd: options.cwd ?? null,
+        homeDir: explicitHomeDir ?? null
+      });
+      otelCostUsd = Number(val.totalEstimatedUsd || 0);
+    }
+    if (otelCostUsd > 0) {
+      totals.transcriptEstimatedCostUsd = totals.estimatedCostUsd;
+      totals.estimatedCostUsd = Number(otelCostUsd.toFixed(4));
+      totals.costSource = 'otel';
+    }
+  }
+  return parseCoverage;
+}
+
 /**
  * Audits local Claude Code and/or Google Antigravity JSONL transcripts (or a single `--session <path>` file).
  */
@@ -1079,6 +1124,14 @@ export function auditClaudeSessions(options = {}) {
     sessions,
     antigravityDbsScanned
   });
+  const parseCoverage = applyParseCoverageAndOtelCost({
+    sessions,
+    telemetry,
+    totals,
+    allNotices,
+    options,
+    explicitHomeDir
+  });
   const serialReadTriangles = detectSerialReadTriangles(sessions, options);
   const { compactionAudit, cacheReadSummary, subagentSpawnCache } = buildCompactionAndCacheSummaries(
     sessions,
@@ -1091,6 +1144,7 @@ export function auditClaudeSessions(options = {}) {
     ({
       attributionCalls: _calls,
       _stepTimings: _timings,
+      _parseCoverage: _cov,
       _steps: _rawSteps,
       _subagentSpawnWrites: _spawnWrites,
       _sumPromptTokens: _sumPrompt,
@@ -1100,8 +1154,20 @@ export function auditClaudeSessions(options = {}) {
     }) => rest
   );
 
+  const pricingMeta = getCatalogMetadata({ nowMs: options.nowMs });
+  const antigravityCostExperimental = sessions.some((s) => s.client === 'antigravity');
+  if (pricingMeta.stale) {
+    allNotices.push({
+      code: 'STALE_PRICE_CATALOG',
+      message: `Price catalog is ${pricingMeta.ageDays} days old (prices as of ${pricingMeta.catalogDate}); dollar estimates may be stale.`
+    });
+  }
+
   return {
     ok: true,
+    pricingMeta,
+    antigravityCostExperimental,
+    parseCoverage,
     totals,
     counterSources,
     notices: allNotices,

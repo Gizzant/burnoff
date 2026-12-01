@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getHomeDir } from '../config/paths.mjs';
+import { getCatalogMetadata } from '../config/pricing.mjs';
 import { auditClaudeSessions } from './audit.mjs';
 import { runStartupAudit } from './startup-audit.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
@@ -203,11 +204,13 @@ export function runQuickPreview({
     elapsedMs,
     withinBudget: elapsedMs <= safeBudgetMs,
     detection,
+    pricingMeta: transcriptReport?.pricingMeta || getCatalogMetadata(),
     transcripts: {
       scanned: transcriptReport !== null,
       skippedReason: transcriptSkippedReason,
       sessions: Number(totals.sessions || 0),
       turns: Number(totals.turns || 0),
+      totalTokens: Number(totals.totalTokens || 0),
       estimatedCostUsd: Number(totals.estimatedCostUsd || 0),
       cacheHitPct: Number(totals.cacheHitPct || 0),
       coldCacheRebuilds: coldCalls,
@@ -219,16 +222,19 @@ export function runQuickPreview({
     startup: {
       scanned: startupReport !== null,
       skippedReason: startupSkippedReason,
-      issueCount: Number(startupReport?.summary?.issueCount || lints.length || 0),
+      issueCount: Number(startupReport?.summary?.issueCount ?? lints.filter((l) => l.severity !== 'info').length),
       estimatedTurn0ReclaimableTokens: Number(startupReport?.summary?.estimatedTurn0ReclaimableTokens || 0),
       estimatedWeeklySavingsUsd: Number(startupReport?.summary?.estimatedWeeklySavingsUsd || 0),
-      topLints: lints.slice(0, 3).map((l) => ({
-        ruleId: l.ruleId || l.id || 'BO-CFG',
-        severity: l.severity || 'warn',
-        message: String(l.message || l.summary || l.detail || '')
-          .replace(/\s+/g, ' ')
-          .trim()
-      }))
+      topLints: lints
+        .filter((l) => l.severity !== 'info')
+        .slice(0, 3)
+        .map((l) => ({
+          ruleId: l.ruleId || l.id || 'BO-CFG',
+          severity: l.severity || 'warn',
+          message: String(l.message || l.summary || l.detail || '')
+            .replace(/\s+/g, ' ')
+            .trim()
+        }))
     }
   };
 }
@@ -274,18 +280,32 @@ export function formatPreviewReceipt(report = {}) {
   } else if (tr.sessions === 0) {
     lines.push(`  Sessions  : 0 recent transcripts in last ${report.days || 7}d`);
   } else {
-    const spend = `$${Number(tr.estimatedCostUsd || 0).toFixed(2)}`;
-    const coldNote = tr.coldCacheRebuilds > 0 ? ` | ${tr.coldCacheRebuilds} cold rebuild(s)` : '';
+    const priceDate = report.pricingMeta?.catalogDate || '2026-11-15';
+    const spend = `$${Number(tr.estimatedCostUsd || 0).toFixed(2)} est.`;
+    const tokTotal = Number(tr.totalTokens || 0) > 0 ? `${(Number(tr.totalTokens) / 1000).toFixed(1)}k tok | ` : '';
+    const coldNote = tr.coldCacheRebuilds > 0 ? ` | ${tr.coldCacheRebuilds} cold` : '';
     const daysTag = `${report.days || 7}d`;
     lines.push(
-      `  Last ${daysTag.padEnd(3)}  : ${tr.sessions} sess / ${tr.turns} turns | ${spend} | ${tr.cacheHitPct}% hit${coldNote}`
+      truncateLine(
+        `  Last ${daysTag.padEnd(3)}  : ${tr.sessions} sess / ${tr.turns}t | ${tokTotal}${spend} | ${tr.cacheHitPct}% hit${coldNote}`,
+        72
+      )
     );
-    if (tr.ledgerAvoidedUsd >= 0.1) {
+    lines.push(`  Prices    : estimate, prices as of ${priceDate}`);
+    if (tr.ledgerAvoidedTokens > 0 || tr.ledgerAvoidedUsd >= 0.1) {
       lines.push(
-        `  Saved     : $${Number(tr.ledgerAvoidedUsd).toFixed(2)} (${Number(tr.ledgerAvoidedTokens || 0).toLocaleString('en-US')} tok avoided)`
+        truncateLine(
+          `  Saved     : ${Number(tr.ledgerAvoidedTokens || 0).toLocaleString('en-US')} tok avoided (~$${Number(tr.ledgerAvoidedUsd).toFixed(2)} est.)`,
+          72
+        )
       );
     } else if (tr.estimatedMissedUsd >= 0.05) {
-      lines.push(`  Reclaim   : ~$${Number(tr.estimatedMissedUsd).toFixed(2)} est. uncached prefill waste`);
+      lines.push(
+        truncateLine(
+          `  Reclaim   : ~$${Number(tr.estimatedMissedUsd).toFixed(2)} est. (~${Number(tr.missedCacheTokens || 0).toLocaleString('en-US')} uncached tok)`,
+          72
+        )
+      );
     }
   }
 

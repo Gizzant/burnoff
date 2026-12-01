@@ -3,7 +3,8 @@
  * Date-aware, tier-aware rate card resolution and subscription quota multiplier weighting.
  */
 
-import { getModelSpec, loadCustomCeilings } from '../loader.mjs';
+import { getCatalogMetadata, getModelSpec, loadCustomCeilings } from '../loader.mjs';
+import { loadBurnoffPolicy } from '../policy.mjs';
 import {
   DEFAULT_UNMAPPED_CACHED_WEIGHT,
   RATE_CARD_MODELS,
@@ -186,6 +187,66 @@ function buildUnmappedRateCard(rawModel, label, catalogEntry) {
   };
 }
 
+function findPolicyRateOverride(cwd, rawModel, canonicalId) {
+  if (!cwd) return null;
+  const policy = loadBurnoffPolicy(cwd);
+  const overrides = policy?.pricing?.overrides;
+  if (!overrides || typeof overrides !== 'object') return null;
+  const candidates = [
+    rawModel,
+    canonicalId,
+    String(rawModel || '').toLowerCase(),
+    String(canonicalId || '').toLowerCase(),
+    '*'
+  ].filter(Boolean);
+  for (const key of candidates) {
+    if (overrides[key] && typeof overrides[key] === 'object' && !Array.isArray(overrides[key])) {
+      return overrides[key];
+    }
+  }
+  return null;
+}
+
+function applyPolicyRateOverrideToCard(card, override) {
+  if (!override) return card;
+  const input = Number.isFinite(Number(override.input)) ? Number(override.input) : card.inputPer1M;
+  const output = Number.isFinite(Number(override.output)) ? Number(override.output) : card.outputPer1M;
+  const read = Number.isFinite(Number(override.read))
+    ? Number(override.read)
+    : Number.isFinite(Number(input))
+      ? Number((input * (card.cachedReadWeight || 0.1)).toFixed(4))
+      : card.cachedReadPer1M;
+  const write5m = Number.isFinite(Number(override.write5m))
+    ? Number(override.write5m)
+    : Number.isFinite(Number(input))
+      ? Number((input * 1.25).toFixed(4))
+      : card.write5mPer1M;
+  const write1h = Number.isFinite(Number(override.write1h))
+    ? Number(override.write1h)
+    : Number.isFinite(Number(input))
+      ? Number((input * 2.0).toFixed(4))
+      : card.write1hPer1M;
+  return {
+    ...card,
+    unmappedModel: false,
+    unmapped_model: false,
+    unknownModel: false,
+    inputPer1M: input,
+    outputPer1M: output,
+    cachedReadPer1M: read,
+    readPer1M: read,
+    write5mPer1M: write5m,
+    write1hPer1M: write1h,
+    baseInputPer1M: input,
+    baseOutputPer1M: output,
+    baseCachedReadPer1M: read,
+    baseWrite5mPer1M: write5m,
+    baseWrite1hPer1M: write1h,
+    scheduleId: 'policy-override',
+    pricingMetadata: getCatalogMetadata()
+  };
+}
+
 /**
  * Resolves the date-aware rate card entry for a call given `{ model, label, timestampMs, promptTokens, serviceTier }`.
  * @param {Record<string, any>} [params]
@@ -212,6 +273,7 @@ export function resolveModelRateCard({
     ? lookupCatalogEntry(canonicalId, '')
     : lookupCatalogEntry(canonicalId || model, label) || lookupCatalogEntry(model, label);
   const prompt = Math.max(0, Number(promptTokens || 0));
+  const policyOverride = findPolicyRateOverride(cwd, rawModel, canonicalId);
 
   const customCeilings = cwd || homeDir ? loadCustomCeilings({ cwd, homeDir }) : loadCustomCeilings({});
   const ceilingSourceMap =
@@ -248,7 +310,8 @@ export function resolveModelRateCard({
   }
 
   if (!entry) {
-    return buildUnmappedRateCard(rawModel, label, catalogEntry);
+    const unmapped = buildUnmappedRateCard(rawModel, label, catalogEntry);
+    return policyOverride ? applyPolicyRateOverrideToCard(unmapped, policyOverride) : unmapped;
   }
 
   const tierKey =
@@ -280,7 +343,7 @@ export function resolveModelRateCard({
         }
       : null;
 
-  return {
+  const resolvedCard = {
     modelId: entry.modelId,
     rawModel,
     label: entry.label,
@@ -317,6 +380,7 @@ export function resolveModelRateCard({
     rerouteEffectiveFromUtc: reroute ? reroute.effectiveFromUtc : null,
     assumedModel: detectAssumedModelAlias(model || label || '', entry.modelId).assumedModel
   };
+  return policyOverride ? applyPolicyRateOverrideToCard(resolvedCard, policyOverride) : resolvedCard;
 }
 
 /**
