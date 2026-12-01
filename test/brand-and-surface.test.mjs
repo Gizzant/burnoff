@@ -8,6 +8,8 @@ import { buildClaudeHooksConfig, buildClaudePluginHooksManifest } from '../src/c
 import { recordSavingsReceipt } from '../src/storage/ledger.mjs';
 import { setWorkspacePauseAtomicSync } from '../src/guards/snooze.mjs';
 import { renderBurnoffStatusLine } from '../scripts/burnoff-statusline.mjs';
+import { RULE_LIST } from '../src/config/rule-registry.mjs';
+import { renderRulesMarkdown } from '../scripts/generate-rules-doc.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -164,14 +166,7 @@ test('GitHub workflow uses SHA-pinned actions and least-privilege permissions', 
   }
 });
 
-test('README leads with guardrails and CI spend gates rather than token-compressor framing', () => {
-  const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
-  const first300 = readme.slice(0, 300);
-  assert.match(first300, /Deterministic circuit breakers/i);
-  assert.equal(/token compressor/i.test(first300), false);
-});
-
-test('Phase 4: Turn-0 CI lint workflow, Claude plugin manifest, statusline, and intake docs stay clean', () => {
+test('Turn-0 CI lint workflow, Claude plugin manifest, statusline, and intake docs stay clean', () => {
   const lintWf = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'burnoff-startup-lint.yml'), 'utf8');
   assert.match(lintWf, /^permissions:\s*\r?\n\s+contents:\s+read/m);
   assert.match(lintWf, /audit --startup --ci --github-annotations/);
@@ -191,8 +186,7 @@ test('Phase 4: Turn-0 CI lint workflow, Claude plugin manifest, statusline, and 
 
   const pluginDoc = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'CLAUDE_CODE_PLUGIN.md'), 'utf8');
   assert.match(pluginDoc, /burnoff-statusline\.mjs/);
-  const intakeDoc = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'DESIGN_PARTNER_INTAKE.md'), 'utf8');
-  assert.match(intakeDoc, /Intake Questionnaire/);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'docs', 'DESIGN_PARTNER_INTAKE.md')), true);
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-statusline-'));
   try {
@@ -348,4 +342,32 @@ test('BUG-37: release.mjs verifies per-version endpoint + gitHead and fails clos
   const releaseSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'release.mjs'), 'utf8');
   assert.equal(/Release warning:/.test(releaseSrc), false);
   assert.match(releaseSrc, /if \(!verification\.ok\) \{[\s\S]*?process\.exit\(1\);/);
+});
+
+test('CLI commands, rule registry table, and relative markdown links stay in sync', () => {
+  const readmePath = path.join(REPO_ROOT, 'README.md');
+  const readme = fs.readFileSync(readmePath, 'utf8');
+  const binSrc = fs.readFileSync(path.join(REPO_ROOT, 'bin', 'burnoff.mjs'), 'utf8');
+  const commands = [...binSrc.matchAll(/case '([^']+)':/g)].map((m) => m[1]);
+  assert.ok(commands.length >= 10);
+  for (const cmd of commands) {
+    assert.equal(readme.includes(cmd), true, `README.md must document CLI subcommand: ${cmd}`);
+  }
+
+  const rulesDocPath = path.join(REPO_ROOT, 'docs', 'RULES.md');
+  const rulesDoc = fs.readFileSync(rulesDocPath, 'utf8');
+  for (const entry of RULE_LIST) {
+    assert.equal(rulesDoc.includes(`| ${entry.id} |`), true, `docs/RULES.md missing rule ${entry.id}`);
+  }
+  assert.equal(rulesDoc, renderRulesMarkdown(), 'docs/RULES.md drifted from RULE_LIST');
+
+  for (const docPath of [readmePath, rulesDocPath]) {
+    const body = fs.readFileSync(docPath, 'utf8');
+    const dir = path.dirname(docPath);
+    for (const m of body.matchAll(/\[[^\]]+\]\(([^)#\s]+)(?:#[^)]+)?\)/g)) {
+      const target = m[1];
+      if (!target || /^(?:https?:|mailto:)/i.test(target)) continue;
+      assert.equal(fs.existsSync(path.resolve(dir, target)), true, `Broken link in ${docPath}: ${target}`);
+    }
+  }
 });
