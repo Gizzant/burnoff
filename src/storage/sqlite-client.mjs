@@ -317,6 +317,40 @@ export function resolveFallbackDbPath(dbPath = '') {
   return resolved;
 }
 
+function parseSqlValueTokens(valuesList = '') {
+  const tokens = [];
+  let cur = '';
+  let inSingle = false;
+  const str = String(valuesList || '');
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i];
+    if (inSingle) {
+      cur += ch;
+      if (ch === '\'') {
+        if (str[i + 1] === '\'') {
+          cur += str[++i];
+        } else {
+          inSingle = false;
+        }
+      }
+      continue;
+    }
+    if (ch === '\'') {
+      inSingle = true;
+      cur += ch;
+    } else if (ch === ',') {
+      tokens.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim() || tokens.length > 0) {
+    tokens.push(cur.trim());
+  }
+  return tokens;
+}
+
 /**
  * Pure-JS JSON fallback database adapter for Node 20 LTS runtimes (where built-in `node:sqlite`
  * is absent) or when `BURNOFF_FORCE_NO_SQLITE=1` is set.
@@ -416,9 +450,22 @@ export class JsonlFallbackDatabaseSync {
           const cols = insMatch[2]
             ? insMatch[2].split(',').map((c) => c.trim())
             : ['session_id', 'turn_id', 'command', 'exit_code', 'raw_output', 'created_at'];
+          const valueTokens = parseSqlValueTokens(insMatch[3]);
           const row = {};
+          let valArgIdx = 0;
           cols.forEach((c, idx) => {
-            row[c] = args[idx] ?? null;
+            const tok = valueTokens[idx];
+            if (tok === undefined || tok === '?') {
+              row[c] = args[valArgIdx++] ?? null;
+            } else if (tok.startsWith('\'') && tok.endsWith('\'') && tok.length >= 2) {
+              row[c] = tok.slice(1, -1).replace(/''/g, '\'');
+            } else if (/^null$/i.test(tok)) {
+              row[c] = null;
+            } else if (/^-?\d+(?:\.\d+)?$/.test(tok)) {
+              row[c] = Number(tok);
+            } else {
+              row[c] = tok;
+            }
           });
           const pkCol = cols[0];
           const isReplace = /OR\s+REPLACE/i.test(normSql);
@@ -486,10 +533,10 @@ export class JsonlFallbackDatabaseSync {
         let argIdx = 0;
 
         if (/\bWHERE\b/i.test(normSql)) {
-          const eqMatches = [...normSql.matchAll(/\b([A-Za-z0-9_]+)\s*=\s*\?/g)];
+          const eqMatches = [...normSql.matchAll(/\b([A-Za-z0-9_]+)\s*=\s*(?:\?|'((?:[^']|'')*)')/g)];
           for (const m of eqMatches) {
             const col = m[1];
-            const val = args[argIdx++];
+            const val = m[2] !== undefined ? m[2].replace(/''/g, '\'') : args[argIdx++];
             filtered = filtered.filter((r) => String(r[col] ?? '') === String(val ?? ''));
           }
           if (/\bMATCH\s+\?/i.test(normSql)) {
