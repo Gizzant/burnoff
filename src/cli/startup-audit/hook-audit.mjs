@@ -194,42 +194,33 @@ function isTruthyFlag(val) {
   return /^(?:1|true|yes)$/i.test(String(val ?? '').trim());
 }
 
-/**
- * Audits `DISABLE_PROMPT_CACHING*`, `FORCE_PROMPT_CACHING_5M`, `ENABLE_PROMPT_CACHING_1H`,
- * and `promptCacheTtl` / `subagentPromptCacheTtl` settings (`BO-CFG-23`).
- */
-export function auditPromptCachingEnvAndTtl({
-  settingsLayers = [],
-  env = process.env,
-  telemetry = null,
-  repoOnly = false
-} = {}) {
-  const effectiveEnv = new Map();
-  let promptCacheTtl = null;
-  let subagentPromptCacheTtl = null;
-  let ttlSource = '~/.claude/settings.json';
-
-  for (const layer of settingsLayers) {
-    const parsed = layer?.doc?.parsed;
-    const label = String(layer?.label || layer?.doc?.path || 'settings.json').replace(/\\/g, '/');
-    if (!parsed || typeof parsed !== 'object') continue;
-    if (parsed.env && typeof parsed.env === 'object' && !Array.isArray(parsed.env)) {
-      for (const [k, v] of Object.entries(parsed.env)) {
-        if (v !== undefined && v !== null && String(v).trim() !== '') {
-          effectiveEnv.set(k, { value: String(v).trim(), source: label });
-        }
+function collectLayerPromptCacheEnv(layer, effectiveEnv, ttlState) {
+  const parsed = layer?.doc?.parsed;
+  const label = String(layer?.label || layer?.doc?.path || 'settings.json').replace(/\\/g, '/');
+  if (!parsed || typeof parsed !== 'object') return;
+  if (parsed.env && typeof parsed.env === 'object' && !Array.isArray(parsed.env)) {
+    for (const [k, v] of Object.entries(parsed.env)) {
+      if (v !== undefined && v !== null && String(v).trim() !== '') {
+        effectiveEnv.set(k, { value: String(v).trim(), source: label });
       }
     }
-    if (parsed.promptCacheTtl !== undefined && String(parsed.promptCacheTtl).trim() !== '') {
-      promptCacheTtl = String(parsed.promptCacheTtl).trim();
-      ttlSource = label;
-    }
-    if (parsed.subagentPromptCacheTtl !== undefined && String(parsed.subagentPromptCacheTtl).trim() !== '') {
-      subagentPromptCacheTtl = String(parsed.subagentPromptCacheTtl).trim();
-      ttlSource = label;
-    }
   }
+  if (parsed.promptCacheTtl !== undefined && String(parsed.promptCacheTtl).trim() !== '') {
+    ttlState.promptCacheTtl = String(parsed.promptCacheTtl).trim();
+    ttlState.ttlSource = label;
+  }
+  if (parsed.subagentPromptCacheTtl !== undefined && String(parsed.subagentPromptCacheTtl).trim() !== '') {
+    ttlState.subagentPromptCacheTtl = String(parsed.subagentPromptCacheTtl).trim();
+    ttlState.ttlSource = label;
+  }
+}
 
+function collectEffectivePromptCacheEnv(settingsLayers, env) {
+  const effectiveEnv = new Map();
+  const ttlState = { promptCacheTtl: null, subagentPromptCacheTtl: null, ttlSource: '~/.claude/settings.json' };
+  for (const layer of settingsLayers) {
+    collectLayerPromptCacheEnv(layer, effectiveEnv, ttlState);
+  }
   if (env && typeof env === 'object') {
     for (const [k, v] of Object.entries(env)) {
       if (v !== undefined && v !== null && String(v).trim() !== '') {
@@ -237,11 +228,11 @@ export function auditPromptCachingEnvAndTtl({
       }
     }
   }
+  return { effectiveEnv, ...ttlState };
+}
 
-  const getEnvVal = (key) => effectiveEnv.get(key)?.value || '';
-  const lints = [];
+function lintPromptCacheDisableAndForce5m(effectiveEnv, lints) {
   const disableVars = [];
-
   for (const [key, entry] of effectiveEnv.entries()) {
     if (/^DISABLE_PROMPT_CACHING(?:_.*)?$/i.test(key) && isTruthyFlag(entry.value)) {
       disableVars.push({ name: key, value: entry.value, source: entry.source });
@@ -272,18 +263,18 @@ export function auditPromptCachingEnvAndTtl({
       remediation: 'Unset FORCE_PROMPT_CACHING_5M if you want 1h prompt-cache retention.'
     });
   }
+  return { disableVars, force5m };
+}
 
-  const isApiOrCloudAuth = Boolean(
-    getEnvVal('ANTHROPIC_API_KEY') ||
-    getEnvVal('ANTHROPIC_AUTH_TOKEN') ||
-    isTruthyFlag(getEnvVal('CLAUDE_CODE_USE_BEDROCK')) ||
-    isTruthyFlag(getEnvVal('CLAUDE_CODE_USE_VERTEX')) ||
-    isTruthyFlag(getEnvVal('CLAUDE_CODE_USE_FOUNDRY'))
-  );
-
-  // Documented precedence per bucket (Claude Code v2.1.242+): FORCE_PROMPT_CACHING_5M, then the bucket's
-  // env var, then the bucket's setting, then ENABLE_PROMPT_CACHING_1H (both buckets), then the default.
-  // Each control takes exactly `5m` or `1h`; any other value is ignored.
+function evaluatePromptCacheTtlControls(
+  effectiveEnv,
+  promptCacheTtl,
+  subagentPromptCacheTtl,
+  ttlSource,
+  force5m,
+  lints
+) {
+  const getEnvVal = (key) => effectiveEnv.get(key)?.value || '';
   const isValidTtl = (v) => v === '5m' || v === '1h';
   const controls = [
     {
@@ -342,44 +333,89 @@ export function auditPromptCachingEnvAndTtl({
       }
     }
   }
+  return { effectiveMainTtl, effectiveSubagentTtl, mainEnvTtl, subEnvTtl };
+}
+
+function appendPromptCache1hOpportunities(isApiOrCloudAuth, ttlInfo, telemetry, ttlSource, lints) {
+  const idleGapsOver5m = Number(telemetry?.idleGapsOver5m7d || 0);
+  const maxPrefix = Number(telemetry?.maxCachedPrefixTokens || 0);
+  if (
+    isApiOrCloudAuth &&
+    ttlInfo.effectiveMainTtl !== '1h' &&
+    !ttlInfo.mainEnvTtl &&
+    (idleGapsOver5m > 0 || maxPrefix >= 20_000)
+  ) {
+    lints.push({
+      ruleId: 'BO-CFG-23',
+      severity: 'info',
+      harness: 'claude-code',
+      file: ttlSource,
+      message:
+        `1h Prompt-Cache TTL Opportunity (BO-CFG-23): API/cloud auth detected with ` +
+        `${idleGapsOver5m} idle gap(s) >5m and ~${maxPrefix.toLocaleString('en-US')} max cached prefix tokens, ` +
+        'while promptCacheTtl is not set to "1h".',
+      remediation:
+        'Set "promptCacheTtl": "1h" in settings.json (or ENABLE_PROMPT_CACHING_1H=1) to keep prefixes warm across 5m-60m pauses.'
+    });
+  }
+  // Subagents sit in the "everything else" bucket: main-conversation controls do not reach them.
+  if (Number(telemetry?.subagentSpawns7d || 0) >= 3 && ttlInfo.effectiveSubagentTtl !== '1h' && !ttlInfo.subEnvTtl) {
+    lints.push({
+      ruleId: 'BO-CFG-23',
+      severity: 'info',
+      harness: 'claude-code',
+      file: ttlSource,
+      message:
+        `Subagent 1h Cache TTL Opportunity (BO-CFG-23): ${telemetry.subagentSpawns7d} subagent spawns in 7d ` +
+        'without "subagentPromptCacheTtl": "1h".',
+      remediation:
+        'Set "subagentPromptCacheTtl": "1h" in settings.json if long-lived subagents experience >5m idle pauses.'
+    });
+  }
+}
+
+/**
+ * Audits `DISABLE_PROMPT_CACHING*`, `FORCE_PROMPT_CACHING_5M`, `ENABLE_PROMPT_CACHING_1H`,
+ * and `promptCacheTtl` / `subagentPromptCacheTtl` settings (`BO-CFG-23`).
+ */
+export function auditPromptCachingEnvAndTtl({
+  settingsLayers = [],
+  env = process.env,
+  telemetry = null,
+  repoOnly = false
+} = {}) {
+  const { effectiveEnv, promptCacheTtl, subagentPromptCacheTtl, ttlSource } = collectEffectivePromptCacheEnv(
+    settingsLayers,
+    env
+  );
+  const getEnvVal = (key) => effectiveEnv.get(key)?.value || '';
+  const lints = [];
+  const { disableVars, force5m } = lintPromptCacheDisableAndForce5m(effectiveEnv, lints);
+
+  const isApiOrCloudAuth = Boolean(
+    getEnvVal('ANTHROPIC_API_KEY') ||
+    getEnvVal('ANTHROPIC_AUTH_TOKEN') ||
+    isTruthyFlag(getEnvVal('CLAUDE_CODE_USE_BEDROCK')) ||
+    isTruthyFlag(getEnvVal('CLAUDE_CODE_USE_VERTEX')) ||
+    isTruthyFlag(getEnvVal('CLAUDE_CODE_USE_FOUNDRY'))
+  );
+
+  // Documented precedence per bucket (Claude Code v2.1.242+): FORCE_PROMPT_CACHING_5M, then the bucket's
+  // env var, then the bucket's setting, then ENABLE_PROMPT_CACHING_1H (both buckets), then the default.
+  const ttlInfo = evaluatePromptCacheTtlControls(
+    effectiveEnv,
+    promptCacheTtl,
+    subagentPromptCacheTtl,
+    ttlSource,
+    force5m,
+    lints
+  );
 
   if (!repoOnly && !force5m && disableVars.length === 0) {
-    const idleGapsOver5m = Number(telemetry?.idleGapsOver5m7d || 0);
-    const maxPrefix = Number(telemetry?.maxCachedPrefixTokens || 0);
-
-    if (isApiOrCloudAuth && effectiveMainTtl !== '1h' && !mainEnvTtl && (idleGapsOver5m > 0 || maxPrefix >= 20_000)) {
-      lints.push({
-        ruleId: 'BO-CFG-23',
-        severity: 'info',
-        harness: 'claude-code',
-        file: ttlSource,
-        message:
-          `1h Prompt-Cache TTL Opportunity (BO-CFG-23): API/cloud auth detected with ` +
-          `${idleGapsOver5m} idle gap(s) >5m and ~${maxPrefix.toLocaleString('en-US')} max cached prefix tokens, ` +
-          'while promptCacheTtl is not set to "1h".',
-        remediation:
-          'Set "promptCacheTtl": "1h" in settings.json (or ENABLE_PROMPT_CACHING_1H=1) to keep prefixes warm across 5m-60m pauses.'
-      });
-    }
-
-    // Subagents sit in the "everything else" bucket: main-conversation controls do not reach them.
-    if (Number(telemetry?.subagentSpawns7d || 0) >= 3 && effectiveSubagentTtl !== '1h' && !subEnvTtl) {
-      lints.push({
-        ruleId: 'BO-CFG-23',
-        severity: 'info',
-        harness: 'claude-code',
-        file: ttlSource,
-        message:
-          `Subagent 1h Cache TTL Opportunity (BO-CFG-23): ${telemetry.subagentSpawns7d} subagent spawns in 7d ` +
-          'without "subagentPromptCacheTtl": "1h".',
-        remediation:
-          'Set "subagentPromptCacheTtl": "1h" in settings.json if long-lived subagents experience >5m idle pauses.'
-      });
-    }
+    appendPromptCache1hOpportunities(isApiOrCloudAuth, ttlInfo, telemetry, ttlSource, lints);
   }
 
   const status = lints.some((l) => l.severity === 'warn') ? 'warn' : lints.length > 0 ? 'info' : 'pass';
-
   return {
     status,
     disableVars,
