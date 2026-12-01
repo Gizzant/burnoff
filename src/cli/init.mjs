@@ -11,10 +11,17 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { getHomeDir, resolveGitDir } from '../config/paths.mjs';
+import {
+  ensureDirSync,
+  getBurnoffHomeDir,
+  getHomeDir,
+  getWorkspaceStateDir,
+  resolveGitDir
+} from '../config/paths.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { compareSemver } from '../config/semver.mjs';
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../storage/atomic-io.mjs';
+import { parseJsoncString } from './startup-audit/jsonc.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const PACKAGE_ROOT = path.resolve(__dirname, '../..');
@@ -34,6 +41,7 @@ const EXCLUDE_START_MARKER = '# burnoff-managed:start';
 const EXCLUDE_END_MARKER = '# burnoff-managed:end';
 const CLAUDE_EXCLUDE_PATTERNS = Object.freeze([
   '.claude/settings.local.json',
+  '.claude/settings.local.json.burnoff-bak',
   '.claude/burnoff-hook-shim.mjs',
   '.claude/cache/',
   '.claude/locks/',
@@ -41,6 +49,7 @@ const CLAUDE_EXCLUDE_PATTERNS = Object.freeze([
 ]);
 const ANTIGRAVITY_EXCLUDE_PATTERNS = Object.freeze([
   '.agents/hooks.json',
+  '.agents/hooks.json.burnoff-bak',
   '.burnoff/'
 ]);
 
@@ -140,17 +149,117 @@ function filterOutBurnoffMatcherGroups(groups) {
   return kept;
 }
 
-function readJsonObjectSafe(filePath) {
-  if (!fs.existsSync(filePath)) return {};
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed;
-    }
-  } catch (err) {
-    void err; // ignore: malformed settings.local.json replaced cleanly
+function isPlainObject(val) {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+/**
+ * Reads and parses a settings file strictly first, then JSONC read-only fallback.
+ * Never returns `{}` on parse errors so callers cannot overwrite damaged user files.
+ */
+function readSettingsFile(filePath) {
+  if (!fs.existsSync(filePath)) {
+    return { status: 'missing' };
   }
-  return {};
+  const raw = fs.readFileSync(filePath, 'utf8');
+  const stripped = raw.replace(/^\uFEFF/, '');
+  let strictErr = null;
+  try {
+    const parsed = JSON.parse(stripped);
+    if (isPlainObject(parsed)) {
+      return { status: 'ok', data: parsed, raw };
+    }
+    return { status: 'not-object', raw };
+  } catch (err) {
+    strictErr = err;
+  }
+
+  try {
+    const jsoncParsed = parseJsoncString(stripped);
+    if (isPlainObject(jsoncParsed)) {
+      return { status: 'jsonc-readonly', data: jsoncParsed, raw, error: strictErr };
+    }
+    return { status: 'not-object', raw };
+  } catch {
+    return { status: 'unparseable', error: strictErr, raw };
+  }
+}
+
+function validateManagedHooksShape(data, managedEvents) {
+  if (!isPlainObject(data)) return 'top-level settings value must be a JSON object';
+  if (data.hooks === undefined) return null;
+  if (!isPlainObject(data.hooks)) return '"hooks" must be a JSON object';
+  for (const evt of managedEvents) {
+    if (data.hooks[evt] !== undefined && !Array.isArray(data.hooks[evt])) {
+      return `"hooks.${evt}" must be a JSON array`;
+    }
+  }
+  return null;
+}
+
+function formatSettingsRefusal(filePath, readRes, shapeError, isGlobal) {
+  let detail;
+  if (shapeError) {
+    detail = `${filePath} has invalid hook shape (${shapeError})`;
+  } else if (readRes.status === 'jsonc-readonly') {
+    detail = `${filePath} uses JSONC comments or trailing commas and is treated as read-only (${readRes.error?.message || 'non-strict JSON'})`;
+  } else if (readRes.status === 'not-object') {
+    detail = `${filePath} must contain a JSON object at top level`;
+  } else {
+    detail = `${filePath} failed to parse as JSON (${readRes.error?.message || 'invalid JSON'})`;
+  }
+  const suggestion = isGlobal
+    ? 'Fix the file or install locally without --global (.claude/settings.local.json).'
+    : 'Fix the file before re-running burnoff.';
+  return `${detail}. ${suggestion}`;
+}
+
+function getCreatedSettingsManifestPath({ cwd, homeDir, isGlobal }) {
+  const baseDir = isGlobal ? getBurnoffHomeDir(homeDir) : getWorkspaceStateDir(cwd, homeDir);
+  return path.join(baseDir, 'created_settings_manifest.json');
+}
+
+function readCreatedSettingsManifest(manifestPath) {
+  if (!fs.existsSync(manifestPath)) return {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    return isPlainObject(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function markSettingsCreatedByBurnoff(manifestPath, targetPath, dryRun) {
+  if (dryRun) return;
+  const resolved = path.resolve(targetPath);
+  const manifest = readCreatedSettingsManifest(manifestPath);
+  if (manifest[resolved] === true) return;
+  manifest[resolved] = true;
+  ensureDirSync(path.dirname(manifestPath), 0o700);
+  atomicWriteJsonSync(manifestPath, manifest, { mode: 0o600 });
+}
+
+function isSettingsCreatedByBurnoff(manifestPath, targetPath) {
+  const resolved = path.resolve(targetPath);
+  const manifest = readCreatedSettingsManifest(manifestPath);
+  return manifest[resolved] === true;
+}
+
+function clearSettingsCreatedByBurnoff(manifestPath, targetPath, dryRun) {
+  if (dryRun || !fs.existsSync(manifestPath)) return;
+  const resolved = path.resolve(targetPath);
+  const manifest = readCreatedSettingsManifest(manifestPath);
+  if (!Object.prototype.hasOwnProperty.call(manifest, resolved)) return;
+  delete manifest[resolved];
+  atomicWriteJsonSync(manifestPath, manifest, { mode: 0o600 });
+}
+
+function backupSettingsFile(filePath, raw, dryRun) {
+  const backupPath = `${filePath}.burnoff-bak`;
+  if (!dryRun) {
+    atomicWriteFileSync(backupPath, raw, { encoding: 'utf8', mode: 0o600 });
+  }
+  return backupPath;
 }
 
 /**
@@ -756,116 +865,170 @@ export function initBurnoff(options = {}) {
     );
   }
 
+  const manifestPath = getCreatedSettingsManifestPath({ cwd, homeDir, isGlobal });
+  const explicitMultiClient = ['both', 'all'].includes(String(options.client || '').trim().toLowerCase());
+  const backups = [];
+  const refusedFiles = [];
+
   const settingsPath = isGlobal
     ? path.join(homeDir, '.claude', 'settings.json')
     : path.join(cwd, '.claude', 'settings.local.json');
   let hooks = null;
   let statusLineWired = false;
+  let claudeInstalled = false;
   if (installClaude) {
-    const policy = options.policy || loadBurnoffPolicy(cwd);
-    const detectedClaudeVersion = detectInstalledClaudeCodeVersion(options);
-    const includePreSkillShellCommand =
-      options.includeAllOptionalHooks === true ||
-      options.includePreSkillShellCommand === true ||
-      (Boolean(detectedClaudeVersion) &&
-        compareSemver(detectedClaudeVersion, CLAUDE_PRE_SKILL_SHELL_MIN_VERSION) >= 0);
-    const includeUserPromptSubmit =
-      options.includeAllOptionalHooks === true ||
-      options.includeUserPromptSubmit === true ||
-      policy.guards?.promptCoachEnabled === true;
-    const includeModelSwitchHooks =
-      options.includeAllOptionalHooks === true ||
-      options.includeModelSwitchHooks === true ||
-      (Boolean(policy.guards?.modelSwitchAction) && policy.guards.modelSwitchAction !== 'allow');
-
-    hooks = buildClaudeHooksConfig({
-      ...options,
-      packageRoot: pkgRoot,
-      includePreSkillShellCommand,
-      includeUserPromptSubmit,
-      includeModelSwitchHooks,
-      ...(shimPath ? { shimPath } : {})
-    });
-
-    const current = readJsonObjectSafe(settingsPath);
-    const nextHooks =
-      current.hooks && typeof current.hooks === 'object' && !Array.isArray(current.hooks)
-        ? { ...current.hooks }
-        : {};
-
-    for (const evt of MANAGED_CLAUDE_HOOK_EVENTS) {
-      const prev = filterOutBurnoffMatcherGroups(nextHooks[evt]);
-      const added = Array.isArray(hooks[evt]) ? hooks[evt] : null;
-      if (added) {
-        nextHooks[evt] = [...prev, ...added];
-      } else if (prev.length > 0) {
-        nextHooks[evt] = prev;
-      } else {
-        delete nextHooks[evt];
+    const readRes = readSettingsFile(settingsPath);
+    const shapeError =
+      readRes.status === 'ok' ? validateManagedHooksShape(readRes.data, MANAGED_CLAUDE_HOOK_EVENTS) : null;
+    if (
+      readRes.status === 'unparseable' ||
+      readRes.status === 'not-object' ||
+      readRes.status === 'jsonc-readonly' ||
+      shapeError
+    ) {
+      const msg = formatSettingsRefusal(settingsPath, readRes, shapeError, isGlobal);
+      refusedFiles.push({ path: settingsPath, status: shapeError ? 'invalid-hooks' : readRes.status, message: msg });
+      if (!explicitMultiClient) {
+        return {
+          ok: false,
+          error: 'SETTINGS_PARSE_REFUSED',
+          message: msg,
+          dryRun,
+          cwd,
+          clients,
+          global: isGlobal,
+          settingsPath,
+          refusedFiles,
+          backups,
+          warnings
+        };
       }
-    }
+    } else {
+      const current = readRes.status === 'ok' ? readRes.data : {};
+      const policy = options.policy || loadBurnoffPolicy(cwd);
+      const detectedClaudeVersion = detectInstalledClaudeCodeVersion(options);
+      const includePreSkillShellCommand =
+        options.includeAllOptionalHooks === true ||
+        options.includePreSkillShellCommand === true ||
+        (Boolean(detectedClaudeVersion) &&
+          compareSemver(detectedClaudeVersion, CLAUDE_PRE_SKILL_SHELL_MIN_VERSION) >= 0);
+      const includeUserPromptSubmit =
+        options.includeAllOptionalHooks === true ||
+        options.includeUserPromptSubmit === true ||
+        policy.guards?.promptCoachEnabled === true;
+      const includeModelSwitchHooks =
+        options.includeAllOptionalHooks === true ||
+        options.includeModelSwitchHooks === true ||
+        (Boolean(policy.guards?.modelSwitchAction) && policy.guards.modelSwitchAction !== 'allow');
 
-    const nextSettings = {
-      ...current,
-      hooks: nextHooks
-    };
-    if (!current.statusLine && !options.noStatusline) {
-      nextSettings.statusLine = {
-        type: 'command',
-        command: buildBurnoffStatuslineCommand({ packageRoot: pkgRoot, shimPath })
+      hooks = buildClaudeHooksConfig({
+        ...options,
+        packageRoot: pkgRoot,
+        includePreSkillShellCommand,
+        includeUserPromptSubmit,
+        includeModelSwitchHooks,
+        ...(shimPath ? { shimPath } : {})
+      });
+
+      const nextHooks = isPlainObject(current.hooks) ? { ...current.hooks } : {};
+
+      for (const evt of MANAGED_CLAUDE_HOOK_EVENTS) {
+        const prev = filterOutBurnoffMatcherGroups(nextHooks[evt]);
+        const added = Array.isArray(hooks[evt]) ? hooks[evt] : null;
+        if (added) {
+          nextHooks[evt] = [...prev, ...added];
+        } else if (prev.length > 0) {
+          nextHooks[evt] = prev;
+        } else {
+          delete nextHooks[evt];
+        }
+      }
+
+      const nextSettings = {
+        ...current,
+        hooks: nextHooks
       };
-      statusLineWired = true;
-    }
-
-    if (!dryRun) {
-      if (shimPath) {
-        atomicWriteFileSync(shimPath, buildHookShimSource(pkgRoot, options), { encoding: 'utf8' });
+      if (!current.statusLine && !options.noStatusline) {
+        nextSettings.statusLine = {
+          type: 'command',
+          command: buildBurnoffStatuslineCommand({ packageRoot: pkgRoot, shimPath })
+        };
+        statusLineWired = true;
       }
-      atomicWriteJsonSync(settingsPath, nextSettings);
+
+      if (readRes.status === 'ok') {
+        backups.push(backupSettingsFile(settingsPath, readRes.raw, dryRun));
+      } else if (readRes.status === 'missing') {
+        markSettingsCreatedByBurnoff(manifestPath, settingsPath, dryRun);
+      }
+      if (!dryRun) {
+        if (shimPath) {
+          atomicWriteFileSync(shimPath, buildHookShimSource(pkgRoot, options), { encoding: 'utf8' });
+        }
+        atomicWriteJsonSync(settingsPath, nextSettings);
+      }
+      claudeInstalled = true;
     }
   }
 
   let antigravityHooksPath = null;
   let antigravityHooks = null;
+  let antigravityInstalled = false;
   if (installAntigravity) {
     antigravityHooksPath = isGlobal
       ? path.join(homeDir, '.gemini', 'config', 'hooks.json')
       : path.join(cwd, '.agents', 'hooks.json');
-    antigravityHooks = buildAntigravityHooksConfig({
-      ...options,
-      cwd,
-      homeDir,
-      hooksDir: path.dirname(antigravityHooksPath),
-      global: isGlobal,
-      packageRoot: pkgRoot,
-      ...(agShimPath ? { shimPath: agShimPath } : {}),
-      ...(agPlan.relativeShim ? { relativeShim: agPlan.relativeShim } : {})
-    });
+    const readAg = readSettingsFile(antigravityHooksPath);
+    if (
+      readAg.status === 'unparseable' ||
+      readAg.status === 'not-object' ||
+      readAg.status === 'jsonc-readonly'
+    ) {
+      const msg = formatSettingsRefusal(antigravityHooksPath, readAg, null, isGlobal);
+      refusedFiles.push({ path: antigravityHooksPath, status: readAg.status, message: msg });
+    } else {
+      antigravityHooks = buildAntigravityHooksConfig({
+        ...options,
+        cwd,
+        homeDir,
+        hooksDir: path.dirname(antigravityHooksPath),
+        global: isGlobal,
+        packageRoot: pkgRoot,
+        ...(agShimPath ? { shimPath: agShimPath } : {}),
+        ...(agPlan.relativeShim ? { relativeShim: agPlan.relativeShim } : {})
+      });
 
-    const currentAg = readJsonObjectSafe(antigravityHooksPath);
-    const nextAg = {
-      ...currentAg,
-      burnoff: antigravityHooks
-    };
+      const currentAg = readAg.status === 'ok' ? readAg.data : {};
+      const nextAg = {
+        ...currentAg,
+        burnoff: antigravityHooks
+      };
 
-    if (!dryRun) {
-      if (agShimPath && agShimPath !== shimPath) {
-        atomicWriteFileSync(agShimPath, buildHookShimSource(pkgRoot, options), { encoding: 'utf8' });
+      if (readAg.status === 'ok') {
+        backups.push(backupSettingsFile(antigravityHooksPath, readAg.raw, dryRun));
+      } else if (readAg.status === 'missing') {
+        markSettingsCreatedByBurnoff(manifestPath, antigravityHooksPath, dryRun);
       }
-      atomicWriteJsonSync(antigravityHooksPath, nextAg);
+      if (!dryRun) {
+        if (agShimPath && agShimPath !== shimPath) {
+          atomicWriteFileSync(agShimPath, buildHookShimSource(pkgRoot, options), { encoding: 'utf8' });
+        }
+        atomicWriteJsonSync(antigravityHooksPath, nextAg);
+      }
+      antigravityInstalled = true;
     }
   }
 
   let excludePath = null;
   let excludeUpdated = false;
   // Global installs never touch a project's .git/info/exclude.
-  const gitDir = !isGlobal ? resolveGitDir(cwd) : null;
+  const gitDir = !isGlobal && (claudeInstalled || antigravityInstalled) ? resolveGitDir(cwd) : null;
   if (gitDir) {
     excludePath = path.join(gitDir, 'info', 'exclude');
     const prevExclude = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
     const patterns = [
-      ...(installClaude ? CLAUDE_EXCLUDE_PATTERNS : []),
-      ...(installAntigravity ? ANTIGRAVITY_EXCLUDE_PATTERNS : [])
+      ...(claudeInstalled ? CLAUDE_EXCLUDE_PATTERNS : []),
+      ...(antigravityInstalled ? ANTIGRAVITY_EXCLUDE_PATTERNS : [])
     ].filter((p, idx, arr) => arr.indexOf(p) === idx);
     const nextExclude = upsertExcludeBlock(prevExclude, patterns);
     if (nextExclude !== prevExclude) {
@@ -874,6 +1037,31 @@ export function initBurnoff(options = {}) {
         atomicWriteFileSync(excludePath, nextExclude, { encoding: 'utf8' });
       }
     }
+  }
+
+  if (refusedFiles.length > 0) {
+    const message = refusedFiles.map((r) => r.message).join(' ');
+    return {
+      ok: false,
+      error: 'SETTINGS_PARSE_REFUSED',
+      message,
+      dryRun,
+      cwd,
+      clients,
+      global: isGlobal,
+      settingsPath,
+      statusLineWired,
+      antigravityHooksPath,
+      shimPath: shimPath || agShimPath,
+      ephemeralNpx,
+      refusedFiles,
+      backups,
+      warnings,
+      excludePath,
+      excludeUpdated,
+      hooks,
+      antigravityHooks
+    };
   }
 
   return {
@@ -887,6 +1075,7 @@ export function initBurnoff(options = {}) {
     antigravityHooksPath,
     shimPath: shimPath || agShimPath,
     ephemeralNpx,
+    backups,
     warnings,
     excludePath,
     excludeUpdated,
@@ -909,70 +1098,96 @@ export function uninstallBurnoff(options = {}) {
   const uninstallClaude = clients.includes('claude');
   const uninstallAntigravity = clients.includes('antigravity');
 
+  const manifestPath = getCreatedSettingsManifestPath({ cwd, homeDir, isGlobal });
+  const explicitMultiClient = ['both', 'all'].includes(String(options.client || '').trim().toLowerCase());
+  const backups = [];
+  const refusedFiles = [];
+
   const settingsPath = isGlobal
     ? path.join(homeDir, '.claude', 'settings.json')
     : path.join(cwd, '.claude', 'settings.local.json');
   let removedSettings = false;
   let updatedSettings = false;
+  let claudeRefused = false;
 
   if (uninstallClaude) {
-    const shimPath = isGlobal
-      ? path.join(homeDir, '.claude', 'burnoff-hook-shim.mjs')
-      : path.join(cwd, '.claude', 'burnoff-hook-shim.mjs');
-    if (fs.existsSync(shimPath) && !dryRun) {
-      try {
-        fs.unlinkSync(shimPath);
-      } catch (err) {
-        void err; // ignore: shim unlink best-effort
-      }
-    }
-
-    if (fs.existsSync(settingsPath)) {
-      const current = readJsonObjectSafe(settingsPath);
-      const nextHooks =
-        current.hooks && typeof current.hooks === 'object' && !Array.isArray(current.hooks)
-          ? { ...current.hooks }
-          : {};
-
-      for (const evt of MANAGED_CLAUDE_HOOK_EVENTS) {
-        if (nextHooks[evt]) {
-          const kept = filterOutBurnoffMatcherGroups(nextHooks[evt]);
-          if (kept.length > 0) nextHooks[evt] = kept;
-          else delete nextHooks[evt];
+    const readRes = readSettingsFile(settingsPath);
+    const shapeError =
+      readRes.status === 'ok' ? validateManagedHooksShape(readRes.data, MANAGED_CLAUDE_HOOK_EVENTS) : null;
+    if (
+      readRes.status === 'unparseable' ||
+      readRes.status === 'not-object' ||
+      readRes.status === 'jsonc-readonly' ||
+      shapeError
+    ) {
+      claudeRefused = true;
+      const msg = formatSettingsRefusal(settingsPath, readRes, shapeError, isGlobal);
+      refusedFiles.push({ path: settingsPath, status: shapeError ? 'invalid-hooks' : readRes.status, message: msg });
+    } else {
+      const shimPath = isGlobal
+        ? path.join(homeDir, '.claude', 'burnoff-hook-shim.mjs')
+        : path.join(cwd, '.claude', 'burnoff-hook-shim.mjs');
+      if (fs.existsSync(shimPath) && !dryRun) {
+        try {
+          fs.unlinkSync(shimPath);
+        } catch (err) {
+          void err; // ignore: shim unlink best-effort
         }
       }
 
-      const nextSettings = { ...current };
-      if (Object.keys(nextHooks).length > 0) {
-        nextSettings.hooks = nextHooks;
-      } else {
-        delete nextSettings.hooks;
-      }
-      if (
-        nextSettings.statusLine &&
-        typeof nextSettings.statusLine === 'object' &&
-        isBurnoffCommand(nextSettings.statusLine.command)
-      ) {
-        delete nextSettings.statusLine;
-      }
+      if (readRes.status === 'ok') {
+        const current = readRes.data;
+        const nextHooks = isPlainObject(current.hooks) ? { ...current.hooks } : {};
 
-      if (Object.keys(nextSettings).length === 0) {
-        removedSettings = true;
-        if (!dryRun) {
-          fs.unlinkSync(settingsPath);
-          const claudeDir = path.dirname(settingsPath);
-          try {
-            if (!isGlobal && fs.existsSync(claudeDir) && fs.readdirSync(claudeDir).length === 0) {
-              fs.rmdirSync(claudeDir);
-            }
-          } catch (err) {
-            void err; // ignore: non-empty or locked .claude directory left intact
+        for (const evt of MANAGED_CLAUDE_HOOK_EVENTS) {
+          if (nextHooks[evt]) {
+            const kept = filterOutBurnoffMatcherGroups(nextHooks[evt]);
+            if (kept.length > 0) nextHooks[evt] = kept;
+            else delete nextHooks[evt];
           }
         }
-      } else {
-        updatedSettings = true;
-        if (!dryRun) {
-          atomicWriteJsonSync(settingsPath, nextSettings);
+
+        const nextSettings = { ...current };
+        if (Object.keys(nextHooks).length > 0) {
+          nextSettings.hooks = nextHooks;
+        } else {
+          delete nextSettings.hooks;
+        }
+        if (
+          nextSettings.statusLine &&
+          typeof nextSettings.statusLine === 'object' &&
+          isBurnoffCommand(nextSettings.statusLine.command)
+        ) {
+          delete nextSettings.statusLine;
+        }
+
+        const canUnlink =
+          Object.keys(nextSettings).length === 0 &&
+          isSettingsCreatedByBurnoff(manifestPath, settingsPath);
+
+        if (canUnlink) {
+          removedSettings = true;
+          if (!dryRun) {
+            fs.unlinkSync(settingsPath);
+            clearSettingsCreatedByBurnoff(manifestPath, settingsPath, dryRun);
+            const claudeDir = path.dirname(settingsPath);
+            try {
+              if (!isGlobal && fs.existsSync(claudeDir) && fs.readdirSync(claudeDir).length === 0) {
+                fs.rmdirSync(claudeDir);
+              }
+            } catch (err) {
+              void err; // ignore: non-empty or locked .claude directory left intact
+            }
+          }
+        } else {
+          const changed = JSON.stringify(nextSettings) !== JSON.stringify(current);
+          if (changed) {
+            updatedSettings = true;
+            backups.push(backupSettingsFile(settingsPath, readRes.raw, dryRun));
+            if (!dryRun) {
+              atomicWriteJsonSync(settingsPath, nextSettings);
+            }
+          }
         }
       }
     }
@@ -984,58 +1199,73 @@ export function uninstallBurnoff(options = {}) {
   let removedAntigravityHooks = false;
   let updatedAntigravityHooks = false;
 
-  if (uninstallAntigravity) {
-    const wsHash = computeAntigravityWorkspaceHash(cwd);
-    const agShimPaths = [
-      path.join(cwd, '.burnoff', 'hook-shim.mjs'),
-      path.join(homeDir, '.burnoff', 'bin', 'hook-shim.mjs'),
-      path.join(os.tmpdir(), 'burnoff', 'bin', `${wsHash}-hook-shim.mjs`)
-    ];
-    if (isGlobal) {
-      agShimPaths.push(path.join(os.tmpdir(), 'burnoff', 'bin', 'hook-shim.mjs'));
-    }
-    if (process.platform === 'win32') {
-      const pubRoot = process.env.PUBLIC || 'C:\\Users\\Public';
-      agShimPaths.push(
-        path.join(pubRoot, '.burnoff', 'bin', isGlobal ? 'hook-shim.mjs' : `${wsHash}-hook-shim.mjs`)
-      );
+  if (uninstallAntigravity && (!claudeRefused || explicitMultiClient || !options.client)) {
+    const readAg = readSettingsFile(antigravityHooksPath);
+    if (
+      readAg.status === 'unparseable' ||
+      readAg.status === 'not-object' ||
+      readAg.status === 'jsonc-readonly'
+    ) {
+      const msg = formatSettingsRefusal(antigravityHooksPath, readAg, null, isGlobal);
+      refusedFiles.push({ path: antigravityHooksPath, status: readAg.status, message: msg });
     } else {
-      agShimPaths.push(
-        path.posix.join('/tmp', 'burnoff', 'bin', isGlobal ? 'hook-shim.mjs' : `${wsHash}-hook-shim.mjs`)
-      );
-    }
-    for (const agShimPath of agShimPaths) {
-      if (fs.existsSync(agShimPath) && !dryRun) {
-        try {
-          fs.unlinkSync(agShimPath);
-        } catch (err) {
-          void err; // ignore: Antigravity shim unlink best-effort
+      const wsHash = computeAntigravityWorkspaceHash(cwd);
+      const agShimPaths = [
+        path.join(cwd, '.burnoff', 'hook-shim.mjs'),
+        path.join(homeDir, '.burnoff', 'bin', 'hook-shim.mjs'),
+        path.join(os.tmpdir(), 'burnoff', 'bin', `${wsHash}-hook-shim.mjs`)
+      ];
+      if (isGlobal) {
+        agShimPaths.push(path.join(os.tmpdir(), 'burnoff', 'bin', 'hook-shim.mjs'));
+      }
+      if (process.platform === 'win32') {
+        const pubRoot = process.env.PUBLIC || 'C:\\Users\\Public';
+        agShimPaths.push(
+          path.join(pubRoot, '.burnoff', 'bin', isGlobal ? 'hook-shim.mjs' : `${wsHash}-hook-shim.mjs`)
+        );
+      } else {
+        agShimPaths.push(
+          path.posix.join('/tmp', 'burnoff', 'bin', isGlobal ? 'hook-shim.mjs' : `${wsHash}-hook-shim.mjs`)
+        );
+      }
+      for (const agShimPath of agShimPaths) {
+        if (fs.existsSync(agShimPath) && !dryRun) {
+          try {
+            fs.unlinkSync(agShimPath);
+          } catch (err) {
+            void err; // ignore: Antigravity shim unlink best-effort
+          }
         }
       }
-    }
 
-    if (fs.existsSync(antigravityHooksPath)) {
-      const currentAg = readJsonObjectSafe(antigravityHooksPath);
-      if (Object.prototype.hasOwnProperty.call(currentAg, 'burnoff')) {
-        const nextAg = { ...currentAg };
-        delete nextAg.burnoff;
-        if (Object.keys(nextAg).length === 0) {
-          removedAntigravityHooks = true;
-          if (!dryRun) {
-            fs.unlinkSync(antigravityHooksPath);
-            const agDir = path.dirname(antigravityHooksPath);
-            try {
-              if (!isGlobal && fs.existsSync(agDir) && fs.readdirSync(agDir).length === 0) {
-                fs.rmdirSync(agDir);
+      if (readAg.status === 'ok') {
+        const currentAg = readAg.data;
+        if (Object.prototype.hasOwnProperty.call(currentAg, 'burnoff')) {
+          const nextAg = { ...currentAg };
+          delete nextAg.burnoff;
+          const canUnlinkAg =
+            Object.keys(nextAg).length === 0 &&
+            isSettingsCreatedByBurnoff(manifestPath, antigravityHooksPath);
+          if (canUnlinkAg) {
+            removedAntigravityHooks = true;
+            if (!dryRun) {
+              fs.unlinkSync(antigravityHooksPath);
+              clearSettingsCreatedByBurnoff(manifestPath, antigravityHooksPath, dryRun);
+              const agDir = path.dirname(antigravityHooksPath);
+              try {
+                if (!isGlobal && fs.existsSync(agDir) && fs.readdirSync(agDir).length === 0) {
+                  fs.rmdirSync(agDir);
+                }
+              } catch (err) {
+                void err; // ignore: non-empty or locked .agents directory left intact
               }
-            } catch (err) {
-              void err; // ignore: non-empty or locked .agents directory left intact
             }
-          }
-        } else {
-          updatedAntigravityHooks = true;
-          if (!dryRun) {
-            atomicWriteJsonSync(antigravityHooksPath, nextAg);
+          } else {
+            updatedAntigravityHooks = true;
+            backups.push(backupSettingsFile(antigravityHooksPath, readAg.raw, dryRun));
+            if (!dryRun) {
+              atomicWriteJsonSync(antigravityHooksPath, nextAg);
+            }
           }
         }
       }
@@ -1044,7 +1274,7 @@ export function uninstallBurnoff(options = {}) {
 
   let excludePath = null;
   let excludeUpdated = false;
-  const gitDir = isGlobal ? null : resolveGitDir(cwd);
+  const gitDir = isGlobal || refusedFiles.length > 0 ? null : resolveGitDir(cwd);
   if (gitDir) {
     excludePath = path.join(gitDir, 'info', 'exclude');
     if (fs.existsSync(excludePath)) {
@@ -1059,6 +1289,28 @@ export function uninstallBurnoff(options = {}) {
     }
   }
 
+  if (refusedFiles.length > 0) {
+    return {
+      ok: false,
+      error: 'SETTINGS_PARSE_REFUSED',
+      message: refusedFiles.map((r) => r.message).join(' '),
+      dryRun,
+      cwd,
+      clients,
+      global: isGlobal,
+      settingsPath,
+      removedSettings,
+      updatedSettings,
+      antigravityHooksPath,
+      removedAntigravityHooks,
+      updatedAntigravityHooks,
+      refusedFiles,
+      backups,
+      excludePath,
+      excludeUpdated
+    };
+  }
+
   return {
     ok: true,
     dryRun,
@@ -1071,6 +1323,7 @@ export function uninstallBurnoff(options = {}) {
     antigravityHooksPath,
     removedAntigravityHooks,
     updatedAntigravityHooks,
+    backups,
     excludePath,
     excludeUpdated
   };

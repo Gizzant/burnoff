@@ -174,6 +174,9 @@ async function handleInit(flags, io) {
     }
     io.stdout.write(
       `Burnoff hooks ${res.dryRun ? '[DRY RUN] ' : ''}installed in ${targets.join(' and ')}\n` +
+        (Array.isArray(res.backups) && res.backups.length > 0
+          ? res.backups.map((b) => `  backup: ${b}\n`).join('')
+          : '') +
         (res.statusLineWired ? '  statusLine: wired (burnoff-statusline.mjs)\n' : '') +
         (res.excludePath ? `  git exclude: ${res.excludePath}\n` : '') +
         (Array.isArray(res.warnings) && res.warnings.length > 0
@@ -193,6 +196,14 @@ async function handleUninstall(flags, io) {
     global: Boolean(flags.global),
     dryRun: Boolean(flags['dry-run'])
   });
+  if (!res.ok) {
+    if (flags.json) {
+      io.stdout.write(JSON.stringify(res, null, 2) + '\n');
+    } else {
+      io.stderr.write(`Burnoff uninstall error: ${res.message || res.error || 'failed'}\n`);
+    }
+    return 1;
+  }
   if (flags.json) {
     io.stdout.write(JSON.stringify(res, null, 2) + '\n');
   } else {
@@ -202,7 +213,10 @@ async function handleUninstall(flags, io) {
       targets.push(res.antigravityHooksPath);
     }
     io.stdout.write(
-      `Burnoff hooks ${res.dryRun ? '[DRY RUN] ' : ''}removed from ${targets.join(' and ')}\n`
+      `Burnoff hooks ${res.dryRun ? '[DRY RUN] ' : ''}removed from ${targets.join(' and ')}\n` +
+        (Array.isArray(res.backups) && res.backups.length > 0
+          ? res.backups.map((b) => `  backup: ${b}\n`).join('')
+          : '')
     );
   }
   return 0;
