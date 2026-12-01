@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "total": 359,
+  "rules": {
+    "complexity": 162,
+    "max-lines": 22,
+    "max-lines-per-function": 112,
+    "no-constant-binary-expression": 1,
+    "no-control-regex": 1,
+    "no-extra-boolean-cast": 1,
+    "no-regex-spaces": 1,
+    "no-unused-vars": 16,
+    "no-useless-assignment": 41,
+    "no-useless-escape": 2
+  }
+}
