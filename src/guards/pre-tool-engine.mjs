@@ -19,13 +19,9 @@ import { normalizeShellCommandInput } from './shell-walker.mjs';
 import {
   SUBAGENT_TOOL_REGEX,
   acquireScopeLock,
-  evaluateDet04ConsecutiveFailures,
-  evaluateDet05SubagentFanout,
-  evaluateSubagentModelInheritance,
   extractModuleDir,
   normalizeScopePath,
   readBreakerStateSnapshot,
-  recordSubagentSpawnAtomicSync,
   updateBreakerStateAtomicSync
 } from './loop-breaker.mjs';
 import {
@@ -39,14 +35,7 @@ import {
   updateReadSnapStoreAtomicSync
 } from './read-clamp.mjs';
 import { consumeMatchingAskSnoozeAtomicSync, getWorkspacePauseStatus, matchesSnoozeEntry } from './snooze.mjs';
-import {
-  PHASE5_DEFAULTS,
-  evaluateDet07CommandOutputGuard,
-  evaluateDet08EditIntegrityGuard,
-  evaluateDet09EditThrash,
-  evaluateDet10FullFileRewriteGuard,
-  isVerificationShellCommand
-} from './phase5-detectors.mjs';
+import { isVerificationShellCommand } from './phase5-detectors.mjs';
 import { evaluatePrefixIntegrity, readLatestTranscriptTailMeta, resolveObservedTtlTier } from './prefix-guard.mjs';
 import { effortChangePreservesCache, resolveEffortLevel } from '../config/effort.mjs';
 import {
@@ -310,59 +299,6 @@ function buildPreToolContext(event, options, client, adapter, canonical, finaliz
     };
   };
 
-  const handlePhase5Verdict = (verdict, snoozeTarget, ledgerCategory) => {
-    if (!verdict || !verdict.triggered) return null;
-    if (verdict.decision === 'allow') {
-      state.advisoryNotice = appendAdvisory(state.advisoryNotice, verdict);
-      return null;
-    }
-    if (verdict.decision === 'ask') {
-      const evaluated = evaluateAskWithSnooze(verdict, snoozeTarget);
-      if (evaluated.snoozed) {
-        return evaluated.response;
-      }
-      if (canRecordLedger) {
-        recordSavingsReceipt(
-          {
-            sessionId,
-            cwd: baseCwd,
-            category: ledgerCategory,
-            detectorId: verdict.detectorId,
-            ring0Violation: false,
-            modelId,
-            savedTokens: 0,
-            savedUSD: 0,
-            detail: verdict.reason
-          },
-          cwdOptions
-        );
-      }
-      return evaluated.response;
-    }
-    if (canRecordLedger) {
-      recordSavingsReceipt(
-        {
-          sessionId,
-          cwd: baseCwd,
-          category: ledgerCategory,
-          detectorId: verdict.detectorId,
-          ring0Violation: false,
-          modelId,
-          savedTokens: 0,
-          savedUSD: 0,
-          detail: verdict.reason
-        },
-        cwdOptions
-      );
-    }
-    return finalize({
-      exitCode: 2,
-      stdout: '',
-      stderr: verdict.reason,
-      verdict
-    });
-  };
-
   return {
     event,
     options,
@@ -397,266 +333,8 @@ function buildPreToolContext(event, options, client, adapter, canonical, finaliz
     strictScopeLockDeny,
     state,
     evaluateAskWithSnooze,
-    appendAdvisory,
-    handlePhase5Verdict
+    appendAdvisory
   };
-}
-
-function evaluateLoopAndEditGuards(ctx) {
-  const {
-    event,
-    options,
-    client,
-    canonical,
-    finalize,
-    toolName,
-    sessionId,
-    cwdOptions,
-    baseCwd,
-    policy,
-    guardsCfg,
-    shouldPersistState,
-    canRecordLedger,
-    priorSnap,
-    tIn,
-    command,
-    rawPath,
-    modelId,
-    explicitEventModel,
-    guardMode,
-    flightMode,
-    evaluateAskWithSnooze,
-    appendAdvisory,
-    handlePhase5Verdict,
-    state
-  } = ctx;
-
-  // 5. DET-04: Consecutive Failure Loop Breaker
-  if (guardsCfg.det04Enabled !== false) {
-    const consecutiveFailures = Number(
-      event.consecutiveFailures ?? options.consecutiveFailures ?? priorSnap?.consecutiveFailures ?? 0
-    );
-    const det04 = evaluateDet04ConsecutiveFailures({
-      consecutiveFailures,
-      lastFailedToolKey: priorSnap?.lastFailedToolKey || null,
-      toolName,
-      command,
-      filePath: rawPath,
-      mode: guardMode,
-      flightMode,
-      maxConsecutiveFailures: options.maxConsecutiveFailures ?? guardsCfg.det04Threshold ?? 3
-    });
-    if (det04.triggered) {
-      if (det04.decision === 'ask') {
-        const evaluated = evaluateAskWithSnooze(det04, rawPath || command);
-        if (evaluated.snoozed) {
-          return evaluated.response;
-        }
-        if (canRecordLedger) {
-          recordSavingsReceipt(
-            {
-              sessionId,
-              cwd: baseCwd,
-              category: 'LOOP_TURN_PREVENTED',
-              detectorId: det04.detectorId,
-              ring0Violation: false,
-              modelId,
-              savedTokens: 0,
-              savedUSD: 0,
-              detail: det04.reason
-            },
-            cwdOptions
-          );
-        }
-        return evaluated.response;
-      }
-      if (canRecordLedger) {
-        recordSavingsReceipt(
-          {
-            sessionId,
-            cwd: baseCwd,
-            category: 'RING0_VIOLATION_BLOCKED',
-            detectorId: det04.detectorId,
-            ring0Violation: true,
-            modelId,
-            savedTokens: 0,
-            savedUSD: 0,
-            detail: det04.reason
-          },
-          cwdOptions
-        );
-      }
-      return finalize({
-        exitCode: 2,
-        stdout: '',
-        stderr: det04.reason,
-        verdict: det04
-      });
-    }
-  }
-
-  // 5b. DET-05: Subagent Fan-Out & Prompt-Bloat Guard
-  if (guardsCfg.subagentFanoutEnabled !== false && SUBAGENT_TOOL_REGEX.test(toolName)) {
-    const subagentPromptText = String(tIn.prompt || tIn.Prompt || tIn.instructions || tIn.description || '');
-    const subagentType = String(
-      tIn.subagent_type || tIn.subagentType || tIn.TypeName || tIn.typeName || tIn.Role || tIn.role || ''
-    );
-    const burstWindowSec = Number(options.subagentBurstWindowSec ?? guardsCfg.subagentBurstWindowSec ?? 60);
-    const nowSubagentMs = options.nowMs ?? Date.now();
-    const det05 = evaluateDet05SubagentFanout({
-      model: explicitEventModel || priorSnap?.lastModel || '',
-      toolName,
-      subagentType,
-      promptText: subagentPromptText,
-      recentSpawnTimestampsMs:
-        event.recentSpawnTimestampsMs ?? options.recentSpawnTimestampsMs ?? priorSnap?.subagentSpawnTimestampsMs ?? [],
-      recentSpawns: event.recentSpawns ?? options.recentSpawns ?? priorSnap?.recentSpawns ?? [],
-      maxBurstCount: options.subagentMaxBurstCount ?? guardsCfg.subagentMaxBurstCount ?? 4,
-      openaiMaxBurstCount: options.openaiMaxBurstCount ?? guardsCfg.openaiMaxBurstCount ?? 2,
-      burstWindowSec,
-      maxPromptChars: options.subagentMaxPromptChars ?? guardsCfg.subagentMaxPromptChars ?? 8000,
-      prefixCheckEnabled: options.subagentPrefixCheckEnabled ?? guardsCfg.subagentPrefixCheckEnabled ?? true,
-      minSharedPrefixChars: options.subagentPrefixMinSharedChars ?? guardsCfg.subagentPrefixMinSharedChars ?? 64,
-      action: options.subagentFanoutAction ?? guardsCfg.subagentFanoutAction ?? 'advisory',
-      nowMs: nowSubagentMs
-    });
-
-    if (det05.triggered && det05.decision === 'deny') {
-      if (canRecordLedger) {
-        recordSavingsReceipt(
-          {
-            sessionId,
-            cwd: baseCwd,
-            category: 'SUBAGENT_FANOUT_BLOCKED',
-            detectorId: det05.detectorId,
-            ring0Violation: false,
-            modelId,
-            savedTokens: 0,
-            savedUSD: 0,
-            detail: det05.reason
-          },
-          cwdOptions
-        );
-      }
-      return finalize({
-        exitCode: 2,
-        stdout: '',
-        stderr: det05.reason,
-        verdict: det05
-      });
-    }
-
-    if (shouldPersistState) {
-      recordSubagentSpawnAtomicSync(
-        sessionId,
-        { nowMs: nowSubagentMs, burstWindowSec, promptText: subagentPromptText, subagentType },
-        cwdOptions
-      );
-    }
-
-    if (det05.triggered) {
-      state.advisoryNotice = appendAdvisory(state.advisoryNotice, det05);
-    }
-
-    const subagentInherit = evaluateSubagentModelInheritance({
-      toolName,
-      rawToolName: canonical.rawToolName || event.rawToolName || '',
-      client: client || canonical.client || event.client || '',
-      parentModel: explicitEventModel || priorSnap?.lastModel || '',
-      childModel: String(tIn.Model ?? tIn.model ?? ''),
-      subagentRole: String(tIn.Role || tIn.role || tIn.TypeName || tIn.typeName || subagentType || '')
-    });
-    if (subagentInherit.triggered) {
-      state.advisoryNotice = appendAdvisory(state.advisoryNotice, subagentInherit);
-    }
-  }
-
-  // 5c. DET-07: Bash Stdout-Flood & Read-Clamp Bypass Guard
-  if (guardsCfg.det07Enabled !== false && SHELL_TOOL_REGEX.test(toolName) && command) {
-    const det07 = evaluateDet07CommandOutputGuard({
-      toolName,
-      command,
-      cwd: baseCwd,
-      mode: guardMode,
-      flightMode,
-      action: options.det07Action ?? guardsCfg.det07Action ?? PHASE5_DEFAULTS.det07Action,
-      maxBytes:
-        options.det07ReadBypassMaxBytes ??
-        guardsCfg.det07ReadBypassMaxBytes ??
-        policy.readClamp?.maxBytes ??
-        PHASE5_DEFAULTS.det07ReadBypassMaxBytes,
-      maxLines:
-        options.det07ReadBypassMaxLines ??
-        guardsCfg.det07ReadBypassMaxLines ??
-        policy.readClamp?.maxLines ??
-        PHASE5_DEFAULTS.det07ReadBypassMaxLines,
-      neverClampExt: policy.readClamp?.neverClampExt ?? [],
-      neverClampCodeOffCliff: policy.readClamp?.neverClampCodeOffCliff ?? true
-    });
-    const det07Response = handlePhase5Verdict(det07, command, 'STDOUT_FLOOD_GUARDED');
-    if (det07Response) return det07Response;
-  }
-
-  // 5d. DET-08: Edit-Time Test-Weakening & Empty-Catch Guard (runs before DET-20 lock)
-  if (guardsCfg.det08Enabled !== false && EDIT_WRITE_SCOPE_LOCK_REGEX.test(toolName) && rawPath) {
-    const det08 = evaluateDet08EditIntegrityGuard({
-      toolName,
-      filePath: rawPath,
-      toolInput: tIn,
-      cwd: baseCwd,
-      mode: guardMode,
-      flightMode,
-      action: options.det08Action ?? guardsCfg.det08Action ?? PHASE5_DEFAULTS.det08Action,
-      checkTestSkip: options.det08CheckTestSkip ?? guardsCfg.det08CheckTestSkip ?? PHASE5_DEFAULTS.det08CheckTestSkip,
-      checkEmptyCatch:
-        options.det08CheckEmptyCatch ?? guardsCfg.det08CheckEmptyCatch ?? PHASE5_DEFAULTS.det08CheckEmptyCatch,
-      checkAssertionDrop:
-        options.det08CheckAssertionDrop ?? guardsCfg.det08CheckAssertionDrop ?? PHASE5_DEFAULTS.det08CheckAssertionDrop,
-      assertionDropAction:
-        options.det08AssertionDropAction ??
-        guardsCfg.det08AssertionDropAction ??
-        PHASE5_DEFAULTS.det08AssertionDropAction
-    });
-    const det08Response = handlePhase5Verdict(det08, rawPath, 'EDIT_INTEGRITY_GUARDED');
-    if (det08Response) return det08Response;
-  }
-
-  // 5d-2. DET-10: Full-File Rewrite / Regurgitation Guard
-  if (guardsCfg.det10Enabled !== false && /^(?:Write|write_file|write_to_file)$/i.test(toolName) && rawPath) {
-    const det10 = evaluateDet10FullFileRewriteGuard({
-      toolName,
-      filePath: rawPath,
-      toolInput: tIn,
-      cwd: baseCwd,
-      mode: guardMode,
-      flightMode,
-      action:
-        options.det10Action ?? guardsCfg.fullFileRewriteAction ?? guardsCfg.det10Action ?? PHASE5_DEFAULTS.det10Action
-    });
-    const det10Response = handlePhase5Verdict(det10, rawPath, 'FULL_FILE_REWRITE_GUARDED');
-    if (det10Response) return det10Response;
-  }
-
-  // 5e. DET-09: Same-File Rapid Edit-Thrash Breaker (runs before DET-20 lock)
-  if (guardsCfg.det09Enabled !== false && EDIT_WRITE_SCOPE_LOCK_REGEX.test(toolName) && rawPath) {
-    const det09 = evaluateDet09EditThrash({
-      toolName,
-      filePath: rawPath,
-      cwd: baseCwd,
-      editThrashHistory: event.editThrashHistory ?? options.editThrashHistory ?? priorSnap?.editThrashHistory ?? {},
-      maxEditsPerFile:
-        options.det09MaxEditsPerFile ?? guardsCfg.det09MaxEditsPerFile ?? PHASE5_DEFAULTS.det09MaxEditsPerFile,
-      windowSec: options.det09WindowSec ?? guardsCfg.det09WindowSec ?? PHASE5_DEFAULTS.det09WindowSec,
-      mode: guardMode,
-      flightMode,
-      action: options.det09Action ?? guardsCfg.det09Action ?? PHASE5_DEFAULTS.det09Action,
-      nowMs: options.nowMs ?? Date.now()
-    });
-    const det09Response = handlePhase5Verdict(det09, rawPath, 'EDIT_THRASH_GUARDED');
-    if (det09Response) return det09Response;
-  }
-
-  return null;
 }
 
 function evaluateRuntimeTelemetryAndHabitGuards(ctx) {
@@ -1766,8 +1444,7 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
 
   const ctx = buildPreToolContext(event, options, client, adapter, canonical, finalize);
   return (
-    runPreToolRules(ctx, { stages: ['hard_safety'] }) ||
-    evaluateLoopAndEditGuards(ctx) ||
+    runPreToolRules(ctx, { stages: ['hard_safety', 'loop_and_edit'] }) ||
     evaluateRuntimeTelemetryAndHabitGuards(ctx) ||
     evaluateBoundedReadAndIntervalCache(ctx) ||
     finalizePreToolScopeLockAndAllow(ctx)

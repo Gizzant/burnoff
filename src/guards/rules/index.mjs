@@ -9,6 +9,12 @@ import det01Destructive from './det-01-destructive.mjs';
 import det02Secrets from './det-02-secrets.mjs';
 import boSec09SelfTranscript from './bo-sec-09-self-transcript.mjs';
 import det03ProtectedFiles from './det-03-protected-files.mjs';
+import det04RetryLoop from './det-04-retry-loop.mjs';
+import det05SubagentFanout from './det-05-subagent-fanout.mjs';
+import det07StdoutFlood from './det-07-stdout-flood.mjs';
+import det08TestIntegrity from './det-08-test-integrity.mjs';
+import det10FullRewrite from './det-10-full-rewrite.mjs';
+import det09EditThrash from './det-09-edit-thrash.mjs';
 
 export const PRE_TOOL_STAGE_ORDER = Object.freeze([
   'hard_safety',
@@ -30,7 +36,13 @@ export const PRE_TOOL_RULES = Object.freeze([
   det01Destructive,
   det02Secrets,
   boSec09SelfTranscript,
-  det03ProtectedFiles
+  det03ProtectedFiles,
+  det04RetryLoop,
+  det05SubagentFanout,
+  det07StdoutFlood,
+  det08TestIntegrity,
+  det10FullRewrite,
+  det09EditThrash
 ]);
 
 /**
