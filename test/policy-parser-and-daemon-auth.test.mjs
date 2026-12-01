@@ -158,7 +158,7 @@ test('Phase 2.4: BurnoffDaemon enforces authToken, normalizes Antigravity file:/
   }
 });
 
-test('Phase 2.5 & 2.6: subagents do not contaminate parent lastModel/BO-MOD-02, CLI help lists proxy, and proxy --once uses parseArgs', async () => {
+test('subagents do not contaminate parent lastModel/BO-MOD-02, CLI help omits proxy, and burnoff proxy is rejected', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-subagent-model-'));
   try {
     const fileA = path.join(tmpDir, 'a.mjs');
@@ -209,7 +209,7 @@ test('Phase 2.5 & 2.6: subagents do not contaminate parent lastModel/BO-MOD-02, 
     );
     assert.equal(pingPong, false);
 
-    // CLI help omits removed proxy command, and `burnoff proxy` points to packages/burnoff-proxy
+    // CLI help omits proxy, and removed `burnoff proxy` fails as unknown command
     const helpIo = makeIoCapture();
     const helpCode = await runCli(['--help'], helpIo);
     assert.equal(helpCode, 0);
@@ -218,7 +218,7 @@ test('Phase 2.5 & 2.6: subagents do not contaminate parent lastModel/BO-MOD-02, 
     const proxyIo = makeIoCapture();
     const proxyCode = await runCli(['proxy'], proxyIo);
     assert.equal(proxyCode, 1);
-    assert.match(proxyIo.read().stderr, /packages\/burnoff-proxy/);
+    assert.match(proxyIo.read().stderr, /Unknown command "proxy"/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -72,5 +72,125 @@ export default [
     rules: {
       'max-lines-per-function': ['error', { max: 150, skipBlankLines: true, skipComments: true }]
     }
+  },
+  {
+    files: ['src/config/**/*.mjs'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '**/storage/**',
+                '../storage/*',
+                '../../storage/*',
+                '**/guards/**',
+                '../guards/*',
+                '../../guards/*',
+                '**/ipc/**',
+                '../ipc/*',
+                '../../ipc/*',
+                '**/cli/**',
+                '../cli/*',
+                '../../cli/*',
+                '**/ci/**',
+                '../ci/*',
+                '../../ci/*',
+                '**/hooks/**',
+                '../hooks/*',
+                '../../hooks/*',
+                '**/bin/**',
+                '../bin/*',
+                '../../bin/*'
+              ],
+              message:
+                'Layer violation: src/config may only import within src/config, src/types.mjs, or Node built-ins.'
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    files: ['src/storage/**/*.mjs'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '**/guards/**',
+                '../guards/*',
+                '../../guards/*',
+                '**/ipc/**',
+                '../ipc/*',
+                '../../ipc/*',
+                '**/cli/**',
+                '../cli/*',
+                '../../cli/*',
+                '**/ci/**',
+                '../ci/*',
+                '../../ci/*',
+                '**/hooks/**',
+                '../hooks/*',
+                '../../hooks/*',
+                '**/bin/**',
+                '../bin/*',
+                '../../bin/*'
+              ],
+              message:
+                'Layer violation: src/storage may only import within src/storage, src/config, src/types.mjs, or Node built-ins.'
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    files: ['src/guards/**/*.mjs'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '**/cli/**',
+                '../cli/*',
+                '../../cli/*',
+                '**/ci/**',
+                '../ci/*',
+                '../../ci/*',
+                '**/ipc/**',
+                '../ipc/*',
+                '../../ipc/*',
+                '**/bin/**',
+                '../bin/*',
+                '../../bin/*'
+              ],
+              message: 'Layer violation: src/guards cannot import from cli, ci, ipc, or bin.'
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    files: ['src/cli/**/*.mjs', 'src/ci/**/*.mjs'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/bin/**', '../bin/*', '../../bin/*', '../../../bin/*'],
+              message: 'Layer violation: src/cli and src/ci cannot import from bin/.'
+            }
+          ]
+        }
+      ]
+    }
   }
 ];

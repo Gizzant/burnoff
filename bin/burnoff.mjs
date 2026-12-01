@@ -1022,9 +1022,6 @@ export async function runCli(argv = process.argv.slice(2), io = { stdout: proces
       return handleSearch(positionals, flags, io);
     case 'daemon':
       return handleDaemon(positionals, flags, io);
-    case 'proxy':
-      io.stderr.write('burnoff proxy has moved to packages/burnoff-proxy/ (standalone MIT package).\n');
-      return 1;
     default:
       io.stderr.write(`Unknown command "${cmd}". Run "burnoff --help" for usage.\n`);
       return 1;

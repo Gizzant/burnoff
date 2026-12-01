@@ -95,7 +95,7 @@ Hooks run locally with a **warm workspace IPC daemon enabled by default** (`BURN
 ## Permanent MIT Core & Complete Local File Audit
 
 - **Permanent MIT Core & Zero-Telemetry Pledge:** Burnoff's core CLI, deterministic hooks (`DET-01`..`20`), inline CLI filters, OpenVSX companion (`packages/burnoff-ide/`), Turn-0 linter, and CI budget gate will remain **100% MIT-licensed forever** with **zero outbound runtime network requests** and **zero runtime npm dependencies**. Standalone local proxy lives in [`packages/burnoff-proxy/`](packages/burnoff-proxy/README.md).
-- **Security, Rules & Trust Docs:** See [`docs/RULES.md`](docs/RULES.md) (generated rule registry), [`SECURITY.md`](SECURITY.md), [`SPONSORS.md`](SPONSORS.md), and [`CONTRIBUTING.md`](CONTRIBUTING.md).
+- **Architecture, Security, Rules & Trust Docs:** See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/RULES.md`](docs/RULES.md) (generated rule registry), [`SECURITY.md`](SECURITY.md), [`SPONSORS.md`](SPONSORS.md), and [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 Every single file path read or written by Burnoff in production (`src/config/local-paths-manifest.mjs`):
 

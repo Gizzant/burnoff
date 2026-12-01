@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getHomeDir } from '../config/paths.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
-import { auditRulesFiles } from '../cli/startup-audit.mjs';
+import { auditRulesFiles } from './rules-hygiene.mjs';
 import { classifyLedgerBucket, LEDGER_BUCKETS, readLedgerEntries } from '../storage/ledger.mjs';
 import { appendFireLogEntry, classifyOpClass, sanitizeFireTarget } from '../storage/fire-log.mjs';
 import { readBreakerStateSnapshot, releaseScopeLock, updateBreakerStateAtomicSync } from './loop-breaker.mjs';

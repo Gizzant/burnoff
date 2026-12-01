@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getWorkspaceStateDir } from '../config/paths.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
-import { redactSecretsPure } from '../guards/credential-scrubber.mjs';
+import { redactSecretsPure } from '../config/credential-scrubber.mjs';
 import { atomicWriteFileSync } from './atomic-io.mjs';
 import { noteSuppressed } from './diagnostics.mjs';
 

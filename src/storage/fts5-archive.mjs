@@ -12,7 +12,7 @@ import { getHomeDir, getBurnoffCacheDir } from '../config/paths.mjs';
 import { detectLegacyFallbackDb, getDatabaseSyncClass, isSqliteUnavailable, openBurnoffDb } from './sqlite-client.mjs';
 import { recordInterventionSavings } from './ledger.mjs';
 import { noteSuppressed } from './diagnostics.mjs';
-import { redactSecretsPure } from '../guards/credential-scrubber.mjs';
+import { redactSecretsPure } from '../config/credential-scrubber.mjs';
 
 export const FTS5_COMPRESSOR_CONSTANTS = Object.freeze({
   MIN_LINES_TO_COMPRESS: 40,
