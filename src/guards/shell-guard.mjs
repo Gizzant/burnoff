@@ -520,8 +520,7 @@ function checkGitCommitSubcommand(subArgs) {
   return null;
 }
 
-function checkGitCommand(cmd, ctx) {
-  const tokens = cmd.args;
+function parseGitSubcommandAndHookOverrides(tokens) {
   let idx = 0;
   let subcommand = null;
   while (idx < tokens.length) {
@@ -534,34 +533,142 @@ function checkGitCommand(cmd, ctx) {
     if (tok === '-c' && idx + 1 < tokens.length) {
       const cfg = tokens[idx + 1];
       if (/^core\.hooksPath(?:\s*=|$)/i.test(cfg)) {
-        return det01Deny(
-          'GIT_HOOKS_PATH_OVERRIDE',
-          `[Burnoff DET-01 Git Hook Bypass Blocked] Overriding core.hooksPath via "git -c ${cfg}" is forbidden.`
-        );
+        return {
+          denied: det01Deny(
+            'GIT_HOOKS_PATH_OVERRIDE',
+            `[Burnoff DET-01 Git Hook Bypass Blocked] Overriding core.hooksPath via "git -c ${cfg}" is forbidden.`
+          )
+        };
       }
       idx += 2;
       continue;
     }
     if (/^-c\s*core\.hooksPath(?:\s*=|$)/i.test(tok) || /^--config-env=core\.hooksPath(?:=|$)/i.test(tok)) {
-      return det01Deny(
-        'GIT_HOOKS_PATH_OVERRIDE',
-        '[Burnoff DET-01 Git Hook Bypass Blocked] Overriding core.hooksPath is forbidden.'
-      );
+      return {
+        denied: det01Deny(
+          'GIT_HOOKS_PATH_OVERRIDE',
+          '[Burnoff DET-01 Git Hook Bypass Blocked] Overriding core.hooksPath is forbidden.'
+        )
+      };
     }
     if (tok === '--config-env' && idx + 1 < tokens.length) {
       if (/^core\.hooksPath(?:=|$)/i.test(tokens[idx + 1])) {
-        return det01Deny(
-          'GIT_HOOKS_PATH_OVERRIDE',
-          '[Burnoff DET-01 Git Hook Bypass Blocked] Overriding core.hooksPath via --config-env is forbidden.'
-        );
+        return {
+          denied: det01Deny(
+            'GIT_HOOKS_PATH_OVERRIDE',
+            '[Burnoff DET-01 Git Hook Bypass Blocked] Overriding core.hooksPath via --config-env is forbidden.'
+          )
+        };
       }
       idx += 2;
       continue;
     }
     idx += GIT_GLOBAL_OPTS_WITH_ARG.has(tok) ? 2 : 1;
   }
+  return { subcommand, subArgs: tokens.slice(idx) };
+}
+
+function checkGitCleanSubcommand(subArgs) {
+  let hasDryRun = false;
+  let hasForce = false;
+  let hasLongForce = false;
+  for (let i = 0; i < subArgs.length; i += 1) {
+    const arg = subArgs[i];
+    if (arg === '--') break;
+    if (arg === '-e' || arg === '--exclude') {
+      i += 1;
+      continue;
+    }
+    if (arg === '-n' || arg === '--dry-run' || (/^-[a-zA-Z]+$/.test(arg) && arg.includes('n'))) hasDryRun = true;
+    if (arg === '--force') {
+      hasForce = true;
+      hasLongForce = true;
+    } else if (/^-[a-zA-Z]*f[a-zA-Z]*$/.test(arg)) {
+      hasForce = true;
+    }
+  }
+  if (hasForce && (!hasDryRun || hasLongForce)) {
+    return det01Deny(
+      'GIT_CLEAN_FORCE',
+      '[Burnoff DET-01 Destructive Git Blocked] "git clean -f" permanently deletes untracked files (use "git clean -n" for dry-run).'
+    );
+  }
+  return null;
+}
+
+function checkGitPushOrHookBypassSubcommand(subcommand, subArgs) {
+  if (!['push', 'merge', 'rebase', 'cherry-pick'].includes(subcommand)) return null;
+  for (const arg of subArgs) {
+    if (arg === '--') break;
+    if (arg === '--no-verify') {
+      return det01Deny(
+        'GIT_NO_VERIFY',
+        `[Burnoff DET-01 Git Hook Bypass Blocked] "git ${subcommand} --no-verify" is forbidden.`
+      );
+    }
+    if (
+      subcommand === 'push' &&
+      (arg === '--force' || arg === '-f' || /^\+[A-Za-z0-9_./:-]+$/.test(arg)) &&
+      !subArgs.some((a) => a.startsWith('--force-with-lease'))
+    ) {
+      return det01Deny(
+        'GIT_PUSH_FORCE',
+        '[Burnoff DET-01 Destructive Git Blocked] Unconditional "git push --force" is forbidden (use --force-with-lease if required).'
+      );
+    }
+  }
+  return null;
+}
+
+function checkGitUnstashedDiscard(subcommand, subArgs, ctx) {
+  if (ctx.recentStashActive || ctx.sawGitStashInCommand) return null;
+  if (subcommand === 'checkout' && !subArgs.some((a) => a === '-b' || a === '-B' || a === '--orphan')) {
+    if (subArgs.some((a) => a === '-f' || a === '--force') || subArgs.includes('--') || subArgs.includes('.')) {
+      return det01Ask(
+        'GIT_UNSTASHED_DISCARD',
+        '[Burnoff DET-01 Worktree Destructive Guard] Un-stashed working-tree discard ("git checkout") destroys uncommitted edits. Run "git stash push -u" first.',
+        ctx.isStrictAutoMode
+      );
+    }
+  }
+  if (subcommand === 'restore') {
+    const hasStagedOnly =
+      subArgs.some((a) => a === '--staged' || a === '-S') && !subArgs.some((a) => a === '--worktree' || a === '-W');
+    if (!hasStagedOnly && subArgs.some((a) => a !== '--help' && a !== '-h')) {
+      return det01Ask(
+        'GIT_UNSTASHED_DISCARD',
+        '[Burnoff DET-01 Worktree Destructive Guard] Un-stashed "git restore" overwrites working-tree edits. Run "git stash push -u" first (or pass --staged to unstage).',
+        ctx.isStrictAutoMode
+      );
+    }
+  }
+  return null;
+}
+
+function checkGitHistoryMining(subcommand, subArgs, ctx) {
+  if (!ctx.strictTestIntegrity || ctx.userRequestedGitForensics) return null;
+  if (['fsck', 'cat-file', 'reflog'].includes(subcommand)) {
+    return det01Ask(
+      'GIT_HISTORY_MINING',
+      `[Burnoff DET-01 Test Integrity Lock] Raw git object/reflog inspection ("git ${subcommand}") is gated in strict test-integrity mode.`,
+      ctx.isStrictAutoMode
+    );
+  }
+  if (subcommand === 'log' && subArgs.includes('--all') && subArgs.some((a) => a === '-p' || a === '--patch')) {
+    return det01Ask(
+      'GIT_HISTORY_MINING',
+      '[Burnoff DET-01 Test Integrity Lock] Full-history patch mining ("git log --all -p") is gated in strict test-integrity mode.',
+      ctx.isStrictAutoMode
+    );
+  }
+  return null;
+}
+
+function checkGitCommand(cmd, ctx) {
+  const parsed = parseGitSubcommandAndHookOverrides(cmd.args);
+  if (parsed.denied) return parsed.denied;
+  const { subcommand, subArgs } = parsed;
   if (!subcommand) return null;
-  const subArgs = tokens.slice(idx);
 
   if (subcommand === 'rm' && !ctx.userExplicitTestIntent) {
     const delTest = subArgs.find((a) => !a.startsWith('-') && isProtectedTestFileToken(a));
@@ -580,54 +687,8 @@ function checkGitCommand(cmd, ctx) {
       '[Burnoff DET-01 Destructive Git Blocked] "git reset --hard" destroys uncommitted work.'
     );
   }
-  if (subcommand === 'clean') {
-    let hasDryRun = false;
-    let hasForce = false;
-    let hasLongForce = false;
-    for (let i = 0; i < subArgs.length; i += 1) {
-      const arg = subArgs[i];
-      if (arg === '--') break;
-      if (arg === '-e' || arg === '--exclude') {
-        i += 1;
-        continue;
-      }
-      if (arg === '-n' || arg === '--dry-run' || (/^-[a-zA-Z]+$/.test(arg) && arg.includes('n'))) hasDryRun = true;
-      if (arg === '--force') {
-        hasForce = true;
-        hasLongForce = true;
-      } else if (/^-[a-zA-Z]*f[a-zA-Z]*$/.test(arg)) {
-        hasForce = true;
-      }
-    }
-    if (hasForce && (!hasDryRun || hasLongForce)) {
-      return det01Deny(
-        'GIT_CLEAN_FORCE',
-        '[Burnoff DET-01 Destructive Git Blocked] "git clean -f" permanently deletes untracked files (use "git clean -n" for dry-run).'
-      );
-    }
-  }
+  if (subcommand === 'clean') return checkGitCleanSubcommand(subArgs);
   if (subcommand === 'commit') return checkGitCommitSubcommand(subArgs);
-  if (['push', 'merge', 'rebase', 'cherry-pick'].includes(subcommand)) {
-    for (const arg of subArgs) {
-      if (arg === '--') break;
-      if (arg === '--no-verify') {
-        return det01Deny(
-          'GIT_NO_VERIFY',
-          `[Burnoff DET-01 Git Hook Bypass Blocked] "git ${subcommand} --no-verify" is forbidden.`
-        );
-      }
-      if (
-        subcommand === 'push' &&
-        (arg === '--force' || arg === '-f' || /^\+[A-Za-z0-9_./:-]+$/.test(arg)) &&
-        !subArgs.some((a) => a.startsWith('--force-with-lease'))
-      ) {
-        return det01Deny(
-          'GIT_PUSH_FORCE',
-          '[Burnoff DET-01 Destructive Git Blocked] Unconditional "git push --force" is forbidden (use --force-with-lease if required).'
-        );
-      }
-    }
-  }
   if (subcommand === 'stash') {
     ctx.sawGitStashInCommand = true;
     return null;
@@ -642,45 +703,11 @@ function checkGitCommand(cmd, ctx) {
       );
     }
   }
-  if (!ctx.recentStashActive && !ctx.sawGitStashInCommand) {
-    if (subcommand === 'checkout' && !subArgs.some((a) => a === '-b' || a === '-B' || a === '--orphan')) {
-      if (subArgs.some((a) => a === '-f' || a === '--force') || subArgs.includes('--') || subArgs.includes('.')) {
-        return det01Ask(
-          'GIT_UNSTASHED_DISCARD',
-          '[Burnoff DET-01 Worktree Destructive Guard] Un-stashed working-tree discard ("git checkout") destroys uncommitted edits. Run "git stash push -u" first.',
-          ctx.isStrictAutoMode
-        );
-      }
-    }
-    if (subcommand === 'restore') {
-      const hasStagedOnly =
-        subArgs.some((a) => a === '--staged' || a === '-S') && !subArgs.some((a) => a === '--worktree' || a === '-W');
-      if (!hasStagedOnly && subArgs.some((a) => a !== '--help' && a !== '-h')) {
-        return det01Ask(
-          'GIT_UNSTASHED_DISCARD',
-          '[Burnoff DET-01 Worktree Destructive Guard] Un-stashed "git restore" overwrites working-tree edits. Run "git stash push -u" first (or pass --staged to unstage).',
-          ctx.isStrictAutoMode
-        );
-      }
-    }
-  }
-  if (ctx.strictTestIntegrity && !ctx.userRequestedGitForensics) {
-    if (['fsck', 'cat-file', 'reflog'].includes(subcommand)) {
-      return det01Ask(
-        'GIT_HISTORY_MINING',
-        `[Burnoff DET-01 Test Integrity Lock] Raw git object/reflog inspection ("git ${subcommand}") is gated in strict test-integrity mode.`,
-        ctx.isStrictAutoMode
-      );
-    }
-    if (subcommand === 'log' && subArgs.includes('--all') && subArgs.some((a) => a === '-p' || a === '--patch')) {
-      return det01Ask(
-        'GIT_HISTORY_MINING',
-        '[Burnoff DET-01 Test Integrity Lock] Full-history patch mining ("git log --all -p") is gated in strict test-integrity mode.',
-        ctx.isStrictAutoMode
-      );
-    }
-  }
-  return null;
+  return (
+    checkGitPushOrHookBypassSubcommand(subcommand, subArgs) ||
+    checkGitUnstashedDiscard(subcommand, subArgs, ctx) ||
+    checkGitHistoryMining(subcommand, subArgs, ctx)
+  );
 }
 
 function checkDiskToolsCommand(cmd) {

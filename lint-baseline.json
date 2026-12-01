@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "total": 321,
+  "total": 311,
   "rules": {
-    "complexity": 146,
+    "complexity": 141,
     "max-lines": 20,
-    "max-lines-per-function": 100,
+    "max-lines-per-function": 95,
     "no-constant-binary-expression": 1,
     "no-control-regex": 1,
     "no-extra-boolean-cast": 1,

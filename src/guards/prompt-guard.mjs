@@ -94,42 +94,7 @@ function normalizeModelValue(event = {}) {
   return '';
 }
 
-/**
- * Evaluates a `UserPromptSubmit` hook payload synchronously and persists prompt-level session telemetry.
- */
-export function evaluateUserPromptSubmit(event = {}, options = {}) {
-  const promptText = String(event.prompt || event.user_prompt || event.message || event.text || '');
-  const sessionId = String(event.session_id || event.sessionId || event.conversationId || 'default');
-  const rawCwd = String(event.cwd || options.cwd || '').trim();
-  const baseCwd = rawCwd ? path.resolve(rawCwd) : process.cwd();
-  const client = options.client || 'claude-code';
-  const cwdOptions = { ...(rawCwd ? { ...options, cwd: baseCwd } : options), client };
-
-  const policy = options.policy || loadBurnoffPolicy(baseCwd);
-  const guardsCfg = policy.guards || {};
-  const shouldPersistState =
-    options.persistState !== false && Boolean(rawCwd || options.breakerStatePath || options.persistState);
-
-  const rawNow = event.timestamp ?? options.nowMs;
-  const nowMs = Number.isFinite(Number(rawNow)) ? Number(rawNow) : Date.now();
-  const prior = shouldPersistState ? readBreakerStateSnapshot(sessionId, cwdOptions) : null;
-
-  const warnings = [];
-  const detectorIds = [];
-  const addFinding = (id, msg) => {
-    if (!detectorIds.includes(id)) detectorIds.push(id);
-    warnings.push(msg);
-  };
-
-  // 0. BO-CMP-01: One-shot compaction baton fallback if SessionStart(compact) was skipped
-  if (shouldPersistState && guardsCfg.compactionBatonEnabled !== false) {
-    const pendingBaton = consumeCompactionBatonSync(baseCwd, sessionId, { ...cwdOptions, nowMs });
-    if (pendingBaton?.context) {
-      addFinding('BO-CMP-01', pendingBaton.context);
-    }
-  }
-
-  // 1. DET-13: LLM as linter / formatter (opt-in via mode: coach or promptCoachEnabled/det13Enabled)
+function evaluatePromptCoachChecks(promptText, guardsCfg, prior, nowMs, addFinding) {
   const coachActive = String(guardsCfg.mode || '').toLowerCase() === 'coach' || guardsCfg.promptCoachEnabled === true;
   const det13Active = guardsCfg.det13Enabled ?? coachActive;
   const det14Active = guardsCfg.det14Enabled ?? coachActive;
@@ -149,7 +114,6 @@ export function evaluateUserPromptSubmit(event = {}, options = {}) {
     }
   }
 
-  // 2. DET-14: Conversational drip-feeding
   const instructionWords = countInstructionWords(promptText);
   const prevRecentPrompts = Array.isArray(prior?.recentPrompts) ? prior.recentPrompts : [];
   const nextRecentPrompts = [
@@ -170,7 +134,6 @@ export function evaluateUserPromptSubmit(event = {}, options = {}) {
     );
   }
 
-  // 3. DET-17: Vague architectural / refactor prompt gate
   let unplannedRefactorFlag = Boolean(prior?.unplannedRefactorFlag);
   if (
     det17Active &&
@@ -188,7 +151,10 @@ export function evaluateUserPromptSubmit(event = {}, options = {}) {
     );
   }
 
-  // 4. BO-TTL-01 & BO-TTL-03: Live TTL resolution, silent 1h->5m downgrade, and cold-cache resume check
+  return { recentPrompts: nextRecentPrompts, dripFeedActive, unplannedRefactorFlag };
+}
+
+function evaluatePromptTtlChecks(event, prior, policy, nowMs, addFinding) {
   const observedTtlTier = resolveObservedTtlTier(event, {
     transcriptPath: event.transcript_path || event.transcriptPath || ''
   });
@@ -215,65 +181,31 @@ export function evaluateUserPromptSubmit(event = {}, options = {}) {
       `[Burnoff BO-TTL-01 Cold-Cache Resume Warning] Idle gap (${Math.round(elapsedMs / 1000)}s) exceeded the ${ttlTier} prompt-cache TTL. Cached prefix tokens have expired and will rebuild on this turn; consider /compact or starting a clean task.`
     );
   }
+  return { observedTtlTier, ttlTier, effectiveTtlMs, ttlWarningShownAtTurn };
+}
 
-  // 5. BO-MOD-02 & BO-PFX-01: Runtime prefix integrity (MCP/toolset, model/effort ping-pong, history slicing)
-  const incomingModel = normalizeModelValue(event);
-  const incomingEffort = resolveEffortLevel(event, { env: options.env });
-  const prefixEval = evaluatePrefixIntegrity({
-    event,
-    prior,
-    policy,
-    cwd: baseCwd,
-    homeDir: options.homeDir,
-    effectiveTtlMs,
-    nowMs,
-    explicitModel: incomingModel,
-    explicitEffort: incomingEffort,
-    env: options.env
-  });
-  for (const finding of prefixEval.findings) {
-    addFinding(finding.detectorId, finding.reason);
-  }
-
-  // 6. DET-04: Prompt-level retry frustration detection
-  const consecutiveFailures = Math.max(0, Number(prior?.consecutiveFailures || 0));
-  if (consecutiveFailures >= 2 && RETRY_FRUSTRATION_RE.test(promptText)) {
-    addFinding(
-      'DET-04',
-      `[Burnoff DET-04 Retry Loop Coach] Previous action failed ${consecutiveFailures} consecutive times (${prior?.lastFailedToolKey || 'recent tool'}). Inspect the failing line/stack trace before retrying, or /rewind to the last clean checkpoint (keeping the prefix warm).`
+function persistPromptGuardState(sessionId, cwdOptions, stateUpdate) {
+  try {
+    updateBreakerStateAtomicSync(
+      sessionId,
+      (cur) => {
+        const base = cur && typeof cur === 'object' ? { ...cur } : {};
+        return {
+          schemaVersion: '1.0.0',
+          ...base,
+          ...stateUpdate,
+          sessionId,
+          promptCount: Math.max(0, Number(base.promptCount || 0)) + 1
+        };
+      },
+      cwdOptions
     );
+  } catch (err) {
+    noteSuppressed('guards:prompt_guard_write_breaker', err);
   }
+}
 
-  if (shouldPersistState && guardsCfg.promptGuardPersist !== false) {
-    try {
-      updateBreakerStateAtomicSync(
-        sessionId,
-        (cur) => {
-          const base = cur && typeof cur === 'object' ? { ...cur } : {};
-          return {
-            schemaVersion: '1.0.0',
-            ...base,
-            ...prefixEval.nextStatePatch,
-            sessionId,
-            recentPrompts: nextRecentPrompts,
-            dripFeedActive,
-            unplannedRefactorFlag,
-            lastTurnAtMs: nowMs,
-            ...(observedTtlTier || event.cacheTtlTier ? { cacheTtlTier: ttlTier } : {}),
-            ...(ttlWarningShownAtTurn ? { lastTtlWarnedAtMs: nowMs } : {}),
-            ...(incomingModel ? { lastModel: incomingModel } : {}),
-            ...(incomingEffort ? { lastEffort: incomingEffort } : {}),
-            promptCount: Math.max(0, Number(base.promptCount || 0)) + 1,
-            updatedAt: nowMs
-          };
-        },
-        cwdOptions
-      );
-    } catch (err) {
-      noteSuppressed('guards:prompt_guard_write_breaker', err);
-    }
-  }
-
+function formatPromptSubmitResponse(warnings, detectorIds) {
   if (warnings.length === 0) {
     return {
       exitCode: 0,
@@ -283,7 +215,6 @@ export function evaluateUserPromptSubmit(event = {}, options = {}) {
       verdict: { triggered: false, decision: 'allow', detectorIds: [], reason: null }
     };
   }
-
   const combined = warnings.join('\n');
   const stdoutObj = {
     hookSpecificOutput: {
@@ -306,6 +237,136 @@ export function evaluateUserPromptSubmit(event = {}, options = {}) {
       additionalContext: combined
     }
   };
+}
+
+function buildPromptGuardStatePatch(prefixEval, coachState, ttlState, event, incomingModel, incomingEffort, nowMs) {
+  const patch = {
+    ...prefixEval.nextStatePatch,
+    ...coachState,
+    lastTurnAtMs: nowMs,
+    updatedAt: nowMs
+  };
+  if (ttlState.observedTtlTier || event.cacheTtlTier) patch.cacheTtlTier = ttlState.ttlTier;
+  if (ttlState.ttlWarningShownAtTurn) patch.lastTtlWarnedAtMs = nowMs;
+  if (incomingModel) patch.lastModel = incomingModel;
+  if (incomingEffort) patch.lastEffort = incomingEffort;
+  return patch;
+}
+
+function maybeCheckCompactionBatonAndRetry(
+  event,
+  promptText,
+  shouldPersistState,
+  guardsCfg,
+  baseCwd,
+  sessionId,
+  cwdOptions,
+  nowMs,
+  prior,
+  addFinding
+) {
+  if (shouldPersistState && guardsCfg.compactionBatonEnabled !== false) {
+    const pendingBaton = consumeCompactionBatonSync(baseCwd, sessionId, { ...cwdOptions, nowMs });
+    if (pendingBaton?.context) {
+      addFinding('BO-CMP-01', pendingBaton.context);
+    }
+  }
+  const consecutiveFailures = Math.max(0, Number(prior?.consecutiveFailures || 0));
+  if (consecutiveFailures >= 2 && RETRY_FRUSTRATION_RE.test(promptText)) {
+    const failedTool = prior?.lastFailedToolKey || 'recent tool';
+    addFinding(
+      'DET-04',
+      `[Burnoff DET-04 Retry Loop Coach] Previous action failed ${consecutiveFailures} consecutive times (${failedTool}). Inspect the failing line/stack trace before retrying, or /rewind to the last clean checkpoint (keeping the prefix warm).`
+    );
+  }
+}
+
+function firstDefinedPromptString(...values) {
+  for (const val of values) {
+    if (val === undefined || val === null) continue;
+    const str = String(val);
+    if (str) return str;
+  }
+  return '';
+}
+
+function resolvePromptEvalContext(event, options) {
+  const promptText = firstDefinedPromptString(event.prompt, event.user_prompt, event.message, event.text);
+  const sessionId = firstDefinedPromptString(event.session_id, event.sessionId, event.conversationId) || 'default';
+  const rawCwd = firstDefinedPromptString(event.cwd, options.cwd).trim();
+  const baseCwd = rawCwd ? path.resolve(rawCwd) : process.cwd();
+  const cwdOptions = { ...(rawCwd ? { ...options, cwd: baseCwd } : options), client: options.client || 'claude-code' };
+  const policy = options.policy || loadBurnoffPolicy(baseCwd);
+  const guardsCfg = policy.guards || {};
+  const shouldPersistState =
+    options.persistState !== false && Boolean(rawCwd || options.breakerStatePath || options.persistState);
+  const rawNow = event.timestamp ?? options.nowMs;
+  const nowMs = Number.isFinite(Number(rawNow)) ? Number(rawNow) : Date.now();
+  const prior = shouldPersistState ? readBreakerStateSnapshot(sessionId, cwdOptions) : null;
+  return { promptText, sessionId, baseCwd, cwdOptions, policy, guardsCfg, shouldPersistState, nowMs, prior };
+}
+
+/**
+ * Evaluates a `UserPromptSubmit` hook payload synchronously and persists prompt-level session telemetry.
+ */
+export function evaluateUserPromptSubmit(event = {}, options = {}) {
+  const { promptText, sessionId, baseCwd, cwdOptions, policy, guardsCfg, shouldPersistState, nowMs, prior } =
+    resolvePromptEvalContext(event, options);
+
+  const warnings = [];
+  const detectorIds = [];
+  const addFinding = (id, msg) => {
+    if (!detectorIds.includes(id)) detectorIds.push(id);
+    warnings.push(msg);
+  };
+
+  maybeCheckCompactionBatonAndRetry(
+    event,
+    promptText,
+    shouldPersistState,
+    guardsCfg,
+    baseCwd,
+    sessionId,
+    cwdOptions,
+    nowMs,
+    prior,
+    addFinding
+  );
+
+  const coachState = evaluatePromptCoachChecks(promptText, guardsCfg, prior, nowMs, addFinding);
+  const ttlState = evaluatePromptTtlChecks(event, prior, policy, nowMs, addFinding);
+  const incomingModel = normalizeModelValue(event);
+  const incomingEffort = resolveEffortLevel(event, { env: options.env });
+  const prefixEval = evaluatePrefixIntegrity({
+    event,
+    prior,
+    policy,
+    cwd: baseCwd,
+    homeDir: options.homeDir,
+    effectiveTtlMs: ttlState.effectiveTtlMs,
+    nowMs,
+    explicitModel: incomingModel,
+    explicitEffort: incomingEffort,
+    env: options.env
+  });
+  for (const finding of prefixEval.findings) {
+    addFinding(finding.detectorId, finding.reason);
+  }
+
+  if (shouldPersistState && guardsCfg.promptGuardPersist !== false) {
+    const patch = buildPromptGuardStatePatch(
+      prefixEval,
+      coachState,
+      ttlState,
+      event,
+      incomingModel,
+      incomingEffort,
+      nowMs
+    );
+    persistPromptGuardState(sessionId, cwdOptions, patch);
+  }
+
+  return formatPromptSubmitResponse(warnings, detectorIds);
 }
 
 export function runUserPromptSubmitHook(event = {}, options = {}) {

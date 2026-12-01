@@ -157,303 +157,291 @@ export function buildLastSessionReceipt(cwd, currentSessionId = '', options = {}
   return null;
 }
 
-/**
- * Evaluates a `SessionStart` or `PreCompact` lifecycle hook payload.
- */
-export function runSessionLifecycleHook(event = {}, options = {}) {
-  const hookEventName = String(event.hook_event_name || event.hookEventName || options.hookEventName || '').trim();
-  // Model-switch hooks share this entrypoint but must NOT invalidate read snapshots.
-  if (isModelSwitchEvent(event, options)) {
-    return runModelSwitchHook(event, options);
+function firstNonEmptyString(values, fallback = '') {
+  for (const val of values) {
+    if (val === undefined || val === null) continue;
+    const str = String(val).trim();
+    if (str) return str;
   }
-  const source = String(event.source || options.source || '')
-    .trim()
-    .toLowerCase();
-  const sessionId = String(event.session_id || event.sessionId || options.sessionId || 'default');
-  const cwd = path.resolve(String(event.cwd || options.cwd || process.cwd()));
+  return fallback;
+}
 
-  // Release DET-20 scope locks on PermissionDenied, Stop, or SubagentStop so declined/aborted turns never deadlock other agents.
-  if (/^(?:PermissionDenied|Stop|SubagentStop)$/i.test(hookEventName)) {
-    const ownerId =
-      String(
-        event.agent_id || event.agentId || event.subagent_id || event.subagentId || event.ownerId || sessionId
-      ).trim() || sessionId;
-    const targetScope = /^PermissionDenied$/i.test(hookEventName)
-      ? String(
-          event.tool_input?.file_path ||
-            event.tool_input?.filePath ||
-            event.tool_input?.path ||
-            event.filePath ||
-            event.file_path ||
-            ''
-        ).trim()
-      : '';
-    let released = false;
-    try {
-      const releaseRes = releaseScopeLock(ownerId, {
-        ...options,
-        cwd,
-        ...(targetScope ? { scope: targetScope } : {})
-      });
-      released = Boolean(releaseRes?.released);
-    } catch (err) {
-      noteSuppressed('guards:session_release_scope_lock', err);
-    }
-    if (/^PermissionDenied$/i.test(hookEventName)) {
-      try {
-        const toolName = String(event.tool_name || event.toolName || '');
-        const tIn = event.tool_input || event.toolInput || {};
-        const command = String(tIn.command ?? tIn.CommandLine ?? tIn.cmd ?? event.command ?? '');
-        const filePath = String(
-          tIn.file_path ??
-            tIn.filePath ??
-            tIn.notebook_path ??
-            tIn.path ??
-            tIn.Path ??
-            tIn.TargetFile ??
-            event.filePath ??
-            event.file_path ??
-            ''
-        );
-        const agentId = String(event.agent_id || event.agentId || event.subagent_id || event.subagentId || '').trim();
-        appendFireLogEntry(
-          {
-            ts: options.nowMs ?? Date.now(),
-            sessionId,
-            ...(agentId ? { agentId } : {}),
-            ruleId: 'permission',
-            action: 'block',
-            tool: toolName,
-            target: sanitizeFireTarget({ toolInput: tIn, command, filePath, cwd }),
-            opClass: classifyOpClass({ ruleId: 'permission', tool: toolName, command, filePath })
-          },
-          { ...options, cwd }
-        );
-      } catch (err) {
-        noteSuppressed('guards:session_permission_denied_fire_log', err);
-      }
-    }
+function logPermissionDeniedFireEvent(event, sessionId, cwd, options) {
+  try {
+    const toolName = String(event.tool_name || event.toolName || '');
+    const tIn = event.tool_input || event.toolInput || {};
+    const command = firstNonEmptyString([tIn.command, tIn.CommandLine, tIn.cmd, event.command]);
+    const filePath = firstNonEmptyString([
+      tIn.file_path,
+      tIn.filePath,
+      tIn.notebook_path,
+      tIn.path,
+      tIn.Path,
+      tIn.TargetFile,
+      event.filePath,
+      event.file_path
+    ]);
+    const agentId = firstNonEmptyString([event.agent_id, event.agentId, event.subagent_id, event.subagentId]);
+    appendFireLogEntry(
+      {
+        ts: options.nowMs ?? Date.now(),
+        sessionId,
+        ...(agentId ? { agentId } : {}),
+        ruleId: 'permission',
+        action: 'block',
+        tool: toolName,
+        target: sanitizeFireTarget({ toolInput: tIn, command, filePath, cwd }),
+        opClass: classifyOpClass({ ruleId: 'permission', tool: toolName, command, filePath })
+      },
+      { ...options, cwd }
+    );
+  } catch (err) {
+    noteSuppressed('guards:session_permission_denied_fire_log', err);
+  }
+}
+
+function handleScopeLockReleaseEvent(event, hookEventName, sessionId, cwd, options) {
+  const isPermissionDenied = /^PermissionDenied$/i.test(hookEventName);
+  const ownerId = firstNonEmptyString(
+    [event.agent_id, event.agentId, event.subagent_id, event.subagentId, event.ownerId, sessionId],
+    sessionId
+  );
+  const tIn = event.tool_input || event.toolInput || {};
+  const targetScope = isPermissionDenied
+    ? firstNonEmptyString([tIn.file_path, tIn.filePath, tIn.path, event.filePath, event.file_path])
+    : '';
+  let released = false;
+  try {
+    const releaseRes = releaseScopeLock(ownerId, {
+      ...options,
+      cwd,
+      ...(targetScope ? { scope: targetScope } : {})
+    });
+    released = Boolean(releaseRes?.released);
+  } catch (err) {
+    noteSuppressed('guards:session_release_scope_lock', err);
+  }
+  if (isPermissionDenied) {
+    logPermissionDeniedFireEvent(event, sessionId, cwd, options);
+  }
+  return {
+    exitCode: 0,
+    stdout: '',
+    stderr: '',
+    releasedScopeLock: released,
+    ownerId
+  };
+}
+
+function firstDefinedArray(...candidates) {
+  for (const arr of candidates) {
+    if (Array.isArray(arr)) return arr;
+  }
+  return [];
+}
+
+function writePreCompactBaton(event, snap, ttlTier, sessionId, cwd, nowMs, options, maxBytes) {
+  const mergedFiles = [
+    ...firstDefinedArray(snap?.editedFiles),
+    ...firstDefinedArray(event.modified_files, event.recentEditedFiles)
+  ];
+  const explicitConstraints = firstDefinedArray(event.activeConstraints, event.constraints);
+  const mergedCommands = [...firstDefinedArray(snap?.recentCommands), ...firstDefinedArray(event.recentCommands)];
+  const model = firstNonEmptyString([event.model?.id, event.model, snap?.lastModel]);
+  const effort = firstNonEmptyString([event.effort, snap?.lastEffort]);
+  const promptTokens = event.promptTokens ?? event.context_window?.total_input_tokens ?? snap?.lastPromptTokens ?? 0;
+  const recentErrorSignature = firstNonEmptyString([event.recentErrorSignature, snap?.lastFailedToolKey]);
+  return writeCompactionBatonAtomicSync(
+    cwd,
+    sessionId,
+    {
+      model,
+      effort,
+      cacheTtlTier: ttlTier,
+      promptTokens,
+      recentEditedFiles: mergedFiles,
+      recentCommands: mergedCommands,
+      recentErrorSignature,
+      activeConstraints: explicitConstraints,
+      nowMs
+    },
+    { ...options, cwd, nowMs, maxBytes }
+  );
+}
+
+function handlePreCompactEvent(event, sessionId, cwd, policy, invalidated, nowMs, options) {
+  let snap = null;
+  try {
+    snap = readBreakerStateSnapshot(sessionId, { ...options, cwd });
+  } catch (err) {
+    noteSuppressed('guards:session_compact_read_breaker', err);
+  }
+
+  const observedTtlTier = resolveObservedTtlTier(event, {
+    transcriptPath: event.transcript_path || event.transcriptPath || ''
+  });
+  const ttlTier = firstNonEmptyString(
+    [observedTtlTier, event.cacheTtlTier, snap?.cacheTtlTier, policy.guards?.cacheTtlTier],
+    '5m'
+  ).toLowerCase();
+
+  let batonRes = { written: false, path: null };
+  if (policy.guards?.compactionBatonEnabled !== false) {
+    batonRes = writePreCompactBaton(
+      event,
+      snap,
+      ttlTier,
+      sessionId,
+      cwd,
+      nowMs,
+      options,
+      policy.guards?.compactionBatonMaxBytes
+    );
+  }
+
+  const effectiveTtlMs = ttlTier === '1h' ? 60 * 60 * 1000 : 5 * 60 * 1000;
+  const explicitIdleMs = Number(event.idle_ms ?? event.idleMs);
+  const elapsedMs = Number.isFinite(explicitIdleMs)
+    ? explicitIdleMs
+    : snap?.lastTurnAtMs
+      ? Math.max(0, nowMs - Number(snap.lastTurnAtMs))
+      : null;
+  const isCold = event.cacheCold === true || (elapsedMs !== null && elapsedMs > effectiveTtlMs);
+  if (!isCold) {
     return {
       exitCode: 0,
       stdout: '',
       stderr: '',
-      releasedScopeLock: released,
-      ownerId
-    };
-  }
-
-  const invalidated = invalidateReadSnapshots(cwd, sessionId, options);
-  const nowMs = Number.isFinite(Number(options.nowMs ?? event.timestamp))
-    ? Number(options.nowMs ?? event.timestamp)
-    : Date.now();
-  const isExplicitSessionStart = /^SessionStart$/i.test(hookEventName);
-  const isCompactEvent =
-    /^PreCompact$/i.test(hookEventName) ||
-    (!isExplicitSessionStart &&
-      source === 'compact' &&
-      (event.cacheCold !== undefined || event.idle_ms !== undefined || event.idleMs !== undefined));
-
-  const policy = options.policy || loadBurnoffPolicy(cwd);
-
-  if (isCompactEvent) {
-    let snap = null;
-    try {
-      snap = readBreakerStateSnapshot(sessionId, { ...options, cwd });
-    } catch (err) {
-      noteSuppressed('guards:session_compact_read_breaker', err);
-    }
-
-    const observedTtlTier = resolveObservedTtlTier(event, {
-      transcriptPath: event.transcript_path || event.transcriptPath || ''
-    });
-    const ttlTier = String(
-      observedTtlTier || event.cacheTtlTier || snap?.cacheTtlTier || policy.guards?.cacheTtlTier || '5m'
-    ).toLowerCase();
-
-    let batonRes = { written: false, path: null };
-    if (policy.guards?.compactionBatonEnabled !== false) {
-      const explicitFiles = Array.isArray(event.modified_files)
-        ? event.modified_files
-        : Array.isArray(event.recentEditedFiles)
-          ? event.recentEditedFiles
-          : [];
-      const mergedFiles = [...(Array.isArray(snap?.editedFiles) ? snap.editedFiles : []), ...explicitFiles];
-      const explicitConstraints = Array.isArray(event.activeConstraints)
-        ? event.activeConstraints
-        : Array.isArray(event.constraints)
-          ? event.constraints
-          : [];
-      const mergedCommands = [
-        ...(Array.isArray(snap?.recentCommands) ? snap.recentCommands : []),
-        ...(Array.isArray(event.recentCommands) ? event.recentCommands : [])
-      ];
-      batonRes = writeCompactionBatonAtomicSync(
-        cwd,
-        sessionId,
-        {
-          model: event.model?.id || event.model || snap?.lastModel || '',
-          effort: event.effort || snap?.lastEffort || '',
-          cacheTtlTier: ttlTier,
-          promptTokens: event.promptTokens ?? event.context_window?.total_input_tokens ?? snap?.lastPromptTokens ?? 0,
-          recentEditedFiles: mergedFiles,
-          recentCommands: mergedCommands,
-          recentErrorSignature: event.recentErrorSignature || snap?.lastFailedToolKey || '',
-          activeConstraints: explicitConstraints,
-          nowMs
-        },
-        {
-          ...options,
-          cwd,
-          nowMs,
-          maxBytes: policy.guards?.compactionBatonMaxBytes
-        }
-      );
-    }
-
-    const effectiveTtlMs = ttlTier === '1h' ? 60 * 60 * 1000 : 5 * 60 * 1000;
-    const explicitIdleMs = Number(event.idle_ms ?? event.idleMs);
-    const elapsedMs = Number.isFinite(explicitIdleMs)
-      ? explicitIdleMs
-      : snap?.lastTurnAtMs
-        ? Math.max(0, nowMs - Number(snap.lastTurnAtMs))
-        : null;
-    const isCold = event.cacheCold === true || (elapsedMs !== null && elapsedMs > effectiveTtlMs);
-    if (!isCold) {
-      return {
-        exitCode: 0,
-        stdout: '',
-        stderr: '',
-        invalidated,
-        batonWritten: Boolean(batonRes?.written),
-        batonPath: batonRes?.path || null
-      };
-    }
-    const compactMsg =
-      `[Burnoff BO-TTL-02 Cold-Cache PreCompact Advisory] Prompt cache has expired past the ${ttlTier} TTL; ` +
-      `compacting now summarizes cold tokens. Consider /handoff + /clear in a fresh session instead.`;
-    return {
-      exitCode: 0,
-      stdout: JSON.stringify({ systemMessage: compactMsg }),
-      stderr: '',
-      systemMessage: compactMsg,
       invalidated,
       batonWritten: Boolean(batonRes?.written),
       batonPath: batonRes?.path || null
     };
   }
+  const compactMsg =
+    `[Burnoff BO-TTL-02 Cold-Cache PreCompact Advisory] Prompt cache has expired past the ${ttlTier} TTL; ` +
+    `compacting now summarizes cold tokens. Consider /handoff + /clear in a fresh session instead.`;
+  return {
+    exitCode: 0,
+    stdout: JSON.stringify({ systemMessage: compactMsg }),
+    stderr: '',
+    systemMessage: compactMsg,
+    invalidated,
+    batonWritten: Boolean(batonRes?.written),
+    batonPath: batonRes?.path || null
+  };
+}
 
-  const shouldPersistResumeState =
+function patchBreakerStateSafely(sessionId, patch, cwd, nowMs, options, errTag) {
+  try {
+    updateBreakerStateAtomicSync(
+      sessionId,
+      (cur) => ({
+        schemaVersion: '1.0.0',
+        ...(cur && typeof cur === 'object' ? cur : {}),
+        sessionId,
+        ...patch,
+        updatedAt: nowMs
+      }),
+      { ...options, cwd }
+    );
+  } catch (err) {
+    noteSuppressed(errTag, err);
+  }
+}
+
+function syncSessionStartBreakerFlags(source, sessionId, cwd, nowMs, options) {
+  const shouldPersist =
     options.persistState !== false && Boolean(cwd || options.breakerStatePath || options.persistState);
+  if (!shouldPersist) return;
+
   // /compact and /clear rebuild the cache anyway, so the sticky fast-mode header state resets with them.
-  if ((source === 'compact' || source === 'clear') && shouldPersistResumeState) {
+  if (source === 'compact' || source === 'clear') {
     try {
       const snapForFast = readBreakerStateSnapshot(sessionId, { ...options, cwd });
       if (snapForFast?.fastHeaderSent === true || snapForFast?.lastFastMode === 'fast') {
-        updateBreakerStateAtomicSync(
+        // Unknown until the next turn reports its speed: a post-compaction fast turn is a compaction
+        // rebuild, not a fast-mode activation.
+        patchBreakerStateSafely(
           sessionId,
-          (cur) => ({
-            schemaVersion: '1.0.0',
-            ...(cur && typeof cur === 'object' ? cur : {}),
-            sessionId,
-            fastHeaderSent: false,
-            // Unknown until the next turn reports its speed: a post-compaction fast turn is a compaction
-            // rebuild, not a fast-mode activation.
-            lastFastMode: '',
-            updatedAt: nowMs
-          }),
-          { ...options, cwd }
+          { fastHeaderSent: false, lastFastMode: '' },
+          cwd,
+          nowMs,
+          options,
+          'guards:session_reset_fast_mode'
         );
       }
     } catch (err) {
       noteSuppressed('guards:session_reset_fast_mode', err);
     }
   }
-  if (source === 'resume' && shouldPersistResumeState) {
-    try {
-      updateBreakerStateAtomicSync(
-        sessionId,
-        (cur) => ({
-          schemaVersion: '1.0.0',
-          ...(cur && typeof cur === 'object' ? cur : {}),
-          sessionId,
-          pendingResumeCheck: true,
-          lastResumedAtMs: nowMs,
-          updatedAt: nowMs
-        }),
-        { ...options, cwd }
-      );
-    } catch (err) {
-      noteSuppressed('guards:session_write_resume_flag', err);
-    }
-  } else if ((source === 'startup' || source === 'clear') && shouldPersistResumeState) {
+
+  if (source === 'resume') {
+    patchBreakerStateSafely(
+      sessionId,
+      { pendingResumeCheck: true, lastResumedAtMs: nowMs },
+      cwd,
+      nowMs,
+      options,
+      'guards:session_write_resume_flag'
+    );
+    return;
+  }
+
+  if (source === 'startup' || source === 'clear') {
     try {
       const existingSnap = readBreakerStateSnapshot(sessionId, { ...options, cwd });
       if (existingSnap?.pendingResumeCheck === true) {
-        updateBreakerStateAtomicSync(
+        patchBreakerStateSafely(
           sessionId,
-          (cur) => ({
-            schemaVersion: '1.0.0',
-            ...(cur && typeof cur === 'object' ? cur : {}),
-            sessionId,
-            pendingResumeCheck: false,
-            updatedAt: nowMs
-          }),
-          { ...options, cwd }
+          { pendingResumeCheck: false },
+          cwd,
+          nowMs,
+          options,
+          'guards:session_clear_resume_flag'
         );
       }
     } catch (err) {
       noteSuppressed('guards:session_clear_resume_flag', err);
     }
   }
+}
 
-  const receipt = buildLastSessionReceipt(cwd, sessionId, options);
-  let rulesNotice = null;
-  if (options.auditRules !== false) {
-    try {
-      const ruleCandidates = [
-        path.join(cwd, 'CLAUDE.md'),
-        path.join(cwd, '.claude', 'CLAUDE.md'),
-        path.join(cwd, 'AGENTS.md'),
-        path.join(cwd, '.cursorrules')
-      ].filter((p) => fs.existsSync(p));
-      if (ruleCandidates.length > 0) {
-        const rulesAudit = auditRulesFiles(ruleCandidates);
-        if (
-          (rulesAudit.status === 'warn' || rulesAudit.status === 'caution') &&
-          Array.isArray(rulesAudit.advisories) &&
-          rulesAudit.advisories.length > 0
-        ) {
-          rulesNotice = `Burnoff Startup Notice (BO-CFG-12): ${rulesAudit.advisories.slice(0, 2).join(' | ')}`;
-        }
-      }
-    } catch (auditErr) {
-      noteSuppressed('guards:session_rules_audit', auditErr);
+function auditSessionStartRulesNotice(cwd, options) {
+  if (options.auditRules === false) return null;
+  try {
+    const ruleCandidates = [
+      path.join(cwd, 'CLAUDE.md'),
+      path.join(cwd, '.claude', 'CLAUDE.md'),
+      path.join(cwd, 'AGENTS.md'),
+      path.join(cwd, '.cursorrules')
+    ].filter((p) => fs.existsSync(p));
+    if (ruleCandidates.length === 0) return null;
+    const rulesAudit = auditRulesFiles(ruleCandidates);
+    if (
+      (rulesAudit.status === 'warn' || rulesAudit.status === 'caution') &&
+      Array.isArray(rulesAudit.advisories) &&
+      rulesAudit.advisories.length > 0
+    ) {
+      return `Burnoff Startup Notice (BO-CFG-12): ${rulesAudit.advisories.slice(0, 2).join(' | ')}`;
     }
+  } catch (auditErr) {
+    noteSuppressed('guards:session_rules_audit', auditErr);
   }
+  return null;
+}
 
-  let batonContext = null;
-  if (policy.guards?.compactionBatonEnabled !== false) {
-    const consumed = consumeCompactionBatonSync(cwd, sessionId, { ...options, cwd, nowMs });
-    if (consumed?.context) {
-      batonContext = consumed.context;
-    }
-  }
+function buildPolicyParseWarning(policy) {
+  if (!policy?.exists || !policy?.parseError) return null;
+  const label = policy.sourcePath ? path.basename(policy.sourcePath) : '.burnoff.yaml';
+  const detail = policy.parseErrorMessage || 'invalid YAML';
+  return `[Burnoff Policy Warning] ${label} failed to parse (${detail}); built-in default policy is in effect.`;
+}
 
-  const policyWarning =
-    policy?.exists && policy?.parseError
-      ? `[Burnoff Policy Warning] ${policy.sourcePath ? path.basename(policy.sourcePath) : '.burnoff.yaml'} failed to parse (${policy.parseErrorMessage || 'invalid YAML'}); built-in default policy is in effect.`
-      : null;
-  const combinedMessage = [policyWarning, receipt, rulesNotice, batonContext].filter(Boolean).join('\n');
+function formatSessionStartResponse(combinedMessage, policyWarning, batonContext, invalidated, source) {
+  const resumeExtra = source === 'resume' ? { resumed: true } : {};
   if (!combinedMessage) {
-    return {
-      exitCode: 0,
-      stdout: '',
-      stderr: '',
-      invalidated,
-      ...(source === 'resume' ? { resumed: true } : {})
-    };
+    return { exitCode: 0, stdout: '', stderr: '', invalidated, ...resumeExtra };
   }
-
   const stdoutPayload = { systemMessage: combinedMessage };
   if (batonContext) {
     stdoutPayload.hookSpecificOutput = {
@@ -461,7 +449,6 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
       additionalContext: batonContext
     };
   }
-
   return {
     exitCode: 0,
     stdout: JSON.stringify(stdoutPayload),
@@ -469,8 +456,51 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
     systemMessage: combinedMessage,
     ...(batonContext ? { batonContext, hookSpecificOutput: stdoutPayload.hookSpecificOutput } : {}),
     invalidated,
-    ...(source === 'resume' ? { resumed: true } : {})
+    ...resumeExtra
   };
+}
+
+/**
+ * Evaluates a `SessionStart` or `PreCompact` lifecycle hook payload.
+ */
+export function runSessionLifecycleHook(event = {}, options = {}) {
+  const hookEventName = firstNonEmptyString([event.hook_event_name, event.hookEventName, options.hookEventName]);
+  // Model-switch hooks share this entrypoint but must NOT invalidate read snapshots.
+  if (isModelSwitchEvent(event, options)) {
+    return runModelSwitchHook(event, options);
+  }
+  const source = firstNonEmptyString([event.source, options.source]).toLowerCase();
+  const sessionId = firstNonEmptyString([event.session_id, event.sessionId, options.sessionId], 'default');
+  const cwd = path.resolve(firstNonEmptyString([event.cwd, options.cwd], process.cwd()));
+
+  // Release DET-20 scope locks on PermissionDenied, Stop, or SubagentStop so declined/aborted turns never deadlock other agents.
+  if (/^(?:PermissionDenied|Stop|SubagentStop)$/i.test(hookEventName)) {
+    return handleScopeLockReleaseEvent(event, hookEventName, sessionId, cwd, options);
+  }
+
+  const invalidated = invalidateReadSnapshots(cwd, sessionId, options);
+  const rawTimestamp = options.nowMs ?? event.timestamp;
+  const nowMs = Number.isFinite(Number(rawTimestamp)) ? Number(rawTimestamp) : Date.now();
+  const isExplicitSessionStart = /^SessionStart$/i.test(hookEventName);
+  const hasCompactTiming = event.cacheCold !== undefined || event.idle_ms !== undefined || event.idleMs !== undefined;
+  const isCompactEvent =
+    /^PreCompact$/i.test(hookEventName) || (!isExplicitSessionStart && source === 'compact' && hasCompactTiming);
+
+  const policy = options.policy || loadBurnoffPolicy(cwd);
+  if (isCompactEvent) {
+    return handlePreCompactEvent(event, sessionId, cwd, policy, invalidated, nowMs, options);
+  }
+
+  syncSessionStartBreakerFlags(source, sessionId, cwd, nowMs, options);
+  const receipt = buildLastSessionReceipt(cwd, sessionId, options);
+  const rulesNotice = auditSessionStartRulesNotice(cwd, options);
+  const batonContext =
+    policy.guards?.compactionBatonEnabled !== false
+      ? consumeCompactionBatonSync(cwd, sessionId, { ...options, cwd, nowMs })?.context || null
+      : null;
+  const policyWarning = buildPolicyParseWarning(policy);
+  const combinedMessage = [policyWarning, receipt, rulesNotice, batonContext].filter(Boolean).join('\n');
+  return formatSessionStartResponse(combinedMessage, policyWarning, batonContext, invalidated, source);
 }
 
 export default {

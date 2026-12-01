@@ -762,95 +762,166 @@ function parseRedirectTokens(tokens = []) {
   return { cleanArgs, redirects };
 }
 
-function unwrapWrappersAndPrefixes(tokens, literalEnv, envAssignments) {
-  let idx = 0;
-  let unresolved = false;
-  const unresolvedArgs = [];
+function tryConsumeControlFlowPrefix(tokens, idx) {
+  const t = tokens[idx];
+  const lower = t.toLowerCase();
+  if (t !== '&' && !CONTROL_FLOW_KEYWORDS.has(lower)) return idx;
+  if (lower === 'case') {
+    let nextIdx = idx + 1;
+    while (nextIdx < tokens.length && tokens[nextIdx].toLowerCase() !== 'in') nextIdx += 1;
+    if (tokens[nextIdx]?.toLowerCase() === 'in') nextIdx += 1;
+    while (nextIdx < tokens.length && !tokens[nextIdx].endsWith(')')) nextIdx += 1;
+    return tokens[nextIdx]?.endsWith(')') ? nextIdx + 1 : nextIdx;
+  }
+  return lower === 'function' && idx + 1 < tokens.length ? idx + 2 : idx + 1;
+}
 
+function tryConsumePsEnvPrefix(tokens, idx, envAssignments) {
+  const psEnv = tokens[idx].match(/^\$env:([A-Za-z_][A-Za-z0-9_]*)(?:=(.*))?$/is);
+  if (!psEnv) return idx;
+  let val = psEnv[2];
+  let advance = 1;
+  if (val === undefined && tokens[idx + 1] === '=') {
+    val = tokens[idx + 2] ?? '';
+    advance = 3;
+  } else if (val === undefined && tokens[idx + 1]?.startsWith('=')) {
+    val = tokens[idx + 1].slice(1) || (tokens[idx + 2] ?? '');
+    advance = tokens[idx + 1].length > 1 ? 2 : 3;
+  }
+  if (val === undefined) return idx;
+  envAssignments.push({ key: psEnv[1], value: val, source: 'ps_env' });
+  return idx + advance;
+}
+
+function consumeControlFlowAndEnvPrefixes(tokens, literalEnv, envAssignments) {
+  let idx = 0;
   while (idx < tokens.length) {
-    const t = tokens[idx];
-    const lower = t.toLowerCase();
-    if (t === '&' || CONTROL_FLOW_KEYWORDS.has(lower)) {
-      if (lower === 'case') {
-        idx += 1;
-        while (idx < tokens.length && tokens[idx].toLowerCase() !== 'in') idx += 1;
-        if (tokens[idx]?.toLowerCase() === 'in') idx += 1;
-        while (idx < tokens.length && !tokens[idx].endsWith(')')) idx += 1;
-        if (tokens[idx]?.endsWith(')')) idx += 1;
-        continue;
-      }
-      if (lower === 'function' && idx + 1 < tokens.length) {
-        idx += 2;
-        continue;
-      }
-      idx += 1;
+    const afterCf = tryConsumeControlFlowPrefix(tokens, idx);
+    if (afterCf !== idx) {
+      idx = afterCf;
       continue;
     }
-    // PowerShell $env:KEY=VAL
-    const psEnv = t.match(/^\$env:([A-Za-z_][A-Za-z0-9_]*)(?:=(.*))?$/is);
-    if (psEnv) {
-      const key = psEnv[1];
-      let val = psEnv[2];
-      let advance = 1;
-      if (val === undefined) {
-        if (tokens[idx + 1] === '=') {
-          val = tokens[idx + 2] ?? '';
-          advance = 3;
-        } else if (tokens[idx + 1]?.startsWith('=')) {
-          val = tokens[idx + 1].slice(1) || (tokens[idx + 2] ?? '');
-          advance = tokens[idx + 1].length > 1 ? 2 : 3;
-        }
-      }
-      if (val !== undefined) {
-        envAssignments.push({ key, value: val, source: 'ps_env' });
-        idx += advance;
-        continue;
+    const afterPs = tryConsumePsEnvPrefix(tokens, idx, envAssignments);
+    if (afterPs !== idx) {
+      idx = afterPs;
+      continue;
+    }
+    const kv = splitEnvKeyValToken(tokens[idx]);
+    if (!kv) break;
+    envAssignments.push({ key: kv.key, value: kv.value, source: 'inline' });
+    const cleanVal = kv.value.replace(/^['"]|['"]$/g, '');
+    literalEnv.set(kv.key, /\$\(|^\$/.test(cleanVal) ? UNRESOLVED_SENTINEL : cleanVal);
+    idx += 1;
+  }
+  return idx;
+}
+
+function handleShellBuiltinStatement(tokens, idx, literalEnv, envAssignments, unresolved, unresolvedArgs) {
+  const headLower = tokens[idx].toLowerCase();
+  if (headLower === 'export' || headLower === 'set') {
+    for (let eIdx = idx + 1; eIdx < tokens.length; eIdx += 1) {
+      const kv = splitEnvKeyValToken(tokens[eIdx]);
+      if (kv) {
+        envAssignments.push({ key: kv.key, value: kv.value, source: headLower });
+        const cleanVal = kv.value.replace(/^['"]|['"]$/g, '');
+        literalEnv.set(kv.key, /\$\(|^\$/.test(cleanVal) ? UNRESOLVED_SENTINEL : cleanVal);
       }
     }
-    const kv = splitEnvKeyValToken(t);
-    if (kv) {
-      envAssignments.push({ key: kv.key, value: kv.value, source: 'inline' });
-      const cleanVal = kv.value.replace(/^['"]|['"]$/g, '');
-      literalEnv.set(kv.key, /\$\(|^\$/.test(cleanVal) ? UNRESOLVED_SENTINEL : cleanVal);
-      idx += 1;
+    return { binIdx: tokens.length, bin: null, rawBin: null, isXargs: false, unresolved, unresolvedArgs };
+  }
+  if ((headLower === 'set-item' || headLower === 'si') && tokens[idx + 1]) {
+    const envPathMatch = tokens[idx + 1].match(/^env:[\\/]?([A-Za-z_][A-Za-z0-9_]*)$/i);
+    if (envPathMatch) {
+      envAssignments.push({ key: envPathMatch[1], value: tokens[idx + 2] ?? '', source: 'set_item' });
+      return { binIdx: tokens.length, bin: null, rawBin: null, isXargs: false, unresolved, unresolvedArgs };
+    }
+  }
+  if (headLower === 'for' && idx + 2 < tokens.length && tokens[idx + 2].toLowerCase() === 'in') {
+    const loopVar = tokens[idx + 1];
+    const loopVals = tokens.slice(idx + 3);
+    if (loopVals.length === 1 && !/^\$|\*|\$\(/.test(loopVals[0])) {
+      literalEnv.set(loopVar, loopVals[0].replace(/^['"]|['"]$/g, ''));
+    } else if (loopVals.length > 0 && loopVals.every((v) => !/^\$|\$\(/.test(v))) {
+      literalEnv.set(loopVar, loopVals[0].replace(/^['"]|['"]$/g, ''));
+    } else {
+      literalEnv.set(loopVar, UNRESOLVED_SENTINEL);
+    }
+    return { binIdx: tokens.length, bin: null, rawBin: null, isXargs: false, unresolved, unresolvedArgs };
+  }
+  return null;
+}
+
+function unwrapXargsTarget(tokens, idx, unresolvedArgs) {
+  let k = idx + 1;
+  while (k < tokens.length) {
+    const arg = tokens[k];
+    if (arg === '--') {
+      k += 1;
+      break;
+    }
+    if (XARGS_OPTS_WITH_ARG.has(arg)) {
+      k += 2;
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      k += 1;
       continue;
     }
     break;
   }
+  if (k < tokens.length) {
+    const tRaw = tokens[k];
+    const tBin = tRaw
+      .replace(/^.*[\\/]/, '')
+      .toLowerCase()
+      .replace(/\.exe$/i, '');
+    return { binIdx: k, bin: tBin, rawBin: tRaw, isXargs: true, unresolved: true, unresolvedArgs };
+  }
+  return { binIdx: tokens.length, bin: 'echo', rawBin: 'echo', isXargs: true, unresolved: true, unresolvedArgs };
+}
+
+function advanceWrapperSpecArgs(tokens, idx, bin, spec, envAssignments) {
+  let k = idx + 1;
+  let positionalSkipped = 0;
+  const neededPositionals = spec.positionalPrefixCount || 0;
+  while (k < tokens.length) {
+    const arg = tokens[k];
+    if (arg === '--') return k + 1;
+    if (spec.flagsWithArg.has(arg)) {
+      k += 2;
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      k += 1;
+      continue;
+    }
+    if (spec.takesEnvAssignments) {
+      const kv = splitEnvKeyValToken(arg);
+      if (kv) {
+        envAssignments.push({ key: kv.key, value: kv.value, source: `${bin}_cmd` });
+        k += 1;
+        continue;
+      }
+    }
+    if (positionalSkipped < neededPositionals) {
+      positionalSkipped += 1;
+      k += 1;
+      continue;
+    }
+    break;
+  }
+  return k;
+}
+
+function unwrapWrappersAndPrefixes(tokens, literalEnv, envAssignments) {
+  const unresolved = false;
+  const unresolvedArgs = [];
+  let idx = consumeControlFlowAndEnvPrefixes(tokens, literalEnv, envAssignments);
 
   // Handle `export` / `set` / `Set-Item env:KEY VAL` / `for VAR in ...`
   if (idx < tokens.length) {
-    const headLower = tokens[idx].toLowerCase();
-    if (headLower === 'export' || headLower === 'set') {
-      for (let eIdx = idx + 1; eIdx < tokens.length; eIdx += 1) {
-        const kv = splitEnvKeyValToken(tokens[eIdx]);
-        if (kv) {
-          envAssignments.push({ key: kv.key, value: kv.value, source: headLower });
-          const cleanVal = kv.value.replace(/^['"]|['"]$/g, '');
-          literalEnv.set(kv.key, /\$\(|^\$/.test(cleanVal) ? UNRESOLVED_SENTINEL : cleanVal);
-        }
-      }
-      return { binIdx: tokens.length, bin: null, rawBin: null, isXargs: false, unresolved, unresolvedArgs };
-    }
-    if ((headLower === 'set-item' || headLower === 'si') && tokens[idx + 1]) {
-      const envPathMatch = tokens[idx + 1].match(/^env:[\\/]?([A-Za-z_][A-Za-z0-9_]*)$/i);
-      if (envPathMatch) {
-        envAssignments.push({ key: envPathMatch[1], value: tokens[idx + 2] ?? '', source: 'set_item' });
-        return { binIdx: tokens.length, bin: null, rawBin: null, isXargs: false, unresolved, unresolvedArgs };
-      }
-    }
-    if (headLower === 'for' && idx + 2 < tokens.length && tokens[idx + 2].toLowerCase() === 'in') {
-      const loopVar = tokens[idx + 1];
-      const loopVals = tokens.slice(idx + 3);
-      if (loopVals.length === 1 && !/^\$|\*|\$\(/.test(loopVals[0])) {
-        literalEnv.set(loopVar, loopVals[0].replace(/^['"]|['"]$/g, ''));
-      } else if (loopVals.length > 0 && loopVals.every((v) => !/^\$|\$\(/.test(v))) {
-        literalEnv.set(loopVar, loopVals[0].replace(/^['"]|['"]$/g, ''));
-      } else {
-        literalEnv.set(loopVar, UNRESOLVED_SENTINEL);
-      }
-      return { binIdx: tokens.length, bin: null, rawBin: null, isXargs: false, unresolved, unresolvedArgs };
-    }
+    const builtinRes = handleShellBuiltinStatement(tokens, idx, literalEnv, envAssignments, unresolved, unresolvedArgs);
+    if (builtinRes) return builtinRes;
   }
 
   // Unwrap chained wrappers (`sudo`, `timeout`, `nice`, `env`, `doas`, `busybox`, ...)
@@ -863,70 +934,11 @@ function unwrapWrappersAndPrefixes(tokens, literalEnv, envAssignments) {
     const spec = WRAPPER_OPT_SPECS.get(bin);
     if (!spec) {
       if (bin === 'xargs') {
-        let k = idx + 1;
-        while (k < tokens.length) {
-          const arg = tokens[k];
-          if (arg === '--') {
-            k += 1;
-            break;
-          }
-          if (XARGS_OPTS_WITH_ARG.has(arg)) {
-            k += 2;
-            continue;
-          }
-          if (arg.startsWith('-')) {
-            k += 1;
-            continue;
-          }
-          break;
-        }
-        unresolved = true;
-        if (k < tokens.length) {
-          const tRaw = tokens[k];
-          const tBin = tRaw
-            .replace(/^.*[\\/]/, '')
-            .toLowerCase()
-            .replace(/\.exe$/i, '');
-          return { binIdx: k, bin: tBin, rawBin: tRaw, isXargs: true, unresolved, unresolvedArgs };
-        }
-        return { binIdx: tokens.length, bin: 'echo', rawBin: 'echo', isXargs: true, unresolved, unresolvedArgs };
+        return unwrapXargsTarget(tokens, idx, unresolvedArgs);
       }
       return { binIdx: idx, bin, rawBin, isXargs: false, unresolved, unresolvedArgs };
     }
-
-    let k = idx + 1;
-    let positionalSkipped = 0;
-    const neededPositionals = spec.positionalPrefixCount || 0;
-    while (k < tokens.length) {
-      const arg = tokens[k];
-      if (arg === '--') {
-        k += 1;
-        break;
-      }
-      if (spec.flagsWithArg.has(arg)) {
-        k += 2;
-        continue;
-      }
-      if (arg.startsWith('-')) {
-        k += 1;
-        continue;
-      }
-      if (spec.takesEnvAssignments) {
-        const kv = splitEnvKeyValToken(arg);
-        if (kv) {
-          envAssignments.push({ key: kv.key, value: kv.value, source: `${bin}_cmd` });
-          k += 1;
-          continue;
-        }
-      }
-      if (positionalSkipped < neededPositionals) {
-        positionalSkipped += 1;
-        k += 1;
-        continue;
-      }
-      break;
-    }
-    idx = k;
+    idx = advanceWrapperSpecArgs(tokens, idx, bin, spec, envAssignments);
   }
 
   return { binIdx: idx, bin: null, rawBin: null, isXargs: false, unresolved, unresolvedArgs };
@@ -962,6 +974,135 @@ function peekPipedTargetBin(nextSeg, literalEnv, isPowerShell, preserveWinSettin
   return unwrapWrappersAndPrefixes(rawTokens, new Map(literalEnv), []).bin || null;
 }
 
+function resolveNestedShellSpec(unwrapped, cleanArgs, rawArgs) {
+  const bin = unwrapped.bin || '';
+  if (bin === 'eval' && cleanArgs.length > 0) {
+    return { cmd: cleanArgs.join(' '), toolName: 'Bash' };
+  }
+  if (['bash', 'sh', 'zsh', 'dash', 'ash', 'ksh'].includes(bin)) {
+    const cPos = rawArgs.findIndex((t) => t === '-c' || /^-[a-zA-Z]*c$/.test(t));
+    return cPos !== -1 && rawArgs[cPos + 1] ? { cmd: rawArgs[cPos + 1], toolName: 'Bash' } : null;
+  }
+  if (bin === 'cmd') {
+    const cPos = rawArgs.findIndex((t) => /^\/[ck]$/i.test(String(t || '')));
+    return cPos !== -1 && cPos + 1 < rawArgs.length
+      ? { cmd: rawArgs.slice(cPos + 1).join(' '), toolName: 'cmd' }
+      : null;
+  }
+  if (['powershell', 'pwsh'].includes(bin)) {
+    const cPos = rawArgs.findIndex((t) => /^-(?:c|command)$/i.test(String(t || '')));
+    return cPos !== -1 && cPos + 1 < rawArgs.length
+      ? { cmd: rawArgs.slice(cPos + 1).join(' '), toolName: 'PowerShell' }
+      : null;
+  }
+  return null;
+}
+
+function buildWalkedCommandEntry(segItem, segIdx, segments, literalEnv, isPowerShell, preserveWinSetting, depth, via) {
+  const expanded = expandVariablesInSegment(segItem.text, literalEnv, isPowerShell);
+  const rawTokens = tokenizeShellSegment(expanded.text, {
+    isPowerShell,
+    preserveWindowsBackslash: preserveWinSetting
+  });
+  if (rawTokens.length === 0) return null;
+
+  const envAssignments = [];
+  const unwrapped = unwrapWrappersAndPrefixes(rawTokens, literalEnv, envAssignments);
+  const rawArgs = unwrapped.bin ? rawTokens.slice(unwrapped.binIdx + 1) : [];
+  const { cleanArgs, redirects } = parseRedirectTokens(rawArgs);
+  const altArgs = !isPowerShell
+    ? cleanArgs.map((t) => (t.includes('\\') && !/^(?:[A-Za-z]:\\|\\\\)/.test(t) ? unescapePosixToken(t) : t))
+    : cleanArgs;
+  const pipedTo = segItem.pipedToNext
+    ? peekPipedTargetBin(segments[segIdx + 1], literalEnv, isPowerShell, preserveWinSetting)
+    : null;
+
+  return {
+    unwrapped,
+    cleanArgs,
+    rawArgs,
+    entry: {
+      bin: unwrapped.bin,
+      rawBin: unwrapped.rawBin,
+      args: cleanArgs,
+      altArgs,
+      rawArgs,
+      rawTokens: unwrapped.bin ? rawTokens.slice(unwrapped.binIdx) : rawTokens,
+      redirects,
+      envAssignments,
+      depth,
+      via: unwrapped.isXargs ? 'xargs' : via,
+      unresolved: expanded.unresolved || unwrapped.unresolved,
+      unresolvedArgs: [...expanded.unresolvedArgs, ...unwrapped.unresolvedArgs],
+      pipedTo,
+      rawSegment: segItem.text
+    }
+  };
+}
+
+function resolvePreserveWinSetting(isPowerShell, toolName, cleanedCommand) {
+  if (isPowerShell || /^(?:cmd(?:\.exe)?|run_command)$/i.test(toolName)) return true;
+  return isWindowsCommandContext(toolName, cleanedCommand) ? 'auto' : false;
+}
+
+function* walkLineBlock(block, state) {
+  const { isPowerShell, preserveWinSetting, literalEnv, depth, via, budget, maxDepth, maxInputChars } = state;
+  const segments = expandGroupedSegmentsWithMeta(block.line, { isPowerShell });
+  let blockConsumerIsShell = false;
+
+  for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+    if (budget.capped) return;
+    if (budget.remaining <= 0) {
+      budget.capped = true;
+      yield makeUnresolvedEntry('step-cap', depth, segments[segIdx].text);
+      return;
+    }
+    const built = buildWalkedCommandEntry(
+      segments[segIdx],
+      segIdx,
+      segments,
+      literalEnv,
+      isPowerShell,
+      preserveWinSetting,
+      depth,
+      via
+    );
+    if (!built) continue;
+    if (built.unwrapped.bin && SHELL_CONSUMER_BINS.has(built.unwrapped.bin)) {
+      blockConsumerIsShell = true;
+    }
+    budget.remaining -= 1;
+    yield built.entry;
+
+    const nested = resolveNestedShellSpec(built.unwrapped, built.cleanArgs, built.rawArgs);
+    if (nested) {
+      yield* walkCommands(nested.cmd, {
+        toolName: nested.toolName,
+        maxDepth,
+        maxInputChars,
+        _budget: budget,
+        _depth: depth + 1,
+        _via: 'nested-shell',
+        _literalEnv: new Map(literalEnv)
+      });
+    }
+  }
+
+  if (block.heredocs.length > 0 && blockConsumerIsShell && !budget.capped) {
+    for (const hd of block.heredocs) {
+      yield* walkCommands(hd.body, {
+        toolName: isPowerShell ? 'PowerShell' : 'Bash',
+        maxDepth,
+        maxInputChars,
+        _budget: budget,
+        _depth: depth + 1,
+        _via: 'heredoc',
+        _literalEnv: new Map(literalEnv)
+      });
+    }
+  }
+}
+
 /**
  * Generator yielding normalized command invocations across substitutions, pipes/chains,
  * control-flow keywords, wrappers (`sudo`/`timeout`/`nice`/`env`/`doas`/`busybox`/`xargs`),
@@ -985,7 +1126,6 @@ export function* walkCommands(commandLine, options = {}) {
     yield makeUnresolvedEntry('length-cap', depth, rawStr.slice(0, 256));
     return;
   }
-
   if (depth > maxDepth) {
     yield makeUnresolvedEntry('depth-cap', depth, rawStr);
     return;
@@ -993,12 +1133,7 @@ export function* walkCommands(commandLine, options = {}) {
 
   const isPowerShell = detectPowerShellSyntax(toolName, rawStr);
   const { cleanedCommand, heredocsByLine } = extractHeredocs(rawStr);
-  const preserveWinSetting =
-    isPowerShell || /^(?:cmd(?:\.exe)?|run_command)$/i.test(toolName)
-      ? true
-      : isWindowsCommandContext(toolName, cleanedCommand)
-        ? 'auto'
-        : false;
+  const preserveWinSetting = resolvePreserveWinSetting(isPowerShell, toolName, cleanedCommand);
 
   for (const subCmd of extractCommandSubstitutions(cleanedCommand, { isPowerShell })) {
     if (budget.capped) return;
@@ -1018,127 +1153,9 @@ export function* walkCommands(commandLine, options = {}) {
       ? cleanedCommand.split(/\r?\n/).map((line, lineIdx) => ({ line, heredocs: heredocsByLine.get(lineIdx) || [] }))
       : [{ line: cleanedCommand, heredocs: [] }];
 
+  const state = { isPowerShell, preserveWinSetting, literalEnv, depth, via, budget, maxDepth, maxInputChars };
   for (const block of lineBlocks) {
-    const segments = expandGroupedSegmentsWithMeta(block.line, { isPowerShell });
-    let blockConsumerIsShell = false;
-
-    for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
-      if (budget.capped) return;
-      if (budget.remaining <= 0) {
-        budget.capped = true;
-        yield makeUnresolvedEntry('step-cap', depth, segments[segIdx].text);
-        return;
-      }
-      const segItem = segments[segIdx];
-      const expanded = expandVariablesInSegment(segItem.text, literalEnv, isPowerShell);
-      const rawTokens = tokenizeShellSegment(expanded.text, {
-        isPowerShell,
-        preserveWindowsBackslash: preserveWinSetting
-      });
-      if (rawTokens.length === 0) continue;
-
-      const envAssignments = [];
-      const unwrapped = unwrapWrappersAndPrefixes(rawTokens, literalEnv, envAssignments);
-
-      const rawArgs = unwrapped.bin ? rawTokens.slice(unwrapped.binIdx + 1) : [];
-      const { cleanArgs, redirects } = parseRedirectTokens(rawArgs);
-      const altArgs = !isPowerShell
-        ? cleanArgs.map((t) => (t.includes('\\') && !/^(?:[A-Za-z]:\\|\\\\)/.test(t) ? unescapePosixToken(t) : t))
-        : cleanArgs;
-      const unresolved = expanded.unresolved || unwrapped.unresolved;
-      const unresolvedArgs = [...expanded.unresolvedArgs, ...unwrapped.unresolvedArgs];
-      const pipedTo = segItem.pipedToNext
-        ? peekPipedTargetBin(segments[segIdx + 1], literalEnv, isPowerShell, preserveWinSetting)
-        : null;
-
-      if (unwrapped.bin && SHELL_CONSUMER_BINS.has(unwrapped.bin)) {
-        blockConsumerIsShell = true;
-      }
-
-      budget.remaining -= 1;
-      yield {
-        bin: unwrapped.bin,
-        rawBin: unwrapped.rawBin,
-        args: cleanArgs,
-        altArgs,
-        rawArgs,
-        rawTokens: unwrapped.bin ? rawTokens.slice(unwrapped.binIdx) : rawTokens,
-        redirects,
-        envAssignments,
-        depth,
-        via: unwrapped.isXargs ? 'xargs' : via,
-        unresolved,
-        unresolvedArgs,
-        pipedTo,
-        rawSegment: segItem.text
-      };
-
-      // Descend into nested shell commands (`sh -c`, `bash -c`, `eval`, `cmd /c`, `powershell -c`)
-      if (unwrapped.bin === 'eval' && cleanArgs.length > 0) {
-        yield* walkCommands(cleanArgs.join(' '), {
-          toolName: 'Bash',
-          maxDepth,
-          maxInputChars,
-          _budget: budget,
-          _depth: depth + 1,
-          _via: 'nested-shell',
-          _literalEnv: new Map(literalEnv)
-        });
-      } else if (['bash', 'sh', 'zsh', 'dash', 'ash', 'ksh'].includes(unwrapped.bin || '')) {
-        const cPos = rawArgs.findIndex((t) => t === '-c' || /^-[a-zA-Z]*c$/.test(t));
-        if (cPos !== -1 && rawArgs[cPos + 1]) {
-          yield* walkCommands(rawArgs[cPos + 1], {
-            toolName: 'Bash',
-            maxDepth,
-            maxInputChars,
-            _budget: budget,
-            _depth: depth + 1,
-            _via: 'nested-shell',
-            _literalEnv: new Map(literalEnv)
-          });
-        }
-      } else if (unwrapped.bin === 'cmd') {
-        const cPos = rawArgs.findIndex((t) => /^\/[ck]$/i.test(String(t || '')));
-        if (cPos !== -1 && cPos + 1 < rawArgs.length) {
-          yield* walkCommands(rawArgs.slice(cPos + 1).join(' '), {
-            toolName: 'cmd',
-            maxDepth,
-            maxInputChars,
-            _budget: budget,
-            _depth: depth + 1,
-            _via: 'nested-shell',
-            _literalEnv: new Map(literalEnv)
-          });
-        }
-      } else if (['powershell', 'pwsh'].includes(unwrapped.bin || '')) {
-        const cPos = rawArgs.findIndex((t) => /^-(?:c|command)$/i.test(String(t || '')));
-        if (cPos !== -1 && cPos + 1 < rawArgs.length) {
-          yield* walkCommands(rawArgs.slice(cPos + 1).join(' '), {
-            toolName: 'PowerShell',
-            maxDepth,
-            maxInputChars,
-            _budget: budget,
-            _depth: depth + 1,
-            _via: 'nested-shell',
-            _literalEnv: new Map(literalEnv)
-          });
-        }
-      }
-    }
-
-    if (block.heredocs.length > 0 && blockConsumerIsShell && !budget.capped) {
-      for (const hd of block.heredocs) {
-        yield* walkCommands(hd.body, {
-          toolName: isPowerShell ? 'PowerShell' : 'Bash',
-          maxDepth,
-          maxInputChars,
-          _budget: budget,
-          _depth: depth + 1,
-          _via: 'heredoc',
-          _literalEnv: new Map(literalEnv)
-        });
-      }
-    }
+    yield* walkLineBlock(block, state);
   }
 }
 
