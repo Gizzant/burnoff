@@ -604,100 +604,71 @@ async function handleDaemon(positionals, flags, io) {
   return 1;
 }
 
-async function handleAllow(cmd, positionals, flags, io) {
-  const cwd = path.resolve(flags.cwd || process.cwd());
-  const homeDir = flags.home || undefined;
-  const sessionId = typeof flags.session === 'string' && flags.session.trim() ? flags.session.trim() : null;
-
-  const isDirectCmdPath =
-    cmd === 'bypass' ||
-    (cmd === 'allow' && (typeof flags.grant === 'string' || (Array.isArray(flags.__rest) && flags.__rest.length > 0)));
-
-  if (isDirectCmdPath) {
-    if (typeof flags.grant === 'string' && flags.grant.trim()) {
-      const { grantAskSnoozeAtomicSync, resolveSnoozeTargetClients, DEFAULT_ALLOW_ONCE_TTL_MS } =
-        await import('../src/guards/snooze.mjs');
-      const scope = flags.grant.trim();
-      const targetClients = resolveSnoozeTargetClients(typeof flags.client === 'string' ? flags.client : 'auto', {
-        cwd,
-        homeDir
-      });
-      const grants = targetClients.map((client) =>
-        grantAskSnoozeAtomicSync(
-          {
-            sessionId,
-            detectorId: 'DET-07',
-            scope,
-            count: 1,
-            ttlMs: DEFAULT_ALLOW_ONCE_TTL_MS,
-            reason: typeof flags.reason === 'string' && flags.reason ? flags.reason : `CLI ${cmd} --grant`
-          },
-          { cwd, homeDir, client }
-        )
-      );
-      const res =
-        grants.length === 1 ? grants[0] : { ...grants[0], clients: targetClients, grants: grants.map((g) => g.grant) };
-      if (flags.json) {
-        io.stdout.write(JSON.stringify(res, null, 2) + '\n');
-      } else {
-        const label = cmd === 'bypass' ? 'DET-07 bypass' : 'DET-07 allow-once';
-        io.stdout.write(
-          `Granted 1-use ${label} (scope="${res.grant.scope}", expires=${new Date(res.grant.expiresAtMs).toISOString()}).\n`
-        );
-      }
-      return 0;
-    }
-
-    const cmdArgs = Array.isArray(flags.__rest) && flags.__rest.length > 0 ? flags.__rest : positionals.slice(1);
-    if (cmdArgs.length === 0) {
-      io.stderr.write(`Usage: burnoff ${cmd} [--grant <substr> | -- <cmd...>]\n`);
-      return 1;
-    }
-
-    const noticePrefix = cmd === 'bypass' ? '[Burnoff bypass]' : '[Burnoff allow]';
-    io.stderr.write(`${noticePrefix} Running directly outside hook read clamps: ${cmdArgs.join(' ')}\n`);
-    const spawnOpts = { cwd, encoding: 'utf8', windowsHide: true };
-    let run = spawnSync(cmdArgs[0], cmdArgs.slice(1), spawnOpts);
-    if (run.error && process.platform === 'win32' && (run.error.code === 'ENOENT' || run.error.code === 'EINVAL')) {
-      const comSpec = process.env.ComSpec || 'cmd.exe';
-      run = spawnSync(comSpec, ['/d', '/s', '/c', ...cmdArgs], spawnOpts);
-    }
-    if (run.stdout) io.stdout.write(run.stdout);
-    if (run.stderr) io.stderr.write(run.stderr);
-    if (run.error) {
-      io.stderr.write(`Burnoff ${cmd} execution failed: ${run.error.message}\n`);
-      return 1;
-    }
-    return Number.isInteger(run.status) ? run.status : 1;
+function runDirectBypassCommand(cmd, cmdArgs, cwd, io) {
+  const noticePrefix = cmd === 'bypass' ? '[Burnoff bypass]' : '[Burnoff allow]';
+  io.stderr.write(`${noticePrefix} Running directly outside hook read clamps: ${cmdArgs.join(' ')}\n`);
+  const spawnOpts = { cwd, encoding: 'utf8', windowsHide: true };
+  let run = spawnSync(cmdArgs[0], cmdArgs.slice(1), spawnOpts);
+  if (run.error && process.platform === 'win32' && (run.error.code === 'ENOENT' || run.error.code === 'EINVAL')) {
+    const comSpec = process.env.ComSpec || 'cmd.exe';
+    run = spawnSync(comSpec, ['/d', '/s', '/c', ...cmdArgs], spawnOpts);
   }
-
-  const {
-    normalizeSnoozeDetectorId,
-    grantAskSnoozeAtomicSync,
-    listActiveSnoozes,
-    clearAskSnoozesAtomicSync,
-    resolveSnoozeTargetClients,
-    parseDurationMs,
-    DEFAULT_ALLOW_ONCE_TTL_MS,
-    DEFAULT_SNOOZE_TTL_MS
-  } = await import('../src/guards/snooze.mjs');
-
-  // Default (auto) writes to every Burnoff-wired client so the active harness always sees the override.
-  const targetClients = resolveSnoozeTargetClients(typeof flags.client === 'string' ? flags.client : 'auto', {
-    cwd,
-    homeDir
-  });
-  const storeOptsFor = (client) => ({ cwd, homeDir, client });
-
-  const rawDetArg = positionals[1];
-  const detectorId = normalizeSnoozeDetectorId(rawDetArg === undefined ? '*' : rawDetArg);
-  if (!detectorId) {
-    io.stderr.write(
-      `Invalid detector ID "${rawDetArg}". Expected DET-01..DET-04, DET-07..DET-10, DET-17, DET-20, all, or *.\n`
-    );
+  if (run.stdout) io.stdout.write(run.stdout);
+  if (run.stderr) io.stderr.write(run.stderr);
+  if (run.error) {
+    io.stderr.write(`Burnoff ${cmd} execution failed: ${run.error.message}\n`);
     return 1;
   }
+  return Number.isInteger(run.status) ? run.status : 1;
+}
 
+async function handleDirectBypassOrAllowGrant(cmd, positionals, flags, io, { cwd, homeDir, sessionId }) {
+  if (typeof flags.grant === 'string' && flags.grant.trim()) {
+    const { grantAskSnoozeAtomicSync, resolveSnoozeTargetClients, DEFAULT_ALLOW_ONCE_TTL_MS } =
+      await import('../src/guards/snooze.mjs');
+    const scope = flags.grant.trim();
+    const targetClients = resolveSnoozeTargetClients(typeof flags.client === 'string' ? flags.client : 'auto', {
+      cwd,
+      homeDir
+    });
+    const grants = targetClients.map((client) =>
+      grantAskSnoozeAtomicSync(
+        {
+          sessionId,
+          detectorId: 'DET-07',
+          scope,
+          count: 1,
+          ttlMs: DEFAULT_ALLOW_ONCE_TTL_MS,
+          reason: typeof flags.reason === 'string' && flags.reason ? flags.reason : `CLI ${cmd} --grant`
+        },
+        { cwd, homeDir, client }
+      )
+    );
+    const res =
+      grants.length === 1 ? grants[0] : { ...grants[0], clients: targetClients, grants: grants.map((g) => g.grant) };
+    if (flags.json) {
+      io.stdout.write(JSON.stringify(res, null, 2) + '\n');
+    } else {
+      const label = cmd === 'bypass' ? 'DET-07 bypass' : 'DET-07 allow-once';
+      io.stdout.write(
+        `Granted 1-use ${label} (scope="${res.grant.scope}", expires=${new Date(res.grant.expiresAtMs).toISOString()}).\n`
+      );
+    }
+    return 0;
+  }
+  const cmdArgs = Array.isArray(flags.__rest) && flags.__rest.length > 0 ? flags.__rest : positionals.slice(1);
+  if (cmdArgs.length === 0) {
+    io.stderr.write(`Usage: burnoff ${cmd} [--grant <substr> | -- <cmd...>]\n`);
+    return 1;
+  }
+  return runDirectBypassCommand(cmd, cmdArgs, cwd, io);
+}
+
+function handleSnoozeListOrClear(
+  flags,
+  io,
+  { targetClients, sessionId, rawDetArg, detectorId, storeOptsFor, listActiveSnoozes, clearAskSnoozesAtomicSync }
+) {
   if (flags.list) {
     const entries = targetClients.flatMap((client) =>
       listActiveSnoozes({ sessionId }, storeOptsFor(client)).map((e) => ({ ...e, client }))
@@ -718,53 +689,106 @@ async function handleAllow(cmd, positionals, flags, io) {
     }
     return 0;
   }
-
-  if (flags.clear) {
-    let clearedCount = 0;
-    for (const client of targetClients) {
-      clearedCount += clearAskSnoozesAtomicSync(
-        { sessionId, detectorId: rawDetArg !== undefined ? detectorId : null },
-        storeOptsFor(client)
-      ).clearedCount;
-    }
-    const res = { ok: true, clearedCount, ...(targetClients.length > 1 ? { clients: targetClients } : {}) };
-    if (flags.json) {
-      io.stdout.write(JSON.stringify(res, null, 2) + '\n');
-    } else {
-      io.stdout.write(`Cleared ${res.clearedCount} active Burnoff ask-gate snooze(s).\n`);
-    }
-    return 0;
+  let clearedCount = 0;
+  for (const client of targetClients) {
+    clearedCount += clearAskSnoozesAtomicSync(
+      { sessionId, detectorId: rawDetArg !== undefined ? detectorId : null },
+      storeOptsFor(client)
+    ).clearedCount;
   }
+  const res = { ok: true, clearedCount, ...(targetClients.length > 1 ? { clients: targetClients } : {}) };
+  if (flags.json) {
+    io.stdout.write(JSON.stringify(res, null, 2) + '\n');
+  } else {
+    io.stdout.write(`Cleared ${res.clearedCount} active Burnoff ask-gate snooze(s).\n`);
+  }
+  return 0;
+}
 
-  let ttlMs;
-  let defaultCount;
+function resolveSnoozeTtlAndCount(
+  cmd,
+  flags,
+  io,
+  { parseDurationMs, DEFAULT_ALLOW_ONCE_TTL_MS, DEFAULT_SNOOZE_TTL_MS }
+) {
   if (flags.ttl !== undefined) {
     const parsedTtlMs = flags.ttl === true ? null : parseDurationMs(flags.ttl);
     if (!parsedTtlMs) {
       io.stderr.write(`Invalid --ttl duration "${flags.ttl}". Expected e.g. 15m, 1h, 30s.\n`);
-      return 1;
+      return { errorExitCode: 1 };
     }
-    ttlMs = parsedTtlMs;
-    defaultCount = cmd === 'allow-once' ? 1 : null;
-  } else if (flags.minutes !== undefined) {
+    return { ttlMs: parsedTtlMs, defaultCount: cmd === 'allow-once' ? 1 : null };
+  }
+  if (flags.minutes !== undefined) {
     const defaultTtlMin = cmd === 'snooze' ? DEFAULT_SNOOZE_TTL_MS / 60000 : DEFAULT_ALLOW_ONCE_TTL_MS / 60000;
     const parsedMinutes = Number(flags.minutes);
-    ttlMs =
+    const ttlMs =
       Number.isFinite(parsedMinutes) && parsedMinutes > 0
         ? Math.round(parsedMinutes * 60 * 1000)
         : Math.round(defaultTtlMin * 60 * 1000);
-    defaultCount = cmd === 'snooze' ? null : 1;
-  } else {
-    ttlMs = cmd === 'snooze' ? DEFAULT_SNOOZE_TTL_MS : DEFAULT_ALLOW_ONCE_TTL_MS;
-    defaultCount = cmd === 'snooze' ? null : 1;
+    return { ttlMs, defaultCount: cmd === 'snooze' ? null : 1 };
+  }
+  return {
+    ttlMs: cmd === 'snooze' ? DEFAULT_SNOOZE_TTL_MS : DEFAULT_ALLOW_ONCE_TTL_MS,
+    defaultCount: cmd === 'snooze' ? null : 1
+  };
+}
+
+async function handleAllow(cmd, positionals, flags, io) {
+  const cwd = path.resolve(flags.cwd || process.cwd());
+  const homeDir = flags.home || undefined;
+  const sessionId = typeof flags.session === 'string' && flags.session.trim() ? flags.session.trim() : null;
+
+  const isDirectCmdPath =
+    cmd === 'bypass' ||
+    (cmd === 'allow' && (typeof flags.grant === 'string' || (Array.isArray(flags.__rest) && flags.__rest.length > 0)));
+  if (isDirectCmdPath) {
+    return handleDirectBypassOrAllowGrant(cmd, positionals, flags, io, { cwd, homeDir, sessionId });
   }
 
-  const count = flags.count !== undefined ? Math.max(1, Math.floor(Number(flags.count) || 1)) : defaultCount;
+  const snoozeMod = await import('../src/guards/snooze.mjs');
+  const { normalizeSnoozeDetectorId, grantAskSnoozeAtomicSync, resolveSnoozeTargetClients } = snoozeMod;
+
+  // Default (auto) writes to every Burnoff-wired client so the active harness always sees the override.
+  const targetClients = resolveSnoozeTargetClients(typeof flags.client === 'string' ? flags.client : 'auto', {
+    cwd,
+    homeDir
+  });
+  const storeOptsFor = (client) => ({ cwd, homeDir, client });
+
+  const rawDetArg = positionals[1];
+  const detectorId = normalizeSnoozeDetectorId(rawDetArg === undefined ? '*' : rawDetArg);
+  if (!detectorId) {
+    io.stderr.write(
+      `Invalid detector ID "${rawDetArg}". Expected DET-01..DET-04, DET-07..DET-10, DET-17, DET-20, all, or *.\n`
+    );
+    return 1;
+  }
+
+  if (flags.list || flags.clear) {
+    return handleSnoozeListOrClear(flags, io, {
+      targetClients,
+      sessionId,
+      rawDetArg,
+      detectorId,
+      storeOptsFor,
+      listActiveSnoozes: snoozeMod.listActiveSnoozes,
+      clearAskSnoozesAtomicSync: snoozeMod.clearAskSnoozesAtomicSync
+    });
+  }
+
+  const resolved = resolveSnoozeTtlAndCount(cmd, flags, io, snoozeMod);
+  if (resolved.errorExitCode) return resolved.errorExitCode;
+
+  const count = flags.count !== undefined ? Math.max(1, Math.floor(Number(flags.count) || 1)) : resolved.defaultCount;
   const scope = typeof flags.scope === 'string' && flags.scope.trim() ? flags.scope.trim() : '*';
   const reason = typeof flags.reason === 'string' ? flags.reason : '';
 
   const grants = targetClients.map((client) =>
-    grantAskSnoozeAtomicSync({ sessionId, detectorId, scope, count, ttlMs, reason }, storeOptsFor(client))
+    grantAskSnoozeAtomicSync(
+      { sessionId, detectorId, scope, count, ttlMs: resolved.ttlMs, reason },
+      storeOptsFor(client)
+    )
   );
   const res =
     grants.length === 1

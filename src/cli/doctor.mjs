@@ -665,137 +665,106 @@ function enforceIdxCacheCap(cacheDir, maxIdxFiles = 100) {
   return { removedFiles, reclaimedBytes };
 }
 
-/**
- * Runs local Burnoff diagnostics and optional `--gc` cache/FTS5/ledger maintenance.
- */
-export async function runDoctor(options = {}) {
-  const cwd = path.resolve(options.cwd || process.cwd());
-  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim() ? options.homeDir.trim() : null;
-  const homeDir = explicitHomeDir || getHomeDir();
-  const nodeVersion = options.nodeVersion || process.versions.node;
-  const nowMs = Number(options.nowMs || Date.now());
-  const maxCacheAgeDays = Math.max(1, Number(options.maxCacheAgeDays ?? 14));
-
-  const nodeSupported = isSupportedNodeVersion(nodeVersion);
-  const nativeSqlite = hasNativeNodeSqlite(nodeVersion);
-  const policy = loadBurnoffPolicy(cwd);
-  const hooks = inspectHookWiring(cwd, homeDir, options);
-  const antigravityHooks = inspectAntigravityHookWiring(cwd, homeDir, options);
-  const fts5DbPath = getDefaultToolLogsDbPath(explicitHomeDir);
-  const fts5Stats = getFts5CompressionStats(fts5DbPath, { homeDir: explicitHomeDir });
-  const ledgerSummary = getSavedQuotaReceiptSummary({ homeDir: explicitHomeDir, nowMs });
-  const atomicIo = getAtomicIoMetrics();
-  const hookHealth =
-    options.skipHookHealth === true
-      ? null
-      : checkHookHealth({
-          homeDir,
-          days: options.hookHealthDays ?? 7,
-          claudeProjectsDir: options.claudeProjectsDir ?? null,
-          conversationsDir: options.conversationsDir ?? null,
-          DatabaseSyncClass: options.DatabaseSyncClass
-        });
-
-  let daemonPing = null;
-  const ipcPath = resolveFastIpcPipePath({ cwd, homeDir: explicitHomeDir, ipcPath: options.ipcPath });
-  if (!options.skipDaemonCheck) {
-    daemonPing = await sendDaemonRpc(
-      'daemon.ping',
-      {},
-      { cwd, homeDir: explicitHomeDir, ipcPath: options.ipcPath, requestTimeoutMs: 80 }
-    );
-  }
-
-  let gcResult = null;
-  if (options.gc) {
-    const retentionDays = Number(policy?.postTool?.retentionDays ?? 30);
-    let fts5Pruned = { skipped: true, deletedRows: 0, vacuumed: false };
-    if (fs.existsSync(fts5DbPath)) {
-      let db = null;
-      try {
-        db = openBurnoffDb(fts5DbPath, { readOnly: false });
-        if (isSqliteUnavailable(db)) {
-          db = null;
-          fts5Pruned = { skipped: true, reason: 'sqlite_unavailable', deletedRows: 0, vacuumed: false };
-        } else {
-          fts5Pruned = pruneExpiredFts5LogsSync(db, nowMs, retentionDays, { force: true, allowVacuum: true });
-        }
-      } finally {
-        if (db) {
-          try {
-            db.close();
-          } catch (err) {
-            noteSuppressed('cli:doctor_close_fts5_db', err);
-          }
-        }
-      }
+function pruneDoctorFts5Db(fts5DbPath, nowMs, retentionDays) {
+  if (!fs.existsSync(fts5DbPath)) return { skipped: true, deletedRows: 0, vacuumed: false };
+  let db = null;
+  try {
+    db = openBurnoffDb(fts5DbPath, { readOnly: false });
+    if (isSqliteUnavailable(db)) {
+      db = null;
+      return { skipped: true, reason: 'sqlite_unavailable', deletedRows: 0, vacuumed: false };
     }
-    const cutoffMs = nowMs - maxCacheAgeDays * 24 * 60 * 60 * 1000;
-    const homeCacheDir = getBurnoffCacheDir(explicitHomeDir);
-    const homeCacheReaped = reapStaleCacheFiles(homeCacheDir, cutoffMs);
-    const idxCapReaped = enforceIdxCacheCap(homeCacheDir, 100);
-    const wsCacheReaped = reapStaleCacheFiles(path.join(cwd, '.claude', 'cache'), cutoffMs);
-    const wsArtifactsReaped = reapStaleCacheFiles(path.join(cwd, '.claude', 'cache', 'artifacts'), cutoffMs);
-    const stateRootDir = path.join(getBurnoffHomeDir(explicitHomeDir), 'state');
-    let agStateRemoved = 0;
-    let agStateBytes = 0;
-    if (fs.existsSync(stateRootDir)) {
+    return pruneExpiredFts5LogsSync(db, nowMs, retentionDays, { force: true, allowVacuum: true });
+  } finally {
+    if (db) {
       try {
-        for (const ent of fs.readdirSync(stateRootDir, { withFileTypes: true })) {
-          if (ent.isDirectory()) {
-            const sub = reapStaleCacheFiles(path.join(stateRootDir, ent.name), cutoffMs);
-            agStateRemoved += sub.removedFiles;
-            agStateBytes += sub.reclaimedBytes;
-          }
-        }
+        db.close();
       } catch (err) {
-        noteSuppressed('cli:doctor_reap_state_root', err);
+        noteSuppressed('cli:doctor_close_fts5_db', err);
       }
     }
-    const ledgerRotation = rotateMonthlyLedger({ homeDir: explicitHomeDir, nowMs });
-    const runFilesReaped = reapStaleRunFiles(getBurnoffRunDir(explicitHomeDir), nowMs);
-    gcResult = {
-      performed: true,
-      maxCacheAgeDays,
-      fts5Pruned,
-      reapedCacheFiles:
-        homeCacheReaped.removedFiles +
-        idxCapReaped.removedFiles +
-        wsCacheReaped.removedFiles +
-        wsArtifactsReaped.removedFiles +
-        agStateRemoved +
-        runFilesReaped.removedFiles,
-      reclaimedBytes:
-        homeCacheReaped.reclaimedBytes +
-        idxCapReaped.reclaimedBytes +
-        wsCacheReaped.reclaimedBytes +
-        wsArtifactsReaped.reclaimedBytes +
-        agStateBytes +
-        runFilesReaped.reclaimedBytes,
-      ledgerRotation
-    };
   }
+}
 
-  const anyHooksInstalled = hooks.installed || antigravityHooks.installed;
+function reapDoctorStateSubdirs(explicitHomeDir, cutoffMs) {
+  const stateRootDir = path.join(getBurnoffHomeDir(explicitHomeDir), 'state');
+  let removedFiles = 0;
+  let reclaimedBytes = 0;
+  if (!fs.existsSync(stateRootDir)) return { removedFiles, reclaimedBytes };
+  try {
+    for (const ent of fs.readdirSync(stateRootDir, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue;
+      const sub = reapStaleCacheFiles(path.join(stateRootDir, ent.name), cutoffMs);
+      removedFiles += sub.removedFiles;
+      reclaimedBytes += sub.reclaimedBytes;
+    }
+  } catch (err) {
+    noteSuppressed('cli:doctor_reap_state_root', err);
+  }
+  return { removedFiles, reclaimedBytes };
+}
+
+function runDoctorGarbageCollection({ cwd, explicitHomeDir, fts5DbPath, policy, nowMs, maxCacheAgeDays }) {
+  const retentionDays = Number(policy?.postTool?.retentionDays ?? 30);
+  const fts5Pruned = pruneDoctorFts5Db(fts5DbPath, nowMs, retentionDays);
+  const cutoffMs = nowMs - maxCacheAgeDays * 24 * 60 * 60 * 1000;
+  const homeCacheDir = getBurnoffCacheDir(explicitHomeDir);
+  const homeCacheReaped = reapStaleCacheFiles(homeCacheDir, cutoffMs);
+  const idxCapReaped = enforceIdxCacheCap(homeCacheDir, 100);
+  const wsCacheReaped = reapStaleCacheFiles(path.join(cwd, '.claude', 'cache'), cutoffMs);
+  const wsArtifactsReaped = reapStaleCacheFiles(path.join(cwd, '.claude', 'cache', 'artifacts'), cutoffMs);
+  const stateReaped = reapDoctorStateSubdirs(explicitHomeDir, cutoffMs);
+  const ledgerRotation = rotateMonthlyLedger({ homeDir: explicitHomeDir, nowMs });
+  const runFilesReaped = reapStaleRunFiles(getBurnoffRunDir(explicitHomeDir), nowMs);
+  return {
+    performed: true,
+    maxCacheAgeDays,
+    fts5Pruned,
+    reapedCacheFiles:
+      homeCacheReaped.removedFiles +
+      idxCapReaped.removedFiles +
+      wsCacheReaped.removedFiles +
+      wsArtifactsReaped.removedFiles +
+      stateReaped.removedFiles +
+      runFilesReaped.removedFiles,
+    reclaimedBytes:
+      homeCacheReaped.reclaimedBytes +
+      idxCapReaped.reclaimedBytes +
+      wsCacheReaped.reclaimedBytes +
+      wsArtifactsReaped.reclaimedBytes +
+      stateReaped.reclaimedBytes +
+      runFilesReaped.reclaimedBytes,
+    ledgerRotation
+  };
+}
+
+function areDoctorHooksDegraded(hooks, antigravityHooks, hookHealth) {
   const hookHealthFailed = Boolean(
     hookHealth && ((hookHealth.claudeCode?.errors || 0) > 0 || (hookHealth.antigravity?.failures || 0) > 0)
   );
+  const agHealthy =
+    !antigravityHooks.installed || !antigravityHooks.healthCheck?.checked || antigravityHooks.healthCheck.ok;
+  return (
+    (hooks.installed && !hooks.postToolFailureHook) ||
+    Boolean(hooks.preSkillShellVersionWarning) ||
+    Boolean(antigravityHooks.project?.gitTracked) ||
+    !agHealthy ||
+    hookHealthFailed
+  );
+}
+
+function evaluateDoctorHealthStatus({ nodeSupported, nativeSqlite, policy, hooks, antigravityHooks, hookHealth }) {
+  const anyHooksInstalled = hooks.installed || antigravityHooks.installed;
   const claudeTargetMissing = Boolean(hooks.installed && hooks.targetHealth?.checked && !hooks.targetHealth.ok);
+  const agErrorText = String(antigravityHooks.healthCheck?.error || '');
   const agTargetMissing = Boolean(
     antigravityHooks.installed &&
     antigravityHooks.healthCheck?.checked &&
     !antigravityHooks.healthCheck.ok &&
-    /(?:Hook target missing|MODULE_NOT_FOUND|Cannot find module|ENOENT|missing hook|missing target)/i.test(
-      String(antigravityHooks.healthCheck.error || '')
-    )
+    /(?:Hook target missing|MODULE_NOT_FOUND|Cannot find module|ENOENT|missing hook|missing target)/i.test(agErrorText)
   );
   const hasMissingTargets = claudeTargetMissing || agTargetMissing;
-  const hooksDegraded =
-    (hooks.installed && !hooks.postToolFailureHook) ||
-    Boolean(hooks.preSkillShellVersionWarning) ||
-    Boolean(antigravityHooks.project?.gitTracked) ||
-    (antigravityHooks.installed && antigravityHooks.healthCheck?.checked && !antigravityHooks.healthCheck.ok) ||
-    hookHealthFailed;
+  const hooksDegraded = areDoctorHooksDegraded(hooks, antigravityHooks, hookHealth);
   const status = !nodeSupported
     ? 'ERROR'
     : hasMissingTargets
@@ -803,7 +772,29 @@ export async function runDoctor(options = {}) {
       : !nativeSqlite || policy.parseError || !anyHooksInstalled || hooksDegraded
         ? 'WARN'
         : 'OK';
+  return { status, hasMissingTargets };
+}
 
+function buildDoctorReportPayload({
+  nodeSupported,
+  hasMissingTargets,
+  status,
+  cwd,
+  explicitHomeDir,
+  nodeVersion,
+  nativeSqlite,
+  policy,
+  hooks,
+  antigravityHooks,
+  hookHealth,
+  ipcPath,
+  daemonPing,
+  fts5DbPath,
+  fts5Stats,
+  ledgerSummary,
+  atomicIo,
+  gcResult
+}) {
   const legacyFallback = detectLegacyFallbackDb(fts5DbPath);
   return {
     ok: nodeSupported && !hasMissingTargets,
@@ -860,6 +851,79 @@ export async function runDoctor(options = {}) {
     },
     gc: gcResult
   };
+}
+
+/**
+ * Runs local Burnoff diagnostics and optional `--gc` cache/FTS5/ledger maintenance.
+ */
+export async function runDoctor(options = {}) {
+  const cwd = path.resolve(options.cwd || process.cwd());
+  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim() ? options.homeDir.trim() : null;
+  const homeDir = explicitHomeDir || getHomeDir();
+  const nodeVersion = options.nodeVersion || process.versions.node;
+  const nowMs = Number(options.nowMs || Date.now());
+  const maxCacheAgeDays = Math.max(1, Number(options.maxCacheAgeDays ?? 14));
+
+  const nodeSupported = isSupportedNodeVersion(nodeVersion);
+  const nativeSqlite = hasNativeNodeSqlite(nodeVersion);
+  const policy = loadBurnoffPolicy(cwd);
+  const hooks = inspectHookWiring(cwd, homeDir, options);
+  const antigravityHooks = inspectAntigravityHookWiring(cwd, homeDir, options);
+  const fts5DbPath = getDefaultToolLogsDbPath(explicitHomeDir);
+  const fts5Stats = getFts5CompressionStats(fts5DbPath, { homeDir: explicitHomeDir });
+  const ledgerSummary = getSavedQuotaReceiptSummary({ homeDir: explicitHomeDir, nowMs });
+  const atomicIo = getAtomicIoMetrics();
+  const hookHealth =
+    options.skipHookHealth === true
+      ? null
+      : checkHookHealth({
+          homeDir,
+          days: options.hookHealthDays ?? 7,
+          claudeProjectsDir: options.claudeProjectsDir ?? null,
+          conversationsDir: options.conversationsDir ?? null,
+          DatabaseSyncClass: options.DatabaseSyncClass
+        });
+
+  const ipcPath = resolveFastIpcPipePath({ cwd, homeDir: explicitHomeDir, ipcPath: options.ipcPath });
+  const daemonPing = options.skipDaemonCheck
+    ? null
+    : await sendDaemonRpc(
+        'daemon.ping',
+        {},
+        { cwd, homeDir: explicitHomeDir, ipcPath: options.ipcPath, requestTimeoutMs: 80 }
+      );
+  const gcResult = options.gc
+    ? runDoctorGarbageCollection({ cwd, explicitHomeDir, fts5DbPath, policy, nowMs, maxCacheAgeDays })
+    : null;
+  const { status, hasMissingTargets } = evaluateDoctorHealthStatus({
+    nodeSupported,
+    nativeSqlite,
+    policy,
+    hooks,
+    antigravityHooks,
+    hookHealth
+  });
+
+  return buildDoctorReportPayload({
+    nodeSupported,
+    hasMissingTargets,
+    status,
+    cwd,
+    explicitHomeDir,
+    nodeVersion,
+    nativeSqlite,
+    policy,
+    hooks,
+    antigravityHooks,
+    hookHealth,
+    ipcPath,
+    daemonPing,
+    fts5DbPath,
+    fts5Stats,
+    ledgerSummary,
+    atomicIo,
+    gcResult
+  });
 }
 
 function formatDiagnosticsLine(diagnostics = {}) {

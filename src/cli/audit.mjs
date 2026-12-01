@@ -28,228 +28,282 @@ import {
   extractStepTimingMetrics,
   aggregateTelemetryMetrics
 } from '../storage/telemetry-metrics.mjs';
+import { GEMINI4_GAP_BANDS, formatAuditReport } from './audit-format.mjs';
 
 const AUDIT_EDIT_TOOL_RE =
   /^(?:Edit|Write|MultiEdit|NotebookEdit|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content)$/i;
 
-function summarizeParsedSession(meta, parsed, options = {}) {
-  const steps = Array.isArray(parsed?.steps) ? parsed.steps : [];
-  let inputTokens = 0;
-  let cacheWriteTokens = 0;
-  let cacheReadTokens = 0;
-  let outputTokens = 0;
-  let thinkingTokens = 0;
-  let thinkingTokensEstimated = false;
-  let billedOutputTokens = 0;
-  let estimatedCostUsd = 0;
-  let cacheReadCostUsd = 0;
-  let thinkingCostUsd = 0;
-  let cliffTurns = 0;
-  let unknownModelTurns = 0;
-  let peakPromptTokens = 0;
-  let explicitCompactionCycles = 0;
-  let heuristicCompactionCycles = 0;
-  let prevPromptTokens = 0;
-  let prevModelForShrink = null;
-  let prevWasSidechain = false;
-  const subagentSpawnWrites = [];
-  let subagentSpawnReadTokens = 0;
-  let apiCalls = 0;
-  let toolCallsCount = 0;
-  let sumPromptTokens = 0;
-  const editedFilesSet = new Set();
-  let lastModel = 'claude-sonnet-5-5';
-  const sessionId = meta.sessionId || path.basename(meta.filePath || 'session.jsonl', '.jsonl');
-  const entrypoint =
-    parsed?.claudeDag?.sessionEntrypoint ||
-    parsed?.entrypoint ||
-    parsed?.sessionEntrypoint ||
-    options.entrypoint ||
-    null;
-  const attributionCalls = [];
-
-  for (const step of steps) {
-    const u = step?.tokenUsage || step || {};
-    const inTok = Number(u.freshInputTokens ?? u.inputTokens ?? 0);
-    const w5m = Number(u.cacheCreationEphemeral5mInputTokens ?? 0);
-    const w1h = Number(u.cacheCreationEphemeral1hInputTokens ?? 0);
-    const cwTok = Number(u.cacheCreationTokens ?? w5m + w1h ?? 0);
-    const crTok = Number(u.cacheReadTokens ?? 0);
-    const outTok = Number(u.outputTokens ?? 0);
-    const thinkTok = Number(u.thinkingTokens ?? 0);
-    if (inTok + cwTok + crTok + outTok + thinkTok === 0) continue;
-
-    apiCalls += 1;
-    const stepToolCalls = Array.isArray(step.toolCalls) ? step.toolCalls : [];
-    const stepToolCount = Number(step.toolCallsInTurn ?? step.toolUseCount ?? stepToolCalls.length);
-    toolCallsCount += stepToolCount;
-    for (const tc of stepToolCalls) {
-      if (!tc || !AUDIT_EDIT_TOOL_RE.test(String(tc.name || ''))) continue;
-      const args = tc.args && typeof tc.args === 'object' ? tc.args : {};
-      const rawFile = args.file_path ?? args.notebook_path ?? args.path ?? args.TargetFile ?? args.filePath ?? '';
-      const normFile = String(rawFile).trim().replace(/\\/g, '/');
-      if (normFile) editedFilesSet.add(normFile);
-    }
-
-    if (step.model) lastModel = step.model;
-    const effectiveModel = step.model || lastModel;
-    const stepPromptTokens = inTok + cwTok + crTok;
-    sumPromptTokens += stepPromptTokens;
-    if (stepPromptTokens > peakPromptTokens) {
-      peakPromptTokens = stepPromptTokens;
-    }
-    if (Boolean(step.hadCompactionBefore || step.isCompactSummary || step.isCompactionBoundary)) {
-      explicitCompactionCycles += 1;
-    }
-    if (
-      prevPromptTokens >= 50_000 &&
-      stepPromptTokens <= prevPromptTokens * 0.8 &&
-      prevPromptTokens - stepPromptTokens >= 20_000 &&
-      prevModelForShrink === effectiveModel
-    ) {
-      heuristicCompactionCycles += 1;
-    }
-    prevPromptTokens = stepPromptTokens;
-    prevModelForShrink = effectiveModel;
-    // A subagent's first request: a sidechain step that does not follow another sidechain step
-    // (covers both inline sidechains and per-subagent transcript files).
-    const isSidechainStep = Boolean(step.isSidechain);
-    if (isSidechainStep && !prevWasSidechain && (cwTok > 0 || crTok > 0 || inTok > 0)) {
-      subagentSpawnWrites.push(cwTok);
-      subagentSpawnReadTokens += crTok;
-    }
-    prevWasSidechain = isSidechainStep;
-    attributionCalls.push({
-      conv: sessionId,
-      idx: step.stepIndex ?? attributionCalls.length,
-      model: effectiveModel,
-      freshInputTokens: inTok,
-      cacheCreationTokens: cwTok,
-      cacheCreationEphemeral5mInputTokens: w5m,
-      cacheCreationEphemeral1hInputTokens: w1h,
-      cacheReadTokens: crTok,
-      outputTokens: outTok,
-      thinkingTokens: thinkTok,
-      createdAt: step.createdAt || null,
-      hadCompactionBefore: Boolean(step.hadCompactionBefore),
-      hadResumeBefore: Boolean(step.hadResumeBefore),
-      isCompactSummary: Boolean(step.isCompactSummary),
-      isCompactionBoundary: Boolean(step.isCompactionBoundary),
-      isSidechain: Boolean(step.isSidechain),
-      entrypoint: step.entrypoint || entrypoint || null,
-      shapeHash: step.shapeHash || null,
-      toolCallsInTurn: Number(
-        step.toolCallsInTurn ?? step.toolUseCount ?? (Array.isArray(step.toolCalls) ? step.toolCalls.length : 0)
-      ),
-      contentBlocksSinceBreakpoint: Number(step.contentBlocksSinceBreakpoint ?? step.contentBlockCount ?? 0),
-      appendedPositionsSincePrevCall: Number(step.appendedPositionsSincePrevCall ?? 0),
-      cacheTtlTier: step.cacheTtlTier || (w1h > 0 ? '1h' : '5m'),
-      speed: step.speed || null,
-      serviceTier: step.serviceTier || null,
-      stopReason: step.stopReason || null,
-      requestedModel: step.requestedModel || null,
-      promptCacheRequested: typeof step.promptCacheRequested === 'boolean' ? step.promptCacheRequested : null,
-      fallbackCredit: typeof step.fallbackCredit === 'boolean' ? step.fallbackCredit : null,
-      hasCacheUsageFields: typeof step.hasCacheUsageFields === 'boolean' ? step.hasCacheUsageFields : null
-    });
-    const val = valuateCall({
-      model: effectiveModel,
-      label: step.label || '',
-      uncachedTokens: inTok,
-      cacheWrite5mTokens: w5m,
-      cacheWrite1hTokens: w1h,
-      cacheCreationTokens: cwTok,
-      cachedTokens: crTok,
-      outputTokens: outTok,
-      thinkingTokens: thinkTok,
-      outputIncludesThinking: step.outputIncludesThinking,
-      serviceTier: step.serviceTier || 'standard',
-      timestampMs: step.createdAt ?? options.eventTimestampUtc ?? null,
-      cwd: options.cwd ?? null,
-      homeDir: options.homeDir ?? null
-    });
-
-    inputTokens += inTok;
-    cacheWriteTokens += cwTok;
-    cacheReadTokens += crTok;
-    outputTokens += outTok;
-    thinkingTokens += thinkTok;
-    if (step.thinkingTokensEstimated) thinkingTokensEstimated = true;
-    billedOutputTokens += Number(val?.outputTokens ?? outTok);
-
-    if (val.card?.unmappedModel) {
-      unknownModelTurns += 1;
-    } else {
-      estimatedCostUsd += Number(val.totalEstimatedUsd || 0);
-      cacheReadCostUsd += Number(val.inputCachedReadUsd || 0);
-      if (thinkTok > 0 && Number.isFinite(val.card?.outputPer1M)) {
-        thinkingCostUsd += (thinkTok / 1_000_000) * val.card.outputPer1M;
-      }
-      if (val.card?.cliffTriggered) cliffTurns += 1;
-    }
+function extractStepEditedFiles(stepToolCalls, editedFilesSet) {
+  for (const tc of stepToolCalls) {
+    if (!tc || !AUDIT_EDIT_TOOL_RE.test(String(tc.name || ''))) continue;
+    const args = tc.args && typeof tc.args === 'object' ? tc.args : {};
+    const rawFile = args.file_path ?? args.notebook_path ?? args.path ?? args.TargetFile ?? args.filePath ?? '';
+    const normFile = String(rawFile).trim().replace(/\\/g, '/');
+    if (normFile) editedFilesSet.add(normFile);
   }
+}
 
-  const totalTokens = inputTokens + cacheWriteTokens + cacheReadTokens + billedOutputTokens;
-  const cacheDenom = inputTokens + cacheWriteTokens + cacheReadTokens;
-  const cacheHitPct = cacheDenom > 0 ? Math.round((cacheReadTokens / cacheDenom) * 100) : 0;
-  const cacheReadShareOfCostPct =
-    estimatedCostUsd > 0 ? Number(((cacheReadCostUsd / estimatedCostUsd) * 100).toFixed(1)) : 0;
+function buildAttributionCallRecord(sessionId, step, tokens, effectiveModel, entrypoint, idx) {
+  const { inTok, w5m, w1h, cwTok, crTok, outTok, thinkTok } = tokens;
+  const toolCallsCount = Number(
+    step.toolCallsInTurn ?? step.toolUseCount ?? (Array.isArray(step.toolCalls) ? step.toolCalls.length : 0)
+  );
+  return {
+    conv: sessionId,
+    idx: step.stepIndex ?? idx,
+    model: effectiveModel,
+    freshInputTokens: inTok,
+    cacheCreationTokens: cwTok,
+    cacheCreationEphemeral5mInputTokens: w5m,
+    cacheCreationEphemeral1hInputTokens: w1h,
+    cacheReadTokens: crTok,
+    outputTokens: outTok,
+    thinkingTokens: thinkTok,
+    createdAt: step.createdAt || null,
+    hadCompactionBefore: Boolean(step.hadCompactionBefore),
+    hadResumeBefore: Boolean(step.hadResumeBefore),
+    isCompactSummary: Boolean(step.isCompactSummary),
+    isCompactionBoundary: Boolean(step.isCompactionBoundary),
+    isSidechain: Boolean(step.isSidechain),
+    entrypoint: step.entrypoint || entrypoint || null,
+    shapeHash: step.shapeHash || null,
+    toolCallsInTurn: toolCallsCount,
+    contentBlocksSinceBreakpoint: Number(step.contentBlocksSinceBreakpoint ?? step.contentBlockCount ?? 0),
+    appendedPositionsSincePrevCall: Number(step.appendedPositionsSincePrevCall ?? 0),
+    cacheTtlTier: step.cacheTtlTier || (w1h > 0 ? '1h' : '5m'),
+    speed: step.speed || null,
+    serviceTier: step.serviceTier || null,
+    stopReason: step.stopReason || null,
+    requestedModel: step.requestedModel || null,
+    promptCacheRequested: typeof step.promptCacheRequested === 'boolean' ? step.promptCacheRequested : null,
+    fallbackCredit: typeof step.fallbackCredit === 'boolean' ? step.fallbackCredit : null,
+    hasCacheUsageFields: typeof step.hasCacheUsageFields === 'boolean' ? step.hasCacheUsageFields : null
+  };
+}
 
+function createSessionAccumulationState() {
+  return {
+    inputTokens: 0,
+    cacheWriteTokens: 0,
+    cacheReadTokens: 0,
+    outputTokens: 0,
+    thinkingTokens: 0,
+    thinkingTokensEstimated: false,
+    billedOutputTokens: 0,
+    estimatedCostUsd: 0,
+    cacheReadCostUsd: 0,
+    thinkingCostUsd: 0,
+    cliffTurns: 0,
+    unknownModelTurns: 0,
+    peakPromptTokens: 0,
+    explicitCompactionCycles: 0,
+    heuristicCompactionCycles: 0,
+    prevPromptTokens: 0,
+    prevModelForShrink: null,
+    prevWasSidechain: false,
+    subagentSpawnWrites: [],
+    subagentSpawnReadTokens: 0,
+    apiCalls: 0,
+    toolCallsCount: 0,
+    sumPromptTokens: 0,
+    editedFilesSet: new Set(),
+    lastModel: 'claude-sonnet-5-5',
+    attributionCalls: []
+  };
+}
+
+function applyStepCompactionAndSubagent(acc, step, effectiveModel, tokens) {
+  const { inTok, cwTok, crTok } = tokens;
+  const stepPromptTokens = inTok + cwTok + crTok;
+  acc.sumPromptTokens += stepPromptTokens;
+  if (stepPromptTokens > acc.peakPromptTokens) acc.peakPromptTokens = stepPromptTokens;
+  if (step.hadCompactionBefore || step.isCompactSummary || step.isCompactionBoundary) {
+    acc.explicitCompactionCycles += 1;
+  }
+  if (
+    acc.prevPromptTokens >= 50_000 &&
+    stepPromptTokens <= acc.prevPromptTokens * 0.8 &&
+    acc.prevPromptTokens - stepPromptTokens >= 20_000 &&
+    acc.prevModelForShrink === effectiveModel
+  ) {
+    acc.heuristicCompactionCycles += 1;
+  }
+  acc.prevPromptTokens = stepPromptTokens;
+  acc.prevModelForShrink = effectiveModel;
+  const isSidechainStep = Boolean(step.isSidechain);
+  if (isSidechainStep && !acc.prevWasSidechain && (cwTok > 0 || crTok > 0 || inTok > 0)) {
+    acc.subagentSpawnWrites.push(cwTok);
+    acc.subagentSpawnReadTokens += crTok;
+  }
+  acc.prevWasSidechain = isSidechainStep;
+}
+
+function applyStepValuation(acc, step, effectiveModel, tokens, options) {
+  const { inTok, w5m, w1h, cwTok, crTok, outTok, thinkTok } = tokens;
+  const val = valuateCall({
+    model: effectiveModel,
+    label: step.label || '',
+    uncachedTokens: inTok,
+    cacheWrite5mTokens: w5m,
+    cacheWrite1hTokens: w1h,
+    cacheCreationTokens: cwTok,
+    cachedTokens: crTok,
+    outputTokens: outTok,
+    thinkingTokens: thinkTok,
+    outputIncludesThinking: step.outputIncludesThinking,
+    serviceTier: step.serviceTier || 'standard',
+    timestampMs: step.createdAt ?? options.eventTimestampUtc ?? null,
+    cwd: options.cwd ?? null,
+    homeDir: options.homeDir ?? null
+  });
+  acc.inputTokens += inTok;
+  acc.cacheWriteTokens += cwTok;
+  acc.cacheReadTokens += crTok;
+  acc.outputTokens += outTok;
+  acc.thinkingTokens += thinkTok;
+  if (step.thinkingTokensEstimated) acc.thinkingTokensEstimated = true;
+  acc.billedOutputTokens += Number(val?.outputTokens ?? outTok);
+  if (val.card?.unmappedModel) {
+    acc.unknownModelTurns += 1;
+    return;
+  }
+  acc.estimatedCostUsd += Number(val.totalEstimatedUsd || 0);
+  acc.cacheReadCostUsd += Number(val.inputCachedReadUsd || 0);
+  if (thinkTok > 0 && Number.isFinite(val.card?.outputPer1M)) {
+    acc.thinkingCostUsd += (thinkTok / 1_000_000) * val.card.outputPer1M;
+  }
+  if (val.card?.cliffTriggered) acc.cliffTurns += 1;
+}
+
+function extractStepTokenBreakdown(step) {
+  const u = step?.tokenUsage || step || {};
+  const inTok = Number(u.freshInputTokens ?? u.inputTokens ?? 0);
+  const w5m = Number(u.cacheCreationEphemeral5mInputTokens ?? 0);
+  const w1h = Number(u.cacheCreationEphemeral1hInputTokens ?? 0);
+  const cwTok = Number(u.cacheCreationTokens ?? w5m + w1h);
+  const crTok = Number(u.cacheReadTokens ?? 0);
+  const outTok = Number(u.outputTokens ?? 0);
+  const thinkTok = Number(u.thinkingTokens ?? 0);
+  return { inTok, w5m, w1h, cwTok, crTok, outTok, thinkTok };
+}
+
+function accumulateSingleStep(acc, step, sessionId, entrypoint, options) {
+  const tokens = extractStepTokenBreakdown(step);
+  if (tokens.inTok + tokens.cwTok + tokens.crTok + tokens.outTok + tokens.thinkTok === 0) return;
+
+  acc.apiCalls += 1;
+  const stepToolCalls = Array.isArray(step.toolCalls) ? step.toolCalls : [];
+  acc.toolCallsCount += Number(step.toolCallsInTurn ?? step.toolUseCount ?? stepToolCalls.length);
+  extractStepEditedFiles(stepToolCalls, acc.editedFilesSet);
+
+  if (step.model) acc.lastModel = step.model;
+  const effectiveModel = step.model || acc.lastModel;
+  applyStepCompactionAndSubagent(acc, step, effectiveModel, tokens);
+  acc.attributionCalls.push(
+    buildAttributionCallRecord(sessionId, step, tokens, effectiveModel, entrypoint, acc.attributionCalls.length)
+  );
+  applyStepValuation(acc, step, effectiveModel, tokens, options);
+}
+
+function getStepTokSum(step) {
+  const u = step?.tokenUsage || step || {};
+  return (
+    Number(u.freshInputTokens ?? u.inputTokens ?? 0) +
+    Number(u.cacheCreationTokens ?? 0) +
+    Number(u.cacheReadTokens ?? 0) +
+    Number(u.outputTokens ?? 0) +
+    Number(u.thinkingTokens ?? 0)
+  );
+}
+
+function countIntermediateNoToolTurns(steps) {
   // Count text-only assistant turns between tool calls (excluding final answers to user prompts).
-  let intermediateNoToolTurns = 0;
+  let count = 0;
   for (let i = 0; i < steps.length; i += 1) {
     const step = steps[i];
-    if (!step) continue;
-    const u = step?.tokenUsage || step || {};
-    const stepTokSum =
-      Number(u.freshInputTokens ?? u.inputTokens ?? 0) +
-      Number(u.cacheCreationTokens ?? 0) +
-      Number(u.cacheReadTokens ?? 0) +
-      Number(u.outputTokens ?? 0) +
-      Number(u.thinkingTokens ?? 0);
-    if (stepTokSum === 0) continue;
+    if (!step || getStepTokSum(step) === 0) continue;
     const isModelStep = step.source ? step.source === 'MODEL' : true;
     const stepToolCount = Number(
       step.toolCallsInTurn ?? step.toolUseCount ?? (Array.isArray(step.toolCalls) ? step.toolCalls.length : 0)
     );
     if (!isModelStep || stepToolCount > 0) continue;
-
     const sidechainFlag = Boolean(step.isSidechain);
     let nextSameThread = null;
     for (let j = i + 1; j < steps.length; j += 1) {
       const candidate = steps[j];
-      if (!candidate) continue;
-      if (candidate.source === 'SYSTEM' || candidate.type === 'CHECKPOINT') continue;
+      if (!candidate || candidate.source === 'SYSTEM' || candidate.type === 'CHECKPOINT') continue;
       if (Boolean(candidate.isSidechain) !== sidechainFlag) continue;
       nextSameThread = candidate;
       break;
     }
-    if (nextSameThread && nextSameThread.source !== 'USER_EXPLICIT') {
-      intermediateNoToolTurns += 1;
-    }
+    if (nextSameThread && nextSameThread.source !== 'USER_EXPLICIT') count += 1;
   }
+  return count;
+}
 
-  const editedFilesCount = editedFilesSet.size;
-  const avgPromptTokensPerCall = apiCalls > 0 ? Math.round(sumPromptTokens / apiCalls) : 0;
-  const estimatedCostPerCallUsd = apiCalls > 0 ? Number((estimatedCostUsd / apiCalls).toFixed(4)) : 0;
-  const callsPerEditedFile = editedFilesCount > 0 ? Number((apiCalls / editedFilesCount).toFixed(1)) : null;
-  const intermediateNoToolSharePct = apiCalls > 0 ? Number(((intermediateNoToolTurns / apiCalls) * 100).toFixed(1)) : 0;
-  const compactionCycles = explicitCompactionCycles > 0 ? explicitCompactionCycles : heuristicCompactionCycles;
+function extractToolCallSequence(steps) {
+  return steps.flatMap((step) => {
+    const stepToolCalls = Array.isArray(step?.toolCalls) ? step.toolCalls : [];
+    const stepTs = step?.createdAt || step?.timestamp || null;
+    return stepToolCalls
+      .filter((tc) => tc && typeof tc === 'object')
+      .map((tc) => {
+        const args = tc.args && typeof tc.args === 'object' ? tc.args : {};
+        return {
+          ts: stepTs,
+          tool: String(tc.name || ''),
+          command: String(args.command ?? args.CommandLine ?? args.cmd ?? ''),
+          filePath: String(
+            args.file_path ?? args.filePath ?? args.notebook_path ?? args.path ?? args.Path ?? args.TargetFile ?? ''
+          )
+        };
+      });
+  });
+}
+
+function computeSessionDerivedMetrics(acc, steps, parsed, options) {
+  const totalTokens = acc.inputTokens + acc.cacheWriteTokens + acc.cacheReadTokens + acc.billedOutputTokens;
+  const cacheDenom = acc.inputTokens + acc.cacheWriteTokens + acc.cacheReadTokens;
+  const cacheHitPct = cacheDenom > 0 ? Math.round((acc.cacheReadTokens / cacheDenom) * 100) : 0;
+  const cacheReadShareOfCostPct =
+    acc.estimatedCostUsd > 0 ? Number(((acc.cacheReadCostUsd / acc.estimatedCostUsd) * 100).toFixed(1)) : 0;
+  const intermediateNoToolTurns = countIntermediateNoToolTurns(steps);
+  const editedFilesCount = acc.editedFilesSet.size;
+  const callsPerEditedFile = editedFilesCount > 0 ? Number((acc.apiCalls / editedFilesCount).toFixed(1)) : null;
+  const compactionCycles =
+    acc.explicitCompactionCycles > 0 ? acc.explicitCompactionCycles : acc.heuristicCompactionCycles;
   const compactionCyclesSource =
-    explicitCompactionCycles > 0 ? 'explicit' : heuristicCompactionCycles > 0 ? 'heuristic_shrink' : 'none';
-
-  const uncachedAttribution = attributeUncachedTokens(attributionCalls, {
+    acc.explicitCompactionCycles > 0 ? 'explicit' : acc.heuristicCompactionCycles > 0 ? 'heuristic_shrink' : 'none';
+  const uncachedAttribution = attributeUncachedTokens(acc.attributionCalls, {
     claudeCodeVersion: options.claudeCodeVersion || null
   });
   const stepTimings = steps.map(extractStepTimingMetrics);
   const sessionTelemetry = aggregateTelemetryMetrics({ stepTimings });
-
   const rawRewindBranches = Array.isArray(parsed?.claudeDag?.rewindBranches) ? parsed.claudeDag.rewindBranches : [];
   const rewindAbandonedTokens = rawRewindBranches.reduce(
     (sum, br) => sum + Math.max(0, Number(br?.abandonedTokens ?? br?.droppedTokens ?? 0)),
     0
   );
+  return {
+    totalTokens,
+    cacheHitPct,
+    cacheReadShareOfCostPct,
+    intermediateNoToolTurns,
+    editedFilesCount,
+    callsPerEditedFile,
+    compactionCycles,
+    compactionCyclesSource,
+    uncachedAttribution,
+    stepTimings,
+    sessionTelemetry,
+    rawRewindBranches,
+    rewindAbandonedTokens
+  };
+}
 
+function buildSummarizedSessionRecord(meta, parsed, acc, derived, steps, sessionId, entrypoint) {
+  const safeDiv = (a, b, digits) => (b > 0 ? Number((a / b).toFixed(digits)) : 0);
+  const spawnWriteTokens = acc.subagentSpawnWrites.reduce((a, b) => a + b, 0);
   return {
     sessionId,
     client: meta.client || parsed?.client || 'claude-code',
@@ -259,72 +313,73 @@ function summarizeParsedSession(meta, parsed, options = {}) {
     fileName: path.basename(meta.filePath || ''),
     projectSlug: meta.projectSlug || '',
     sessionTitle: parsed?.sessionTitle || '',
-    modelId: lastModel,
+    modelId: acc.lastModel,
     turns: steps.length,
-    inputTokens,
-    cacheWriteTokens,
-    cacheReadTokens,
-    outputTokens,
-    thinkingTokens,
-    thinkingTokensEstimated,
-    totalTokens,
-    cacheHitPct,
-    estimatedCostUsd: Number(estimatedCostUsd.toFixed(4)),
-    cacheReadCostUsd: Number(cacheReadCostUsd.toFixed(4)),
-    cacheReadShareOfCostPct,
-    thinkingCostUsd: Number(thinkingCostUsd.toFixed(4)),
-    peakPromptTokens,
-    compactionCycles,
-    compactionCyclesSource,
-    cliffTurns,
-    unknownModelTurns,
-    rewindBranches: rawRewindBranches.length,
-    rewindAbandonedTokens,
-    subagentSpawns: subagentSpawnWrites.length,
-    subagentSpawnCacheWriteTokens: subagentSpawnWrites.reduce((a, b) => a + b, 0),
-    subagentSpawnCacheReadTokens: subagentSpawnReadTokens,
-    _subagentSpawnWrites: subagentSpawnWrites,
-    apiCalls,
-    toolCalls: toolCallsCount,
-    editedFilesCount,
-    callsPerEditedFile,
-    callsPerEditedFileLabel: callsPerEditedFile === null ? 'n/a (no edits)' : `${callsPerEditedFile}`,
-    intermediateNoToolTurns,
-    intermediateNoToolSharePct,
-    avgPromptTokensPerCall,
-    estimatedCostPerCallUsd,
-    _sumPromptTokens: sumPromptTokens,
+    inputTokens: acc.inputTokens,
+    cacheWriteTokens: acc.cacheWriteTokens,
+    cacheReadTokens: acc.cacheReadTokens,
+    outputTokens: acc.outputTokens,
+    thinkingTokens: acc.thinkingTokens,
+    thinkingTokensEstimated: acc.thinkingTokensEstimated,
+    totalTokens: derived.totalTokens,
+    cacheHitPct: derived.cacheHitPct,
+    estimatedCostUsd: Number(acc.estimatedCostUsd.toFixed(4)),
+    cacheReadCostUsd: Number(acc.cacheReadCostUsd.toFixed(4)),
+    cacheReadShareOfCostPct: derived.cacheReadShareOfCostPct,
+    thinkingCostUsd: Number(acc.thinkingCostUsd.toFixed(4)),
+    peakPromptTokens: acc.peakPromptTokens,
+    compactionCycles: derived.compactionCycles,
+    compactionCyclesSource: derived.compactionCyclesSource,
+    cliffTurns: acc.cliffTurns,
+    unknownModelTurns: acc.unknownModelTurns,
+    rewindBranches: derived.rawRewindBranches.length,
+    rewindAbandonedTokens: derived.rewindAbandonedTokens,
+    subagentSpawns: acc.subagentSpawnWrites.length,
+    subagentSpawnCacheWriteTokens: spawnWriteTokens,
+    subagentSpawnCacheReadTokens: acc.subagentSpawnReadTokens,
+    _subagentSpawnWrites: acc.subagentSpawnWrites,
+    apiCalls: acc.apiCalls,
+    toolCalls: acc.toolCallsCount,
+    editedFilesCount: derived.editedFilesCount,
+    callsPerEditedFile: derived.callsPerEditedFile,
+    callsPerEditedFileLabel: derived.callsPerEditedFile === null ? 'n/a (no edits)' : `${derived.callsPerEditedFile}`,
+    intermediateNoToolTurns: derived.intermediateNoToolTurns,
+    intermediateNoToolSharePct: safeDiv(derived.intermediateNoToolTurns * 100, acc.apiCalls, 1),
+    avgPromptTokensPerCall: acc.apiCalls > 0 ? Math.round(acc.sumPromptTokens / acc.apiCalls) : 0,
+    estimatedCostPerCallUsd: safeDiv(acc.estimatedCostUsd, acc.apiCalls, 4),
+    _sumPromptTokens: acc.sumPromptTokens,
     _workspacePath: String(parsed?.workspacePath || meta?.workspacePath || '').trim(),
-    _toolCallSeq: steps.flatMap((step) => {
-      const stepToolCalls = Array.isArray(step?.toolCalls) ? step.toolCalls : [];
-      const stepTs = step?.createdAt || step?.timestamp || null;
-      return stepToolCalls
-        .filter((tc) => tc && typeof tc === 'object')
-        .map((tc) => {
-          const args = tc.args && typeof tc.args === 'object' ? tc.args : {};
-          return {
-            ts: stepTs,
-            tool: String(tc.name || ''),
-            command: String(args.command ?? args.CommandLine ?? args.cmd ?? ''),
-            filePath: String(
-              args.file_path ?? args.filePath ?? args.notebook_path ?? args.path ?? args.Path ?? args.TargetFile ?? ''
-            )
-          };
-        });
-    }),
+    _toolCallSeq: extractToolCallSequence(steps),
     entrypoint,
     mtimeMs: meta.mtimeMs || 0,
     telemetry: {
-      ttftSampleCount: sessionTelemetry.ttftSampleCount,
-      tpsSampleCount: sessionTelemetry.tpsSampleCount,
-      medianTtftMs: sessionTelemetry.medianTtftMs,
-      medianTokensPerSec: sessionTelemetry.medianTokensPerSec
+      ttftSampleCount: derived.sessionTelemetry.ttftSampleCount,
+      tpsSampleCount: derived.sessionTelemetry.tpsSampleCount,
+      medianTtftMs: derived.sessionTelemetry.medianTtftMs,
+      medianTokensPerSec: derived.sessionTelemetry.medianTokensPerSec
     },
     _steps: steps,
-    _stepTimings: stepTimings,
-    attributionCalls,
-    uncachedAttribution
+    _stepTimings: derived.stepTimings,
+    attributionCalls: acc.attributionCalls,
+    uncachedAttribution: derived.uncachedAttribution
   };
+}
+
+function summarizeParsedSession(meta, parsed, options = {}) {
+  const steps = Array.isArray(parsed?.steps) ? parsed.steps : [];
+  const sessionId = meta.sessionId || path.basename(meta.filePath || 'session.jsonl', '.jsonl');
+  const entrypoint =
+    parsed?.claudeDag?.sessionEntrypoint ??
+    parsed?.entrypoint ??
+    parsed?.sessionEntrypoint ??
+    options.entrypoint ??
+    null;
+  const acc = createSessionAccumulationState();
+  for (const step of steps) {
+    accumulateSingleStep(acc, step, sessionId, entrypoint, options);
+  }
+  const derived = computeSessionDerivedMetrics(acc, steps, parsed, options);
+  return buildSummarizedSessionRecord(meta, parsed, acc, derived, steps, sessionId, entrypoint);
 }
 
 /**
@@ -396,8 +451,6 @@ export function detectGatewayCacheDiagnostics({ sessions = [], env = undefined, 
 
   return diagnostics;
 }
-
-const GEMINI4_GAP_BANDS = ['<15s', '15-40s', '40-150s', '150-260s', '>=260s'];
 
 function isGemini4ModelName(model = '', label = '') {
   const s = `${model || ''} ${label || ''}`.toLowerCase();
@@ -609,22 +662,11 @@ export function detectSerialReadTriangles(sessions = [], options = {}) {
   };
 }
 
-/**
- * Audits local Claude Code and/or Google Antigravity JSONL transcripts (or a single `--session <path>` file).
- */
-export function auditClaudeSessions(options = {}) {
-  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim() ? options.homeDir.trim() : null;
-  const homeDir = explicitHomeDir || getHomeDir();
-  const limit = Math.max(1, Number(options.limit ?? 20));
-  const clientOpt = String(options.client || 'auto')
-    .trim()
-    .toLowerCase();
-  const includeAg = clientOpt === 'antigravity' || clientOpt === 'ag' || clientOpt === 'both' || clientOpt === 'auto';
-  let candidates;
+function discoverAuditSessionCandidates(options, homeDir, clientOpt, includeAg, limit) {
   if (options.sessionPath) {
     const abs = path.resolve(options.sessionPath);
     const isAg = isAntigravityTranscriptFile(abs);
-    candidates = [
+    return [
       {
         filePath: abs,
         sessionId: path.basename(options.sessionPath, '.jsonl'),
@@ -633,21 +675,22 @@ export function auditClaudeSessions(options = {}) {
         mtimeMs: 0
       }
     ];
-  } else {
-    const includeClaude = clientOpt !== 'antigravity' && clientOpt !== 'ag';
-    const claudeList = includeClaude ? discoverClaudeCodeSessions(homeDir, options) : [];
-    const agList = includeAg
-      ? discoverAntigravityTranscripts({ homeDir, cwd: options.cwd, allWorkspaces: options.allWorkspaces })
-      : [];
-    const daysFilter = Number(options.days);
-    const cutoffMs =
-      Number.isFinite(daysFilter) && daysFilter > 0 ? (options.nowMs ?? Date.now()) - daysFilter * 86_400_000 : null;
-    candidates = [...claudeList, ...agList]
-      .filter((m) => cutoffMs === null || !m.mtimeMs || m.mtimeMs >= cutoffMs)
-      .sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0))
-      .slice(0, limit);
   }
+  const includeClaude = clientOpt !== 'antigravity' && clientOpt !== 'ag';
+  const claudeList = includeClaude ? discoverClaudeCodeSessions(homeDir, options) : [];
+  const agList = includeAg
+    ? discoverAntigravityTranscripts({ homeDir, cwd: options.cwd, allWorkspaces: options.allWorkspaces })
+    : [];
+  const daysFilter = Number(options.days);
+  const cutoffMs =
+    Number.isFinite(daysFilter) && daysFilter > 0 ? (options.nowMs ?? Date.now()) - daysFilter * 86_400_000 : null;
+  return [...claudeList, ...agList]
+    .filter((m) => cutoffMs === null || !m.mtimeMs || m.mtimeMs >= cutoffMs)
+    .sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0))
+    .slice(0, limit);
+}
 
+function buildAntigravityDbMap(options, homeDir, includeAg, limit) {
   let dbPaths = [];
   if (Array.isArray(options.antigravityDbPath)) {
     dbPaths = options.antigravityDbPath.filter(Boolean);
@@ -664,54 +707,43 @@ export function auditClaudeSessions(options = {}) {
   for (const dp of dbPaths) {
     agDbBySessionId.set(path.basename(dp, '.db'), path.resolve(dp));
   }
+  return { dbPaths, agDbBySessionId };
+}
 
-  const sessions = [];
-  const mergedDbPaths = new Set();
-  const counterSources = { sqlite_db: 0, transcript_jsonl: 0, transcript_fallback: 0 };
-  const allNotices = [];
-  let antigravityDbsScanned = 0;
-
-  for (const meta of candidates) {
-    const useAg = meta.client === 'antigravity' || isAntigravityTranscriptFile(meta.filePath);
-    let parsed = useAg
-      ? parseAntigravityTranscript(meta.filePath, { sessionId: meta.sessionId })
-      : parseTranscriptIncremental(meta.filePath, {
-          homeDir: explicitHomeDir,
-          tailBytes: options.tailBytes,
-          readOnly: Boolean(options.readOnly)
-        });
-    if (useAg) {
-      const resolvedSid = parsed?.sessionId || meta.sessionId;
-      const matchedDbPath = agDbBySessionId.get(resolvedSid) || agDbBySessionId.get(meta.sessionId) || null;
-      let dbResult = null;
-      if (matchedDbPath) {
-        mergedDbPaths.add(path.resolve(matchedDbPath));
-        dbResult = readAntigravityConversationDbMetrics(matchedDbPath);
-        if (dbResult.ok) antigravityDbsScanned += 1;
-      }
-      const merged = mergeAntigravitySessionSources({
-        sessionId: resolvedSid,
-        dbResult,
-        transcriptParsed: parsed
+function loadAndSummarizeCandidateSession(meta, agDbBySessionId, mergedDbPaths, explicitHomeDir, options) {
+  const useAg = meta.client === 'antigravity' || isAntigravityTranscriptFile(meta.filePath);
+  const notices = [];
+  let dbScanned = 0;
+  let parsed = useAg
+    ? parseAntigravityTranscript(meta.filePath, { sessionId: meta.sessionId })
+    : parseTranscriptIncremental(meta.filePath, {
+        homeDir: explicitHomeDir,
+        tailBytes: options.tailBytes,
+        readOnly: Boolean(options.readOnly)
       });
-      parsed = {
-        ...parsed,
-        steps: merged.steps,
-        counterSource: merged.counterSource,
-        trajectoryType: merged.trajectoryType,
-        mergeNotices: merged.notices
-      };
-      if (Array.isArray(merged.notices) && merged.notices.length > 0) {
-        allNotices.push(...merged.notices);
-      }
+  if (useAg) {
+    const resolvedSid = parsed?.sessionId || meta.sessionId;
+    const matchedDbPath = agDbBySessionId.get(resolvedSid) || agDbBySessionId.get(meta.sessionId) || null;
+    let dbResult = null;
+    if (matchedDbPath) {
+      mergedDbPaths.add(path.resolve(matchedDbPath));
+      dbResult = readAntigravityConversationDbMetrics(matchedDbPath);
+      if (dbResult.ok) dbScanned += 1;
     }
-    const summarized = summarizeParsedSession(meta, parsed, options);
-    if (summarized.counterSource in counterSources) {
-      counterSources[summarized.counterSource] += 1;
-    }
-    sessions.push(summarized);
+    const merged = mergeAntigravitySessionSources({ sessionId: resolvedSid, dbResult, transcriptParsed: parsed });
+    parsed = {
+      ...parsed,
+      steps: merged.steps,
+      counterSource: merged.counterSource,
+      trajectoryType: merged.trajectoryType,
+      mergeNotices: merged.notices
+    };
+    if (Array.isArray(merged.notices) && merged.notices.length > 0) notices.push(...merged.notices);
   }
+  return { summarized: summarizeParsedSession(meta, parsed, options), notices, dbScanned };
+}
 
+function aggregateAuditTotals(sessions) {
   const totals = sessions.reduce(
     (acc, s) => {
       acc.sessions += 1;
@@ -764,45 +796,18 @@ export function auditClaudeSessions(options = {}) {
     totals.estimatedCostUsd > 0 ? Number(((totals.cacheReadCostUsd / totals.estimatedCostUsd) * 100).toFixed(1)) : 0;
   const denom = totals.inputTokens + totals.cacheWriteTokens + totals.cacheReadTokens;
   totals.cacheHitPct = denom > 0 ? Math.round((totals.cacheReadTokens / denom) * 100) : 0;
+  return totals;
+}
 
-  const ledger = getSavedQuotaReceiptSummary({ homeDir: explicitHomeDir });
-  const allAttributionCalls = sessions.flatMap((s) => s.attributionCalls || []);
-  const valuation = valuateBatch(allAttributionCalls, {
-    nowMs: options.nowMs ?? Date.now(),
-    days: options.days ?? 7,
-    cwd: options.cwd ?? null,
-    homeDir: explicitHomeDir ?? null
-  });
-  const sdkCliSessions = sessions.filter((s) => s.entrypoint === 'sdk-cli').length;
-  totals.normalizedQuotaBurnUnits = valuation.totalNormalizedQuotaBurnUnits;
-  totals.effectiveQuotaMultiplier = valuation.effectiveQuotaMultiplier;
-  totals.sdkCliSessions = sdkCliSessions;
-  totals.sdkCliHeuristicApplied = Boolean(valuation.quotaBurnSummary?.sdkCliHeuristicApplied || sdkCliSessions > 0);
-  const uncachedAttribution = attributeUncachedTokens(allAttributionCalls, {
-    claudeCodeVersion: options.claudeCodeVersion || null,
-    disableExperimentalBetas: Boolean(options.disableExperimentalBetas),
-    env: options.env || null
-  });
-  if (Array.isArray(uncachedAttribution.notices) && uncachedAttribution.notices.length > 0) {
-    allNotices.push(...uncachedAttribution.notices);
-  }
-  const harnessQuirks = detectHarnessQuirks({
-    sessions: sessions.map((s) => ({ ...s, steps: s._steps || [] })),
-    uncachedAttribution,
-    antigravityVersion: options.antigravityVersion || null,
-    env: options.env || null,
-    hookPayloads: options.hookPayloads || null,
-    geminiMdBytes: options.geminiMdBytes ?? null,
-    geminiMdTokens: options.geminiMdTokens ?? null
-  });
-  const gatewayDiagnostics = detectGatewayCacheDiagnostics({
-    sessions,
-    env: options.env,
-    homeDir,
-    cwd: options.cwd || ''
-  });
-  const gemini4GapHitRates = computeGemini4GapHitRates(allAttributionCalls);
-
+function collectAuditTelemetryMetrics({
+  options,
+  homeDir,
+  dbPaths,
+  mergedDbPaths,
+  limit,
+  sessions,
+  antigravityDbsScanned
+}) {
   const otelFiles =
     options.otelPath || !options.sessionPath
       ? discoverLocalOtelFiles({ homeDir, otelPath: options.otelPath || null })
@@ -811,10 +816,10 @@ export function auditClaudeSessions(options = {}) {
   for (const otelFile of otelFiles) {
     otelSpans.push(...parseOtelGenAiSpans(otelFile).spans);
   }
-
   const antigravityDbSteps = [];
   const unmergedLimit = Math.min(limit, 50);
   let unmergedScanned = 0;
+  let totalDbsScanned = antigravityDbsScanned;
   for (const dbPath of dbPaths) {
     const resolvedDb = path.resolve(dbPath);
     if (mergedDbPaths.has(resolvedDb)) continue;
@@ -823,23 +828,22 @@ export function auditClaudeSessions(options = {}) {
     unmergedScanned += 1;
     const dbRes = readAntigravityConversationDbMetrics(resolvedDb);
     if (dbRes.ok) {
-      antigravityDbsScanned += 1;
+      totalDbsScanned += 1;
       antigravityDbSteps.push(...dbRes.steps);
     }
   }
-
-  const allStepTimings = sessions.flatMap((s) => s._stepTimings || []);
-  const telemetry = aggregateTelemetryMetrics({
-    stepTimings: allStepTimings,
+  return aggregateTelemetryMetrics({
+    stepTimings: sessions.flatMap((s) => s._stepTimings || []),
     otelSpans,
     antigravityDbSteps,
     otelFilesScanned: otelFiles.length,
-    antigravityDbsScanned
+    antigravityDbsScanned: totalDbsScanned
   });
+}
 
-  const serialReadTriangles = detectSerialReadTriangles(sessions, options);
+function buildCompactionAndCacheSummaries(sessions, totals, valuation) {
   const COMPACTION_WARN_THRESHOLD = 3;
-  const flaggedCompactionSessions = sessions
+  const flaggedSessions = sessions
     .filter((s) => Number(s.compactionCycles || 0) >= COMPACTION_WARN_THRESHOLD)
     .sort((a, b) => b.compactionCycles - a.compactionCycles || b.peakPromptTokens - a.peakPromptTokens)
     .map((s) => ({
@@ -855,10 +859,10 @@ export function auditClaudeSessions(options = {}) {
     totalCycles: totals.totalCompactionCycles,
     maxCyclesInSession: sessions.reduce((m, s) => Math.max(m, Number(s.compactionCycles || 0)), 0),
     peakPromptTokens: totals.peakPromptTokens,
-    flaggedSessions: flaggedCompactionSessions,
+    flaggedSessions,
     guidance: 'Split long tasks or start a fresh tab once a session hits >= 3 compaction cycles.'
   };
-  const worstCacheReadSessions = sessions
+  const worstSessions = sessions
     .filter((s) => Number(s.cacheReadCostUsd || 0) > 0)
     .sort((a, b) => b.cacheReadCostUsd - a.cacheReadCostUsd || b.cacheReadTokens - a.cacheReadTokens)
     .slice(0, 3)
@@ -874,9 +878,8 @@ export function auditClaudeSessions(options = {}) {
     cacheReadShareOfCostPct: totals.cacheReadShareOfCostPct,
     valuationCachedReadUsd: valuation.inputCachedReadUsd,
     cachedShareOfInputSpendPct: valuation.cachedShareOfInputSpendPct,
-    worstSessions: worstCacheReadSessions
+    worstSessions
   };
-
   const allSpawnWrites = sessions.flatMap((s) => (Array.isArray(s._subagentSpawnWrites) ? s._subagentSpawnWrites : []));
   const sortedSpawnWrites = [...allSpawnWrites].sort((a, b) => a - b);
   const pickPct = (arr, q) => (arr.length ? arr[Math.min(arr.length - 1, Math.floor(q * (arr.length - 1) + 0.5))] : 0);
@@ -891,7 +894,10 @@ export function auditClaudeSessions(options = {}) {
       totals.cacheWriteTokens > 0 ? Number(((spawnWriteTotal / totals.cacheWriteTokens) * 100).toFixed(1)) : 0,
     reference: 'https://github.com/anthropics/claude-code/issues/108628'
   };
+  return { compactionAudit, cacheReadSummary, subagentSpawnCache };
+}
 
+function buildRoundTripSummary(sessions, totals) {
   const totalApiCalls = sessions.reduce((a, s) => a + Number(s.apiCalls || 0), 0);
   const totalToolCalls = sessions.reduce((a, s) => a + Number(s.toolCalls || 0), 0);
   const totalEditedFiles = sessions.reduce((a, s) => a + Number(s.editedFilesCount || 0), 0);
@@ -929,7 +935,7 @@ export function auditClaudeSessions(options = {}) {
     )
     .slice(0, 3)
     .map(toRoundTripEntry);
-  const roundTripSummary = {
+  return {
     apiCalls: totalApiCalls,
     toolCalls: totalToolCalls,
     editedFiles: totalEditedFiles,
@@ -945,20 +951,16 @@ export function auditClaudeSessions(options = {}) {
     worstReadOnlySessions,
     note: 'Edited file counts reflect edit/write tool calls; edits made via Bash may be undercounted.'
   };
+}
 
+function collectAuditGuardrailPressure(sessions, options, explicitHomeDir) {
   const inScopeSessionIds = new Set(sessions.map((s) => String(s.sessionId || '')).filter(Boolean));
   const sessionToolCallsBySession = new Map();
   const workspaceSet = new Set();
-  if (options.cwd) {
-    workspaceSet.add(path.resolve(String(options.cwd)));
-  }
+  if (options.cwd) workspaceSet.add(path.resolve(String(options.cwd)));
   for (const s of sessions) {
-    if (s.sessionId) {
-      sessionToolCallsBySession.set(s.sessionId, s._toolCallSeq || []);
-    }
-    if (s._workspacePath) {
-      workspaceSet.add(path.resolve(s._workspacePath));
-    }
+    if (s.sessionId) sessionToolCallsBySession.set(s.sessionId, s._toolCallSeq || []);
+    if (s._workspacePath) workspaceSet.add(path.resolve(s._workspacePath));
   }
   let fireEntries = [];
   if (options.fireLogPath) {
@@ -970,11 +972,7 @@ export function auditClaudeSessions(options = {}) {
   } else if (workspaceSet.size > 0 && inScopeSessionIds.size > 0) {
     const seenFires = new Set();
     for (const ws of workspaceSet) {
-      const entries = readFireLogEntries(ws, {
-        homeDir: explicitHomeDir,
-        sessionIds: inScopeSessionIds
-      });
-      for (const e of entries) {
+      for (const e of readFireLogEntries(ws, { homeDir: explicitHomeDir, sessionIds: inScopeSessionIds })) {
         const key = `${e.ts}|${e.sessionId}|${e.ruleId}|${e.action}|${e.target}`;
         if (seenFires.has(key)) continue;
         seenFires.add(key);
@@ -982,11 +980,113 @@ export function auditClaudeSessions(options = {}) {
       }
     }
   }
-  const guardrailPressure = summarizeGuardrailPressure({
-    fireEntries,
-    sessionToolCallsBySession
-  });
+  return summarizeGuardrailPressure({ fireEntries, sessionToolCallsBySession });
+}
 
+function computeAuditAttributionAndQuirks(
+  sessions,
+  totals,
+  allAttributionCalls,
+  allNotices,
+  options,
+  explicitHomeDir,
+  homeDir
+) {
+  const valuation = valuateBatch(allAttributionCalls, {
+    nowMs: options.nowMs ?? Date.now(),
+    days: options.days ?? 7,
+    cwd: options.cwd ?? null,
+    homeDir: explicitHomeDir ?? null
+  });
+  const sdkCliSessions = sessions.filter((s) => s.entrypoint === 'sdk-cli').length;
+  totals.normalizedQuotaBurnUnits = valuation.totalNormalizedQuotaBurnUnits;
+  totals.effectiveQuotaMultiplier = valuation.effectiveQuotaMultiplier;
+  totals.sdkCliSessions = sdkCliSessions;
+  totals.sdkCliHeuristicApplied = Boolean(valuation.quotaBurnSummary?.sdkCliHeuristicApplied || sdkCliSessions > 0);
+  const uncachedAttribution = attributeUncachedTokens(allAttributionCalls, {
+    claudeCodeVersion: options.claudeCodeVersion || null,
+    disableExperimentalBetas: Boolean(options.disableExperimentalBetas),
+    env: options.env || null
+  });
+  if (Array.isArray(uncachedAttribution.notices) && uncachedAttribution.notices.length > 0) {
+    allNotices.push(...uncachedAttribution.notices);
+  }
+  const harnessQuirks = detectHarnessQuirks({
+    sessions: sessions.map((s) => ({ ...s, steps: s._steps || [] })),
+    uncachedAttribution,
+    antigravityVersion: options.antigravityVersion || null,
+    env: options.env || null,
+    hookPayloads: options.hookPayloads || null,
+    geminiMdBytes: options.geminiMdBytes ?? null,
+    geminiMdTokens: options.geminiMdTokens ?? null
+  });
+  const gatewayDiagnostics = detectGatewayCacheDiagnostics({
+    sessions,
+    env: options.env,
+    homeDir,
+    cwd: options.cwd || ''
+  });
+  return { valuation, uncachedAttribution, harnessQuirks, gatewayDiagnostics };
+}
+
+/**
+ * Audits local Claude Code and/or Google Antigravity JSONL transcripts (or a single `--session <path>` file).
+ */
+export function auditClaudeSessions(options = {}) {
+  const explicitHomeDir = typeof options.homeDir === 'string' && options.homeDir.trim() ? options.homeDir.trim() : null;
+  const homeDir = explicitHomeDir || getHomeDir();
+  const limit = Math.max(1, Number(options.limit ?? 20));
+  const clientOpt = String(options.client || 'auto')
+    .trim()
+    .toLowerCase();
+  const includeAg = clientOpt === 'antigravity' || clientOpt === 'ag' || clientOpt === 'both' || clientOpt === 'auto';
+  const candidates = discoverAuditSessionCandidates(options, homeDir, clientOpt, includeAg, limit);
+  const { dbPaths, agDbBySessionId } = buildAntigravityDbMap(options, homeDir, includeAg, limit);
+
+  const sessions = [];
+  const mergedDbPaths = new Set();
+  const counterSources = { sqlite_db: 0, transcript_jsonl: 0, transcript_fallback: 0 };
+  const allNotices = [];
+  let antigravityDbsScanned = 0;
+
+  for (const meta of candidates) {
+    const res = loadAndSummarizeCandidateSession(meta, agDbBySessionId, mergedDbPaths, explicitHomeDir, options);
+    antigravityDbsScanned += res.dbScanned;
+    allNotices.push(...res.notices);
+    if (res.summarized.counterSource in counterSources) counterSources[res.summarized.counterSource] += 1;
+    sessions.push(res.summarized);
+  }
+
+  const totals = aggregateAuditTotals(sessions);
+  const ledger = getSavedQuotaReceiptSummary({ homeDir: explicitHomeDir });
+  const allAttributionCalls = sessions.flatMap((s) => s.attributionCalls || []);
+  const { valuation, uncachedAttribution, harnessQuirks, gatewayDiagnostics } = computeAuditAttributionAndQuirks(
+    sessions,
+    totals,
+    allAttributionCalls,
+    allNotices,
+    options,
+    explicitHomeDir,
+    homeDir
+  );
+  const gemini4GapHitRates = computeGemini4GapHitRates(allAttributionCalls);
+  const telemetry = collectAuditTelemetryMetrics({
+    options,
+    homeDir,
+    dbPaths,
+    mergedDbPaths,
+    limit,
+    sessions,
+    antigravityDbsScanned
+  });
+  const serialReadTriangles = detectSerialReadTriangles(sessions, options);
+  const { compactionAudit, cacheReadSummary, subagentSpawnCache } = buildCompactionAndCacheSummaries(
+    sessions,
+    totals,
+    valuation
+  );
+  const roundTripSummary = buildRoundTripSummary(sessions, totals);
+  const guardrailPressure = collectAuditGuardrailPressure(sessions, options, explicitHomeDir);
   const cleanSessions = sessions.map(
     ({
       attributionCalls: _calls,
@@ -1027,300 +1127,7 @@ export function auditClaudeSessions(options = {}) {
   };
 }
 
-/**
- * Formats an `auditClaudeSessions()` report for terminal output.
- */
-export function formatAuditReport(report = {}) {
-  const t = report.totals || {};
-  const quotaTag =
-    t.normalizedQuotaBurnUnits !== undefined
-      ? ` | Quota Burn: ${Number(t.normalizedQuotaBurnUnits || 0).toFixed(2)} Q-units (${Number(t.effectiveQuotaMultiplier || 1).toFixed(2)}x)`
-      : '';
-  const rewindTokensTag =
-    Number(t.rewindAbandonedTokens || 0) > 0
-      ? ` (${Number(t.rewindAbandonedTokens).toLocaleString('en-US')} abandoned tok pruned via /rewind)`
-      : '';
-  const lines = [
-    `Burnoff Session Audit (${t.sessions ?? 0} sessions, ${t.turns ?? 0} steps)`,
-    `  Total Tokens   : ${(t.totalTokens ?? 0).toLocaleString('en-US')} (cache hit ${t.cacheHitPct ?? 0}%)`,
-    `  Estimated Cost : $${Number(t.estimatedCostUsd || 0).toFixed(4)} | pricing-cliff turns=${t.cliffTurns ?? 0} | rewind branches=${t.rewindBranches ?? 0}${rewindTokensTag}${quotaTag}`,
-    `  Guard Savings  : $${Number(report.ledger?.avoidedWriteUSD || 0).toFixed(4)} avoided (${(report.ledger?.avoidedWriteTokens || 0).toLocaleString('en-US')} tok)`
-  ];
-  if (Number(t.cacheReadCostUsd || 0) > 0) {
-    const worst = report.cacheReadSummary?.worstSessions?.[0];
-    const worstSuffix = worst
-      ? ` | worst: ${worst.sessionId.slice(0, 12)} ($${Number(worst.cacheReadCostUsd || 0).toFixed(4)}, ${Number(worst.cacheReadShareOfCostPct || 0)}%)`
-      : '';
-    lines.push(
-      `  Cache Re-Reads : $${Number(t.cacheReadCostUsd).toFixed(4)} (${Number(t.cacheReadShareOfCostPct || 0)}% of est. cost; ${Number(t.cacheReadTokens || 0).toLocaleString('en-US')} tok)${worstSuffix}`
-    );
-  }
-  if (Number(t.thinkingTokens || 0) > 0) {
-    const estSuffix = t.thinkingTokensEstimated ? 'est. upper bound; ' : '';
-    const prefixTilde = t.thinkingTokensEstimated ? '~' : '';
-    lines.push(
-      `  Thinking Spend : ${prefixTilde}${Number(t.thinkingTokens || 0).toLocaleString('en-US')} tok (${estSuffix}~$${Number(t.thinkingCostUsd || 0).toFixed(4)}, ${Number(t.thinkingCostSharePct || 0)}% of est. cost at output rate)`
-    );
-  }
-  const ca = report.compactionAudit;
-  if (ca && Array.isArray(ca.flaggedSessions) && ca.flaggedSessions.length > 0) {
-    lines.push(
-      `  Compaction Warn: [BO-CMP-02] ${ca.flaggedSessions.length} session(s) hit >= ${ca.warnThreshold} compaction cycles (max ${ca.maxCyclesInSession} cycles, peak ${(Number(ca.peakPromptTokens || 0) / 1000).toFixed(1)}k tok) -- ${ca.guidance}`
-    );
-  } else if (Number(t.peakPromptTokens || 0) > 0 || Number(t.totalCompactionCycles || 0) > 0) {
-    lines.push(
-      `  Context Peak   : ${(Number(t.peakPromptTokens || 0) / 1000).toFixed(1)}k max prompt | ${Number(t.totalCompactionCycles || 0)} compaction cycle(s)`
-    );
-  }
-  const sp = report.subagentSpawnCache;
-  if (sp && Number(sp.spawns || 0) > 0) {
-    lines.push(
-      `  Subagent Spawns: ${sp.spawns} spawn(s); first requests wrote ${Number(sp.cacheWriteTokens || 0).toLocaleString('en-US')} tok to cache ` +
-        `vs read ${Number(sp.cacheReadTokens || 0).toLocaleString('en-US')} tok (median write ${Number(sp.medianWriteTokens || 0).toLocaleString('en-US')}, ` +
-        `p90 ${Number(sp.p90WriteTokens || 0).toLocaleString('en-US')}; ${sp.shareOfAllCacheWritesPct}% of all cache writes). ` +
-        'Trim skills and CLAUDE.md for subagents (omitClaudeMd) if this share is high.'
-    );
-  }
-  const rtSum = report.roundTripSummary;
-  if (rtSum && Number(rtSum.apiCalls || 0) > 0) {
-    const worstEdited = rtSum.worstEditedSessions?.[0];
-    const worstReadOnly = rtSum.worstReadOnlySessions?.[0];
-    const worstParts = [];
-    if (worstEdited) {
-      worstParts.push(
-        `worst edited: ${worstEdited.sessionId.slice(0, 12)} (${worstEdited.callsPerEditedFile} calls/file, ${worstEdited.apiCalls} calls/${worstEdited.editedFilesCount} files)`
-      );
-    }
-    if (worstReadOnly) {
-      worstParts.push(
-        `worst 0-edit: ${worstReadOnly.sessionId.slice(0, 12)} (${worstReadOnly.callsPerEditedFileLabel}, $${Number(worstReadOnly.estimatedCostUsd || 0).toFixed(4)} total, $${Number(worstReadOnly.estimatedCostPerCallUsd || 0).toFixed(4)}/call)`
-      );
-    }
-    const worstTag = worstParts.length > 0 ? ` | ${worstParts.join('; ')}` : '';
-    lines.push(
-      `  Round Trips    : ${rtSum.apiCalls} API calls, ${rtSum.toolCalls} tool calls, ${rtSum.editedFiles} distinct files edited ` +
-        `(${rtSum.callsPerEditedFileLabel} calls/file; Bash edits may be undercounted) | ` +
-        `mid-turn no-tool=${rtSum.intermediateNoToolTurns} (${rtSum.intermediateNoToolSharePct}%) | ` +
-        `avg ctx=${(Number(rtSum.avgPromptTokensPerCall || 0) / 1000).toFixed(1)}k tok/call ($${Number(rtSum.estimatedCostPerCallUsd || 0).toFixed(4)}/call)${worstTag}`
-    );
-  }
-  const cs = report.counterSources;
-  if (cs && (cs.sqlite_db > 0 || cs.transcript_fallback > 0)) {
-    lines.push(
-      `  Data Sources   : sqlite_db=${cs.sqlite_db || 0}, transcript_jsonl=${cs.transcript_jsonl || 0}, transcript_fallback=${cs.transcript_fallback || 0}`
-    );
-  }
-  const perf = report.telemetry;
-  if (perf) {
-    const perfParts = [];
-    if (perf.medianTtftMs !== null && perf.medianTtftMs !== undefined) {
-      const label =
-        perf.medianTtftMs >= 1000 ? `${(perf.medianTtftMs / 1000).toFixed(2)}s` : `${Math.round(perf.medianTtftMs)}ms`;
-      perfParts.push(`TTFT p50=${label}`);
-    }
-    if (perf.medianTokensPerSec !== null && perf.medianTokensPerSec !== undefined) {
-      perfParts.push(`${perf.medianTokensPerSec.toFixed(1)} tok/s (p50)`);
-    }
-    if (Number(perf.otel?.spanCount || 0) > 0) {
-      perfParts.push(`OTel gen_ai spans=${perf.otel.spanCount}`);
-    }
-    if (perfParts.length > 0) {
-      lines.push(`  Performance    : ${perfParts.join(' | ')}`);
-    }
-  }
-  if (t.sdkCliSessions > 0 || t.sdkCliHeuristicApplied) {
-    lines.push(
-      `  Quota Heuristic: headless sdk-cli (claude -p) observed in ${t.sdkCliSessions || 1} session(s) (~1.8x 5h quota burn heuristic per #97074; observational estimate, not a guaranteed constant).`
-    );
-  }
-  const claude55Miss = report.uncachedAttribution?.buckets?.compaction_rebuild?.claude55CompactCacheMiss;
-  if (claude55Miss && claude55Miss.calls > 0) {
-    lines.push(
-      `  Provider Quirk : Claude 5.5 /compact warm-cache miss (#99624): ${claude55Miss.calls} calls, ${claude55Miss.tokens.toLocaleString('en-US')} uncached tok`
-    );
-  }
-  const buckets = report.uncachedAttribution?.buckets || {};
-  const thrash = buckets.model_or_effort_switch?.orchestratorThrash;
-  if (thrash && thrash.calls > 0) {
-    lines.push(
-      `  Provider Quirk : Orchestrator/model ping-pong thrash (${thrash.issueRef || '#1638'}): ${thrash.calls} calls, ${thrash.tokens.toLocaleString('en-US')} uncached tok -- ${thrash.guidance}`
-    );
-  }
-  if (Array.isArray(report.harnessQuirks?.findings) && report.harnessQuirks.findings.length > 0) {
-    for (const f of report.harnessQuirks.findings) {
-      lines.push(`  Harness Quirk  : [${f.ruleId}] ${f.message}`);
-    }
-  }
-  if (Array.isArray(report.gatewayDiagnostics) && report.gatewayDiagnostics.length > 0) {
-    for (const g of report.gatewayDiagnostics) {
-      lines.push(`  Gateway Audit  : [${g.ruleId}] ${g.subType}: ${g.message}`);
-    }
-  }
-  const tl = report.truncationLoops;
-  if (tl && Number(tl.loops || 0) > 0) {
-    lines.push(
-      `  Output Audit   : [BO-OUT-01] ${tl.loops} output truncation loop(s) (${tl.calls} calls, max streak ${tl.maxConsecutive}, ${Number(tl.outputTokens || 0).toLocaleString('en-US')} output tok, ${Number(tl.uncachedTokens || 0).toLocaleString('en-US')} uncached tok) -- ${tl.guidance}`
-    );
-  }
-  const rt = report.serialReadTriangles;
-  if (rt && Number(rt.totalStreaks || 0) > 0) {
-    lines.push(
-      `  Read Triangle  : [BO-READ-01] ${rt.totalStreaks} serial single-read streak(s) across ${rt.affectedSessions} session(s) (max ${rt.maxStreak} turns >= ${(rt.minPromptTokens / 1000).toFixed(0)}k prefix, ${Number(rt.totalCacheReadTokensInStreaks || 0).toLocaleString('en-US')} cache-read tok) -- ${rt.guidance}`
-    );
-  }
-  const g4 = report.gemini4GapHitRates;
-  if (g4 && Number(g4.totalPairs || 0) > 0 && g4.bands) {
-    const bandSummaries = [];
-    for (const band of GEMINI4_GAP_BANDS) {
-      const stats = g4.bands[band];
-      if (stats && stats.turns > 0) {
-        bandSummaries.push(`${band}=${Number(stats.hitRatePct ?? 0).toFixed(1)}% (n=${stats.turns})`);
-      }
-    }
-    if (bandSummaries.length > 0) {
-      lines.push(`  Gemini 4 Gaps  : ${bandSummaries.join(' | ')}`);
-    }
-  }
-  if (Number(report.uncachedAttribution?.totalUncachedTokens || 0) > 0) {
-    const driverLines = [];
-    const idleMiss = buckets.idle_ttl_miss;
-    if (idleMiss && idleMiss.tokens > 0) {
-      driverLines.push(
-        `    - idle_ttl_miss: ${idleMiss.calls} calls, ${idleMiss.tokens.toLocaleString('en-US')} tok (${idleMiss.sharePct}%, ~$${Number(idleMiss.estimatedUsd || 0).toFixed(2)}) -- consider 1h cache TTL for >5m review pauses`
-      );
-    }
-    const modelSwitch = buckets.model_or_effort_switch;
-    if (modelSwitch && modelSwitch.tokens > 0) {
-      driverLines.push(
-        `    - model_or_effort_switch: ${modelSwitch.calls} calls, ${modelSwitch.tokens.toLocaleString('en-US')} tok (${modelSwitch.sharePct}%, ~$${Number(modelSwitch.estimatedUsd || 0).toFixed(2)})`
-      );
-      if (modelSwitch.routerPingPong?.events > 0) {
-        driverLines.push(
-          `      * router_ping_pong: ${modelSwitch.routerPingPong.events} detour(s), ${modelSwitch.routerPingPong.tokens.toLocaleString('en-US')} tok -- ${modelSwitch.routerPingPong.guidance}`
-        );
-      }
-      if (modelSwitch.fastModeSwitches?.calls > 0) {
-        driverLines.push(
-          `      * fast_mode_switches: ${modelSwitch.fastModeSwitches.calls} call(s), ${modelSwitch.fastModeSwitches.tokens.toLocaleString('en-US')} tok -- ${modelSwitch.fastModeSwitches.guidance}`
-        );
-      }
-      if (modelSwitch.autoModelFallbacks?.calls > 0) {
-        driverLines.push(
-          `      * auto_model_fallbacks: ${modelSwitch.autoModelFallbacks.calls} call(s), ${modelSwitch.autoModelFallbacks.tokens.toLocaleString('en-US')} tok (provider fallback) -- ${modelSwitch.autoModelFallbacks.guidance}`
-        );
-      }
-    }
-    const appendFloor = buckets.incremental_tail?.subBuckets?.provider_append_floor;
-    if (appendFloor && appendFloor.tokens > 0) {
-      driverLines.push(
-        `    - provider_append_floor (attributed to upstream): ${appendFloor.calls} calls, ${appendFloor.tokens.toLocaleString('en-US')} tok (~$${Number(appendFloor.estimatedUsd || 0).toFixed(2)})`
-      );
-    }
-    const unexplained = buckets.unexplained_prefix_reset;
-    if (unexplained && unexplained.tokens > 0) {
-      const act = unexplained.subBuckets?.actionable_prefix_reset;
-      const lookbackMiss = unexplained.subBuckets?.likely_lookback_miss;
-      const resumeSub = unexplained.subBuckets?.resume_rebuild;
-      const up = unexplained.subBuckets?.upstream_provider_eviction;
-      let emittedSub = false;
-      if (act && act.tokens > 0) {
-        const diagHint = unexplained.examples?.[0]?.diagnosis;
-        const likelyHint = diagHint
-          ? ` (${diagHint})`
-          : Array.isArray(unexplained.likelyCauses) && unexplained.likelyCauses.length > 0
-            ? ` (e.g., ${unexplained.likelyCauses[0]})`
-            : '';
-        driverLines.push(
-          `    - unexplained_prefix_reset (actionable): ${act.calls} calls, ${act.tokens.toLocaleString('en-US')} tok (${act.shareOfBucketPct ?? unexplained.sharePct}%, ~$${Number(act.estimatedUsd || 0).toFixed(2)})${likelyHint}`
-        );
-        emittedSub = true;
-      }
-      if (lookbackMiss && lookbackMiss.tokens > 0) {
-        const adviceHint = lookbackMiss.advice ? ` -- ${lookbackMiss.advice}` : '';
-        driverLines.push(
-          `    - unexplained_prefix_reset (likely_lookback_miss, heuristic): ${lookbackMiss.calls} calls, ${lookbackMiss.tokens.toLocaleString('en-US')} tok (${lookbackMiss.shareOfBucketPct ?? unexplained.sharePct}%, ~$${Number(lookbackMiss.estimatedUsd || 0).toFixed(2)})${adviceHint}`
-        );
-        emittedSub = true;
-      }
-      if (resumeSub && resumeSub.tokens > 0) {
-        driverLines.push(
-          `    - unexplained_prefix_reset (resume_rebuild, ${resumeSub.issueRef || '#42338'}): ${resumeSub.calls} calls, ${resumeSub.tokens.toLocaleString('en-US')} tok (${resumeSub.shareOfBucketPct ?? unexplained.sharePct}%, ~$${Number(resumeSub.estimatedUsd || 0).toFixed(2)}) -- ${resumeSub.advice}`
-        );
-        emittedSub = true;
-      }
-      if (up && up.tokens > 0) {
-        const adviceHint = up.advice ? ` -- ${up.advice}` : '';
-        driverLines.push(
-          `    - unexplained_prefix_reset (upstream eviction): ${up.calls} calls, ${up.tokens.toLocaleString('en-US')} tok (${up.shareOfBucketPct ?? unexplained.sharePct}%, ~$${Number(up.estimatedUsd || 0).toFixed(2)}; attributed to upstream)${adviceHint}`
-        );
-        const lookback = unexplained.truncationSummary?.anthropic_20_block_lookback;
-        if (lookback && lookback.calls > 0) {
-          driverLines.push(
-            `      * anthropic_20_block_lookback: ${lookback.calls} cold rebuild(s), ${lookback.tokens.toLocaleString('en-US')} tok (>20 blocks/tool uses between cache breakpoints)`
-          );
-        }
-        emittedSub = true;
-      }
-      if (!emittedSub) {
-        driverLines.push(
-          `    - unexplained_prefix_reset: ${unexplained.calls} calls, ${unexplained.tokens.toLocaleString('en-US')} tok (${unexplained.sharePct}%, ~$${Number(unexplained.estimatedUsd || 0).toFixed(2)})`
-        );
-      }
-    }
-    const compaction = buckets.compaction_rebuild;
-    if (compaction && compaction.tokens > 0) {
-      driverLines.push(
-        `    - compaction_rebuild: ${compaction.calls} calls, ${compaction.tokens.toLocaleString('en-US')} tok (${compaction.sharePct}%, ~$${Number(compaction.estimatedUsd || 0).toFixed(2)})`
-      );
-    }
-    const subThresh = report.uncachedAttribution?.subThresholdSummary;
-    if (subThresh && subThresh.calls > 0) {
-      driverLines.push(
-        `    - sub_threshold_prefix: ${subThresh.calls} turns across ${subThresh.sessions} session(s) stayed below model minCacheableTokens -- ${subThresh.guidance}`
-      );
-    }
-    if (driverLines.length > 0) {
-      lines.push('', '  Uncached Drivers:', ...driverLines);
-    }
-  }
-  const gp = report.guardrailPressure;
-  if (gp && Number(gp.totalFires || 0) > 0) {
-    lines.push('', `  Guardrail Pressure (${gp.totalFires} fires, from the local fire log):`);
-    if (Array.isArray(gp.topRules) && gp.topRules.length > 0) {
-      const ruleText = gp.topRules.map((r) => `${r.ruleId}=${r.fires} (${r.sessions} sess)`).join(', ');
-      lines.push(`    Top Rules    : ${ruleText}`);
-    }
-    if (Array.isArray(gp.topTargets) && gp.topTargets.length > 0) {
-      const targetText = gp.topTargets.map((tgt) => `${tgt.target} (${tgt.fires})`).join(', ');
-      lines.push(`    Top Targets  : ${targetText}`);
-    }
-    const retries = gp.retriesAfterBlock;
-    if (retries) {
-      lines.push(`    Retries/Block: ${retries.count || 0}`);
-      if (Array.isArray(retries.examples) && retries.examples.length > 0) {
-        for (const ex of retries.examples.slice(0, 3)) {
-          lines.push(
-            `      - [${ex.ruleId}] "${String(ex.blockedCommand || '').slice(0, 80)}" -> "${String(ex.retriedCommand || '').slice(0, 80)}"`
-          );
-        }
-      }
-    }
-    if (Array.isArray(gp.topSessions) && gp.topSessions.length > 0) {
-      const sessText = gp.topSessions.map((s) => `${String(s.sessionId || '').slice(0, 12)}=${s.fires}`).join(', ');
-      lines.push(`    Top Sessions : ${sessText}`);
-    }
-  }
-  if (Array.isArray(report.sessions) && report.sessions.length > 0) {
-    lines.push('', '  Recent Sessions:');
-    for (const s of report.sessions.slice(0, 10)) {
-      const title = s.sessionTitle ? ` "${s.sessionTitle.slice(0, 36)}"` : '';
-      lines.push(
-        `    - ${s.sessionId.slice(0, 16)} | ${s.turns} steps | ${(s.totalTokens / 1000).toFixed(1)}k tok | ${s.cacheHitPct}% hit | $${s.estimatedCostUsd.toFixed(4)}${title}`
-      );
-    }
-  }
-  return lines.join('\n') + '\n';
-}
+export { formatAuditReport };
 
 export default {
   detectGatewayCacheDiagnostics,
