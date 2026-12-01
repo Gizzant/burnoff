@@ -20,6 +20,7 @@ const PREFIX_HASH_BYTES = 4096;
 /**
  * Stitches a Claude Code JSONL transcript into an active linear branch (`activeBranchSteps`)
  * while identifying abandoned `/rewind` branches and consolidating streaming chunks sharing `message.id`.
+ * @param {string | any[]} [jsonlLinesOrContent]
  */
 export function stitchClaudeCodeDag(jsonlLinesOrContent = []) {
   const rawArr =
@@ -324,9 +325,11 @@ function doesSessionMatchCwd(fullPath, projectSlug, targetCanon, expectedSlug) {
 
 /**
  * Discovers Claude Code `.jsonl` session transcripts under `~/.claude/projects/<project>/<sid>.jsonl`.
+ * @param {string} [homeDir]
+ * @param {Record<string, any>} [options]
  */
 export function discoverClaudeCodeSessions(homeDir = getHomeDir(), options = {}) {
-  const projectsDir = getClaudeProjectsDir(homeDir, options);
+  const projectsDir = getClaudeProjectsDir(homeDir);
   if (!projectsDir || !fs.existsSync(projectsDir)) return [];
   const hasCwdFilter = Boolean(options?.cwd && typeof options.cwd === 'string' && options.cwd.trim());
   const targetCanon = hasCwdFilter ? canonicalizePath(path.resolve(options.cwd.trim())) : '';
@@ -386,6 +389,7 @@ export function discoverClaudeCodeSessions(homeDir = getHomeDir(), options = {})
 
 /**
  * Parses a Claude Code JSONL transcript using `stitchClaudeCodeDag()`.
+ * @param {string | any[]} [rawContent]
  */
 export function parseClaudeCodeJsonl(rawContent = '') {
   const dag = stitchClaudeCodeDag(rawContent);

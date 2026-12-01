@@ -1,0 +1,145 @@
+/**
+ * @file src/types.mjs
+ * Shared JSDoc typedefs for Burnoff hooks, rule dispatch, and pricing/usage contracts.
+ */
+
+/**
+ * @typedef {'claude-code' | 'antigravity'} BurnoffClient
+ */
+
+/**
+ * @typedef {'PreToolUse' | 'PostToolUse' | 'PostToolUseFailure' | 'UserPromptSubmit' | 'SessionStart' | 'PreCompact' | 'Stop' | 'SubagentStop' | 'PermissionDenied' | 'PreSkillShellCommand' | 'PreModelSwitch' | 'PostModelSwitch'} HookEventName
+ */
+
+/**
+ * @typedef {Object} HookEvent
+ * @property {boolean} [__canonical]
+ * @property {BurnoffClient} client
+ * @property {HookEventName | string} hookEventName
+ * @property {string} sessionId
+ * @property {string} cwd
+ * @property {string} toolName
+ * @property {string} rawToolName
+ * @property {Record<string, any>} toolInput
+ * @property {Record<string, any>} rawArgs
+ * @property {string} toolUseId
+ * @property {string | null} agentId
+ * @property {string | null} parentToolUseId
+ * @property {boolean} isSidechain
+ * @property {string} model
+ * @property {string | null} [effort]
+ * @property {string} lastUserInput
+ * @property {string} transcriptPath
+ * @property {boolean} [failed]
+ * @property {Record<string, any>} raw
+ */
+
+/**
+ * @typedef {Object} VerdictSavings
+ * @property {number} [tokens]
+ * @property {number} [rawTokens]
+ * @property {number} [usd]
+ */
+
+/**
+ * @typedef {Object} Verdict
+ * @property {string} [ruleId]
+ * @property {string} [detectorId]
+ * @property {string[]} [detectorIds]
+ * @property {boolean} [triggered]
+ * @property {'allow' | 'ask' | 'deny' | 'clamp'} [decision]
+ * @property {'allow' | 'ask' | 'deny' | 'clamp' | 'advisory'} [action]
+ * @property {string | null} reason
+ * @property {VerdictSavings | null} [savings]
+ * @property {string} [additionalContext]
+ * @property {Record<string, any>} [updatedInput]
+ * @property {boolean} [ring0]
+ * @property {string} [subType]
+ */
+
+/**
+ * @typedef {Object} PreToolContext
+ * @property {Record<string, any>} event
+ * @property {Record<string, any>} options
+ * @property {BurnoffClient} client
+ * @property {Record<string, any>} adapter
+ * @property {HookEvent} canonical
+ * @property {(res: Record<string, any>) => Record<string, any>} finalize
+ * @property {string} toolName
+ * @property {string} sessionId
+ * @property {string} rawCwd
+ * @property {Record<string, any>} cwdOptions
+ * @property {string} baseCwd
+ * @property {Record<string, any>} policy
+ * @property {Record<string, any>} guardsCfg
+ * @property {boolean} shouldPersistState
+ * @property {boolean} canRecordLedger
+ * @property {Record<string, any> | null} priorSnap
+ * @property {Record<string, any>} softPause
+ * @property {Record<string, any>} tIn
+ * @property {string} command
+ * @property {string} rawPath
+ * @property {string} modelId
+ * @property {string} explicitEventModel
+ * @property {string | null} explicitEffort
+ * @property {string | null} effortTier
+ * @property {string} lastUserInput
+ * @property {string} guardMode
+ * @property {boolean | undefined} flightMode
+ * @property {string} ownerId
+ * @property {boolean} isSubagent
+ * @property {number} promptTok
+ * @property {boolean} strictScopeLockDeny
+ * @property {Record<string, any>} state
+ */
+
+/**
+ * @typedef {Object} Rule
+ * @property {string} id
+ * @property {string} [domain]
+ * @property {string} [category]
+ * @property {string} [severity]
+ * @property {string} [defaultSeverity]
+ * @property {string} [defaultAction]
+ * @property {string} summary
+ * @property {HookEventName} hook
+ * @property {string} stage
+ * @property {string[] | RegExp | '*'} tools
+ * @property {(ctx: PreToolContext) => Verdict | null} evaluate
+ */
+
+/**
+ * @typedef {Object} Usage
+ * @property {number} [inputTokens]
+ * @property {number} [outputTokens]
+ * @property {number} [cacheReadTokens]
+ * @property {number} [cacheWriteTokens]
+ * @property {number} [cacheWrite5mTokens]
+ * @property {number} [cacheWrite1hTokens]
+ * @property {number} [totalPromptTokens]
+ * @property {string} [model]
+ * @property {string} [serviceTier]
+ * @property {number | null} [timestampMs]
+ */
+
+/**
+ * @typedef {Object} RateCard
+ * @property {string} modelId
+ * @property {string} rawModel
+ * @property {string | null} label
+ * @property {boolean} unmappedModel
+ * @property {boolean} [unmapped_model]
+ * @property {number} cachedReadWeight
+ * @property {number} inputPer1M
+ * @property {number} cachedReadPer1M
+ * @property {number} write5mPer1M
+ * @property {number} write1hPer1M
+ * @property {number} outputPer1M
+ * @property {number | null} [cliffThresholdTokens]
+ * @property {boolean} [aboveCliff]
+ * @property {string} [serviceTier]
+ * @property {string | null} [scheduleId]
+ * @property {number | null} [minCacheableTokens]
+ */
+
+export {};

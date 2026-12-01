@@ -308,6 +308,7 @@ function extractRuleIdFromText(text) {
 
 /**
  * Extracts a Burnoff rule ID from a hook result object, falling back to `[Burnoff <ID> ...]` parsing.
+ * @param {Record<string, any>} [res]
  */
 export function extractRuleIdFromResult(res = {}) {
   if (!res || typeof res !== 'object') return null;
@@ -342,6 +343,8 @@ export function extractRuleIdFromResult(res = {}) {
 
 /**
  * Resolves the fire action (`'block'`, `'ask'`, `'advisory'`), or `null` when no rule fired.
+ * @param {Record<string, any>} [res]
+ * @param {string | null} [ruleId]
  */
 export function extractActionFromResult(res = {}, ruleId = null) {
   if (!res || typeof res !== 'object') return null;
@@ -372,6 +375,8 @@ export function extractActionFromResult(res = {}, ruleId = null) {
 /**
  * Appends a single rule-fire record to `fires.jsonl`, rotating at 512 KB to `fires.1.jsonl`.
  * Strictly fail-open: never throws.
+ * @param {Record<string, any>} [entry]
+ * @param {Record<string, any>} [options]
  */
 export function appendFireLogEntry(entry = {}, options = {}) {
   try {

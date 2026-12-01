@@ -860,6 +860,7 @@ export function discoverLocalOtelFiles({ homeDir = getHomeDir(), otelPath = null
 /**
  * Computes observed timing metrics (`durationMs`, `ttftMs`, `tokensPerSec`) for a single step
  * without ever fabricating values when timestamps or durations are absent.
+ * @param {Record<string, any>} [step]
  */
 export function extractStepTimingMetrics(step = {}) {
   if (!step || typeof step !== 'object') {

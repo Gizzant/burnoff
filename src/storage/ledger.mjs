@@ -138,6 +138,9 @@ export function getLedgerFilePath(options = {}) {
   return path.join(getBurnoffLedgerDir(explicitHomeDir), 'burnoff_ledger.jsonl');
 }
 
+/**
+ * @param {number | string} [tsMs]
+ */
 export function getLedgerMonthKey(tsMs = Date.now()) {
   const n = typeof tsMs === 'string' && !/^\d+(?:\.\d+)?$/.test(tsMs.trim()) ? Date.parse(tsMs) : Number(tsMs);
   const d = new Date(Number.isFinite(n) && n > 0 ? n : Date.now());
@@ -203,10 +206,14 @@ export function normalizeSavingsBucketId(rawCategory = '') {
   return 'loopAndReadGuarded';
 }
 
+/**
+ * @param {string | Record<string, any>} [entryOrCategory]
+ * @returns {string}
+ */
 export function classifyLedgerBucket(entryOrCategory = '') {
   if (entryOrCategory && typeof entryOrCategory === 'object') {
     const explicit = String(entryOrCategory.ledgerBucket || '').trim();
-    if (VALID_LEDGER_BUCKETS.has(explicit)) {
+    if (VALID_LEDGER_BUCKETS.has(/** @type {any} */ (explicit))) {
       return explicit;
     }
     return classifyLedgerBucket(entryOrCategory.category || '');

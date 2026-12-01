@@ -31,6 +31,9 @@ jobs:
       - name: Check Prettier formatting
         run: npm run format:check
 
+      - name: Run TypeScript checkJs typecheck
+        run: npm run typecheck
+
   test:
     strategy:
       fail-fast: false

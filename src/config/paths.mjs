@@ -10,8 +10,10 @@ export const NATIVE_SQLITE_NODE_VERSION = '22.13.0';
  * Suppresses Node.js `ExperimentalWarning: SQLite is an experimental feature` on CLI and daemon entrypoints.
  */
 export function suppressSqliteExperimentalWarning() {
-  if (typeof process === 'undefined' || process.__burnoffSqliteWarningSuppressed) return;
-  process.__burnoffSqliteWarningSuppressed = true;
+  /** @type {any} */
+  const proc = typeof process !== 'undefined' ? process : null;
+  if (!proc || proc.__burnoffSqliteWarningSuppressed) return;
+  proc.__burnoffSqliteWarningSuppressed = true;
   if (typeof process.emitWarning === 'function') {
     const origEmitWarning = process.emitWarning.bind(process);
     process.emitWarning = function (warning, ...args) {
@@ -256,10 +258,12 @@ export function ensureSupportedNodeVersion({
     const message = formatNodeUpgradeHint(versionStr);
     const isJsonOutput =
       typeof process !== 'undefined' && Array.isArray(process.argv) && process.argv.includes('--json');
-    const alreadyWarned = typeof process !== 'undefined' && Boolean(process.__burnoffNodeFallbackWarned);
+    /** @type {any} */
+    const proc = typeof process !== 'undefined' ? process : null;
+    const alreadyWarned = Boolean(proc && proc.__burnoffNodeFallbackWarned);
     if (!quietFallback && !isJsonOutput && !alreadyWarned && stream && typeof stream.write === 'function') {
       stream.write(message + '\n');
-      if (typeof process !== 'undefined') process.__burnoffNodeFallbackWarned = true;
+      if (proc) proc.__burnoffNodeFallbackWarned = true;
     }
     return { supported: true, nativeSqlite: false, fallbackMode: true, message };
   }

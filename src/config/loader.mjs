@@ -377,6 +377,9 @@ export function estimateTokensFromChars(charCount = 0) {
   return Math.ceil(n / 4);
 }
 
+/**
+ * @param {Record<string, any>} [usage]
+ */
 export function extractNormalizedTokenBreakdown(usage = {}) {
   if (!usage || typeof usage !== 'object') {
     return {
@@ -458,6 +461,9 @@ export function extractNormalizedTokenBreakdown(usage = {}) {
   };
 }
 
+/**
+ * @param {Record<string, any>} [usage]
+ */
 export function computeTotalPromptTokens(usage = {}) {
   if (!usage || typeof usage !== 'object') return 0;
 

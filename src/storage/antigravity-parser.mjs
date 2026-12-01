@@ -336,8 +336,11 @@ function transcriptMatchesWorkspace(filePath, targetCwd) {
 
 /**
  * Discovers local Google Antigravity `transcript.jsonl` files across CLI, 2.0 App, and IDE brain directories.
+ * @param {string | Record<string, any>} [homeDirOrOptions]
+ * @param {Record<string, any>} [extraOptions]
  */
 export function discoverAntigravityTranscripts(homeDirOrOptions = getHomeDir(), extraOptions = {}) {
+  /** @type {Record<string, any>} */
   const opts =
     homeDirOrOptions && typeof homeDirOrOptions === 'object'
       ? homeDirOrOptions

@@ -80,9 +80,13 @@ export function readLastEffortFromTranscript(transcriptPath = '') {
  * `payload.reasoningEffort`, `payload.thinking_level`, `payload.thinkingLevel`,
  * `payload.model.effort`, `options.effort`; then `$CLAUDE_EFFORT` (needed on `UserPromptSubmit`,
  * where Claude Code omits the effort object); then `options.priorEffort` and the transcript tail.
+ * @param {Record<string, any>} [payload]
+ * @param {Record<string, any>} [options]
  */
 export function resolveEffortLevel(payload = {}, options = {}) {
+  /** @type {Record<string, any>} */
   const src = payload && typeof payload === 'object' ? payload : {};
+  /** @type {Record<string, any>} */
   const opts = options && typeof options === 'object' ? options : {};
   const candidates = [
     opts.explicitEffort,
@@ -122,6 +126,7 @@ function isThirdPartyProviderActive(env, provider, rawModel) {
  * Returns `true` only when a mid-session effort change keeps the prompt cache warm: 5.5-generation
  * Anthropic models and `fable-5.1+` on first-party API/subscription. Bedrock/Vertex/Foundry, 4.x,
  * OpenAI, Gemini, and unknown models return `false`.
+ * @param {{ model?: string, env?: Record<string, any>, provider?: string }} [options]
  */
 export function effortChangePreservesCache({ model = '', env, provider = '' } = {}) {
   const activeEnv = isPlainObject(env) ? env : globalThis.process?.env || {};
