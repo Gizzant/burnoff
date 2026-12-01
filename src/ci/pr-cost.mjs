@@ -13,7 +13,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { getHomeDir } from '../config/paths.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
-import { DEFAULT_UNMAPPED_CACHED_WEIGHT, resolveModelRateCard, resolveSubscriptionQuotaWeight, valuateCall } from '../config/pricing.mjs';
+import {
+  DEFAULT_UNMAPPED_CACHED_WEIGHT,
+  detectAssumedModelAlias,
+  resolveModelRateCard,
+  resolveSubscriptionQuotaWeight,
+  valuateCall
+} from '../config/pricing.mjs';
 import { attributeUncachedTokens } from '../config/uncached-attribution.mjs';
 import { readLedgerEntries } from '../storage/ledger.mjs';
 import {
@@ -243,6 +249,51 @@ export function parseSinceOption(rawSince, nowMs = Date.now(), { cwd } = {}) {
   };
 }
 
+function resolveGitMergeBaseInfo(cwd, base = 'main', head = 'HEAD') {
+  const repoDir = path.resolve(cwd || process.cwd());
+  let mergeBaseMs = null;
+  let headBranch = null;
+  try {
+    const mergeSha = String(
+      execFileSync('git', ['merge-base', base, head], {
+        cwd: repoDir,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore']
+      }) || ''
+    ).trim();
+    if (mergeSha) {
+      const iso = String(
+        execFileSync('git', ['show', '-s', '--format=%aI', mergeSha], {
+          cwd: repoDir,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore']
+        }) || ''
+      ).trim();
+      const parsed = iso ? Date.parse(iso) : NaN;
+      if (Number.isFinite(parsed) && parsed > 0) {
+        mergeBaseMs = parsed;
+      }
+    }
+  } catch {
+    // ignore: non-git workspace or missing base ref falls back to 30m window
+  }
+  try {
+    const branch = String(
+      execFileSync('git', ['rev-parse', '--abbrev-ref', head], {
+        cwd: repoDir,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore']
+      }) || ''
+    ).trim();
+    if (branch && branch !== 'HEAD') {
+      headBranch = branch;
+    }
+  } catch {
+    // ignore: detached HEAD or non-git workspace
+  }
+  return { mergeBaseMs, headBranch };
+}
+
 export function collectGitBranchCommits(
   cwd,
   { base = 'main', head = 'HEAD', maxCommits = 100, since = null, fallbackToRecent = !since } = {}
@@ -374,6 +425,7 @@ function extractStepFields(step = {}, cwd = '') {
   return {
     model: step.model || step.modelId || usage.model || null,
     label: step.label || null,
+    gitBranch: step.gitBranch || step.branch || null,
     sessionId: step.sessionId || step.conv || 'default',
     stepIndex: step.stepIndex ?? null,
     inTok,
@@ -422,6 +474,13 @@ function computeStepCostUsd(inTok, cacheReadTok, outTok, pricePerMillionUsd = 3.
 }
 
 function computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, pathOpts = {}) {
+  const unknownRate =
+    pathOpts.unknownModelRateUsdPer1M !== null &&
+    pathOpts.unknownModelRateUsdPer1M !== undefined &&
+    Number.isFinite(Number(pathOpts.unknownModelRateUsdPer1M)) &&
+    Number(pathOpts.unknownModelRateUsdPer1M) >= 0
+      ? Number(pathOpts.unknownModelRateUsdPer1M)
+      : null;
   const val = valuateCall({
     model: st?.model || null,
     label: st?.label || null,
@@ -442,18 +501,34 @@ function computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, 
   });
   if (!hasExplicitPriceOverride && st?.model) {
     if (val.totalEstimatedUsd !== null) {
+      const aliasInfo = detectAssumedModelAlias(st.model, val.card?.modelId);
       return {
         usd: val.totalEstimatedUsd,
         unknownModel: false,
+        assumedModel: aliasInfo.isAssumed ? aliasInfo.assumedModel : null,
+        modelLabel: String(st.model),
         quotaUnits:
           val.normalizedQuotaBurnUnits ??
           Number((val.totalEstimatedUsd * (val.quotaWeight?.combinedQuotaMultiplier || 1)).toFixed(6)),
         quotaWeight: val.quotaWeight
       };
     }
+    if (unknownRate !== null) {
+      const rateUsd = ((st?.totalTok || 0) / 1_000_000) * unknownRate;
+      const quotaWeight = val.quotaWeight;
+      return {
+        usd: rateUsd,
+        unknownModel: true,
+        pricedViaUnknownRate: true,
+        unknownModelId: String(st.model),
+        quotaUnits: Number((rateUsd * (quotaWeight?.combinedQuotaMultiplier || 1)).toFixed(6)),
+        quotaWeight
+      };
+    }
     return {
       usd: 0,
       unknownModel: true,
+      pricedViaUnknownRate: false,
       unknownModelId: String(st.model),
       quotaUnits: 0,
       quotaWeight: val.quotaWeight
@@ -477,7 +552,10 @@ function computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, 
     clientVersion: st?.clientVersion || null
   });
   const quotaUnits = Number((usd * (quotaWeight?.combinedQuotaMultiplier || 1)).toFixed(6));
-  return { usd, unknownModel: false, quotaUnits, quotaWeight };
+  const missingInfo = !hasExplicitPriceOverride && !st?.model
+    ? { assumedModel: 'fallback-3usd-per-1m', modelLabel: '(missing)' }
+    : {};
+  return { usd, unknownModel: false, ...missingInfo, quotaUnits, quotaWeight };
 }
 
 /**
@@ -689,13 +767,90 @@ export function buildPrCostAttribution(options = {}) {
     }
   };
 
+  const matchedSessionCount = sessionCount;
+  const attributedSessionIds = new Set();
+  const excludedMap = new Map();
+  let excludedTokens = 0;
+  let excludedCostUsd = 0;
+  const unpricedModelMap = new Map();
+  let unpricedTokens = 0;
+
+  const loadedPolicy = loadBurnoffPolicy(cwd);
+  const unknownModelRateUsdPer1M =
+    options.unknownModelRateUsdPer1M !== undefined
+      ? options.unknownModelRateUsdPer1M
+      : loadedPolicy?.ciBudgetGate?.unknownModelRateUsdPer1M ?? null;
+  const excludeUpstreamBugHeuristics = Boolean(
+    options.excludeUpstreamBugHeuristics ?? loadedPolicy?.ciBudgetGate?.excludeUpstreamBugHeuristics
+  );
+
+  const gitMergeInfo = sinceInfo.kind === 'none'
+    ? resolveGitMergeBaseInfo(cwd, effectiveBase, head)
+    : { mergeBaseMs: null, headBranch: null };
+  const headBranch = options.headBranch || gitMergeInfo.headBranch;
+  const windowStart = validTimestamps.length > 0
+    ? (Number.isFinite(gitMergeInfo.mergeBaseMs)
+        ? Math.min(gitMergeInfo.mergeBaseMs, minCommitMs - 30 * 60 * 1000)
+        : minCommitMs - 30 * 60 * 1000)
+    : -Infinity;
+  const windowEnd = validTimestamps.length > 0 ? maxCommitMs + 15 * 60 * 1000 : Infinity;
+
+  const recordExcludedStep = (st, reason) => {
+    const val = computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, {
+      cwd,
+      homeDir: explicitHomeDir,
+      unknownModelRateUsdPer1M
+    });
+    const sid = st.sessionId || 'default';
+    const key = `${sid}::${reason}`;
+    const cur = excludedMap.get(key) || { sessionId: sid, reason, tokens: 0, costUsd: 0, calls: 0 };
+    cur.tokens += st.totalTok;
+    cur.costUsd = Number((cur.costUsd + val.usd).toFixed(4));
+    cur.calls += 1;
+    excludedMap.set(key, cur);
+    excludedTokens += st.totalTok;
+    excludedCostUsd += val.usd;
+  };
+
+  const recordStepModelAccounting = (st, val) => {
+    if (val.unknownModel) {
+      if (!val.pricedViaUnknownRate) {
+        unpricedTokens += st.totalTok;
+      }
+      const modelKey = val.unknownModelId || String(st.model || 'unknown');
+      const cur = unpricedModelMap.get(modelKey) || { model: modelKey, tokens: 0, calls: 0 };
+      cur.tokens += st.totalTok;
+      cur.calls += 1;
+      unpricedModelMap.set(modelKey, cur);
+    } else if (val.assumedModel) {
+      const modelKey = val.modelLabel || String(st.model || '(missing)');
+      const cur = unpricedModelMap.get(modelKey) || {
+        model: modelKey,
+        tokens: 0,
+        calls: 0,
+        assumedModel: val.assumedModel
+      };
+      cur.tokens += st.totalTok;
+      cur.calls += 1;
+      unpricedModelMap.set(modelKey, cur);
+    }
+  };
+
   for (const st of normalizedSteps) {
+    if (headBranch && st.gitBranch && st.gitBranch !== headBranch) {
+      recordExcludedStep(st, 'other-branch');
+      continue;
+    }
+
     let assignedIdx = -1;
 
     if (st.tsMs !== null && validTimestamps.length > 0) {
-      const windowStart = minCommitMs - 30 * 60 * 1000;
-      const windowEnd = maxCommitMs + 15 * 60 * 1000;
-      if (st.tsMs < windowStart || st.tsMs > windowEnd) {
+      if (st.tsMs < windowStart) {
+        recordExcludedStep(st, 'before-window');
+        continue;
+      }
+      if (st.tsMs > windowEnd) {
+        recordExcludedStep(st, 'after-window');
         continue;
       }
       for (let i = 0; i < sortedCommits.length; i++) {
@@ -718,13 +873,17 @@ export function buildPrCostAttribution(options = {}) {
     }
 
     if (assignedIdx >= 0) {
+      if (st.totalTok > 0) attributedSessionIds.add(st.sessionId || 'default');
       commitBuckets.get(assignedIdx).push(st);
       if (!st.hasExplicitWaste) matchedAttrSteps.push(st);
     } else if (sortedCommits.length > 0 && st.tsMs === null) {
+      if (st.totalTok > 0) attributedSessionIds.add(st.sessionId || 'default');
       const val = computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, {
         cwd,
-        homeDir: explicitHomeDir
+        homeDir: explicitHomeDir,
+        unknownModelRateUsdPer1M
       });
+      recordStepModelAccounting(st, val);
       unmatchedIn += st.inTok;
       unmatchedWrite += st.cacheWriteTok;
       unmatchedCache += st.cacheReadTok;
@@ -738,11 +897,7 @@ export function buildPrCostAttribution(options = {}) {
     }
   }
 
-  const loadedPolicy =
-    options.excludeUpstreamBugHeuristics === undefined ? loadBurnoffPolicy(cwd) : null;
-  const excludeUpstreamBugHeuristics = Boolean(
-    options.excludeUpstreamBugHeuristics ?? loadedPolicy?.ciBudgetGate?.excludeUpstreamBugHeuristics
-  );
+  sessionCount = attributedSessionIds.size;
 
   let wasteAttr = null;
   if (matchedAttrSteps.length >= 1) {
@@ -808,8 +963,10 @@ export function buildPrCostAttribution(options = {}) {
     for (const st of bucket) {
       const val = computeStepValuation(st, pricePerMillionUsd, hasExplicitPriceOverride, {
         cwd,
-        homeDir: explicitHomeDir
+        homeDir: explicitHomeDir,
+        unknownModelRateUsdPer1M
       });
+      recordStepModelAccounting(st, val);
       bucketUsdSum += val.usd;
       bucketQuotaSum += val.quotaUnits;
       recordQuotaWeight(val.quotaWeight);
@@ -904,8 +1061,10 @@ export function buildPrCostAttribution(options = {}) {
   const totalTokens = sumIn + sumWrite + sumCache + sumOut;
 
   if (
+    matchedSessionCount === 0 &&
     sessionCount === 0 &&
     totalTokens === 0 &&
+    excludedTokens === 0 &&
     !Array.isArray(options.steps) &&
     !Array.isArray(options.sessions) &&
     options.autoLoadSummary !== false
@@ -973,6 +1132,10 @@ export function buildPrCostAttribution(options = {}) {
     }
   }
 
+  const unpricedModels = Array.from(unpricedModelMap.values());
+  const excludedSessions = Array.from(excludedMap.values());
+  excludedCostUsd = Number(excludedCostUsd.toFixed(4));
+
   const combinedNotices = [];
   const seenNoticeKeys = new Set();
   for (const n of [...(Array.isArray(wasteAttr?.notices) ? wasteAttr.notices : []), ...sessionMergeNotices]) {
@@ -981,6 +1144,22 @@ export function buildPrCostAttribution(options = {}) {
     if (seenNoticeKeys.has(key)) continue;
     seenNoticeKeys.add(key);
     combinedNotices.push(n);
+  }
+  if (unpricedModels.length > 0) {
+    const modelDesc = unpricedModels
+      .map((m) => (m.assumedModel ? `${m.model} (assumed: ${m.assumedModel})` : m.model))
+      .join(', ');
+    combinedNotices.push({
+      code: 'UNPRICED_USAGE',
+      message: `Unpriced or assumed model usage detected (${modelDesc}; ${unpricedTokens.toLocaleString('en-US')} unpriced tokens).`
+    });
+  }
+  if (excludedTokens > 0) {
+    const reasons = [...new Set(excludedSessions.map((s) => s.reason))].join(', ');
+    combinedNotices.push({
+      code: 'UNATTRIBUTED_USAGE',
+      message: `${excludedTokens.toLocaleString('en-US')} tokens ($${excludedCostUsd.toFixed(4)}) from ${excludedSessions.length} session slice(s) were outside the attribution window (${reasons}).`
+    });
   }
 
   return {
@@ -993,6 +1172,7 @@ export function buildPrCostAttribution(options = {}) {
     fallbackUsed,
     summary: {
       sessionCount,
+      matchedSessionCount,
       totalCommits: commitRows.length,
       totalFilesChanged: uniqueFiles.size,
       totalAdditions,
@@ -1035,7 +1215,12 @@ export function buildPrCostAttribution(options = {}) {
       estimatedWasteTokens: sumWaste,
       wasteRatioPct,
       ring0Violations: sumRing0,
-      usdPer100Loc
+      usdPer100Loc,
+      unpricedModels,
+      unpricedTokens,
+      excludedSessions,
+      excludedTokens,
+      excludedCostUsd
     },
     notices: combinedNotices,
     uncachedAttribution: wasteAttr,

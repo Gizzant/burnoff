@@ -236,6 +236,19 @@ export function resolveScheduledReroute(canonicalModelId = '', timestampMs = Dat
   return { fromModelId: canonicalModelId, ...spec };
 }
 
+const BARE_TIER_ALIASES = new Set(['opus', 'sonnet', 'haiku', 'best', 'opusplan']);
+
+export function detectAssumedModelAlias(rawModel = '', resolvedId = null) {
+  const cleaned = cleanModelString(rawModel);
+  if (!cleaned) {
+    return { isAssumed: true, assumedModel: resolvedId || 'fallback-3usd-per-1m', reason: 'missing_model_id' };
+  }
+  if (BARE_TIER_ALIASES.has(cleaned)) {
+    return { isAssumed: true, assumedModel: resolvedId || cleaned, reason: 'bare_alias' };
+  }
+  return { isAssumed: false, assumedModel: null, reason: null };
+}
+
 const DIRECT_ALIASES = Object.freeze({
   m427: 'gemini-4-carbon',
   m437: 'gemini-4-carbon',
@@ -565,7 +578,8 @@ export function resolveModelRateCard({
     scheduleId: sched.id,
     upcomingChange,
     reroutedFrom: reroute ? reroute.fromModelId : null,
-    rerouteEffectiveFromUtc: reroute ? reroute.effectiveFromUtc : null
+    rerouteEffectiveFromUtc: reroute ? reroute.effectiveFromUtc : null,
+    assumedModel: detectAssumedModelAlias(model || label || '', entry.modelId).assumedModel
   };
 }
 

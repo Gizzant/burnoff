@@ -711,6 +711,7 @@ export function parseClaudeCodeJsonl(rawContent = '') {
       durationMs,
       ttftMs,
       model: model || latestModel || null,
+      gitBranch: node.gitBranch || node.branch || null,
       toolCalls,
       content,
       freshInputTokens: inputTokens,

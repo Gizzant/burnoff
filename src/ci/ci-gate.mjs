@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { buildPrCostAttribution } from './pr-cost.mjs';
-import { PR_SUMMARY_FORMAT, readPrSummary } from './pr-summary.mjs';
+import { PR_SUMMARY_FORMAT, SUPPORTED_PR_SUMMARY_FORMATS, readPrSummary } from './pr-summary.mjs';
 
 export const DEFAULT_CI_BUDGET_POLICY = Object.freeze({
   maxPrCostUsd: 15.0,
@@ -24,7 +24,9 @@ export const DEFAULT_CI_BUDGET_POLICY = Object.freeze({
   maxPrQuotaUnits: null,
   quotaGateMode: 'warn',
   mode: 'advisory',
-  failOnMissingTranscripts: false
+  failOnMissingTranscripts: false,
+  unknownModelRateUsdPer1M: null,
+  maxUnattributedPct: 20
 });
 
 function toFiniteNumber(value) {
@@ -98,6 +100,14 @@ export function loadCiBudgetPolicy(cwd, overrides = {}) {
     if (typeof layer.failOnMissingTranscripts === 'boolean') {
       merged.failOnMissingTranscripts = layer.failOnMissingTranscripts;
     }
+    if (layer.unknownModelRateUsdPer1M === null) {
+      merged.unknownModelRateUsdPer1M = null;
+    } else if (toFiniteNumber(layer.unknownModelRateUsdPer1M) !== null) {
+      merged.unknownModelRateUsdPer1M = toFiniteNumber(layer.unknownModelRateUsdPer1M);
+    }
+    if (toFiniteNumber(layer.maxUnattributedPct) !== null) {
+      merged.maxUnattributedPct = toFiniteNumber(layer.maxUnattributedPct);
+    }
     if (layer.mode !== undefined && layer.mode !== null) {
       merged.mode = String(layer.mode).toLowerCase();
     }
@@ -139,19 +149,20 @@ export function loadCiBudgetPolicy(cwd, overrides = {}) {
 export function evaluateCiBudgetGate(options = {}) {
   const cwd = path.resolve(options.cwd || process.cwd());
   const loadedPolicy = loadBurnoffPolicy(cwd);
-  if (loadedPolicy.exists && loadedPolicy.parseError) {
-    return {
-      ok: false,
-      verdict: 'ERROR',
-      exitCode: 1,
-      error: `Failed to parse ${path.basename(loadedPolicy.sourcePath || '.burnoff.yaml')}: ${loadedPolicy.parseErrorMessage || 'Invalid YAML syntax'}`
-    };
-  }
   const policyOverrides = {
     ...(options.policyOverrides || options),
     ...(options.strict ? { strict: true, mode: 'enforce' } : {})
   };
   const policy = loadCiBudgetPolicy(cwd, policyOverrides);
+  const policyIssues = [];
+  if (loadedPolicy.exists && loadedPolicy.parseError) {
+    policyIssues.push(
+      `Failed to parse ${path.basename(loadedPolicy.sourcePath || '.burnoff.yaml')}: ${loadedPolicy.parseErrorMessage || 'Invalid YAML syntax'}`
+    );
+  }
+  if (Array.isArray(loadedPolicy.unknownGateKeys) && loadedPolicy.unknownGateKeys.length > 0) {
+    policyIssues.push(`Unknown ciBudgetGate key(s): ${loadedPolicy.unknownGateKeys.join(', ')}`);
+  }
 
   let attribution = options.attribution || null;
   if (!attribution && typeof options.summaryPath === 'string' && options.summaryPath.trim()) {
@@ -182,7 +193,7 @@ export function evaluateCiBudgetGate(options = {}) {
     }
     try {
       const parsed = JSON.parse(fs.readFileSync(absIn, 'utf8'));
-      if (parsed?.format === PR_SUMMARY_FORMAT) {
+      if (SUPPORTED_PR_SUMMARY_FORMATS.has(parsed?.format)) {
         const sumRes = readPrSummary(absIn, {
           cwd,
           head: options.head || 'HEAD',
@@ -215,7 +226,8 @@ export function evaluateCiBudgetGate(options = {}) {
       ...options,
       cwd,
       wasteRatioBasis: policy.wasteRatioBasis,
-      excludeUpstreamBugHeuristics: policy.excludeUpstreamBugHeuristics
+      excludeUpstreamBugHeuristics: policy.excludeUpstreamBugHeuristics,
+      unknownModelRateUsdPer1M: policy.unknownModelRateUsdPer1M
     });
     if (!attrRes.ok) {
       return {
@@ -228,10 +240,34 @@ export function evaluateCiBudgetGate(options = {}) {
     attribution = attrRes;
   }
 
-  const summary = attribution.summary || attribution;
+  const rawSummary = attribution?.summary && typeof attribution.summary === 'object' && !Array.isArray(attribution.summary)
+    ? attribution.summary
+    : (attribution && typeof attribution === 'object' && !Array.isArray(attribution) ? attribution : null);
+
+  const summaryValidationErrors = [];
+  if (!rawSummary) {
+    summaryValidationErrors.push('Summary object is missing or malformed.');
+  } else {
+    const checkFiniteNonNeg = (key, required = true) => {
+      const val = rawSummary[key];
+      if (val === undefined || val === null) {
+        if (required) summaryValidationErrors.push(`summary.${key} is missing.`);
+        return;
+      }
+      if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
+        summaryValidationErrors.push(`summary.${key} must be a finite non-negative number (got ${JSON.stringify(val)}).`);
+      }
+    };
+    checkFiniteNonNeg('estimatedCostUsd', true);
+    checkFiniteNonNeg('totalTokens', true);
+    checkFiniteNonNeg('sessionCount', false);
+  }
+
+  const summary = rawSummary || {};
+  const isValidNum = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
   const totalInputTokens = Number(summary.totalInputTokens || 0);
   const totalCacheReadTokens = Number(summary.totalCacheReadTokens || 0);
-  const estimatedCostUsd = Number(summary.estimatedCostUsd || 0);
+  let estimatedCostUsd = isValidNum(summary.estimatedCostUsd) ? summary.estimatedCostUsd : 0;
   const reconciledCostUsd =
     typeof summary.reconciledCostUsd === 'number' && Number.isFinite(summary.reconciledCostUsd)
       ? summary.reconciledCostUsd
@@ -240,9 +276,24 @@ export function evaluateCiBudgetGate(options = {}) {
     typeof summary.attributionVariancePct === 'number' && Number.isFinite(summary.attributionVariancePct)
       ? summary.attributionVariancePct
       : null;
+  const unpricedModels = Array.isArray(summary.unpricedModels) ? summary.unpricedModels : [];
+  const unpricedTokens = isValidNum(summary.unpricedTokens) ? summary.unpricedTokens : 0;
+  if (
+    unpricedTokens > 0 &&
+    policy.unknownModelRateUsdPer1M !== null &&
+    Number.isFinite(policy.unknownModelRateUsdPer1M) &&
+    policy.unknownModelRateUsdPer1M >= 0
+  ) {
+    estimatedCostUsd = Number(
+      (estimatedCostUsd + (unpricedTokens / 1_000_000) * policy.unknownModelRateUsdPer1M).toFixed(4)
+    );
+  }
   const effectiveCostUsd =
     reconciledCostUsd !== null ? Math.max(estimatedCostUsd, reconciledCostUsd) : estimatedCostUsd;
-  const totalTokens = Number(summary.totalTokens || 0);
+  const totalTokens = isValidNum(summary.totalTokens) ? summary.totalTokens : 0;
+  const excludedTokens = isValidNum(summary.excludedTokens) ? summary.excludedTokens : 0;
+  const excludedCostUsd = isValidNum(summary.excludedCostUsd) ? summary.excludedCostUsd : 0;
+  const excludedSessions = Array.isArray(summary.excludedSessions) ? summary.excludedSessions : [];
   const cacheHitPct = Number(summary.cacheHitPct || 0);
   const grossWasteTokens = Number(summary.grossWasteTokens ?? summary.estimatedWasteTokens ?? 0);
   const grossWasteRatioPct = Number(summary.grossWasteRatioPct ?? summary.wasteRatioPct ?? 0);
@@ -287,6 +338,80 @@ export function evaluateCiBudgetGate(options = {}) {
   }
   const violations = [];
   let quotaWarningTriggered = false;
+  let policyWarningTriggered = false;
+
+  if (summaryValidationErrors.length > 0) {
+    const msg = `Invalid attribution summary: ${summaryValidationErrors.join(' ')}`;
+    notices.push({ code: 'INVALID_SUMMARY', message: msg });
+    violations.push({
+      ruleId: 'INVALID_SUMMARY',
+      actual: null,
+      limit: null,
+      message: msg
+    });
+  }
+
+  if (policyIssues.length > 0) {
+    const msg = `Invalid .burnoff.yaml policy configuration: ${policyIssues.join(' ')}`;
+    notices.push({ code: 'INVALID_POLICY', message: msg });
+    if (policy.mode === 'enforce' || options.strict === true) {
+      violations.push({
+        ruleId: 'INVALID_POLICY',
+        actual: null,
+        limit: null,
+        message: msg
+      });
+    } else {
+      policyWarningTriggered = true;
+    }
+  }
+
+  if (unpricedModels.length > 0 || unpricedTokens > 0) {
+    const modelList = unpricedModels
+      .map((m) => (m.assumedModel ? `${m.model} (assumed: ${m.assumedModel})` : m.model))
+      .join(', ');
+    const unpricedMsg =
+      policy.unknownModelRateUsdPer1M !== null && Number.isFinite(policy.unknownModelRateUsdPer1M)
+        ? `Unknown/assumed model usage (${modelList || 'unmapped'}) priced at fallback rate $${policy.unknownModelRateUsdPer1M}/1M.`
+        : `Unpriced/assumed model usage detected (${modelList || 'unmapped'}; ${unpricedTokens.toLocaleString('en-US')} unpriced tokens).`;
+    if (!notices.some((n) => n.code === 'UNPRICED_USAGE')) {
+      notices.push({ code: 'UNPRICED_USAGE', message: unpricedMsg });
+    }
+    if (
+      unpricedTokens > 0 &&
+      (policy.unknownModelRateUsdPer1M === null || !Number.isFinite(policy.unknownModelRateUsdPer1M)) &&
+      (policy.mode === 'enforce' || options.strict === true) &&
+      policy.maxPrCostUsd !== null &&
+      policy.maxPrCostUsd !== undefined
+    ) {
+      violations.push({
+        ruleId: 'UNPRICED_USAGE',
+        actual: unpricedTokens,
+        limit: 0,
+        message: `${unpricedMsg} maxPrCostUsd ($${Number(policy.maxPrCostUsd).toFixed(2)}) cannot be evaluated while unknown models price at $0.`
+      });
+    }
+  }
+
+  if (excludedTokens > 0) {
+    const totalSeenTokens = totalTokens + excludedTokens;
+    const unattributedPct = totalSeenTokens > 0 ? Number(((excludedTokens / totalSeenTokens) * 100).toFixed(1)) : 100;
+    const unattrMsg = `${excludedTokens.toLocaleString('en-US')} tokens ($${excludedCostUsd.toFixed(4)}, ${unattributedPct}% of total) from ${excludedSessions.length} session slice(s) were outside the attribution window.`;
+    if (!notices.some((n) => n.code === 'UNATTRIBUTED_USAGE')) {
+      notices.push({ code: 'UNATTRIBUTED_USAGE', message: unattrMsg });
+    }
+    if (
+      (policy.mode === 'enforce' || options.strict === true) &&
+      unattributedPct > policy.maxUnattributedPct
+    ) {
+      violations.push({
+        ruleId: 'UNATTRIBUTED_USAGE',
+        actual: unattributedPct,
+        limit: policy.maxUnattributedPct,
+        message: `${unattrMsg} Exceeds maxUnattributedPct (${policy.maxUnattributedPct}%).`
+      });
+    }
+  }
 
   if (missingTranscripts) {
     const noticeMsg =
@@ -408,7 +533,7 @@ export function evaluateCiBudgetGate(options = {}) {
       verdict = 'FAIL';
       exitCode = 1;
     }
-  } else if (quotaWarningTriggered || missingTranscripts) {
+  } else if (quotaWarningTriggered || missingTranscripts || policyWarningTriggered) {
     verdict = 'WARN';
     exitCode = 0;
   }
@@ -453,7 +578,11 @@ export function evaluateCiBudgetGate(options = {}) {
       ring0Violations,
       totalInputTokens,
       totalCacheReadTokens,
-      sessionCount
+      sessionCount,
+      unpricedTokens,
+      unpricedModels,
+      excludedTokens,
+      excludedCostUsd
     },
     notices,
     violations,

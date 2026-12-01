@@ -84,9 +84,20 @@ export const DEFAULT_POLICY = Object.freeze({
     maxPrQuotaUnits: null,
     quotaGateMode: 'warn',
     mode: 'advisory',
-    failOnMissingTranscripts: false
+    failOnMissingTranscripts: false,
+    unknownModelRateUsdPer1M: null,
+    maxUnattributedPct: 20
   })
 });
+
+export const KNOWN_CI_BUDGET_GATE_KEYS = Object.freeze(
+  new Set([
+    ...Object.keys(DEFAULT_POLICY.ciBudgetGate),
+    'minCacheHitPct',
+    'maxWasteRatioPct',
+    'strict'
+  ])
+);
 
 function cloneDefaultPolicy() {
   return {
@@ -443,9 +454,11 @@ export function loadBurnoffPolicy(cwd = process.cwd()) {
         parsed?.ciBudgetGate && typeof parsed.ciBudgetGate === 'object' && !Array.isArray(parsed.ciBudgetGate)
           ? { ...parsed.ciBudgetGate }
           : {};
+      const unknownGateKeys = Object.keys(rawCiBudgetGate).filter((k) => !KNOWN_CI_BUDGET_GATE_KEYS.has(k));
       const value = {
         ...mergePolicy(DEFAULT_POLICY, parsed),
         rawCiBudgetGate,
+        unknownGateKeys,
         sourcePath: candidate,
         exists: true
       };

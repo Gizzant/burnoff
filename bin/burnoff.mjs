@@ -382,6 +382,21 @@ async function handleExport(flags, io) {
 
 async function handleCiGate(flags, io) {
   const { evaluateCiBudgetGate, formatCiGateMarkdown } = await import('../src/ci/ci-gate.mjs');
+  for (const strFlag of ['base', 'head', 'input', 'summary', 'waste-basis', 'provider-usage', 'quota-gate-mode']) {
+    if (flags[strFlag] !== undefined && typeof flags[strFlag] !== 'string') {
+      io.stderr.write(`Burnoff ci-gate error: --${strFlag} requires a value\n`);
+      return 1;
+    }
+  }
+  let maxPrQuotaUnits;
+  if (flags['max-pr-quota-units'] !== undefined) {
+    const parsedQuota = Number(flags['max-pr-quota-units']);
+    if (!Number.isFinite(parsedQuota) || parsedQuota < 0) {
+      io.stderr.write(`Burnoff ci-gate error: --max-pr-quota-units must be a finite non-negative number\n`);
+      return 1;
+    }
+    maxPrQuotaUnits = parsedQuota;
+  }
   const result = evaluateCiBudgetGate({
     cwd: flags.cwd || process.cwd(),
     homeDir: flags.home || undefined,
@@ -392,7 +407,7 @@ async function handleCiGate(flags, io) {
     wasteRatioBasis: typeof flags['waste-basis'] === 'string' ? flags['waste-basis'] : undefined,
     excludeUpstreamBugHeuristics: flags['exclude-upstream-bugs'] ? true : undefined,
     providerUsagePath: typeof flags['provider-usage'] === 'string' ? flags['provider-usage'] : undefined,
-    maxPrQuotaUnits: flags['max-pr-quota-units'] !== undefined ? Number(flags['max-pr-quota-units']) : undefined,
+    maxPrQuotaUnits,
     quotaGateMode: typeof flags['quota-gate-mode'] === 'string' ? flags['quota-gate-mode'] : undefined,
     strict: Boolean(flags.strict)
   });

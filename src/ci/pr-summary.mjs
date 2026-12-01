@@ -16,12 +16,15 @@ import path from 'node:path';
 import { redactSecretsPure } from '../guards/credential-scrubber.mjs';
 import { atomicWriteFileSync } from '../storage/atomic-io.mjs';
 
-export const PR_SUMMARY_FORMAT = 'burnoff-pr-summary/v1';
+export const PR_SUMMARY_FORMAT_V1 = 'burnoff-pr-summary/v1';
+export const PR_SUMMARY_FORMAT = 'burnoff-pr-summary/v2';
+export const SUPPORTED_PR_SUMMARY_FORMATS = new Set([PR_SUMMARY_FORMAT_V1, PR_SUMMARY_FORMAT]);
 export const PR_ATTRIBUTION_FORMAT = 'burnoff-pr-attribution/v1';
 export const DEFAULT_PR_SUMMARY_REL_PATH = '.burnoff-ci/pr-summary.json';
 
 const SUMMARY_ALLOWED_KEYS = Object.freeze([
   'sessionCount',
+  'matchedSessionCount',
   'totalCommits',
   'totalFilesChanged',
   'totalAdditions',
@@ -54,7 +57,12 @@ const SUMMARY_ALLOWED_KEYS = Object.freeze([
   'estimatedWasteTokens',
   'wasteRatioPct',
   'ring0Violations',
-  'usdPer100Loc'
+  'usdPer100Loc',
+  'unpricedModels',
+  'unpricedTokens',
+  'excludedSessions',
+  'excludedTokens',
+  'excludedCostUsd'
 ]);
 
 function isExcludedLocalToolPath(relPath = '') {
@@ -251,6 +259,24 @@ function pickSummaryFields(rawSummary = {}) {
         }
       }
       out[key] = cleanPatterns;
+    } else if (key === 'unpricedModels' && Array.isArray(val)) {
+      out[key] = val
+        .filter((item) => item && typeof item === 'object')
+        .map((item) => ({
+          model: scrubTextField(item.model || 'unknown', 120).text,
+          tokens: Number(item.tokens || 0),
+          calls: Number(item.calls || 0),
+          ...(item.assumedModel ? { assumedModel: scrubTextField(item.assumedModel, 120).text } : {})
+        }));
+    } else if (key === 'excludedSessions' && Array.isArray(val)) {
+      out[key] = val
+        .filter((item) => item && typeof item === 'object')
+        .map((item) => ({
+          reason: scrubTextField(item.reason || 'out-of-window', 40).text,
+          tokens: Number(item.tokens || 0),
+          costUsd: Number(item.costUsd || 0),
+          calls: Number(item.calls || 0)
+        }));
     }
   }
   return out;
@@ -429,11 +455,17 @@ export function readPrSummary(summaryPath, options = {}) {
     };
   }
 
-  if (!doc || typeof doc !== 'object' || doc.format !== PR_SUMMARY_FORMAT || !doc.summary || typeof doc.summary !== 'object') {
+  if (
+    !doc ||
+    typeof doc !== 'object' ||
+    !SUPPORTED_PR_SUMMARY_FORMATS.has(doc.format) ||
+    !doc.summary ||
+    typeof doc.summary !== 'object'
+  ) {
     return {
       ok: false,
       code: 'SUMMARY_INVALID_FORMAT',
-      error: `Invalid PR summary format in ${absPath} (expected format "${PR_SUMMARY_FORMAT}").`
+      error: `Invalid PR summary format in ${absPath} (expected format "${PR_SUMMARY_FORMAT}" or "${PR_SUMMARY_FORMAT_V1}").`
     };
   }
 
@@ -498,7 +530,7 @@ export function readPrSummary(summaryPath, options = {}) {
       ok: true,
       format: PR_ATTRIBUTION_FORMAT,
       source: 'pr-summary',
-      summaryFormat: PR_SUMMARY_FORMAT,
+      summaryFormat: doc.format,
       summarySourcePath: relativePath,
       summaryDigest: doc.integrity?.digest || null,
       headSha: doc.headSha ?? null,
@@ -517,6 +549,8 @@ export function readPrSummary(summaryPath, options = {}) {
 
 export default {
   PR_SUMMARY_FORMAT,
+  PR_SUMMARY_FORMAT_V1,
+  SUPPORTED_PR_SUMMARY_FORMATS,
   DEFAULT_PR_SUMMARY_REL_PATH,
   resolveGitHeadSha,
   computePrSummaryDigest,
