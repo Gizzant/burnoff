@@ -2,12 +2,14 @@
  * @file src/guards/round-trip-detectors.mjs
  * Deterministic detectors for round-trip waste patterns:
  * - `BO-CMD-01`: Repeated heavy-command re-filtering without intermediate workspace edits
+ * - `BO-EXIT-01`: Masked exit codes on test/build/lint/typecheck commands
  * - `BO-POL-01`: Repeated sleep-and-check poll loops across turns
  * - `BO-TTL-05`: Single foreground sleep meeting or exceeding active prompt-cache TTL
  * Zero external dependencies.
  */
 
 import { isVerificationShellCommand } from './phase5-detectors.mjs';
+import { detectPowerShellSyntax, normalizeShellCommandInput } from './shell-walker.mjs';
 
 export const DEFAULT_CMD_REFILTER_THRESHOLD = 3;
 export const DEFAULT_SLEEP_POLL_THRESHOLD = 3;
@@ -249,7 +251,7 @@ export function evaluateRepeatedCommandFilter({
     lastWarnedCount = count;
     const actionAdvice = archivedTurnId
       ? `Its full output is already archived; query it with \`npx burnoff search ${archivedTurnId} "<keyword>"\` instead of re-running.`
-      : 'Run it once into a temp log (e.g. `cmd > /tmp/run.log 2>&1`) and inspect that log, or run a single targeted test.';
+      : 'Run it once into a temp log with exit-code capture (e.g. `cmd > /tmp/run.log 2>&1; echo "exit=$?"`) and inspect that log, or run a single targeted test.';
 
     finding = {
       detectorId: 'BO-CMD-01',
@@ -412,4 +414,326 @@ export function evaluateSleepAndPoll({
     nextSleepPollStreak: nextStreak,
     nextLastSleepPollWarnCount: nextWarnCount
   };
+}
+
+const LEADING_SHELL_WRAPPER_RE =
+  /^(?:env|command|builtin|nohup|time|sudo(?:\s+-\S+(?:\s+\S+)?)*)\s+/i;
+
+const GIT_INSPECTION_ONLY_RE = /^git\s+(?:stash|commit|status|diff)\b/i;
+
+const FORCED_SUCCESS_NOOP_RE = /^(?:true|:|exit\s+0|return\s+0)$/i;
+
+const REDIR_STRIP_RE = /(?:^|\s)(?:\d*>>?\s*\S+|\d*>&\d+|&>\s*\S+)/g;
+
+const BASH_PIPEFAIL_ON_RE = /(?:^|\s)set\s+(?:[^#\r\n]*?\s)?-[A-Za-z]*o\s+pipefail\b/i;
+const BASH_PIPEFAIL_OFF_RE = /(?:^|\s)set\s+(?:[^#\r\n]*?\s)?\+o\s+pipefail\b/i;
+const BASH_EXIT_CAPTURE_RE = /\$\?|\$\{?PIPESTATUS\b/;
+const BASH_PIPE_CAPTURE_RE = /\$\{?PIPESTATUS\b/;
+const PS_EXIT_CAPTURE_RE = /\$LASTEXITCODE\b|\$\?/i;
+
+/**
+ * Splits a shell command line into top-level segments paired with the operator
+ * that follows each segment (`|`, `|&`, `||`, `&&`, `;`, `\n`, `&`, or `''`).
+ * Respects quotes, escapes, backtick command substitutions, and `$(...)` subshells.
+ */
+export function splitCommandChainWithOps(commandLine = '', options = {}) {
+  const str = String(commandLine || '');
+  if (!str.trim()) return [];
+
+  const isPowerShell = Boolean(options?.isPowerShell);
+  const segments = [];
+  let current = '';
+  const stack = [{ inSingle: false, inDouble: false, inBacktick: false }];
+
+  const pushSegment = (opAfter) => {
+    const trimmed = current.trim();
+    current = '';
+    if (!trimmed || trimmed.startsWith('#')) return;
+    segments.push({ text: trimmed, opAfter });
+  };
+
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i];
+    const next = str[i + 1] || '';
+    const top = stack[stack.length - 1];
+
+    if (top.inSingle) {
+      current += ch;
+      if (ch === "'") {
+        if (isPowerShell && next === "'") {
+          current += "'";
+          i += 1;
+        } else {
+          top.inSingle = false;
+        }
+      }
+      continue;
+    }
+
+    if ((ch === '\\' || (isPowerShell && ch === '`')) && i + 1 < str.length) {
+      current += ch + next;
+      i += 1;
+      continue;
+    }
+
+    if (top.inDouble) {
+      if (ch === '"') top.inDouble = false;
+      current += ch;
+      continue;
+    }
+
+    if (!isPowerShell && ch === '`') {
+      top.inBacktick = !top.inBacktick;
+      current += ch;
+      continue;
+    }
+
+    if (top.inBacktick) {
+      current += ch;
+      continue;
+    }
+
+    if (ch === "'" || ch === '"') {
+      if (ch === "'") top.inSingle = true;
+      else top.inDouble = true;
+      current += ch;
+      continue;
+    }
+
+    if (ch === '$' && next === '(') {
+      stack.push({ inSingle: false, inDouble: false, inBacktick: false });
+      current += '$(';
+      i += 1;
+      continue;
+    }
+
+    if (ch === ')' && stack.length > 1) {
+      stack.pop();
+      current += ch;
+      continue;
+    }
+
+    if (stack.length > 1) {
+      current += ch;
+      continue;
+    }
+
+    if (ch === ';') {
+      pushSegment(';');
+      continue;
+    }
+    if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && next === '\n') i += 1;
+      pushSegment('\n');
+      continue;
+    }
+    if (ch === '&' && next === '&') {
+      pushSegment('&&');
+      i += 1;
+      continue;
+    }
+    if (ch === '|' && next === '|') {
+      pushSegment('||');
+      i += 1;
+      continue;
+    }
+    if (ch === '|' && next === '&') {
+      pushSegment('|&');
+      i += 1;
+      continue;
+    }
+    if (ch === '|') {
+      pushSegment('|');
+      continue;
+    }
+
+    const prevChar = i > 0 ? str[i - 1] : '';
+    if (
+      ch === '&' &&
+      current.trim().length > 0 &&
+      prevChar !== '>' &&
+      prevChar !== '<' &&
+      next !== '>' &&
+      next !== '&'
+    ) {
+      pushSegment('&');
+      continue;
+    }
+
+    current += ch;
+  }
+
+  pushSegment('');
+  return segments;
+}
+
+function stripSegmentPrefixes(segText = '') {
+  let s = String(segText || '').trim();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const afterEnv = s.replace(LEADING_ENV_ASSIGN_RE, '').trim();
+    if (afterEnv !== s) {
+      s = afterEnv;
+      changed = true;
+      continue;
+    }
+    const afterWrapper = s.replace(LEADING_SHELL_WRAPPER_RE, '').trim();
+    if (afterWrapper !== s) {
+      s = afterWrapper;
+      changed = true;
+    }
+  }
+  return s;
+}
+
+function isExitCheckedVerificationSegment(segText = '') {
+  const stripped = stripSegmentPrefixes(segText);
+  if (!stripped) return false;
+  if (STATIC_FILE_READ_CMD_RE.test(stripped)) return false;
+  if (GIT_INSPECTION_ONLY_RE.test(stripped)) return false;
+  return isVerificationShellCommand(stripped);
+}
+
+function isForcedSuccessNoop(segText = '') {
+  const cleaned = String(segText || '')
+    .replace(REDIR_STRIP_RE, ' ')
+    .replace(/^[({\s]+|[)}\s]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return FORCED_SUCCESS_NOOP_RE.test(cleaned);
+}
+
+function hasExitCaptureAfter(segments, startIdx, pattern) {
+  for (let j = startIdx; j < segments.length; j += 1) {
+    if (pattern.test(segments[j].text)) return true;
+  }
+  return false;
+}
+
+function buildMaskedExitReason(maskKind, isPowerShell) {
+  const detail =
+    maskKind === 'pipe'
+      ? 'piping a test/build/lint command without `pipefail` hides its non-zero exit code behind the downstream filter'
+      : maskKind === 'forced-success'
+        ? 'a forced-success suffix (`|| true`, `|| :`, `exit 0`) hides a non-zero test/build/lint exit code'
+        : 'a trailing command after `;` or newline overwrites the test/build/lint exit code with the last command\'s status';
+
+  const suggestion = isPowerShell
+    ? 'Preserve `$LASTEXITCODE` instead: `npm test > build.log 2>&1; $rc = $LASTEXITCODE; Get-Content build.log -Tail 40; exit $rc` or `npm test; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`.'
+    : 'Preserve the exit status instead: `set -o pipefail; npm test 2>&1 | tail -40` or `npm test > build.log 2>&1; echo "exit=$?"; tail -40 build.log`.';
+
+  return `[Burnoff BO-EXIT-01 Masked Exit Code] ${detail}, so failures can look like passes. ${suggestion}`;
+}
+
+/**
+ * Evaluates `BO-EXIT-01`: detects test/build/lint/typecheck commands whose exit
+ * status cannot reach the tool result because of an unguarded pipe (Bash),
+ * forced-success suffix, or trailing command without exit-code capture.
+ */
+export function evaluateMaskedExitGuard({ toolName = 'Bash', command = '' } = {}) {
+  const raw = normalizeShellCommandInput(command);
+  if (!raw) return null;
+
+  const tool = String(toolName || 'Bash').trim();
+  const isPowerShell = !/^Bash$/i.test(tool) && detectPowerShellSyntax(tool, raw);
+  const segments = splitCommandChainWithOps(raw, { isPowerShell });
+  if (segments.length <= 1) return null;
+
+  const captureRe = isPowerShell ? PS_EXIT_CAPTURE_RE : BASH_EXIT_CAPTURE_RE;
+  let pipefailActive = false;
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i];
+    if (!isPowerShell) {
+      if (BASH_PIPEFAIL_ON_RE.test(seg.text)) pipefailActive = true;
+      else if (BASH_PIPEFAIL_OFF_RE.test(seg.text)) pipefailActive = false;
+    }
+
+    if (!isExitCheckedVerificationSegment(seg.text)) continue;
+
+    let pipeEndIdx = i;
+    while (
+      pipeEndIdx < segments.length - 1 &&
+      (segments[pipeEndIdx].opAfter === '|' || segments[pipeEndIdx].opAfter === '|&')
+    ) {
+      pipeEndIdx += 1;
+    }
+
+    // 1. Pipe masking (Bash only when pipefail is off; PowerShell preserves $LASTEXITCODE across pipes per P1).
+    if (pipeEndIdx > i && !isPowerShell && !pipefailActive) {
+      if (!hasExitCaptureAfter(segments, pipeEndIdx + 1, BASH_PIPE_CAPTURE_RE)) {
+        return {
+          detectorId: 'BO-EXIT-01',
+          triggered: true,
+          decision: 'allow',
+          subType: 'MASKED_EXIT_CODE',
+          maskKind: 'pipe',
+          isPowerShell,
+          reason: buildMaskedExitReason('pipe', isPowerShell)
+        };
+      }
+      i = pipeEndIdx;
+      continue;
+    }
+
+    // Walk across any `&&` / `||` chain from the pipeline end to see if a forced-success
+    // or `;`/`\n` trailing command downstream overwrites the verification exit status.
+    let cursor = pipeEndIdx;
+    while (cursor < segments.length - 1) {
+      const op = segments[cursor].opAfter;
+      const nextIdx = cursor + 1;
+
+      if (op === '||') {
+        if (
+          isForcedSuccessNoop(segments[nextIdx].text) &&
+          !hasExitCaptureAfter(segments, nextIdx + 1, captureRe)
+        ) {
+          return {
+            detectorId: 'BO-EXIT-01',
+            triggered: true,
+            decision: 'allow',
+            subType: 'MASKED_EXIT_CODE',
+            maskKind: 'forced-success',
+            isPowerShell,
+            reason: buildMaskedExitReason('forced-success', isPowerShell)
+          };
+        }
+        cursor = nextIdx;
+        continue;
+      }
+
+      if (op === '&&') {
+        cursor = nextIdx;
+        continue;
+      }
+
+      if ((op === ';' || op === '\n' || op === '&') && nextIdx < segments.length) {
+        if (!hasExitCaptureAfter(segments, nextIdx, captureRe)) {
+          let hasForced = false;
+          for (let k = nextIdx; k < segments.length; k += 1) {
+            if (isForcedSuccessNoop(segments[k].text)) {
+              hasForced = true;
+              break;
+            }
+          }
+          const maskKind = hasForced ? 'forced-success' : 'trailing-command';
+          return {
+            detectorId: 'BO-EXIT-01',
+            triggered: true,
+            decision: 'allow',
+            subType: 'MASKED_EXIT_CODE',
+            maskKind,
+            isPowerShell,
+            reason: buildMaskedExitReason(maskKind, isPowerShell)
+          };
+        }
+      }
+      break;
+    }
+
+    i = pipeEndIdx;
+  }
+
+  return null;
 }

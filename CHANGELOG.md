@@ -3,6 +3,7 @@
 ## [2.4.0] - Unreleased
 
 ### Added
+- **Masked Verification Exit-Code Guard (`BO-EXIT-01`, `src/guards/round-trip-detectors.mjs`, `src/guards/pre-tool-engine.mjs`, `src/config/rule-registry.mjs`, `src/storage/fire-log.mjs`):** Advises before running test/build/lint/typecheck commands whose exit status is hidden by unguarded Bash pipes (`pipefail` off), forced-success suffixes (`|| true`, `|| :`, `exit 0`), or trailing commands after `;` / newline without `$?` / `PIPESTATUS` / `$LASTEXITCODE` capture (preserving PowerShell cmdlet pipes per Windows 5.1 check), records `lastVerification.masked` in session breaker state, and updates `BO-CMD-01` temp-log coaching to include `echo "exit=$?"`.
 - **Local Rule-Fire Log & Guardrail Pressure Audit (`src/storage/fire-log.mjs`, `src/cli/audit.mjs`, `hooks/pre-tool-use.mjs`, `hooks/post-tool-use.mjs`, `src/guards/session-hook.mjs`):** Records rule fires (`PreToolUse`, `PostToolUse`, `PermissionDenied`) to `<workspaceStateDir>/fires.jsonl` (`0600`, 512 KB rotation to `fires.1.jsonl`, 30-day GC pruning, secret-scrubbed targets, fail-open, `guards.fireLog: "off"` opt-out) and surfaces a `Guardrail Pressure` section (top rules, top targets, retries after a block, top sessions) in `burnoff audit`.
 
 ### Breaking Changes

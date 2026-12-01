@@ -78,6 +78,7 @@ export const RULE_REGISTRY = Object.freeze(
     // --- Prompt Caching, Prefix, Model, Output & Formatting Rules ---
     def('BO-CLF-01', 'pricing', 'long_context_cliff', 'warn', 'advisory', 'Approaching model long-context pricing cliff (90% threshold)', ['src/guards/prefix-guard.mjs']),
     def('BO-CMD-01', 'loop', 'cmd_refilter', 'low', 'advisory', 'Repeated heavy CLI command re-filtering without intermediate edits', ['src/guards/round-trip-detectors.mjs']),
+    def('BO-EXIT-01', 'loop', 'masked_exit_code', 'low', 'advisory', 'Verification command exit code masked by pipe, forced success, or trailing command', ['src/guards/round-trip-detectors.mjs']),
     def('BO-CMP-01', 'compaction', 'state_baton', 'low', 'advisory', 'Bounded PreCompact -> post-compaction STATE baton continuity injection', ['src/guards/compaction-baton.mjs', 'src/guards/loop-breaker.mjs', 'src/guards/prompt-guard.mjs']),
     def('BO-CMP-02', 'compaction', 'excessive_compaction', 'warn', 'advisory', 'High compaction cycle count indicating runaway session length', ['src/cli/audit.mjs']),
     def('BO-FMT-01', 'formatting', 'mixed_indent', 'low', 'advisory', 'Post-edit mixed tab/space formatting inconsistency coach', ['src/guards/post-tool-engine.mjs']),

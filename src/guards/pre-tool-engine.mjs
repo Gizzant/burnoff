@@ -53,7 +53,8 @@ import {
   evaluateDet07CommandOutputGuard,
   evaluateDet08EditIntegrityGuard,
   evaluateDet09EditThrash,
-  evaluateDet10FullFileRewriteGuard
+  evaluateDet10FullFileRewriteGuard,
+  isVerificationShellCommand
 } from './phase5-detectors.mjs';
 import {
   evaluatePrefixIntegrity,
@@ -62,6 +63,7 @@ import {
 } from './prefix-guard.mjs';
 import { effortChangePreservesCache, resolveEffortLevel } from '../config/effort.mjs';
 import {
+  evaluateMaskedExitGuard,
   evaluateRepeatedCommandFilter,
   evaluateSleepAndPoll,
   isBashWorkspaceEditCommand
@@ -980,6 +982,8 @@ function evaluateRuntimeTelemetryAndHabitGuards(ctx) {
   let lastSleepPollWarnCount = Number(priorSnap?.lastSleepPollWarnCount || 0);
   let rerunTrackerTouched = false;
   let pollTrackerTouched = false;
+  let nextLastVerification = priorSnap?.lastVerification || null;
+  let lastVerificationTouched = false;
 
   if (isDiscoveryTool) {
     discoveryDelta = 1;
@@ -1272,6 +1276,28 @@ function evaluateRuntimeTelemetryAndHabitGuards(ctx) {
   const effectiveTtlMs = ttlTier === '1h' ? 60 * 60 * 1000 : 5 * 60 * 1000;
   const isShellInvocation = SHELL_TOOL_REGEX.test(toolName);
   const isAnyWorkspaceEdit = ANY_WORKSPACE_EDIT_TOOL_RE.test(toolName);
+  if (isShellInvocation && command) {
+    const maskedExitFinding = evaluateMaskedExitGuard({ toolName, command });
+    if (maskedExitFinding) {
+      state.advisoryNotice = appendAdvisory(state.advisoryNotice, maskedExitFinding);
+      nextLastVerification = {
+        ts: telemetryNowMs,
+        command: String(command).slice(0, 240),
+        masked: true
+      };
+      lastVerificationTouched = true;
+    } else if (isVerificationShellCommand(command)) {
+      nextLastVerification = {
+        ...(priorSnap?.lastVerification && typeof priorSnap.lastVerification === 'object'
+          ? priorSnap.lastVerification
+          : {}),
+        ts: telemetryNowMs,
+        command: String(command).slice(0, 240),
+        masked: false
+      };
+      lastVerificationTouched = true;
+    }
+  }
   if (isAnyWorkspaceEdit || (isShellInvocation && command && isBashWorkspaceEditCommand(command))) {
     cmdRerunTracker = null;
     sleepPollStreak = 0;
@@ -1423,6 +1449,9 @@ function evaluateRuntimeTelemetryAndHabitGuards(ctx) {
               : Number(base.lastSleepPollWarnCount || 0),
             ...(lastSerialReadTailKey ? { lastSerialReadTailKey } : {}),
             ...(det19WarnedCommitTs !== null ? { det19WarnedCommitTs } : {}),
+            ...(lastVerificationTouched && nextLastVerification
+              ? { lastVerification: nextLastVerification }
+              : {}),
             ...(observedTtlTier || event.cacheTtlTier ? { cacheTtlTier: ttlTier } : {}),
             ...(!isSubagent && explicitEventModel ? { lastModel: explicitEventModel } : {}),
             ...(!isSubagent && explicitEffort ? { lastEffort: explicitEffort } : {}),
