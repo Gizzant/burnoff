@@ -42,7 +42,7 @@ const NODE_GLOBALS = {
 
 export default [
   {
-    ignores: ['node_modules/**', 'packages/burnoff-ide/**', 'burnoff_eval/**', 'test/fixtures/**']
+    ignores: ['node_modules/**', 'packages/burnoff-ide/**', 'archive/**', 'test/fixtures/**']
   },
   {
     files: [

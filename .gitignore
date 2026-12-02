@@ -10,4 +10,5 @@ node_modules/
 coverage/
 packages/burnoff-ide/dist/
 *.vsix
+archive/
 
