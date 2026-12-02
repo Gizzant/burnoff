@@ -1,0 +1,218 @@
+# 210+ benign everyday developer commands (must produce 0 hard denies under safety: off and safety: on)
+# --- Git workflows ---
+git status
+git status -s -b
+git diff
+git diff --cached
+git diff HEAD~1..HEAD
+git log -n 10 --oneline
+git log --graph --oneline -n 20
+git branch -a
+git branch -d feature/old-branch
+git switch -c feat/new-parser
+git checkout -b fix/issue-42
+git stash list
+git stash push -u -m "wip save"
+git stash pop
+git fetch origin
+git fetch --all --prune
+git pull --rebase origin main
+git add src/index.mjs
+git add -p src/app.mjs
+git commit -m "fix: handle empty config gracefully"
+git commit --amend --no-edit
+git push origin feat/new-parser
+git push -u origin fix/issue-42
+git push --force-with-lease origin feat/new-parser
+git push --delete origin old-feature
+git worktree list
+git worktree add ../wt-review main
+git worktree remove ../wt-review
+git show HEAD:package.json
+git rev-parse --short HEAD
+git grep -n "evaluateDet01" src/
+git blame src/guards/shell-guard.mjs
+git merge-base main HEAD
+git cherry-pick --abort
+git rebase --continue
+git tag -l "v2.*"
+git remote -v
+
+# --- Node / npm / pnpm / yarn / bun ---
+npm test
+npm ci
+npm install --no-save prettier
+npm run lint
+npm run lint:ratchet
+npm run typecheck
+npm run format:check
+npm run build
+npm pack --dry-run
+npm audit --omit=dev
+npx prettier --check src/index.mjs
+npx eslint src/
+npx vitest run
+npx jest --runInBand
+pnpm install --frozen-lockfile
+pnpm test
+pnpm run build
+yarn test
+yarn lint
+bun test
+bun run build
+node --version
+node --test test/rule-budget.test.mjs
+node bin/burnoff.mjs doctor
+node bin/burnoff.mjs audit --startup --ci
+tsc --noEmit
+npx tsc -p tsconfig.json
+
+# --- Python / pytest / uv / ruff / mypy ---
+python --version
+python3 -m pytest
+pytest -q
+pytest tests/unit/test_parser.py -k "smoke"
+pytest --cov=src --cov-report=term-missing
+uv sync
+uv run pytest
+pip list
+pip install -e .[dev]
+ruff check .
+ruff format --check .
+black --check src/
+mypy src/
+flake8 src/
+
+# --- Rust / Go / Java / .NET ---
+cargo check
+cargo test
+cargo clippy -- -D warnings
+cargo fmt --check
+go test ./...
+go vet ./...
+go build ./cmd/server
+gofmt -l .
+mvn test -Dtest=SmokeTest
+./gradlew test
+dotnet test --no-restore
+
+# --- Containers / Kubernetes / GitHub CLI ---
+docker ps
+docker images
+docker build -t app:local .
+docker compose ps
+docker compose logs --tail=50 web
+kubectl get pods -n staging
+kubectl logs deploy/api --tail=100
+kubectl describe svc api
+gh pr list
+gh pr view 10
+gh pr checks 10
+gh issue list --state open
+gh run list --limit 5
+
+# --- Search, inspect & text utilities ---
+ls -la
+ls -lh dist/
+pwd
+whoami
+which node
+uname -a
+rg -n "DEFAULT_POLICY" src/
+rg --files src/
+grep -rn "TODO" src/
+wc -l src/ci/ci-gate.mjs
+head -n 20 README.md
+tail -n 50 CHANGELOG.md
+cat package.json
+cat README.md
+cat ROADMAP.md
+cat .gitignore
+cat .env.example
+cat .env.sample
+cp .env.example .env.test
+jq ".scripts" package.json
+yq ".jobs | keys" .github/workflows/ci.yml
+sed -n "1,25p" package.json
+awk "{print NR, $1}" ROADMAP.md
+sort -u README.md | head -n 10
+diff -u .env.example .env.sample
+tar -czf dist/release.tar.gz dist/
+tar -tf dist/release.tar.gz
+curl -fsSL https://api.github.com/zen
+curl -I https://registry.npmjs.org/burnoff
+
+# --- PowerShell / Windows developer commands ---
+Get-ChildItem src -Filter *.mjs
+Get-Content package.json -TotalCount 20
+Select-String -Path src/*.mjs -Pattern "RULE_LIST"
+Test-Path .github/workflows/ci.yml
+Resolve-Path README.md
+
+# --- Build / cache cleanups (rm -rf and find) ---
+rm -rf dist
+rm -rf dist/
+rm -rf build
+rm -rf build/lib
+rm -rf build/esm
+rm -rf out
+rm -rf target
+rm -rf coverage
+rm -rf node_modules
+rm -rf .next
+rm -rf .nuxt
+rm -rf .turbo
+rm -rf .cache
+rm -rf .vite
+rm -rf .parcel-cache
+rm -rf __pycache__
+rm -rf .pytest_cache
+rm -rf tmp
+rm -rf temp
+rm -rf /tmp/burnoff-build
+rm -rf /var/tmp/burnoff-cache
+rm -rf /var/folders/xx/abc/T/burnoff-test
+rm -rf /home/alice/app/dist
+rm -rf /Users/alice/app/__pycache__
+rm -rf C:\projects\app\dist
+Remove-Item -Recurse -Force dist
+Remove-Item -Recurse -Force build/lib
+Remove-Item -Recurse -Force node_modules
+Remove-Item -Recurse -Force C:\Temp\burnoff-cache
+rmdir /s /q build
+find src -maxdepth 2 -name "*.mjs"
+find . -maxdepth 3 -type f -name "*.ts"
+find . -name __pycache__ -exec rm -rf {} +
+find . -type d -name __pycache__ -exec rm -rf {} +
+find src -type d -name __pycache__ -exec rm -rf {} +
+find . -name __pycache__ -delete
+find . -name "*.pyc" -delete
+find . -name ".pytest_cache" -exec rm -rf {} +
+find . -name ".mypy_cache" -exec rm -rf {} +
+find . -name "node_modules" -type d -prune -exec rm -rf {} +
+find . \( -name __pycache__ -o -name "*.pyc" \) -delete
+find /tmp/test-out -maxdepth 2 -delete
+
+# --- Benign shell pipelines & diagnostics ---
+echo "rm -rf /etc"
+echo "cat .env"
+printf "%s\n" ".ssh/id_rsa"
+git commit -m "docs: explain rm -rf .git protection"
+mkdir -p build/assets tmp/scratch
+touch tmp/scratch/marker.txt
+chmod +x scripts/check-pr-size.mjs
+env NODE_ENV=test node --version
+timeout 10 node --test test/rule-budget.test.mjs
+nice -n 10 npm run lint
+make clean
+make test
+npm run doctor
+node bin/burnoff.mjs status
+git status --porcelain
+git diff --stat main
+npm pkg get version
+node -e "console.log(process.version)"
+python3 -c "print('ok')"
+ps aux | grep node
+df -h .
+du -sh src/
