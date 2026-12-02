@@ -83,6 +83,7 @@ test('BurnoffDaemon enforces FIFO enqueueSessionTask ordering, handles PreToolUs
     assert.deepEqual(order, ['s1', 'e1', 's2', 'e2', 's3', 'e3', 's4', 'e4']);
 
     // PreToolUse RPC verdicts
+    fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'guards:\n  safety: on\n', 'utf8');
     const blocked = await tryFastDaemonRpc(
       'hook.claude.preToolUse',
       {

@@ -13,7 +13,6 @@ import { runPreToolUseHook } from '../src/guards/pre-tool-engine.mjs';
 import { runSessionLifecycleHook } from '../src/guards/session-hook.mjs';
 import { acquireScopeLock, readActiveScopeLocks } from '../src/guards/loop-breaker.mjs';
 import { grantAskSnoozeAtomicSync, setWorkspacePauseAtomicSync } from '../src/guards/snooze.mjs';
-import { formatCompactionBatonContext, writeCompactionBatonAtomicSync } from '../src/guards/compaction-baton.mjs';
 import { buildPrSummary, readPrSummary, writePrSummary } from '../src/ci/pr-summary.mjs';
 import { evaluateCiBudgetGate } from '../src/ci/ci-gate.mjs';
 import { BURNOFF_LOCAL_PATHS_MANIFEST } from '../src/config/local-paths-manifest.mjs';
@@ -113,7 +112,7 @@ test('BUG-19: planAntigravityShim & initBurnoff emit absolute space-free command
   fs.mkdirSync(ws, { recursive: true });
   fs.mkdirSync(home, { recursive: true });
 
-  const initRes = initBurnoff({ cwd: ws, homeDir: home, client: 'antigravity', useShim: true });
+  const initRes = initBurnoff({ cwd: ws, homeDir: home, client: 'antigravity', useShim: true, safety: 'on' });
   assert.ok(initRes.antigravityHooksPath);
   const hooksDoc = JSON.parse(fs.readFileSync(initRes.antigravityHooksPath, 'utf8'));
   const preCmd = hooksDoc.burnoff.PreToolUse[0].hooks[0].command;
@@ -421,10 +420,17 @@ test('BUG-24: auto-daemon defaults on with BURNOFF_AUTO_DAEMON=0 opt-out and REA
   assert.equal(/8\.0\s*ms/i.test(readmeFirstLines), false);
 });
 
-test('BUG-25: burnoff hook pre blocks destructive/secret inputs with exit 2 and unknown subcommand exits 1', async () => {
+test('BUG-25: burnoff hook pre blocks destructive/secret inputs with exit 2 and unknown subcommand exits 1', async (t) => {
+  const ws = makeTmpDir(t, 'burnoff-b25-');
+  fs.writeFileSync(path.join(ws, '.burnoff.yaml'), 'guards:\n  safety: on\n', 'utf8');
   const proc = spawnSync(process.execPath, [path.join(REPO_ROOT, 'bin', 'burnoff.mjs'), 'hook', 'pre'], {
     cwd: REPO_ROOT,
-    input: JSON.stringify({ session_id: 'smoke-test', tool_name: 'Bash', tool_input: { command: 'cat .env;echo ok' } }),
+    input: JSON.stringify({
+      session_id: 'smoke-test',
+      cwd: ws,
+      tool_name: 'Bash',
+      tool_input: { command: 'cat .env;echo ok' }
+    }),
     encoding: 'utf8',
     windowsHide: true
   });
@@ -567,90 +573,6 @@ test('BUG-28: ci-gate omits failOnMissingTranscripts suggestion when already ena
   assert.match(wf, /<!-- burnoff-pr-cost -->/);
   assert.match(wf, /-X PATCH/);
   assert.match(wf, /-X POST/);
-});
-
-test('BUG-29: formatCompactionBatonContext returns empty string when empty and SessionStart omits empty baton', (t) => {
-  assert.equal(formatCompactionBatonContext({}), '');
-  assert.equal(
-    formatCompactionBatonContext({ model: 'claude-sonnet-5-5', recentEditedFiles: [], recentCommands: [] }),
-    ''
-  );
-
-  const dir = makeTmpDir(t, 'burnoff-b29-');
-  const batonPath = path.join(dir, 'empty-baton.json');
-  writeCompactionBatonAtomicSync(dir, 'empty-s', { model: 'claude-sonnet-5-5' }, { homeDir: dir, batonPath });
-  const hookOut = runSessionLifecycleHook(
-    { hook_event_name: 'SessionStart', session_id: 'empty-s', cwd: dir },
-    { cwd: dir, homeDir: dir, batonPath }
-  );
-  assert.equal(hookOut.exitCode, 0);
-  assert.equal(hookOut.batonContext, undefined);
-});
-
-test('BUG-33 & Wave 1: PreToolUse emits BO-TTL-03 on silent 1h -> 5m TTL downgrade without UserPromptSubmit', (t) => {
-  const dir = makeTmpDir(t, 'burnoff-b33-ttl-');
-  const sid = 'ttl-pretool-1';
-  const transcriptPath = path.join(dir, 'transcript.jsonl');
-  fs.writeFileSync(
-    transcriptPath,
-    JSON.stringify({
-      type: 'assistant',
-      message: {
-        id: 'm1',
-        usage: {
-          input_tokens: 100,
-          cache_creation_input_tokens: 5000,
-          cache_creation: { ephemeral_1h_input_tokens: 5000, ephemeral_5m_input_tokens: 0 }
-        }
-      }
-    }) + '\n',
-    'utf8'
-  );
-
-  const turn1 = runPreToolUseHook(
-    {
-      hook_event_name: 'PreToolUse',
-      session_id: sid,
-      cwd: dir,
-      transcript_path: transcriptPath,
-      tool_name: 'Read',
-      tool_input: { file_path: path.join(dir, 'a.txt') }
-    },
-    { cwd: dir, homeDir: dir, persistState: true, recordLedger: false, nowMs: 1_700_000_000_000 }
-  );
-  assert.equal(turn1.exitCode, 0);
-  assert.equal(/BO-TTL-03/.test(turn1.stdout), false);
-
-  fs.appendFileSync(
-    transcriptPath,
-    JSON.stringify({
-      type: 'assistant',
-      message: {
-        id: 'm2',
-        usage: {
-          input_tokens: 100,
-          cache_creation_input_tokens: 2000,
-          cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 2000 }
-        }
-      }
-    }) + '\n',
-    'utf8'
-  );
-
-  const turn2 = runPreToolUseHook(
-    {
-      hook_event_name: 'PreToolUse',
-      session_id: sid,
-      cwd: dir,
-      transcript_path: transcriptPath,
-      tool_name: 'Read',
-      tool_input: { file_path: path.join(dir, 'b.txt') }
-    },
-    { cwd: dir, homeDir: dir, persistState: true, recordLedger: false, nowMs: 1_700_000_010_000 }
-  );
-  assert.equal(turn2.exitCode, 0);
-  assert.match(turn2.stdout, /BO-TTL-03/);
-  assert.match(turn2.stdout, /Silent TTL Downgrade/);
 });
 
 test('BUG-18: human-slug snooze aliases, Antigravity gitExcludeProtected, doctor --gc idx cap, and FUNDING.yml', async (t) => {

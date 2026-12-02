@@ -243,73 +243,6 @@ test('#5 BO-CFG-22: flags opusplan and skill/command model frontmatter without c
 });
 
 // ===========================================================================
-// #8: DET-18 MEDIA_EVICTION_CLIFF (.pdf + cumulative count & byte thresholds)
-// ===========================================================================
-
-test('#8 DET-18: tracks PDF reads and fires MEDIA_EVICTION_CLIFF on cumulative media count or byte threshold', () => {
-  const tmp = makeTmpDir('burnoff-w3-media-');
-  const cwd = path.join(tmp, 'repo');
-  const sessionId = 'wave3-media-session';
-
-  const img1 = path.join(cwd, 'assets', 'shot1.png');
-  const pdf1 = path.join(cwd, 'docs', 'spec1.pdf');
-  const pdf2 = path.join(cwd, 'docs', 'spec2.pdf');
-  writeText(img1, 'x'.repeat(1024));
-  writeText(pdf1, 'p'.repeat(2048));
-  writeText(pdf2, 'p'.repeat(2048));
-
-  // 1st media read (small PNG) -> clean
-  const r1 = runPreToolUseHook(
-    { session_id: sessionId, cwd, tool_name: 'Read', tool_input: { file_path: img1 } },
-    { mediaEvictionMaxCount: 3 }
-  );
-  assert.equal((r1.verdict?.reason || '').includes('DET-18'), false);
-
-  // 2nd media read (1st PDF, small) -> count=2 (<3), pdfReadCount=1 -> clean
-  const r2 = runPreToolUseHook(
-    { session_id: sessionId, cwd, tool_name: 'Read', tool_input: { file_path: pdf1 } },
-    { mediaEvictionMaxCount: 3 }
-  );
-  assert.equal((r2.verdict?.reason || '').includes('DET-18'), false);
-
-  // 3rd media read (2nd PDF) -> reaches mediaEvictionMaxCount=3 -> MEDIA_EVICTION_CLIFF
-  const r3 = runPreToolUseHook(
-    { session_id: sessionId, cwd, tool_name: 'Read', tool_input: { file_path: pdf2 } },
-    { mediaEvictionMaxCount: 3 }
-  );
-  assert.ok((r3.verdict?.reason || '').includes('DET-18'));
-  assert.ok((r3.verdict?.reason || '').includes('Media Eviction Cliff'));
-
-  const snap = readBreakerStateSnapshot(sessionId, { cwd });
-  assert.equal(snap.imageReadCount, 1);
-  assert.equal(snap.pdfReadCount, 2);
-  assert.equal(snap.mediaReadCount, 3);
-  assert.equal(snap.mediaReadTotalBytes, 5120);
-
-  // Verify PDF_READ_GUARD on 2nd PDF below eviction cliff, and byte-threshold cliff on another session
-  const sessionBytes = 'wave3-media-bytes';
-  const bigPdf = path.join(cwd, 'docs', 'huge.pdf');
-  writeText(bigPdf, 'b'.repeat(1_200_000));
-  const rByteCliff = runPreToolUseHook(
-    { session_id: sessionBytes, cwd, tool_name: 'Read', tool_input: { file_path: bigPdf } },
-    { mediaEvictionMaxCount: 10, mediaEvictionMaxBytes: 1_048_576 }
-  );
-  assert.ok((rByteCliff.verdict?.reason || '').includes('Media Eviction Cliff'));
-
-  const sessionPdfWarn = 'wave3-pdf-guard';
-  const rPdf1 = runPreToolUseHook(
-    { session_id: sessionPdfWarn, cwd, tool_name: 'Read', tool_input: { file_path: pdf1 } },
-    { mediaEvictionMaxCount: 10 }
-  );
-  assert.equal((rPdf1.verdict?.reason || '').includes('DET-18'), false);
-  const rPdf2 = runPreToolUseHook(
-    { session_id: sessionPdfWarn, cwd, tool_name: 'Read', tool_input: { file_path: pdf2 } },
-    { mediaEvictionMaxCount: 10 }
-  );
-  assert.ok((rPdf2.verdict?.reason || '').includes('Vision/PDF Guard'));
-});
-
-// ===========================================================================
 // #12: BO-TTL-04 SUBAGENT_WAIT_PARENT_COLD
 // ===========================================================================
 
@@ -456,31 +389,7 @@ test('#15 /rewind coaching appears in DET-19, BO-CLF-01, DET-04, and audit.mjs a
   assert.ok((pgRes.detectorIds || []).includes('DET-04'));
   assert.match(pgRes.verdict?.reason || '', /\/rewind/);
 
-  // 3. DET-19 mentions /rewind
-  const det19Sid = 'wave3-det19-rewind';
-  runPostToolUseHook(
-    {
-      session_id: det19Sid,
-      cwd,
-      tool_name: 'Bash',
-      exit_code: 0,
-      tool_input: { command: 'git commit -m "feat"' },
-      tool_response: 'ok'
-    },
-    { nowMs: 20_000 }
-  );
-  const det19Res = runPreToolUseHook(
-    {
-      session_id: det19Sid,
-      cwd,
-      tool_name: 'Edit',
-      tool_input: { file_path: path.join(cwd, 'src', 'newmod', 'index.mjs'), old_string: 'a', new_string: 'b' }
-    },
-    { nowMs: 21_000 }
-  );
-  assert.match(det19Res.verdict?.reason || '', /\/rewind/);
-
-  // 4. audit.mjs aggregates rewindAbandonedTokens & formats it when > 0
+  // 3. audit.mjs aggregates rewindAbandonedTokens & formats it when > 0
   const projDir = path.join(homeDir, '.claude', 'projects', 'demo-proj');
   const sessionPath = path.join(projDir, 'rewind-sess.jsonl');
   const jsonlLines = [

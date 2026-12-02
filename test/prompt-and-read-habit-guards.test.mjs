@@ -14,7 +14,6 @@ import { formatAuditReport } from '../src/cli/audit.mjs';
 import { evaluatePrefixIntegrity } from '../src/guards/prefix-guard.mjs';
 import { evaluateShieldReadGuard, trimRequestedRangeAgainstIntervals } from '../src/guards/read-clamp.mjs';
 import { evaluateDet07CommandOutputGuard } from '../src/guards/rules/det-07-stdout-flood.mjs';
-import { evaluateDet08EditIntegrityGuard } from '../src/guards/rules/det-08-test-integrity.mjs';
 import { evaluateDet10FullFileRewriteGuard } from '../src/guards/rules/det-10-full-rewrite.mjs';
 
 function makeTmpDir(prefix = 'burnoff-p6-') {
@@ -25,51 +24,11 @@ function makeLines(count, fn) {
   return Array.from({ length: count }, (_, i) => fn(i)).join('\n');
 }
 
-test('Phase 6: UserPromptSubmit coaches DET-13, DET-14, DET-17, BO-TTL-01, BO-MOD-02, and DET-04 retry cues', () => {
+test('Phase 6: UserPromptSubmit emits BO-TTL-01 and BO-MOD-02 on cold idle switch', () => {
   const dir = makeTmpDir('burnoff-p6-prompt-');
   try {
-    const coachOpts = { cwd: dir, homeDir: dir, policy: { guards: { mode: 'coach' } } };
-
-    // 0. Rank 4: DET-13 / DET-14 / DET-17 stay silent under default guard mode
-    const pasted = makeLines(30, (i) => `  const val_${i} = ${i};`);
-    const quietDet13 = runUserPromptSubmitHook(
-      {
-        session_id: 'p6-prompt-quiet',
-        cwd: dir,
-        prompt: `Please fix the indentation and sort imports:\n\`\`\`ts\n${pasted}\n\`\`\``
-      },
-      { cwd: dir, homeDir: dir }
-    );
-    assert.equal(quietDet13.detectorIds.includes('DET-13'), false);
-
-    // 1. DET-13: pasted code + format-only intent (coach mode)
-    const det13 = runUserPromptSubmitHook(
-      {
-        session_id: 'p6-prompt-13',
-        cwd: dir,
-        prompt: `Please fix the indentation and sort imports:\n\`\`\`ts\n${pasted}\n\`\`\``
-      },
-      coachOpts
-    );
-    assert.ok(det13.detectorIds.includes('DET-13'));
-
-    // 2. DET-14: >=4 micro-prompts <=15 words in 120s (coach mode)
-    const sid = 'p6-prompt-14';
     const baseTs = 1_700_000_000_000;
-    for (let i = 0; i < 3; i += 1) {
-      const early = runUserPromptSubmitHook(
-        { session_id: sid, cwd: dir, prompt: `make button step ${i}`, timestamp: baseTs + i * 5000 },
-        coachOpts
-      );
-      assert.equal(early.detectorIds.includes('DET-14'), false);
-    }
-    const fourth = runUserPromptSubmitHook(
-      { session_id: sid, cwd: dir, prompt: 'now round the corners', timestamp: baseTs + 20_000 },
-      coachOpts
-    );
-    assert.ok(fourth.detectorIds.includes('DET-14'));
-
-    // 3. DET-17 + BO-TTL-01 + BO-MOD-02
+    const opts = { cwd: dir, homeDir: dir, persistState: true };
     const sidTtl = 'p6-prompt-ttl';
     runUserPromptSubmitHook(
       {
@@ -80,7 +39,7 @@ test('Phase 6: UserPromptSubmit coaches DET-13, DET-14, DET-17, BO-TTL-01, BO-MO
         prompt: 'Inspect src/billing/tax.ts first',
         timestamp: baseTs
       },
-      coachOpts
+      opts
     );
     const coldSwitch = runUserPromptSubmitHook(
       {
@@ -91,11 +50,10 @@ test('Phase 6: UserPromptSubmit coaches DET-13, DET-14, DET-17, BO-TTL-01, BO-MO
         prompt: 'Refactor the billing pipeline',
         timestamp: baseTs + 420_000
       },
-      coachOpts
+      opts
     );
     assert.ok(coldSwitch.detectorIds.includes('BO-TTL-01'));
     assert.ok(coldSwitch.detectorIds.includes('BO-MOD-02'));
-    assert.ok(coldSwitch.detectorIds.includes('DET-17'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -181,8 +139,8 @@ test('Phase 6: Read firewall clamps lockfiles, denies minified bundles, and dedu
   }
 });
 
-test('Phase 6: DET-07, DET-08 elision/shrinkage, and DET-10 full-file Write regurgitation guards', () => {
-  const dir = makeTmpDir('burnoff-p6-d7810-');
+test('Phase 6: DET-07 traversal and DET-10 full-file Write regurgitation guards', () => {
+  const dir = makeTmpDir('burnoff-p6-d710-');
   try {
     // DET-07 traversal & lockfile cat bypass
     assert.equal(
@@ -203,27 +161,9 @@ test('Phase 6: DET-07, DET-08 elision/shrinkage, and DET-10 full-file Write regu
       true
     );
 
-    // DET-08 elision placeholder & destructive shrinkage
-    const origSrc = makeLines(200, (i) => `export const fn_${i} = () => ${i};`);
-    const targetSrc = path.join(dir, 'src', 'pay.ts');
-    fs.mkdirSync(path.dirname(targetSrc), { recursive: true });
-    fs.writeFileSync(targetSrc, origSrc);
-    const elisionComment = ['//', '...', 'existing', 'code', '...'].join(' ');
-    const det08 = evaluateDet08EditIntegrityGuard({
-      toolName: 'Edit',
-      filePath: targetSrc,
-      cwd: dir,
-      toolInput: {
-        file_path: targetSrc,
-        old_string: origSrc,
-        new_string: `export function keep() {\n  ${elisionComment}\n  return 1;\n}`
-      }
-    });
-    assert.equal(det08.triggered, true);
-    assert.equal(det08.decision, 'ask');
-
     // DET-10 full-file Write regurgitation
     const bigFile = path.join(dir, 'src', 'big.ts');
+    fs.mkdirSync(path.dirname(bigFile), { recursive: true });
     const bigLines = Array.from({ length: 260 }, (_, i) => `export const b_${i} = ${i};`);
     fs.writeFileSync(bigFile, bigLines.join('\n'));
     const nextBig = [...bigLines];
@@ -242,7 +182,7 @@ test('Phase 6: DET-07, DET-08 elision/shrinkage, and DET-10 full-file Write regu
   }
 });
 
-test('Phase 6: PreToolUse DET-05 swarm scope, DET-20 dup cold read, DET-15, DET-17, DET-18, DET-19, BO-MOD-01/02, BO-MCP-11', () => {
+test('Phase 6: PreToolUse DET-05 swarm scope, DET-20 dup cold read, and BO-MOD-02', () => {
   const dir = makeTmpDir('burnoff-p6-pre-');
   try {
     // 1. DET-05 overlapping target + general-purpose swarm & DET-20 duplicate cold reads
@@ -291,106 +231,12 @@ test('Phase 6: PreToolUse DET-05 swarm scope, DET-20 dup cold read, DET-15, DET-
     assert.equal(ruleEdit.exitCode, 0);
     assert.equal(ruleEdit.verdict?.detectorId, 'BO-MOD-02');
     assert.equal(ruleEdit.verdict?.decision, 'allow');
-
-    // 3. BO-MOD-01 trivial edit streak on Opus max effort & DET-17 blind multi-file refactor ask
-    for (let i = 1; i <= 3; i += 1) {
-      const tf = path.join(dir, 'src', `t${i}.ts`);
-      fs.writeFileSync(tf, `export const v${i} = 1;\n`);
-      const res = runPreToolUseHook(
-        {
-          session_id: 'p6-opus',
-          cwd: dir,
-          model: 'claude-opus-4-6',
-          effort: 'max',
-          tool_name: 'Edit',
-          tool_input: { file_path: tf, old_string: `v${i} = 1`, new_string: `v${i} = 2` }
-        },
-        { cwd: dir, homeDir: dir }
-      );
-      if (i === 3) {
-        assert.ok(JSON.stringify(res.verdict).includes('BO-MOD-01'));
-      }
-    }
-
-    runUserPromptSubmitHook(
-      { session_id: 'p6-d17', cwd: dir, prompt: 'Refactor the billing pipeline' },
-      { cwd: dir, homeDir: dir, policy: { guards: { mode: 'coach' } } }
-    );
-    const b1 = path.join(dir, 'src', 'b1.ts');
-    const b2 = path.join(dir, 'src', 'b2.ts');
-    fs.writeFileSync(b1, 'export const a = 1;\n');
-    fs.writeFileSync(b2, 'export const b = 1;\n');
-    const e1 = runPreToolUseHook(
-      {
-        session_id: 'p6-d17',
-        cwd: dir,
-        tool_name: 'Edit',
-        tool_input: { file_path: b1, old_string: 'a = 1', new_string: 'a = 2' }
-      },
-      { cwd: dir, homeDir: dir }
-    );
-    assert.equal(e1.verdict?.decision, 'allow');
-    const e2 = runPreToolUseHook(
-      {
-        session_id: 'p6-d17',
-        cwd: dir,
-        tool_name: 'Edit',
-        tool_input: { file_path: b2, old_string: 'b = 1', new_string: 'b = 2' }
-      },
-      { cwd: dir, homeDir: dir }
-    );
-    assert.equal(e2.verdict?.detectorId, 'DET-17');
-    assert.equal(e2.verdict?.decision, 'ask');
-
-    // 4. DET-18 vision read & BO-MCP-11 idle MCP & DET-19 post-commit
-    const imgPath = path.join(dir, 'ui.png');
-    fs.writeFileSync(imgPath, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.alloc(1_200_000, 1)]));
-    const imgRes = runPreToolUseHook(
-      { session_id: 'p6-img', cwd: dir, tool_name: 'Read', tool_input: { file_path: imgPath } },
-      { cwd: dir, homeDir: dir }
-    );
-    assert.ok((imgRes.verdict?.reason || '').includes('DET-18'));
-
-    const mcpServers = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`s${i}`, { command: 'node' }]));
-    fs.writeFileSync(path.join(dir, '.mcp.json'), JSON.stringify({ mcpServers }));
-    let mcpHit = null;
-    for (let t = 1; t <= 5; t += 1) {
-      mcpHit = runPreToolUseHook(
-        { session_id: 'p6-mcp', cwd: dir, tool_name: 'Bash', tool_input: { command: `echo ${t}` } },
-        { cwd: dir, homeDir: dir }
-      );
-    }
-    assert.ok((mcpHit?.stdout || '').includes('BO-MCP-11'));
-
-    runPostToolUseHook(
-      {
-        session_id: 'p6-commit',
-        cwd: dir,
-        tool_name: 'Bash',
-        tool_input: { command: 'git commit -m "feat"' },
-        tool_response: { stdout: '[main 123] feat', exit_code: 0 }
-      },
-      { cwd: dir, homeDir: dir, persistState: true }
-    );
-    const modNew = path.join(dir, 'src', 'reports', 'out.ts');
-    fs.mkdirSync(path.dirname(modNew), { recursive: true });
-    fs.writeFileSync(modNew, 'export const x = 1;\n');
-    const postCommitEdit = runPreToolUseHook(
-      {
-        session_id: 'p6-commit',
-        cwd: dir,
-        tool_name: 'Write',
-        tool_input: { file_path: modNew, content: 'export const x = 2;\n' }
-      },
-      { cwd: dir, homeDir: dir }
-    );
-    assert.ok((postCommitEdit.stdout || '').includes('DET-19'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('Phase 6: PostToolUse WebFetch <=4000 tok budget, BO-FMT-01 formatter coach, BO-CFG-12 contradictions, PreCompact, statusline & attribution', () => {
+test('Phase 6: PostToolUse WebFetch <=4000 tok budget, BO-CFG-12 contradictions, statusline & attribution', () => {
   const dir = makeTmpDir('burnoff-p6-phase2-');
   try {
     // 1. WebFetch <= 4,000 tok budget even on prose containing Error keywords
@@ -411,24 +257,7 @@ test('Phase 6: PostToolUse WebFetch <=4000 tok budget, BO-FMT-01 formatter coach
     assert.ok(wfRes.sanitized.finalTokens <= 4000);
     assert.ok(wfRes.sanitized.offloaded);
 
-    // 2. BO-FMT-01 mixed indentation after Edit
-    const messyFile = path.join(dir, 'src', 'messy.ts');
-    fs.mkdirSync(path.dirname(messyFile), { recursive: true });
-    fs.writeFileSync(messyFile, 'function a() {\n\t  return 1;\n}\n');
-    const fmtRes = runPostToolUseHook(
-      {
-        session_id: 'p6-fmt',
-        cwd: dir,
-        tool_name: 'Edit',
-        tool_input: { file_path: messyFile, old_string: '1', new_string: '2' },
-        tool_response: { success: true }
-      },
-      { cwd: dir, homeDir: dir, persistState: true }
-    );
-    assert.ok((fmtRes.stdout || '').includes('BO-FMT-01'));
-    assert.ok((fmtRes.stdout || '').includes('prettier'));
-
-    // 3. BO-CFG-12 contradictions + SessionStart + PreCompact BO-TTL-02
+    // 2. BO-CFG-12 contradictions + SessionStart
     const mdPath = path.join(dir, 'CLAUDE.md');
     fs.writeFileSync(mdPath, '# Rules\n- Always use tabs for indentation.\n- NEVER use tabs for indentation.\n');
     const contradictions = detectRuleContradictions(fs.readFileSync(mdPath, 'utf8'), mdPath);
@@ -441,19 +270,7 @@ test('Phase 6: PostToolUse WebFetch <=4000 tok budget, BO-FMT-01 formatter coach
     );
     assert.ok((startRes.stdout || '').includes('BO-CFG-12'));
 
-    const warmCompact = runSessionLifecycleHook(
-      { hook_event_name: 'PreCompact', session_id: 'p6-sess-warm', cwd: dir },
-      { cwd: dir, homeDir: dir }
-    );
-    assert.equal(warmCompact.stdout, '');
-
-    const coldCompact = runSessionLifecycleHook(
-      { hook_event_name: 'PreCompact', session_id: 'p6-sess', cwd: dir, cacheCold: true },
-      { cwd: dir, homeDir: dir }
-    );
-    assert.ok((coldCompact.stdout || '').includes('BO-TTL-02'));
-
-    // 4. Statusline baseline stays clean without session_id and shows ttl/hint when snapshot exists
+    // 3. Statusline baseline stays clean without session_id and shows ttl/hint when snapshot exists
     const baseLine = renderBurnoffStatusLine({}, { cwd: dir, homeDir: dir });
     assert.equal(baseLine.includes('ttl:'), false);
     runPostToolUseHook(

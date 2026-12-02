@@ -5,6 +5,7 @@
  */
 
 import { valuateCall } from './pricing.mjs';
+import { normalizeEffortCandidate } from './effort.mjs';
 
 export const PROVIDER_QUIRK_CONSTANTS = Object.freeze({
   GEMINI4_APPEND_FLOOR_TOKENS: 2050,
@@ -263,9 +264,9 @@ function normalizeCallRecord(raw = {}, orderIdx = 0) {
       : val.inputUncachedUsd + (val.cacheWriteTotalUsd || 0);
   const model = raw.model || raw.modelId || val.card.rawModel || 'unknown';
   const label = raw.label || null;
-  const effort = String(raw.effort ?? raw.reasoning_effort ?? raw.reasoningEffort ?? raw.thinking_level ?? '')
-    .trim()
-    .toLowerCase();
+  const effort = normalizeEffortCandidate(
+    raw.effort ?? raw.reasoning_effort ?? raw.reasoningEffort ?? raw.thinking_level
+  );
   const speed = String(raw.speed ?? raw.usage?.speed ?? '')
     .trim()
     .toLowerCase();
@@ -1151,7 +1152,8 @@ function buildAttributionReportOutput(acc, cfg) {
 
   const appendFloorTokens = acc.appendFloorState.tokens;
   const upstreamEvictionTokens = acc.upstreamEvictionState.tokens;
-  const detectedUpstreamTokens = appendFloorTokens + upstreamEvictionTokens;
+  // appendFloorTokens are incremental_tail turns, not reset/eviction waste; keep separate from waste totals.
+  const detectedUpstreamTokens = upstreamEvictionTokens;
   const excludedUpstreamTokens = cfg.excludeUpstreamBugHeuristics ? detectedUpstreamTokens : 0;
   const baseActionableWasteTokens =
     acc.bucketState.idle_ttl_miss.tokens +

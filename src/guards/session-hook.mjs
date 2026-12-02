@@ -14,9 +14,7 @@ import { classifyLedgerBucket, LEDGER_BUCKETS, readLedgerEntries } from '../stor
 import { appendFireLogEntry, classifyOpClass, sanitizeFireTarget } from '../storage/fire-log.mjs';
 import { readBreakerStateSnapshot, releaseScopeLock, updateBreakerStateAtomicSync } from './loop-breaker.mjs';
 import { getReadSnapFilePath } from './read-clamp.mjs';
-import { writeCompactionBatonAtomicSync, consumeCompactionBatonSync } from './compaction-baton.mjs';
 import { isModelSwitchEvent, runModelSwitchHook } from './model-switch-hook.mjs';
-import { resolveObservedTtlTier } from './prefix-guard.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
 
 function normalizeCwdKey(cwdPath = '') {
@@ -64,7 +62,7 @@ export function invalidateReadSnapshots(cwd, sessionId = 'default', options = {}
  * concise status line for the `SessionStart` `systemMessage`, or `null` when nothing occurred.
  */
 export function buildLastSessionReceipt(cwd, currentSessionId = '', options = {}) {
-  const homeDir = options.homeDir || getHomeDir(options);
+  const homeDir = options.homeDir || getHomeDir();
   const allEntries = readLedgerEntries({
     ...options,
     homeDir
@@ -233,42 +231,6 @@ function handleScopeLockReleaseEvent(event, hookEventName, sessionId, cwd, optio
   };
 }
 
-function firstDefinedArray(...candidates) {
-  for (const arr of candidates) {
-    if (Array.isArray(arr)) return arr;
-  }
-  return [];
-}
-
-function writePreCompactBaton(event, snap, ttlTier, sessionId, cwd, nowMs, options, maxBytes) {
-  const mergedFiles = [
-    ...firstDefinedArray(snap?.editedFiles),
-    ...firstDefinedArray(event.modified_files, event.recentEditedFiles)
-  ];
-  const explicitConstraints = firstDefinedArray(event.activeConstraints, event.constraints);
-  const mergedCommands = [...firstDefinedArray(snap?.recentCommands), ...firstDefinedArray(event.recentCommands)];
-  const model = firstNonEmptyString([event.model?.id, event.model, snap?.lastModel]);
-  const effort = firstNonEmptyString([event.effort, snap?.lastEffort]);
-  const promptTokens = event.promptTokens ?? event.context_window?.total_input_tokens ?? snap?.lastPromptTokens ?? 0;
-  const recentErrorSignature = firstNonEmptyString([event.recentErrorSignature, snap?.lastFailedToolKey]);
-  return writeCompactionBatonAtomicSync(
-    cwd,
-    sessionId,
-    {
-      model,
-      effort,
-      cacheTtlTier: ttlTier,
-      promptTokens,
-      recentEditedFiles: mergedFiles,
-      recentCommands: mergedCommands,
-      recentErrorSignature,
-      activeConstraints: explicitConstraints,
-      nowMs
-    },
-    { ...options, cwd, nowMs, maxBytes }
-  );
-}
-
 function handlePreCompactEvent(event, sessionId, cwd, policy, invalidated, nowMs, options) {
   let snap = null;
   try {
@@ -276,58 +238,14 @@ function handlePreCompactEvent(event, sessionId, cwd, policy, invalidated, nowMs
   } catch (err) {
     noteSuppressed('guards:session_compact_read_breaker', err);
   }
-
-  const observedTtlTier = resolveObservedTtlTier(event, {
-    transcriptPath: event.transcript_path || event.transcriptPath || ''
-  });
-  const ttlTier = firstNonEmptyString(
-    [observedTtlTier, event.cacheTtlTier, snap?.cacheTtlTier, policy.guards?.cacheTtlTier],
-    '5m'
-  ).toLowerCase();
-
-  let batonRes = { written: false, path: null };
-  if (policy.guards?.compactionBatonEnabled !== false) {
-    batonRes = writePreCompactBaton(
-      event,
-      snap,
-      ttlTier,
-      sessionId,
-      cwd,
-      nowMs,
-      options,
-      policy.guards?.compactionBatonMaxBytes
-    );
-  }
-
-  const effectiveTtlMs = ttlTier === '1h' ? 60 * 60 * 1000 : 5 * 60 * 1000;
-  const explicitIdleMs = Number(event.idle_ms ?? event.idleMs);
-  const elapsedMs = Number.isFinite(explicitIdleMs)
-    ? explicitIdleMs
-    : snap?.lastTurnAtMs
-      ? Math.max(0, nowMs - Number(snap.lastTurnAtMs))
-      : null;
-  const isCold = event.cacheCold === true || (elapsedMs !== null && elapsedMs > effectiveTtlMs);
-  if (!isCold) {
-    return {
-      exitCode: 0,
-      stdout: '',
-      stderr: '',
-      invalidated,
-      batonWritten: Boolean(batonRes?.written),
-      batonPath: batonRes?.path || null
-    };
-  }
-  const compactMsg =
-    `[Burnoff BO-TTL-02 Cold-Cache PreCompact Advisory] Prompt cache has expired past the ${ttlTier} TTL; ` +
-    `compacting now summarizes cold tokens. Consider /handoff + /clear in a fresh session instead.`;
   return {
     exitCode: 0,
-    stdout: JSON.stringify({ systemMessage: compactMsg }),
+    stdout: '',
     stderr: '',
-    systemMessage: compactMsg,
     invalidated,
-    batonWritten: Boolean(batonRes?.written),
-    batonPath: batonRes?.path || null
+    batonWritten: false,
+    batonPath: null,
+    promptTokens: Number(snap?.lastPromptTokens || 0)
   };
 }
 
@@ -494,12 +412,9 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
   syncSessionStartBreakerFlags(source, sessionId, cwd, nowMs, options);
   const receipt = buildLastSessionReceipt(cwd, sessionId, options);
   const rulesNotice = auditSessionStartRulesNotice(cwd, options);
-  const batonContext =
-    policy.guards?.compactionBatonEnabled !== false
-      ? consumeCompactionBatonSync(cwd, sessionId, { ...options, cwd, nowMs })?.context || null
-      : null;
+  const batonContext = null;
   const policyWarning = buildPolicyParseWarning(policy);
-  const combinedMessage = [policyWarning, receipt, rulesNotice, batonContext].filter(Boolean).join('\n');
+  const combinedMessage = [policyWarning, receipt, rulesNotice].filter(Boolean).join('\n');
   return formatSessionStartResponse(combinedMessage, policyWarning, batonContext, invalidated, source);
 }
 

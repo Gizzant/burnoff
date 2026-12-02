@@ -51,7 +51,7 @@ export function isRealHostHomeEnv(env = process.env) {
   }
   const envHome = normalizeHomePath(env?.USERPROFILE || env?.HOME || '');
   if (!envHome) return true;
-  let realHome = '';
+  let realHome;
   try {
     realHome = normalizeHomePath(os.userInfo()?.homedir || '');
   } catch (err) {
@@ -102,7 +102,20 @@ export function resolveFastIpcPipePath(options = {}) {
     return candidate;
   }
   const sockHash = crypto.createHash('sha1').update(`${runDir}\0${wsHash}`).digest('hex').slice(0, 16);
-  return path.posix.join('/tmp', `bo-${sockHash}.sock`);
+  const xdgDir = process.env.XDG_RUNTIME_DIR ? path.join(process.env.XDG_RUNTIME_DIR, 'burnoff') : '';
+  if (xdgDir) {
+    const xdgCandidate = path.join(xdgDir, `d-${sockHash}.sock`);
+    if (Buffer.byteLength(xdgCandidate, 'utf8') <= POSIX_MAX_SOCK_BYTES) {
+      return xdgCandidate;
+    }
+  }
+  const homeRoot = options.homeDir ? path.resolve(options.homeDir) : process.env.HOME || os.homedir() || '/tmp';
+  const shortHomeCandidate = path.join(homeRoot, '.bo', `${sockHash.slice(0, 10)}.sock`);
+  if (Buffer.byteLength(shortHomeCandidate, 'utf8') <= POSIX_MAX_SOCK_BYTES) {
+    return shortHomeCandidate;
+  }
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 'u';
+  return path.posix.join('/tmp', `bo-${uid}`, `${sockHash.slice(0, 12)}.sock`);
 }
 
 function isPidAliveFast(pid) {
@@ -132,6 +145,92 @@ export function resolveFastDaemonMarkerPath(options = {}) {
   return path.join(burnoffHome, 'run', `daemon-${wsHash}.pid`);
 }
 
+function verifyFastResponseMac(authToken, id, nonce, result, candidateMac) {
+  if (!authToken) return true;
+  if (typeof candidateMac !== 'string' || !candidateMac) return false;
+  const canonical = JSON.stringify({
+    id: id !== undefined ? id : null,
+    nonce: String(nonce || ''),
+    result: result !== undefined ? result : null
+  });
+  const expected = crypto.createHmac('sha256', String(authToken)).update(canonical).digest('hex');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const candidateBuf = Buffer.from(candidateMac, 'utf8');
+  if (expectedBuf.length !== candidateBuf.length) return false;
+  return crypto.timingSafeEqual(candidateBuf, expectedBuf);
+}
+
+function resolveFastClientMarkerAuth(pipePath, markerPath, explicitIpc, initialAuthToken) {
+  let authToken = initialAuthToken;
+  if (process.platform === 'win32') {
+    if (!explicitIpc || (!authToken && markerPath && fs.existsSync(markerPath))) {
+      if (!explicitIpc && (!markerPath || !fs.existsSync(markerPath))) {
+        return { ok: false, authToken: null };
+      }
+      if (markerPath && fs.existsSync(markerPath)) {
+        let alive;
+        let matchesPipe = true;
+        try {
+          const parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+          alive = isPidAliveFast(parsed?.pid);
+          if (parsed?.ipcPath && parsed.ipcPath !== pipePath) {
+            matchesPipe = false;
+          }
+          if (alive && matchesPipe && !authToken && typeof parsed?.authToken === 'string' && parsed.authToken) {
+            authToken = parsed.authToken;
+          }
+        } catch (err) {
+          noteSuppressed('ipc:fast_client_read_marker_win32', err);
+          alive = false;
+        }
+        if (!explicitIpc && (!alive || !matchesPipe)) {
+          try {
+            fs.unlinkSync(markerPath);
+          } catch (unlinkErr) {
+            noteSuppressed('ipc:fast_client_unlink_stale_marker', unlinkErr);
+          }
+          return { ok: false, authToken: null };
+        }
+      }
+    }
+    return { ok: true, authToken };
+  }
+
+  if (!fs.existsSync(pipePath)) {
+    return { ok: false, authToken: null };
+  }
+  try {
+    const sockStat = fs.statSync(pipePath);
+    if (typeof process.getuid === 'function' && sockStat.uid !== process.getuid()) {
+      return { ok: false, authToken: null };
+    }
+  } catch (statErr) {
+    noteSuppressed('ipc:fast_client_stat_socket', statErr);
+    return { ok: false, authToken: null };
+  }
+  if (!authToken && markerPath && fs.existsSync(markerPath)) {
+    try {
+      const mStat = fs.statSync(markerPath);
+      const uidOk = typeof process.getuid !== 'function' || mStat.uid === process.getuid();
+      const modeOk = (mStat.mode & 0o077) === 0;
+      if (uidOk && modeOk) {
+        const parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+        if (
+          isPidAliveFast(parsed?.pid) &&
+          (!parsed?.ipcPath || parsed.ipcPath === pipePath) &&
+          typeof parsed?.authToken === 'string' &&
+          parsed.authToken
+        ) {
+          authToken = parsed.authToken;
+        }
+      }
+    } catch (err) {
+      noteSuppressed('ipc:fast_client_read_marker', err);
+    }
+  }
+  return { ok: true, authToken };
+}
+
 function sendRawDaemonRpc(method, params = {}, options = {}) {
   if (!options.ipcPath && !options.homeDir && !process.env.BURNOFF_IPC_PATH && !isRealHostHomeEnv()) {
     return Promise.resolve(null);
@@ -149,39 +248,27 @@ function sendRawDaemonRpc(method, params = {}, options = {}) {
   if (!pipePath) {
     return Promise.resolve(null);
   }
-  let authToken = typeof options.authToken === 'string' && options.authToken ? options.authToken : null;
-  if (process.platform === 'win32') {
-    if (!options.ipcPath && !process.env.BURNOFF_IPC_PATH) {
-      const markerPath = resolveFastDaemonMarkerPath(effectiveOptions);
-      if (!markerPath || !fs.existsSync(markerPath)) {
-        return Promise.resolve(null);
-      }
-      let alive = false;
-      try {
-        const parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
-        alive = isPidAliveFast(parsed?.pid);
-        if (alive && !authToken && typeof parsed?.authToken === 'string' && parsed.authToken) {
-          authToken = parsed.authToken;
-        }
-      } catch (err) {
-        void err; // ignore: unreadable daemon marker treated as stale
-        alive = false;
-      }
-      if (!alive) {
-        try {
-          fs.unlinkSync(markerPath);
-        } catch (unlinkErr) {
-          noteSuppressed('ipc:fast_client_unlink_stale_marker', unlinkErr);
-        }
-        return Promise.resolve(null);
-      }
-    }
-  } else if (!fs.existsSync(pipePath)) {
+  const initialAuthToken = typeof options.authToken === 'string' && options.authToken ? options.authToken : null;
+  const markerPath = resolveFastDaemonMarkerPath(effectiveOptions);
+  const explicitIpc = Boolean(options.ipcPath || process.env.BURNOFF_IPC_PATH);
+
+  const authCheck = resolveFastClientMarkerAuth(pipePath, markerPath, explicitIpc, initialAuthToken);
+  if (!authCheck.ok) {
+    return Promise.resolve(null);
+  }
+  const authToken = authCheck.authToken;
+
+  if (
+    (!explicitIpc && options.allowUnauthenticatedIpc !== true && !authToken) ||
+    (options.requireAuthToken === true && !authToken)
+  ) {
     return Promise.resolve(null);
   }
 
-  const connectTimeoutMs = Math.max(1, Number(options.connectTimeoutMs ?? 15));
-  const requestTimeoutMs = Math.max(20, Number(options.requestTimeoutMs ?? 5000));
+  const connectTimeoutMs = Math.min(250, Math.max(1, Number(options.connectTimeoutMs ?? 15)));
+  const requestTimeoutMs = Math.min(1000, Math.max(20, Number(options.requestTimeoutMs ?? 500)));
+  const reqId = 1;
+  const nonce = crypto.randomBytes(16).toString('hex');
 
   return new Promise((resolve) => {
     let settled = false;
@@ -238,9 +325,10 @@ function sendRawDaemonRpc(method, params = {}, options = {}) {
       try {
         const payloadObj = {
           jsonrpc: '2.0',
-          id: 1,
+          id: reqId,
           method: String(method),
           params,
+          nonce,
           ...(authToken ? { authToken } : {})
         };
         const frame = JSON.stringify(payloadObj) + '\n';
@@ -267,6 +355,10 @@ function sendRawDaemonRpc(method, params = {}, options = {}) {
       try {
         const parsed = JSON.parse(line);
         if (parsed && !parsed.error && parsed.result !== undefined) {
+          if (authToken && !verifyFastResponseMac(authToken, reqId, nonce, parsed.result, parsed.responseMac)) {
+            settle(null);
+            return;
+          }
           settle(parsed.result);
         } else {
           settle(null);
@@ -335,10 +427,6 @@ function readAutoDaemonPolicyFlag(cwd) {
 
 function isAutoDaemonDisabledInPolicy(cwd) {
   return readAutoDaemonPolicyFlag(cwd) === false;
-}
-
-function isAutoDaemonEnabledInPolicy(cwd) {
-  return readAutoDaemonPolicyFlag(cwd) === true;
 }
 
 /**

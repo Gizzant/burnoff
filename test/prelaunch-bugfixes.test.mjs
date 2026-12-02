@@ -94,6 +94,7 @@ test('BUG-01: Claude hook shim runs DET-01 end-to-end (git reset --hard => exit 
       homeDir: path.join(tmp, 'home'),
       client: 'claude',
       useShim: true,
+      safety: 'on',
       packageRoot: REPO_ROOT
     });
     assert.ok(res.shimPath && fs.existsSync(res.shimPath));
@@ -125,6 +126,7 @@ test('BUG-01: Antigravity hook shim runs DET-01 end-to-end (decision: deny, exit
       homeDir: path.join(tmp, 'home'),
       client: 'antigravity',
       useShim: true,
+      safety: 'on',
       packageRoot: REPO_ROOT
     });
     const command = res.antigravityHooks.PreToolUse[0].hooks[0].command;
@@ -236,7 +238,7 @@ test('BUG-04: resolveSnoozeTargetClients auto-detects Claude, Antigravity, or bo
   }
 });
 
-test('BUG-04: allow-once DET-10 / DET-17 write to both stores, list merges, clear sums', async () => {
+test('BUG-04: allow-once DET-10 / DET-09 write to both stores, list merges, clear sums', async () => {
   const tmp = makeTmp('burnoff-b04b-');
   const homeDir = path.join(tmp, 'home');
   const cwd = path.join(tmp, 'proj');
@@ -251,8 +253,8 @@ test('BUG-04: allow-once DET-10 / DET-17 write to both stores, list merges, clea
     assert.equal(granted.paths.length, 2);
     for (const p of granted.paths) assert.equal(fs.existsSync(p), true, p);
 
-    const grant17 = captureIo();
-    assert.equal(await runCli(['snooze', 'DET-17', ...base], grant17.io), 0, grant17.buf.err);
+    const grant09 = captureIo();
+    assert.equal(await runCli(['snooze', 'DET-09', ...base], grant09.io), 0, grant09.buf.err);
 
     const list = captureIo();
     assert.equal(await runCli(['allow-once', '--list', ...base], list.io), 0);

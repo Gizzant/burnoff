@@ -40,9 +40,6 @@ export function formatClaudeStartupAuditReport(report) {
       if (c.artifactTool.fixes?.migrateDeprecated) {
         lines.push(`    Fix (migrate): ${c.artifactTool.fixes.migrateDeprecated}`);
       }
-      if (c.artifactTool.fixes?.neverUseArtifacts) {
-        lines.push(`    Fix (never use): ${c.artifactTool.fixes.neverUseArtifacts}`);
-      }
       if (c.artifactTool.fixes?.occasionalArtifacts) {
         lines.push(`    Fix (occasional): ${c.artifactTool.fixes.occasionalArtifacts}`);
       }
@@ -85,6 +82,23 @@ export function formatClaudeStartupAuditReport(report) {
     }
   }
 
+  if (report.mcpIntrospection && Array.isArray(report.mcpIntrospection.servers)) {
+    const mi = report.mcpIntrospection;
+    lines.push(
+      `  - MCP Introspection (tools/list): ${mi.servers.length} server(s), ${mi.totalTools} tool(s), ${Number(mi.totalSchemaTokens || 0).toLocaleString('en-US')} measured schema tokens`
+    );
+    for (const srv of mi.servers) {
+      if (srv.ok) {
+        const tag = srv.fromCache ? 'cached' : 'live';
+        lines.push(
+          `    - ${srv.name} [${tag}]: ${srv.toolCount} tool(s), ${srv.schemaTokens} tok (${srv.schemaBytes} B)${srv.listChanged ? ', listChanged=true' : ''}`
+        );
+      } else {
+        lines.push(`    - ${srv.name} [error]: ${srv.error || 'failed'}`);
+      }
+    }
+  }
+
   if (Array.isArray(report.lints) && report.lints.length > 0) {
     lines.push('  Silent-Failure & Security Lints:');
     for (const l of report.lints) {
@@ -124,6 +138,22 @@ export function formatAntigravityStartupAuditReport(report) {
     );
     for (const adv of r.advisories || []) {
       lines.push(`    Advisories: ${adv}`);
+    }
+  }
+  if (report.mcpIntrospection && Array.isArray(report.mcpIntrospection.servers)) {
+    const mi = report.mcpIntrospection;
+    lines.push(
+      `  - MCP Introspection (tools/list): ${mi.servers.length} server(s), ${mi.totalTools} tool(s), ${Number(mi.totalSchemaTokens || 0).toLocaleString('en-US')} measured schema tokens`
+    );
+    for (const srv of mi.servers) {
+      if (srv.ok) {
+        const tag = srv.fromCache ? 'cached' : 'live';
+        lines.push(
+          `    - ${srv.name} [${tag}]: ${srv.toolCount} tool(s), ${srv.schemaTokens} tok (${srv.schemaBytes} B)${srv.listChanged ? ', listChanged=true' : ''}`
+        );
+      } else {
+        lines.push(`    - ${srv.name} [error]: ${srv.error || 'failed'}`);
+      }
     }
   }
   if (Array.isArray(report.lints) && report.lints.length > 0) {

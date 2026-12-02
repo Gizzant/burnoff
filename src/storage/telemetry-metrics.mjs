@@ -209,7 +209,7 @@ export function discoverAntigravityConversationDbs({
 
   for (const dir of dirs) {
     if (!dir || !fs.existsSync(dir)) continue;
-    let entries = [];
+    let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch (err) {
@@ -727,7 +727,7 @@ function normalizeOtelGenAiSpan(rawSpan) {
     }
   }
 
-  let ttftMs = null;
+  let ttftMs;
   const ttftSec = parseFinitePos(
     attrs['gen_ai.server.time_to_first_token'] ?? attrs['gen_ai.client.time_to_first_token']
   );
@@ -764,7 +764,7 @@ function normalizeOtelGenAiSpan(rawSpan) {
  * Parses local OTLP JSON or JSONL OpenTelemetry span exports for `gen_ai.usage.*` metrics.
  */
 export function parseOtelGenAiSpans(filePathOrContent = '') {
-  let raw = '';
+  let raw;
   if (typeof filePathOrContent === 'string' && !filePathOrContent.includes('\n') && fs.existsSync(filePathOrContent)) {
     try {
       raw = fs.readFileSync(path.resolve(filePathOrContent), 'utf8');

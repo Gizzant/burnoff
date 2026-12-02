@@ -251,7 +251,7 @@ test('WS4: DET-05 subagent fan-out guard emits advisory on 5th burst spawn / ove
     assert.equal(fifth.verdict.decision, 'allow');
     assert.equal(fifth.verdict.subType, 'BURST_FANOUT');
     const parsedFifth = JSON.parse(fifth.stdout);
-    assert.equal(parsedFifth.hookSpecificOutput.permissionDecision, 'allow');
+    assert.equal(parsedFifth.hookSpecificOutput.permissionDecision, undefined);
     assert.match(parsedFifth.hookSpecificOutput.additionalContext, /DET-05 Subagent Fan-Out Guard/);
 
     // After burst window expires (+65s), small prompt succeeds cleanly again

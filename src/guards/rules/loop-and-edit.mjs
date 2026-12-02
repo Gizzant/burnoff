@@ -1,6 +1,6 @@
 /**
  * @file src/guards/rules/loop-and-edit.mjs
- * Stage 2 (`loop_and_edit`) PreToolUse rules: DET-04, DET-05, DET-07, DET-08, DET-10, and DET-09.
+ * Stage 2 (`loop_and_edit`) PreToolUse rules: DET-04, DET-05, DET-07, DET-10, and DET-09.
  */
 
 import {
@@ -12,7 +12,6 @@ import {
 } from '../loop-breaker.mjs';
 import { pick2 } from './edit-guard-utils.mjs';
 import { det07StdoutFlood } from './det-07-stdout-flood.mjs';
-import { det08TestIntegrity } from './det-08-test-integrity.mjs';
 import { det10FullRewrite } from './det-10-full-rewrite.mjs';
 import { det09EditThrash } from './det-09-edit-thrash.mjs';
 
@@ -144,7 +143,6 @@ export const LOOP_AND_EDIT_RULES = Object.freeze([
   det04RetryLoop,
   det05SubagentFanout,
   det07StdoutFlood,
-  det08TestIntegrity,
   det10FullRewrite,
   det09EditThrash
 ]);

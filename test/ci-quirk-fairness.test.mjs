@@ -162,7 +162,7 @@ test('P1 Q1: Gemini 4 >50% upstream exclusion emits HIGH_UPSTREAM_EXCLUSION_SHAR
         cacheReadTokens: 0,
         outputTokens: 200
       },
-      // 1,500 <= 2,050 append floor (attributed to upstream)
+      // 1,500 <= 2,050 append floor (informational incremental tail, never waste)
       {
         sessionId: 'g4-pr',
         stepIndex: 1,
@@ -216,10 +216,10 @@ test('P1 Q1: Gemini 4 >50% upstream exclusion emits HIGH_UPSTREAM_EXCLUSION_SHAR
       steps
     });
     assert.equal(prDefault.summary.excludeUpstreamBugHeuristics, false);
-    assert.equal(prDefault.summary.detectedUpstreamTokens, 103_500);
+    assert.equal(prDefault.summary.detectedUpstreamTokens, 102_000);
     assert.equal(prDefault.summary.excludedUpstreamTokens, 0);
-    assert.equal(prDefault.summary.actionableWasteTokens, 164_500);
-    assert.equal(prDefault.summary.grossWasteTokens, 164_500);
+    assert.equal(prDefault.summary.actionableWasteTokens, 163_000);
+    assert.equal(prDefault.summary.grossWasteTokens, 163_000);
     assert.equal(
       prDefault.notices.some((n) => n.code === 'HIGH_UPSTREAM_EXCLUSION_SHARE'),
       false
@@ -238,9 +238,9 @@ test('P1 Q1: Gemini 4 >50% upstream exclusion emits HIGH_UPSTREAM_EXCLUSION_SHAR
     assert.equal(prActionable.summary.excludeUpstreamBugHeuristics, true);
     assert.equal(prActionable.summary.appendFloorTokens, 1_500);
     assert.equal(prActionable.summary.upstreamEvictionTokens, 102_000);
-    assert.equal(prActionable.summary.excludedUpstreamTokens, 103_500);
+    assert.equal(prActionable.summary.excludedUpstreamTokens, 102_000);
     assert.equal(prActionable.summary.actionableWasteTokens, 61_000);
-    assert.equal(prActionable.summary.grossWasteTokens, 164_500);
+    assert.equal(prActionable.summary.grossWasteTokens, 163_000);
     assert.equal(prActionable.uncachedAttribution.wasteSummary.attributionStatus, 'attributed_to_upstream');
     assert.equal(
       prActionable.notices.some((n) => n.code === 'HIGH_UPSTREAM_EXCLUSION_SHARE'),

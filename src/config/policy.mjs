@@ -6,10 +6,9 @@ export const DEFAULT_POLICY = Object.freeze({
   preset: /** @type {'core' | 'all'} */ ('all'),
   guards: Object.freeze({
     mode: 'guard',
-    safety: /** @type {'auto' | 'on' | 'off'} */ ('auto'),
+    safety: /** @type {'off' | 'on'} */ ('off'),
     det01Enabled: true,
     det02Enabled: true,
-    det03Enabled: true,
     det04Enabled: true,
     det04Threshold: 3,
     secretAllow: Object.freeze([]),
@@ -101,11 +100,15 @@ export const DEFAULT_POLICY = Object.freeze({
     overrides: /** @type {Record<string, any>} */ (Object.freeze({}))
   }),
   budget: Object.freeze({
+    maxSessionUsd: /** @type {number | null} */ (null),
     maxSessionTokens: /** @type {number | null} */ (null),
+    maxDailyUsd: /** @type {number | null} */ (null),
+    maxDailyTokens: /** @type {number | null} */ (null),
     perUserDailyTokens: /** @type {number | null} */ (null),
     teamWeeklyTokens: /** @type {number | null} */ (null),
     perUserDailyUsd: /** @type {number | null} */ (null),
-    teamWeeklyUsd: /** @type {number | null} */ (null)
+    teamWeeklyUsd: /** @type {number | null} */ (null),
+    warnAtRatio: 0.8
   })
 });
 
@@ -265,9 +268,10 @@ function parseScalar(raw) {
   if (/^[&*!]\S*/.test(s)) {
     throw new SyntaxError(`Unsupported YAML anchor, alias, or tag "${s}"`);
   }
-  if (s === 'true') return true;
-  if (s === 'false') return false;
-  if (s === 'null' || s === '~') return null;
+  const lower = s.toLowerCase();
+  if (lower === 'true') return true;
+  if (lower === 'false') return false;
+  if (lower === 'null' || s === '~') return null;
   if (/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(s)) return Number(s);
   if (s.startsWith('[') && s.endsWith(']')) {
     const inner = s.slice(1, -1).trim();
@@ -355,15 +359,17 @@ export function parseSimpleYaml(text = '') {
       continue;
     }
 
-    const colonIdx = content.indexOf(':');
+    const colonIdx = findTopLevelColon(content);
     if (colonIdx === -1) {
       throw new SyntaxError(`Invalid YAML syntax (missing ':') at line ${idx + 1}`);
     }
 
-    const key = content
-      .slice(0, colonIdx)
-      .trim()
-      .replace(/^['"]|['"]$/g, '');
+    const rawKey = content.slice(0, colonIdx).trim();
+    const key =
+      (rawKey.startsWith('"') && rawKey.endsWith('"') && rawKey.length >= 2) ||
+      (rawKey.startsWith("'") && rawKey.endsWith("'") && rawKey.length >= 2)
+        ? String(parseScalar(rawKey))
+        : rawKey;
     const rest = content.slice(colonIdx + 1).trim();
     if (!key) {
       throw new SyntaxError(`Invalid YAML empty key at line ${idx + 1}`);
@@ -435,10 +441,22 @@ function mergePolicy(base, override) {
       result[k] = v;
     }
   }
-  const rawSafety = String(result.guards?.safety ?? 'auto')
+  const rawSafety = String(result.guards?.safety ?? 'off')
     .trim()
     .toLowerCase();
-  result.guards.safety = rawSafety === 'on' || rawSafety === 'off' ? rawSafety : 'auto';
+  result.guards.safety = rawSafety === 'on' ? 'on' : 'off';
+  if (result.budget && typeof result.budget === 'object') {
+    const numCap = (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    };
+    result.budget.maxSessionUsd = numCap(result.budget.maxSessionUsd);
+    result.budget.maxSessionTokens = numCap(result.budget.maxSessionTokens);
+    result.budget.maxDailyUsd = numCap(result.budget.maxDailyUsd ?? result.budget.perUserDailyUsd);
+    result.budget.maxDailyTokens = numCap(result.budget.maxDailyTokens ?? result.budget.perUserDailyTokens);
+    const wr = Number(result.budget.warnAtRatio);
+    /** @type {any} */ (result.budget).warnAtRatio = Number.isFinite(wr) && wr > 0 && wr < 1 ? wr : 0.8;
+  }
   const rawPreset = String(override.preset ?? override.guards?.preset ?? process.env.BURNOFF_PRESET ?? 'all')
     .trim()
     .toLowerCase();
@@ -449,6 +467,10 @@ function mergePolicy(base, override) {
 function resolvePolicyPresetMeta(parsed, exists) {
   const explicitRaw = parsed?.preset ?? parsed?.guards?.preset ?? process.env.BURNOFF_PRESET;
   const presetExplicit = explicitRaw !== undefined && explicitRaw !== null && String(explicitRaw).trim() !== '';
+  const rawSafetyParsed = String(parsed?.guards?.safety ?? '')
+    .trim()
+    .toLowerCase();
+  const safetyAutoDeprecated = rawSafetyParsed === 'auto';
   const explicitGuardKeys =
     parsed?.guards && typeof parsed.guards === 'object' && !Array.isArray(parsed.guards)
       ? Object.keys(parsed.guards)
@@ -457,7 +479,7 @@ function resolvePolicyPresetMeta(parsed, exists) {
     exists && !presetExplicit
       ? 'No preset set in .burnoff.yaml; keeping `all` rules for existing install compatibility. Set `preset: core` to run the leaner 4-feature core.'
       : null;
-  return { presetExplicit, explicitGuardKeys, presetMigrationNote };
+  return { presetExplicit, safetyAutoDeprecated, explicitGuardKeys, presetMigrationNote };
 }
 
 const POLICY_CACHE = new Map();

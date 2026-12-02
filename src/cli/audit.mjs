@@ -16,7 +16,6 @@ import {
 import { getSavedQuotaReceiptSummary } from '../storage/ledger.mjs';
 import { readFireLogEntries, summarizeGuardrailPressure } from '../storage/fire-log.mjs';
 import { attributeUncachedTokens, normalizeCacheTokenAccounting } from '../config/uncached-attribution.mjs';
-import { detectHarnessQuirks } from '../config/harness-quirks.mjs';
 import { getCatalogMetadata, valuateCall, valuateBatch } from '../config/pricing.mjs';
 import { mergeParseCoverage } from '../storage/parse-coverage.mjs';
 import { resolveCustomGatewayBaseUrl } from '../guards/prefix-guard.mjs';
@@ -1013,15 +1012,7 @@ function computeAuditAttributionAndQuirks(
   if (Array.isArray(uncachedAttribution.notices) && uncachedAttribution.notices.length > 0) {
     allNotices.push(...uncachedAttribution.notices);
   }
-  const harnessQuirks = detectHarnessQuirks({
-    sessions: sessions.map((s) => ({ ...s, steps: s._steps || [] })),
-    uncachedAttribution,
-    antigravityVersion: options.antigravityVersion || null,
-    env: options.env || null,
-    hookPayloads: options.hookPayloads || null,
-    geminiMdBytes: options.geminiMdBytes ?? null,
-    geminiMdTokens: options.geminiMdTokens ?? null
-  });
+  const harnessQuirks = { findings: [] };
   const gatewayDiagnostics = detectGatewayCacheDiagnostics({
     sessions,
     env: options.env,

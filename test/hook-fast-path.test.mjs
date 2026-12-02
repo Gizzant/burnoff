@@ -43,7 +43,7 @@ test('Task 10: PreToolUse Tier-1 fast-allows benign Grep, Glob, and WebFetch whi
 
       const engineBlocked = runPreToolUseHook(
         { tool_name: toolName, tool_input: toolInput, cwd: tmpDir },
-        { persistState: false, recordLedger: false }
+        { persistState: false, recordLedger: false, safetyGuards: 'on' }
       );
       assert.equal(engineBlocked.exitCode, 2, `DET-02 must block sensitive ${toolName}`);
       assert.equal(engineBlocked.verdict?.detectorId, 'DET-02');

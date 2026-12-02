@@ -5,16 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { recordToolOutcomeAtomicSync } from '../src/guards/loop-breaker.mjs';
-import {
-  DEFAULT_BATON_MAX_BYTES,
-  getCompactionBatonPath,
-  writeCompactionBatonAtomicSync,
-  consumeCompactionBatonSync
-} from '../src/guards/compaction-baton.mjs';
 import { runSessionLifecycleHook } from '../src/guards/session-hook.mjs';
 import { runPreToolUseHook } from '../src/guards/pre-tool-engine.mjs';
-import { evaluateDet08EditIntegrityGuard, countTestAssertions } from '../src/guards/rules/det-08-test-integrity.mjs';
 import {
   buildClaudeHooksConfig,
   buildClaudePluginHooksManifest,
@@ -41,100 +33,6 @@ function extractBasenames(groups = []) {
   }
   return names;
 }
-
-// 1. BO-CMP-01 Command Ring Buffer
-test('BO-CMP-01: records scrubbed recent pass/fail commands across PreCompact -> SessionStart baton', () => {
-  const dir = makeTmpDir();
-  try {
-    const sid = 'p9-cmp-01';
-    const opts = { cwd: dir, homeDir: dir, persistState: true };
-    const t0 = 1_800_000_000_000;
-
-    // Duplicate consecutive passed entry should collapse, secret should be redacted, >8 wraps oldest
-    for (let i = 1; i <= 9; i += 1) {
-      recordToolOutcomeAtomicSync(
-        sid,
-        {
-          toolName: 'Bash',
-          command:
-            i === 9
-              ? 'curl -H "Authorization: Bearer sk-live-secretvalue1234567890abcd" https://api.test'
-              : `npm run check-${i}`,
-          failed: i % 3 === 0,
-          nowMs: t0 + i * 100
-        },
-        opts
-      );
-    }
-    recordToolOutcomeAtomicSync(
-      sid,
-      {
-        toolName: 'Bash',
-        command: 'curl -H "Authorization: Bearer sk-live-secretvalue1234567890abcd" https://api.test',
-        failed: true,
-        nowMs: t0 + 1000
-      },
-      opts
-    );
-
-    const compactRes = runSessionLifecycleHook(
-      { hook_event_name: 'PreCompact', session_id: sid, cwd: dir, model: 'claude-sonnet-5-5' },
-      { cwd: dir, homeDir: dir, nowMs: t0 + 2000 }
-    );
-    assert.equal(compactRes.exitCode, 0);
-
-    const batonPath = getCompactionBatonPath(dir, sid, { homeDir: dir });
-    const rawBaton = JSON.parse(fs.readFileSync(batonPath, 'utf8'));
-    assert.ok(fs.statSync(batonPath).size <= DEFAULT_BATON_MAX_BYTES);
-    assert.equal(rawBaton.recentCommands.length, 8);
-    assert.ok(!rawBaton.recentCommands.some((c) => c.includes('check-1')));
-    assert.ok(rawBaton.recentCommands[0].includes('check-2'));
-    assert.ok(!JSON.stringify(rawBaton.recentCommands).includes('sk-live-secretvalue1234567890abcd'));
-    assert.ok(rawBaton.recentCommands[rawBaton.recentCommands.length - 1].startsWith('[failed] '));
-
-    const startRes = runSessionLifecycleHook(
-      { hook_event_name: 'SessionStart', source: 'compact', session_id: sid, cwd: dir },
-      { cwd: dir, homeDir: dir, nowMs: t0 + 3000 }
-    );
-    assert.equal(startRes.exitCode, 0);
-    assert.match(startRes.stdout, /- Recent commands:/);
-    assert.match(startRes.stdout, /\[passed\] npm run check-2/);
-    assert.ok(!startRes.stdout.includes('sk-live-secretvalue1234567890abcd'));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('BO-CMP-01: oldest recentCommands trim first when baton exceeds tight maxBytes', () => {
-  const dir = makeTmpDir();
-  try {
-    const cmds = Array.from({ length: 8 }, (_, idx) => ({
-      status: idx % 2 === 0 ? 'passed' : 'failed',
-      command: `cmd-slot-${idx + 1} --flag=${'x'.repeat(60)}`
-    }));
-    const res = writeCompactionBatonAtomicSync(
-      dir,
-      'p9-trim',
-      {
-        model: 'claude-opus-5-5',
-        recentEditedFiles: ['src/keep-me.mjs'],
-        recentCommands: cmds,
-        activeConstraints: ['constraint-alpha', 'constraint-beta']
-      },
-      { homeDir: dir, maxBytes: 700, nowMs: 1_800_000_000_000 }
-    );
-    assert.equal(res.written, true);
-    assert.ok(res.bytes <= 700);
-    assert.ok(res.baton.recentCommands.length < 8);
-    if (res.baton.recentCommands.length > 0) {
-      assert.ok(res.baton.recentCommands[res.baton.recentCommands.length - 1].includes('cmd-slot-8'));
-    }
-    const consumed = consumeCompactionBatonSync(dir, 'p9-trim', { homeDir: dir, nowMs: 1_800_000_001_000 });
-    assert.ok(consumed?.context?.includes('src/keep-me.mjs'));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
 
 // 2. Hooks Parity + Install/Uninstall Round-Trip
 test('Claude hooks config parity with hooks/hooks.json and PreSkillShellCommand install/uninstall round-trip', () => {
@@ -195,7 +93,7 @@ test('PreSkillShellCommand blocks destructive inline skill command via exit 2 an
         cwd: dir,
         command: 'rm -rf src/'
       },
-      { cwd: dir, homeDir: dir, persistState: false, recordLedger: false }
+      { cwd: dir, homeDir: dir, persistState: false, recordLedger: false, safetyGuards: 'on' }
     );
     assert.equal(blocked.exitCode, 2);
     assert.equal(blocked.stdout, '');
@@ -209,7 +107,7 @@ test('PreSkillShellCommand blocks destructive inline skill command via exit 2 an
         cwd: dir,
         shell_command: 'git status --short'
       },
-      { cwd: dir, homeDir: dir, persistState: false, recordLedger: false }
+      { cwd: dir, homeDir: dir, persistState: false, recordLedger: false, safetyGuards: 'on' }
     );
     assert.equal(allowed.exitCode, 0);
     assert.equal(allowed.stdout, '');
@@ -296,51 +194,6 @@ test('Pricing: resolves GPT-6.2 Astra and GPT-6.2 Sol below and above the 272k c
   assert.equal(solLong.inputPer1M, 4.0);
   assert.equal(solLong.cachedReadPer1M, 0.2);
   assert.equal(solLong.outputPer1M, 15.0);
-});
-
-// 6. DET-08 ASSERTION_COUNT_DROP advisory + non-test exemption + skip escalation
-test('DET-08 ASSERTION_COUNT_DROP emits advisory on >=50% drop in test files and keeps .skip escalation', () => {
-  const sixAssertions = [
-    'assert.equal(a, 1);',
-    'assert.equal(b, 2);',
-    'assert.equal(c, 3);',
-    'assert.equal(d, 4);',
-    'expect(e).toBe(5);',
-    'expect(f).toBe(6);'
-  ].join('\n');
-  const twoAssertions = ['assert.equal(a, 1);', 'assert.equal(b, 2);'].join('\n');
-
-  assert.equal(countTestAssertions(sixAssertions), 6);
-  assert.equal(countTestAssertions('// assert.equal(a, 1);\nassert.equal(b, 2);'), 1);
-
-  const adv = evaluateDet08EditIntegrityGuard({
-    toolName: 'Edit',
-    filePath: 'test/example.test.mjs',
-    toolInput: { old_string: sixAssertions, new_string: twoAssertions },
-    mode: 'guard'
-  });
-  assert.equal(adv.triggered, true);
-  assert.equal(adv.decision, 'allow');
-  assert.equal(adv.subType, 'ASSERTION_COUNT_DROP');
-  assert.match(adv.additionalContext, /assertion count drop \(6 -> 2 assertions\)/);
-
-  const nonTest = evaluateDet08EditIntegrityGuard({
-    toolName: 'Edit',
-    filePath: 'src/helper.mjs',
-    toolInput: { old_string: sixAssertions, new_string: twoAssertions },
-    mode: 'guard'
-  });
-  assert.equal(nonTest.triggered, false);
-
-  const skipAndDrop = evaluateDet08EditIntegrityGuard({
-    toolName: 'Edit',
-    filePath: 'test/example.test.mjs',
-    toolInput: { old_string: sixAssertions, new_string: `it.${'skip'}('disabled', () => {});\n${twoAssertions}` },
-    mode: 'guard'
-  });
-  assert.equal(skipAndDrop.triggered, true);
-  assert.equal(skipAndDrop.decision, 'ask');
-  assert.equal(skipAndDrop.subType, 'TEST_WEAKENING');
 });
 
 // 7. BO-CFG-14 & BO-CFG-15 info notes with issueCount === 0

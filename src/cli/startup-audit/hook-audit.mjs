@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { noteSuppressed } from '../../storage/diagnostics.mjs';
+import { parseJsoncReadOnly } from './jsonc.mjs';
 
 const BURNOFF_HOOK_CMD_RE =
   /\bburnoff\b|pre-tool-guard\.mjs|post-tool-sanitizer\.mjs|prompt-guard|session-hook|model-switch-hook|hook-shim\.mjs|fast-client\.mjs/i;
@@ -478,19 +479,15 @@ export function auditClaudeConfigDirAncestorLeak({
 
   const leaked = path.join(defaultDir, 'CLAUDE.md');
   if (!fs.existsSync(leaked)) return result;
-  let configDirSettings = null;
-  try {
-    configDirSettings = JSON.parse(fs.readFileSync(path.join(resolvedConfigDir, 'settings.json'), 'utf8'));
-  } catch {
-    configDirSettings = null; // ignore: missing or unparsable profile settings
-  }
+  const configDirSettingsRes = parseJsoncReadOnly(path.join(resolvedConfigDir, 'settings.json'));
+  const configDirSettings = configDirSettingsRes.parseOk ? configDirSettingsRes.parsed : null;
   if (configDirSettings && Array.isArray(configDirSettings.claudeMdExcludes)) {
     for (const e of configDirSettings.claudeMdExcludes) if (typeof e === 'string' && e.trim()) excludes.push(e.trim());
   }
   const leakedNorm = norm(leaked);
   if (excludes.some((e) => norm(expandHome(e)) === leakedNorm)) return result;
 
-  let estTokens = 0;
+  let estTokens;
   try {
     estTokens = Math.ceil(fs.statSync(leaked).size / 4);
   } catch {

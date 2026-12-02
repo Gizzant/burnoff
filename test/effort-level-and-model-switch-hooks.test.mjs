@@ -91,10 +91,6 @@ test('WS1: object effort payload flows through client normalize, pre-tool and pr
     });
     assert.equal(normalized.effort, 'max');
 
-    // BO-MOD-01 fires on opus-4-6 only if effort="max" was understood from the object payload.
-    const verdict = trivialEdits(dir, 'p8-obj', 'claude-opus-4-6', { level: 'max' });
-    assert.ok(verdict.includes('BO-MOD-01'), verdict);
-
     // BO-MOD-02: {level:high} -> {level:low} on a 4.x model is flagged as an effort switch.
     promptEffort(dir, 'p8-obj-sw', 'claude-opus-4-6', { level: 'high' });
     const sw = promptEffort(dir, 'p8-obj-sw', 'claude-opus-4-6', { level: 'low' });
@@ -115,24 +111,9 @@ test('WS1: object effort payload flows through client normalize, pre-tool and pr
   }
 });
 
-test('WS2: model/provider matrix for BO-MOD-01, BO-MOD-02 and BO-THK-01 guidance', () => {
+test('WS2: model/provider matrix for BO-MOD-02 and BO-THK-01 guidance', () => {
   const dir = makeTmpDir();
   try {
-    // BO-MOD-01: 4.x must not claim a warm cache; 5.5 may.
-    const v46 = trivialEdits(dir, 'p8-m46', 'claude-opus-4-6', 'max');
-    assert.ok(v46.includes('BO-MOD-01'));
-    assert.equal(/stays warm/i.test(v46), false);
-    assert.ok(/invalidates the prompt cache/i.test(v46));
-
-    for (const model of ['claude-opus-5-5']) {
-      const v = trivialEdits(dir, `p8-m-${model}`, model, 'max', {});
-      assert.ok(v.includes('BO-MOD-01'), v);
-      assert.ok(/\/effort low/.test(v) && /stays warm/i.test(v), v);
-    }
-    const vBedrock = trivialEdits(dir, 'p8-m-bedrock', 'claude-opus-5-5', 'max', { CLAUDE_CODE_USE_BEDROCK: '1' });
-    assert.ok(vBedrock.includes('BO-MOD-01'));
-    assert.equal(/stays warm/i.test(vBedrock), false);
-
     // BO-MOD-02: effort-only toggle on cache-safe models does not warn; model change still does.
     for (const model of ['claude-opus-5-5', 'claude-sonnet-5-5', 'fable-5-1']) {
       const sess = `p8-mod02-${model}`;

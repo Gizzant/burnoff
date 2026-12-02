@@ -387,6 +387,27 @@ const CI_GATE_RULES = [
     }
   },
   {
+    id: 'PROVIDER_USAGE_SPOOF_RISK',
+    evaluate(ctx) {
+      if (ctx.attribution?.providerUsageUntrustedReason !== 'committed_in_repo') return;
+      const msg =
+        'Provider usage export was committed inside the PR branch and rejected; fetch provider billing server-side in CI outside the checkout.';
+      if (!ctx.notices.some((n) => n.code === 'PROVIDER_USAGE_COMMITTED_IN_REPO')) {
+        ctx.notices.push({ code: 'PROVIDER_USAGE_COMMITTED_IN_REPO', message: msg });
+      }
+      if (ctx.policy.mode === 'enforce' || ctx.options.strict === true) {
+        ctx.violations.push({
+          ruleId: 'PROVIDER_USAGE_SPOOF_RISK',
+          actual: 1,
+          limit: 0,
+          message: msg
+        });
+      } else {
+        ctx.policyWarningTriggered = true;
+      }
+    }
+  },
+  {
     id: 'MISSING_TRANSCRIPTS',
     evaluate({ missingTranscripts, policy, notices, violations }) {
       if (!missingTranscripts) return;
@@ -685,6 +706,7 @@ export function evaluateCiBudgetGate(options = {}) {
     options,
     policy,
     source,
+    attribution,
     policyIssues,
     summaryValidationErrors,
     notices,

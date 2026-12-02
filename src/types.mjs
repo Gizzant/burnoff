@@ -48,8 +48,9 @@
  * @property {string[]} [detectorIds]
  * @property {boolean} [triggered]
  * @property {'allow' | 'ask' | 'deny' | 'clamp'} [decision]
- * @property {'allow' | 'ask' | 'deny' | 'clamp' | 'advisory'} [action]
- * @property {string | null} reason
+ * @property {string} [action]
+ * @property {string | null} [reason]
+ * @property {Record<string, any>} [verdict]
  * @property {VerdictSavings | null} [savings]
  * @property {string} [additionalContext]
  * @property {Record<string, any>} [updatedInput]
@@ -97,6 +98,10 @@
  * @property {boolean} isSubagent
  * @property {number} promptTok
  * @property {boolean} strictScopeLockDeny
+ * @property {string} [safetyGuardMode]
+ * @property {Record<string, any> | null} [externalSafetyGuards]
+ * @property {(prior: any, next: any) => any} [appendAdvisory]
+ * @property {(verdict: Record<string, any>, targetText: string, extra?: Record<string, any>) => any} [evaluateAskWithSnooze]
  * @property {Record<string, any>} state
  */
 

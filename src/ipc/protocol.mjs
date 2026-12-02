@@ -24,16 +24,38 @@ export const JSON_RPC_ERRORS = Object.freeze({
 export const IPC_LIMITS = Object.freeze({
   MAX_BUFFER_SIZE_BYTES: 10 * 1024 * 1024,
   DEFAULT_CONNECT_TIMEOUT_MS: 15,
-  DEFAULT_REQUEST_TIMEOUT_MS: 500
+  DEFAULT_REQUEST_TIMEOUT_MS: 500,
+  MAX_REQUEST_TIMEOUT_MS: 1000
 });
 
 export const POSIX_MAX_SOCK_BYTES = 100;
+
+export function computeResponseMac(authToken, id, nonce, result) {
+  if (!authToken) return null;
+  const canonical = JSON.stringify({
+    id: id !== undefined ? id : null,
+    nonce: String(nonce || ''),
+    result: result !== undefined ? result : null
+  });
+  return crypto.createHmac('sha256', String(authToken)).update(canonical).digest('hex');
+}
+
+export function verifyResponseMac(authToken, id, nonce, result, candidateMac) {
+  if (!authToken) return true;
+  if (typeof candidateMac !== 'string' || !candidateMac) return false;
+  const expected = computeResponseMac(authToken, id, nonce, result);
+  if (!expected) return false;
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const candidateBuf = Buffer.from(candidateMac, 'utf8');
+  if (expectedBuf.length !== candidateBuf.length) return false;
+  return crypto.timingSafeEqual(candidateBuf, expectedBuf);
+}
 
 /**
  * Resolves the workspace-scoped OS-specific local IPC transport address.
  * - Honors explicit `options.ipcPath` or `BURNOFF_IPC_PATH`.
  * - Win32: `\\.\pipe\burnoff-<cleanUser>-<wsHash>`
- * - POSIX: `<BURNOFF_HOME>/run/daemon-<wsHash>.sock` (falls back to `/tmp/bo-<hash>.sock`
+ * - POSIX: `<BURNOFF_HOME>/run/daemon-<wsHash>.sock` (or `$XDG_RUNTIME_DIR/burnoff` / `<home>/.bo`
  *   when the path exceeds 100 UTF-8 bytes to respect macOS's 104-byte `sun_path` cap)
  */
 export function resolveIpcPath(options = {}) {
@@ -64,7 +86,20 @@ export function resolveIpcPath(options = {}) {
     return candidate;
   }
   const sockHash = crypto.createHash('sha1').update(`${runDir}\0${wsHash}`).digest('hex').slice(0, 16);
-  return path.posix.join('/tmp', `bo-${sockHash}.sock`);
+  const xdgDir = process.env.XDG_RUNTIME_DIR ? path.join(process.env.XDG_RUNTIME_DIR, 'burnoff') : '';
+  if (xdgDir) {
+    const xdgCandidate = path.join(xdgDir, `d-${sockHash}.sock`);
+    if (Buffer.byteLength(xdgCandidate, 'utf8') <= POSIX_MAX_SOCK_BYTES) {
+      return xdgCandidate;
+    }
+  }
+  const homeRoot = options.homeDir ? path.resolve(options.homeDir) : getHomeDir();
+  const shortHomeCandidate = path.join(homeRoot, '.bo', `${sockHash.slice(0, 10)}.sock`);
+  if (Buffer.byteLength(shortHomeCandidate, 'utf8') <= POSIX_MAX_SOCK_BYTES) {
+    return shortHomeCandidate;
+  }
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 'u';
+  return path.posix.join('/tmp', `bo-${uid}`, `${sockHash.slice(0, 12)}.sock`);
 }
 
 export function formatJsonRpcRequest(method, params = {}, id = null) {
@@ -79,12 +114,13 @@ export function formatJsonRpcRequest(method, params = {}, id = null) {
   );
 }
 
-export function formatJsonRpcResponse(id, result) {
+export function formatJsonRpcResponse(id, result, extra = null) {
   return (
     JSON.stringify({
       jsonrpc: '2.0',
       id: id !== undefined ? id : null,
-      result: result !== undefined ? result : null
+      result: result !== undefined ? result : null,
+      ...(extra && typeof extra === 'object' ? extra : {})
     }) + '\n'
   );
 }
@@ -134,7 +170,9 @@ export class JsonRpcStreamParser {
       if (!line) continue;
       try {
         const parsed = JSON.parse(line);
-        this.onMessage(parsed);
+        Promise.resolve(this.onMessage(parsed)).catch((err) => {
+          this.onError(err, line);
+        });
       } catch (err) {
         this.onError(err, line);
       }
@@ -150,6 +188,8 @@ export class JsonRpcStreamParser {
 export default {
   JSON_RPC_ERRORS,
   IPC_LIMITS,
+  computeResponseMac,
+  verifyResponseMac,
   resolveIpcPath,
   formatJsonRpcRequest,
   formatJsonRpcResponse,

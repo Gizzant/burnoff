@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
-const TARGETS = ['src', 'bin', 'hooks', 'scripts', 'test', 'packages/burnoff-proxy'];
+const TARGETS = ['src', 'bin', 'hooks', 'scripts', 'test'];
 const BANNED_STEM_RE = /(?:^|[-_.])(?:phase\d*|wave\d*|rank\d*|brief|v\d+)(?:[-_.]|$)/i;
 
 function collectMjsFiles(dir, out) {

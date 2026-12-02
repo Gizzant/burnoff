@@ -51,7 +51,7 @@ export default [
       'hooks/**/*.mjs',
       'scripts/**/*.mjs',
       'test/**/*.mjs',
-      'packages/burnoff-proxy/**/*.mjs'
+      'packages/burnoff-usage-fetch/**/*.mjs'
     ],
     languageOptions: {
       ecmaVersion: 2024,
@@ -68,7 +68,14 @@ export default [
     }
   },
   {
-    files: ['src/**/*.mjs', 'bin/**/*.mjs', 'hooks/**/*.mjs', 'scripts/**/*.mjs', 'packages/burnoff-proxy/**/*.mjs'],
+    files: [
+      'src/**/*.mjs',
+      'bin/**/*.mjs',
+      'hooks/**/*.mjs',
+      'scripts/**/*.mjs',
+      'packages/burnoff-usage-fetch/src/**/*.mjs',
+      'packages/burnoff-usage-fetch/bin/**/*.mjs'
+    ],
     rules: {
       'max-lines-per-function': ['error', { max: 150, skipBlankLines: true, skipComments: true }]
     }
@@ -187,6 +194,32 @@ export default [
             {
               group: ['**/bin/**', '../bin/*', '../../bin/*', '../../../bin/*'],
               message: 'Layer violation: src/cli and src/ci cannot import from bin/.'
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    files: ['src/ipc/**/*.mjs'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '**/bin/**',
+                '../bin/*',
+                '../../bin/*',
+                '**/ci/**',
+                '../ci/*',
+                '../../ci/*',
+                '**/cli/**',
+                '../cli/*',
+                '../../cli/*'
+              ],
+              message: 'Layer violation: src/ipc cannot import from bin/, src/ci/, or src/cli/.'
             }
           ]
         }

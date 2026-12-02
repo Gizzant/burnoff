@@ -67,7 +67,7 @@ export function normalizePlatformPathKey(filePath = '') {
 
 export function readStdinJson(options = {}) {
   if (globalThis.process?.stdin?.isTTY) return {};
-  let raw = '';
+  let raw;
   try {
     raw = fs.readFileSync(0, 'utf8').trim();
   } catch {
@@ -298,7 +298,7 @@ export function exitWithHookSpecificOutput(hookSpecificOutput, ioOverride = {}) 
 }
 
 export function writeHookStdoutJsonAndExit(payload = {}) {
-  let line = '{}\n';
+  let line;
   try {
     line = `${JSON.stringify(payload ?? {})}\n`;
   } catch {
@@ -356,7 +356,7 @@ export function installCliHookProcessGuards(getFallbackPayload = () => ({})) {
     } catch (writeErr) {
       noteSuppressed('hook-io:failOpenStderr', writeErr);
     }
-    let fallback = {};
+    let fallback;
     try {
       fallback = typeof getFallbackPayload === 'function' ? getFallbackPayload() : {};
     } catch {
@@ -422,9 +422,12 @@ function resolveBoundedReadRange(tIn = {}) {
  * Conservative fast-path check for explicitly bounded workspace source file reads.
  * Returns `false` whenever any active guard, lock, breaker failure state, policy file,
  * or read-interval overlap could require full evaluation.
+ * @param {Record<string, any>} [payload]
+ * @param {{ cwd?: string, homeDir?: string | null, stateDir?: string | null }} [opts]
  */
-export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null } = {}) {
+export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null, stateDir = null } = {}) {
   if (!payload || typeof payload !== 'object') return false;
+  if (stateDir) return false;
   if (payload.shieldForceActive || payload.shieldConfig || payload.consecutiveFailures) {
     return false;
   }
@@ -494,15 +497,16 @@ export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null
     return false;
   }
 
-  for (const policyName of ['.burnoff.yaml', '.burnoff.yml']) {
+  for (const policyName of ['.burnoff.yaml', '.burnoff.yml', '.burnoff.json']) {
     const policyPath = path.join(baseCwd, policyName);
     if (!fs.existsSync(policyPath)) continue;
     try {
       const policyText = fs.readFileSync(policyPath, 'utf8');
       if (
-        /^\s*(?:mode\s*:\s*(?:strict|auto)|readClamp\s*:|secretAllow\s*:|sightseeingClampEnabled\s*:\s*true)/im.test(
+        /^\s*(?:mode\s*:\s*(?:strict|auto)|readClamp\s*:|secretAllow\s*:|sightseeingClampEnabled\s*:\s*true|budget\s*:)/im.test(
           policyText
-        )
+        ) ||
+        /"budget"\s*:/i.test(policyText)
       ) {
         return false;
       }
@@ -593,11 +597,15 @@ function mergeFastIntervals(intervals = []) {
 }
 
 /**
- * Records a fast-allowed bounded read into `read_snapshots_<sid>.json` (same schema as
- * `read-clamp.mjs#recordReadIntervalEntry`) so repeated reads hit DET-06 overlap dedup and later
+ * Persists a minimal bounded-read snapshot under `.claude/cache/` so tier-1 fast-allowed
  * edits satisfy the DET-07/DET-08 read-before-edit checks. Best-effort: never throws.
+ * @param {Record<string, any>} [payload]
+ * @param {{ cwd?: string, homeDir?: string | null, client?: string, stateDir?: string | null }} [opts]
  */
-export function recordFastBoundedReadSnapshot(payload = {}, { cwd = '', homeDir = null, client = 'claude-code' } = {}) {
+export function recordFastBoundedReadSnapshot(
+  payload = {},
+  { cwd = '', homeDir = null, client = 'claude-code', stateDir = null } = {}
+) {
   try {
     const tIn =
       payload.tool_input || payload.toolInput || payload.args || payload.toolArgs || payload.toolCall?.args || {};
@@ -618,13 +626,15 @@ export function recordFastBoundedReadSnapshot(payload = {}, { cwd = '', homeDir 
 
     const sessionId = String(payload.session_id || payload.sessionId || payload.conversationId || 'default');
     const safeSid = (sessionId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'default').slice(0, 64);
-    const snapPath =
-      client === 'antigravity'
+    const snapPath = stateDir
+      ? path.join(path.resolve(String(stateDir)), 'read-snaps', `read_snapshots_${safeSid}.json`)
+      : client === 'antigravity'
         ? path.join(getWorkspaceStateDir(baseCwd, homeDir), `read_snapshots_${safeSid}.json`)
         : path.join(baseCwd, '.claude', 'cache', `read_snapshots_${safeSid}.json`);
     const normKey = normalizePlatformPathKey(absTarget);
 
     withFileLockSync(snapPath, () => {
+      /** @type {Record<string, any>} */
       let store = {};
       try {
         const parsed = JSON.parse(fs.readFileSync(snapPath, 'utf8'));
@@ -699,9 +709,21 @@ function resolveFastToolInput(event = {}) {
   return {};
 }
 
-export function shouldInspectReadOnlyTools(event = {}, options = {}) {
+/** @param {Record<string, any>} [budget] */
+export function hasInlineBudgetOpt(budget = {}) {
+  if (!budget || typeof budget !== 'object') return false;
+  return [
+    budget.maxSessionUsd,
+    budget.maxSessionTokens,
+    budget.maxDailyUsd ?? budget.perUserDailyUsd,
+    budget.maxDailyTokens ?? budget.perUserDailyTokens
+  ].some((v) => Number.isFinite(Number(v)) && Number(v) > 0);
+}
+
+function shouldInspectReadOnlyTools(event = {}, options = {}) {
   if (options?.inspectReadOnlyTools === true) return true;
   if (options?.policy?.guards?.inspectReadOnlyTools === true) return true;
+  if (hasInlineBudgetOpt(options?.budget) || hasInlineBudgetOpt(options?.policy?.budget)) return true;
   if (globalThis.process?.env?.BURNOFF_INSPECT_READONLY_TOOLS === '1') return true;
 
   const firstWs =
@@ -709,12 +731,12 @@ export function shouldInspectReadOnlyTools(event = {}, options = {}) {
   const rawCwd = String(event?.cwd || options?.cwd || event?.toolCall?.args?.Cwd || firstWs || '').trim();
   if (!rawCwd) return false;
 
-  for (const name of ['.burnoff.yaml', '.burnoff.yml']) {
+  for (const name of ['.burnoff.yaml', '.burnoff.yml', '.burnoff.json']) {
     const candidate = path.join(rawCwd, name);
     try {
       if (!fs.existsSync(candidate)) continue;
       const content = fs.readFileSync(candidate, 'utf8');
-      if (/^\s*inspectReadOnlyTools\s*:\s*true\b/m.test(content)) {
+      if (/^\s*(?:inspectReadOnlyTools\s*:\s*true\b|budget\s*:)/m.test(content) || /"budget"\s*:/i.test(content)) {
         return true;
       }
       return false;
@@ -738,6 +760,9 @@ export function hasSensitiveReadOnlyTarget(toolName = '', toolInput = {}) {
 }
 
 export function tryTier1PreToolFastPath(event = {}, options = {}) {
+  if (options?.noFastPath === true || options?.disableFastPath === true || options?.stateDir) {
+    return null;
+  }
   const toolName = resolveFastToolName(event);
   if (!READ_ONLY_FAST_ALLOW_TOOL_RE.test(toolName)) {
     return null;

@@ -18,12 +18,12 @@ test('W3.3: burnoff replay runs offline on Claude Code & Antigravity fixtures wi
 
   const resClaude = replayTranscriptSession(claudeFixture);
   assert.equal(resClaude.ok, true);
-  assert.equal(resClaude.format, 'burnoff-replay/v1');
+  assert.equal(resClaude.format, 'burnoff-replay/v2');
   assert.equal(resClaude.client, 'claude-code');
   assert.equal(resClaude.toolCallsReplayed, 4);
   assert.equal(resClaude.cacheForensicsReconciliation.reconciliationDeltaTokens, 0);
   assert.equal(resClaude.cacheForensicsReconciliation.reconciliationErrorPct, 0);
-  assert.match(formatReplayReport(resClaude), /Burnoff Offline Replay/);
+  assert.match(formatReplayReport(resClaude), /Burnoff Offline Replay v2/);
 
   const resAg = replayTranscriptSession(agFixture);
   assert.equal(resAg.ok, true);
@@ -43,12 +43,13 @@ test('W3.3: burnoff replay runs offline on Claude Code & Antigravity fixtures wi
   });
   assert.equal(code, 0);
   const parsed = JSON.parse(out);
-  assert.equal(parsed.format, 'burnoff-replay/v1');
+  assert.equal(parsed.format, 'burnoff-replay/v2');
 });
 
 test('W3.3: offline replay catches oversized reads and dangerous commands in recorded sessions', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-w3-replay-'));
   try {
+    fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'guards:\n  safety: on\n', 'utf8');
     const bigLog = path.join(tmpDir, 'big.log');
     fs.writeFileSync(bigLog, Array.from({ length: 400 }, (_, i) => `line ${i}`).join('\n') + '\n', 'utf8');
     const sessPath = path.join(tmpDir, 'sess.jsonl');
@@ -99,8 +100,8 @@ test('W3.4: preset core filters non-core runtime rules while allowing explicit o
     fs.mkdirSync(homeDir, { recursive: true });
     assert.equal(CORE_PRESET_RULE_IDS.has('DET-04'), true);
     assert.equal(CORE_PRESET_RULE_IDS.has('DET-06'), true);
-    assert.equal(isRuleEnabledInPreset('DET-08', 'core'), false);
-    assert.equal(isRuleEnabledInPreset('DET-08', 'all'), true);
+    assert.equal(isRuleEnabledInPreset('DET-07', 'core'), false);
+    assert.equal(isRuleEnabledInPreset('DET-07', 'all'), true);
 
     // Existing .burnoff.yaml without preset -> keeps 'all' and shows migration note in doctor
     fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'guards:\n  det04Threshold: 3\n', 'utf8');
@@ -113,42 +114,36 @@ test('W3.4: preset core filters non-core runtime rules while allowing explicit o
     const docReport = await runDoctor({ cwd: tmpDir, homeDir, skipDaemonCheck: true, skipHookHealth: true });
     assert.match(formatDoctorReport(docReport), /Preset Note/);
 
-    // Explicit preset: core -> DET-08 (test integrity) is skipped, DET-01/DET-04/DET-06 stay active
+    // Explicit preset: core -> DET-07 (stdout guard) is skipped, DET-04/DET-06 stay active
+    const bigLog = path.join(tmpDir, 'server.log');
+    fs.writeFileSync(bigLog, 'INFO line\n'.repeat(2500), 'utf8');
     fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'preset: core\n', 'utf8');
     clearBurnoffPolicyCache();
-    const skippedDet08 = runPreToolUseHook(
+    const skippedDet07 = runPreToolUseHook(
       {
         session_id: 's-core',
-        tool_name: 'Edit',
-        tool_input: {
-          file_path: 'test/sample.test.mjs',
-          old_string: "test('ok', () => {})",
-          new_string: "test.skip('ok', () => {})"
-        },
+        tool_name: 'Bash',
+        tool_input: { command: `cat ${bigLog}` },
         cwd: tmpDir
       },
       { cwd: tmpDir, homeDir, persistState: false, recordLedger: false }
     );
-    assert.equal(skippedDet08.exitCode, 0);
-    assert.equal(skippedDet08.verdict?.triggered, false);
+    assert.equal(skippedDet07.exitCode, 0);
+    assert.equal(skippedDet07.verdict?.triggered, false);
 
-    // Explicit guard key in .burnoff.yaml re-enables DET-08 even under preset: core
-    fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'preset: core\nguards:\n  det08Enabled: true\n', 'utf8');
+    // Explicit guard key in .burnoff.yaml re-enables DET-07 even under preset: core
+    fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'preset: core\nguards:\n  det07Enabled: true\n', 'utf8');
     clearBurnoffPolicyCache();
-    const explicitDet08 = runPreToolUseHook(
+    const explicitDet07 = runPreToolUseHook(
       {
         session_id: 's-core',
-        tool_name: 'Edit',
-        tool_input: {
-          file_path: 'test/sample.test.mjs',
-          old_string: "test('ok', () => {})",
-          new_string: "test.skip('ok', () => {})"
-        },
+        tool_name: 'Bash',
+        tool_input: { command: `cat ${bigLog}` },
         cwd: tmpDir
       },
       { cwd: tmpDir, homeDir, persistState: false, recordLedger: false }
     );
-    assert.equal(explicitDet08.verdict?.detectorId, 'DET-08');
+    assert.equal(explicitDet07.verdict?.detectorId, 'DET-07');
   } finally {
     clearBurnoffPolicyCache();
     fs.rmSync(tmpDir, { recursive: true, force: true });

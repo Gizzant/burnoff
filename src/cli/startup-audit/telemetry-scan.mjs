@@ -20,7 +20,7 @@ function collectJsonlFiles(rootDir, cutoffMs) {
   const out = [];
   if (!rootDir || !fs.existsSync(rootDir)) return out;
   const walk = (dir) => {
-    let entries = [];
+    let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch (err) {
@@ -52,7 +52,7 @@ export const DEFAULT_TELEMETRY_MAX_FILES = 50;
 export const DEFAULT_TELEMETRY_MAX_BYTES = 16 * 1024 * 1024;
 const TELEMETRY_READ_CHUNK_BYTES = 64 * 1024;
 
-function scanJsonlFileChunked(filePath, { maxBytesRemaining = Infinity, onLine } = {}) {
+function scanJsonlFileChunked(filePath, { maxBytesRemaining = Infinity, onLine = (_line) => {} } = {}) {
   let fd = null;
   let bytesRead = 0;
   let truncated = false;
@@ -133,7 +133,7 @@ function recordAssistantToolUseBlock(blk, state) {
   if (toolName.startsWith('mcp__')) {
     state.observedMcpToolNames.add(toolName);
   }
-  const mcpMatch = toolName.match(/^mcp__([^_]+)__/);
+  const mcpMatch = toolName.match(/^mcp__([^_]+(?:_[^_]+)*)__(.+)$/);
   if (mcpMatch) {
     const srv = mcpMatch[1];
     state.mcpToolCalls7d[srv] = (state.mcpToolCalls7d[srv] || 0) + 1;
@@ -249,7 +249,7 @@ function processClaudeTelemetryRow(line, fileInfo, state, fileState) {
 }
 
 function scanClaudeTelemetrySummary({
-  projectsDir,
+  projectsDir = '',
   days = 7,
   nowMs = Date.now(),
   maxFiles = DEFAULT_TELEMETRY_MAX_FILES,
@@ -317,7 +317,7 @@ export function scanClaudeCustomAgentSpecs({ homeDir = getHomeDir(), cwd = proce
 
   for (const dir of dirs) {
     if (!fs.existsSync(dir)) continue;
-    let entries = [];
+    let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch (err) {
@@ -405,7 +405,7 @@ export function scanAntigravityCustomAgentSpecs({
 
   for (const dir of dirs) {
     if (!fs.existsSync(dir)) continue;
-    let entries = [];
+    let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch (err) {
@@ -938,7 +938,7 @@ function auditAntigravityRetiredSources({
 }
 
 function auditRetiredModelsAndDeprecatedFlags({
-  cwd,
+  cwd = '',
   homeDir = null,
   env = process.env,
   settingsLayers = [],
@@ -1230,7 +1230,7 @@ export function scanAntigravityTelemetrySummary({
     }
     const readCap = Math.min(headProbeBytes, remainingBudget);
     let fd = null;
-    let headText = '';
+    let headText;
     try {
       const st = fs.statSync(item.filePath);
       if (!st.isFile() || st.size === 0) continue;

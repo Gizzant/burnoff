@@ -122,35 +122,35 @@ test('W3.2: snoozed ask verdict records action=override entry in local fire log'
   const homeDir = path.join(tmpDir, 'home');
   try {
     fs.mkdirSync(homeDir, { recursive: true });
+    const bigLog = path.join(tmpDir, 'huge.log');
+    fs.writeFileSync(bigLog, 'INFO line\n'.repeat(2500), 'utf8');
     appendFireLogEntry(
       {
         ts: Date.now() - 1000,
         sessionId: 's-ovr',
-        ruleId: 'DET-03',
+        ruleId: 'DET-07',
         action: 'ask',
-        tool: 'Edit',
-        target: 'package-lock.json',
-        opClass: 'protected-edit'
+        tool: 'Bash',
+        target: `cat ${bigLog}`,
+        opClass: 'unbounded-shell'
       },
       { cwd: tmpDir, homeDir }
     );
     const res = runPreToolUseHook(
-      { session_id: 's-ovr', tool_name: 'Edit', tool_input: { file_path: 'package-lock.json' }, cwd: tmpDir },
+      { session_id: 's-ovr', tool_name: 'Bash', tool_input: { command: `cat ${bigLog}` }, cwd: tmpDir },
       {
         cwd: tmpDir,
         homeDir,
         persistState: true,
         recordLedger: false,
-        snoozes: [
-          { id: 'g1', detectorId: 'DET-03', scope: 'package-lock.json', remaining: 1, expiresAtMs: Date.now() + 60_000 }
-        ]
+        snoozes: [{ id: 'g1', detectorId: 'DET-07', scope: 'huge.log', remaining: 1, expiresAtMs: Date.now() + 60_000 }]
       }
     );
     assert.equal(res.exitCode, 0);
     assert.equal(res.verdict?.snoozed, true);
 
     const entries = readFireLogEntries(tmpDir, { homeDir });
-    assert.ok(entries.some((e) => e.ruleId === 'DET-03' && e.action === 'override'));
+    assert.ok(entries.some((e) => e.ruleId === 'DET-07' && e.action === 'override'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

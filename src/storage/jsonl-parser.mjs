@@ -22,6 +22,7 @@ import {
   recordUnrecognizedLine
 } from './parse-coverage.mjs';
 import { getHomeDir, getBurnoffCacheDir, getClaudeProjectsDir, canonicalizePath } from '../config/paths.mjs';
+import { computeTotalPromptTokens, extractNormalizedTokenBreakdown } from '../config/loader.mjs';
 
 export const SCHEMA_REV = 4;
 export const ATTRIBUTION_SCHEMA_REV = 2;
@@ -365,13 +366,22 @@ function doesSessionMatchCwd(fullPath, projectSlug, targetCanon, expectedSlug) {
 
 /**
  * Discovers Claude Code `.jsonl` session transcripts under `~/.claude/projects/<project>/<sid>.jsonl`.
- * @param {string} [homeDir]
- * @param {Record<string, any>} [options]
+ * @param {string | Record<string, any>} [homeDirOrOptions]
+ * @param {Record<string, any>} [extraOptions]
  */
-export function discoverClaudeCodeSessions(homeDir = getHomeDir(), options = {}) {
-  const projectsDir = getClaudeProjectsDir(homeDir);
+export function discoverClaudeCodeSessions(homeDirOrOptions = getHomeDir(), extraOptions = {}) {
+  /** @type {Record<string, any>} */
+  const options =
+    homeDirOrOptions && typeof homeDirOrOptions === 'object'
+      ? homeDirOrOptions
+      : { homeDir: homeDirOrOptions, ...extraOptions };
+  const resolvedHomeDir =
+    typeof options.homeDir === 'string' && options.homeDir.trim() ? options.homeDir.trim() : getHomeDir();
+  const projectsDir = getClaudeProjectsDir(resolvedHomeDir);
   if (!projectsDir || !fs.existsSync(projectsDir)) return [];
-  const hasCwdFilter = Boolean(options?.cwd && typeof options.cwd === 'string' && options.cwd.trim());
+  const hasCwdFilter = Boolean(
+    options?.cwd && options?.allWorkspaces !== true && typeof options.cwd === 'string' && options.cwd.trim()
+  );
   const targetCanon = hasCwdFilter ? canonicalizePath(path.resolve(options.cwd.trim())) : '';
   const expectedSlug = hasCwdFilter ? normalizeProjectSlugForMatch(targetCanon) : '';
   const sessions = [];
@@ -446,8 +456,8 @@ function accumulateContentPositions(rawMsgContent, state) {
   }
 }
 
-/** @param {any} block @param {string[]} textParts @param {any[]} toolCalls */
-function appendBlockContentAndTools(block, textParts, toolCalls) {
+/** @param {any} block @param {string[]} textParts @param {any[]} toolCalls @param {any[]} toolResults */
+function appendBlockContentAndTools(block, textParts, toolCalls, toolResults) {
   if (!block || typeof block !== 'object') return 0;
   if (block.type === 'text' && block.text) {
     const textStr = String(block.text);
@@ -462,7 +472,11 @@ function appendBlockContentAndTools(block, textParts, toolCalls) {
     } catch (err) {
       noteSuppressed('jsonl-parser:serializeToolInput', err);
     }
-    toolCalls.push({ name: block.name || 'tool_use', args: toolArgs });
+    toolCalls.push({
+      ...(block.id ? { id: String(block.id) } : {}),
+      name: block.name || 'tool_use',
+      args: toolArgs
+    });
     return String(block.name || '').length + serializedInputLen;
   }
   if (block.type === 'tool_result') {
@@ -472,6 +486,11 @@ function appendBlockContentAndTools(block, textParts, toolCalls) {
         : Array.isArray(block.content)
           ? block.content.map((c) => c?.text || '').join('\n')
           : JSON.stringify(block.content || '');
+    toolResults.push({
+      toolUseId: block.tool_use_id ? String(block.tool_use_id) : null,
+      isError: Boolean(block.is_error),
+      content: resContent || ''
+    });
     if (resContent) textParts.push(resContent);
   }
   return 0;
@@ -480,7 +499,18 @@ function appendBlockContentAndTools(block, textParts, toolCalls) {
 /** @param {any} node @param {any} msg */
 function extractNodeContentAndToolCalls(node, msg) {
   const rawCalls = node.tool_calls || node.toolCalls;
-  const toolCalls = Array.isArray(rawCalls) ? [...rawCalls] : [];
+  const toolCalls = Array.isArray(rawCalls)
+    ? rawCalls.map((tc) =>
+        tc && typeof tc === 'object'
+          ? {
+              ...(tc.id ? { id: String(tc.id) } : {}),
+              name: tc.name || 'tool_use',
+              args: tc.args || tc.arguments || tc.input || {}
+            }
+          : tc
+      )
+    : [];
+  const toolResults = [];
   const textParts = [];
   let hasThinkingBlock = Boolean(node.thinking);
   let visibleOutputChars = 0;
@@ -489,19 +519,39 @@ function extractNodeContentAndToolCalls(node, msg) {
   if (typeof rawMsgContent === 'string') {
     textParts.push(rawMsgContent);
     visibleOutputChars += rawMsgContent.length;
-    return { toolCalls, content: rawMsgContent.trim(), hasThinkingBlock, visibleOutputChars, rawMsgContent };
+    return {
+      toolCalls,
+      toolResults,
+      content: rawMsgContent.trim(),
+      hasThinkingBlock,
+      visibleOutputChars,
+      rawMsgContent
+    };
   }
   if (!Array.isArray(rawMsgContent)) {
-    return { toolCalls, content: '', hasThinkingBlock, visibleOutputChars, rawMsgContent };
+    return { toolCalls, toolResults, content: '', hasThinkingBlock, visibleOutputChars, rawMsgContent };
   }
   for (const block of rawMsgContent) {
     if (block && (block.type === 'thinking' || block.type === 'redacted_thinking')) {
       hasThinkingBlock = true;
     } else {
-      visibleOutputChars += appendBlockContentAndTools(block, textParts, toolCalls);
+      visibleOutputChars += appendBlockContentAndTools(block, textParts, toolCalls, toolResults);
     }
   }
-  return { toolCalls, content: textParts.join('\n').trim(), hasThinkingBlock, visibleOutputChars, rawMsgContent };
+  if (node.toolUseResult && typeof node.toolUseResult === 'object') {
+    const fallbackErr = Boolean(node.toolUseResult.is_error || node.toolUseResult.isError);
+    if (fallbackErr && toolResults.length > 0 && !toolResults[toolResults.length - 1].isError) {
+      toolResults[toolResults.length - 1].isError = true;
+    }
+  }
+  return {
+    toolCalls,
+    toolResults,
+    content: textParts.join('\n').trim(),
+    hasThinkingBlock,
+    visibleOutputChars,
+    rawMsgContent
+  };
 }
 
 /** @param {any[]} values */
@@ -529,45 +579,45 @@ function nonNegNum(val) {
 
 /** @param {any} node @param {any} usage */
 function extractNodeTokenCounts(node, usage) {
+  const merged = {
+    ...(usage && typeof usage === 'object' ? usage : {}),
+    ...(node && typeof node === 'object' ? node : {})
+  };
+  if (usage && typeof usage === 'object') {
+    for (const k of [
+      'input_tokens',
+      'output_tokens',
+      'cache_read_input_tokens',
+      'cache_creation_input_tokens',
+      'cache_creation_ephemeral_5m_input_tokens',
+      'cache_creation_ephemeral_1h_input_tokens',
+      'cache_creation',
+      'promptTokenCount',
+      'prompt_token_count',
+      'prompt_tokens',
+      'cachedContentTokenCount',
+      'cached_content_token_count',
+      'prompt_tokens_details',
+      'input_tokens_details',
+      'promptTokenAccounting',
+      'cached_tokens',
+      'cached'
+    ]) {
+      if (merged[k] === undefined && usage[k] !== undefined) merged[k] = usage[k];
+    }
+  }
+  const breakdown = extractNormalizedTokenBreakdown(merged);
   const nestedCacheCreation =
     [usage.cache_creation, node.cache_creation].find((v) => v && typeof v === 'object') || null;
-  const cacheCreationEphemeral5mInputTokens = nonNegNum(
-    firstDefinedVal([
-      node.cache_creation_ephemeral_5m_input_tokens,
-      node.cacheCreationEphemeral5mInputTokens,
-      usage.cache_creation_ephemeral_5m_input_tokens,
-      nestedCacheCreation?.ephemeral_5m_input_tokens
-    ])
-  );
-  const cacheCreationEphemeral1hInputTokens = nonNegNum(
-    firstDefinedVal([
-      node.cache_creation_ephemeral_1h_input_tokens,
-      node.cacheCreationEphemeral1hInputTokens,
-      usage.cache_creation_ephemeral_1h_input_tokens,
-      nestedCacheCreation?.ephemeral_1h_input_tokens
-    ])
-  );
-  const inputTokens = nonNegNum(firstDefinedVal([node.input_tokens, node.inputTokens, usage.input_tokens]));
-  const outputTokens = nonNegNum(firstDefinedVal([node.output_tokens, node.outputTokens, usage.output_tokens]));
-  const cacheReadTokens = nonNegNum(
-    firstDefinedVal([
-      node.cache_read_input_tokens,
-      node.cacheReadInputTokens,
-      usage.cache_read_input_tokens,
-      usage.cached_content_token_count
-    ])
-  );
-  const flatCacheCreationTokens = nonNegNum(
-    firstDefinedVal([
-      node.cache_creation_input_tokens,
-      node.cacheCreationInputTokens,
-      usage.cache_creation_input_tokens
-    ])
-  );
-  const cacheCreationTokens =
-    flatCacheCreationTokens > 0
-      ? flatCacheCreationTokens
-      : cacheCreationEphemeral5mInputTokens + cacheCreationEphemeral1hInputTokens;
+  const cacheCreationEphemeral5mInputTokens =
+    breakdown.write5mTokens || nonNegNum(nestedCacheCreation?.ephemeral_5m_input_tokens);
+  const cacheCreationEphemeral1hInputTokens =
+    breakdown.write1hTokens || nonNegNum(nestedCacheCreation?.ephemeral_1h_input_tokens);
+  const inputTokens = breakdown.uncachedInputTokens;
+  const outputTokens = breakdown.outputTokens;
+  const cacheReadTokens = breakdown.cacheReadTokens;
+  const cacheCreationTokens = breakdown.totalCacheWriteTokens;
+  const totalPromptTokens = computeTotalPromptTokens(merged);
 
   return {
     cacheCreationEphemeral5mInputTokens,
@@ -576,7 +626,7 @@ function extractNodeTokenCounts(node, usage) {
     outputTokens,
     cacheReadTokens,
     cacheCreationTokens,
-    totalPromptTokens: inputTokens + cacheReadTokens + cacheCreationTokens
+    totalPromptTokens
   };
 }
 
@@ -836,7 +886,8 @@ function appendParsedStepAndUsageTurn(node, msg, state, uInfo, tInfo, steps, usa
   }
   steps.push({
     stepIndex: steps.length,
-    agentId: 'parent',
+    agentId: node.agentId || node.agent_id || 'parent',
+    cwd: node.cwd || null,
     messageId: msg?.id || node.message_id || node.messageId || null,
     source: isUser ? 'USER_EXPLICIT' : isSummary ? 'SYSTEM' : 'MODEL',
     type: isSummary ? 'CHECKPOINT' : isUser ? 'USER_INPUT' : 'PLANNER_RESPONSE',
@@ -849,6 +900,8 @@ function appendParsedStepAndUsageTurn(node, msg, state, uInfo, tInfo, steps, usa
     ttftMs: tInfo.ttftMs,
     gitBranch: node.gitBranch || node.branch || null,
     toolCalls: flags.toolCalls,
+    toolResults: Array.isArray(flags.toolResults) ? flags.toolResults : [],
+    isUserPrompt: Boolean(isUser && (!flags.toolResults || flags.toolResults.length === 0) && flags.content),
     content: flags.content,
     freshInputTokens: uInfo.inputTokens,
     inputTokens: uInfo.inputTokens,
@@ -919,6 +972,7 @@ function parseSingleClaudeBranchStep(node, state, steps, usageTurns) {
     appendedPositions,
     model,
     toolCalls: extracted.toolCalls,
+    toolResults: extracted.toolResults,
     content: extracted.content
   });
 }

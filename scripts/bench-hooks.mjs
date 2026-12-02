@@ -192,6 +192,7 @@ export async function runHookBenchmarks(options = {}) {
     const sampleLines = Array.from({ length: 100 }, (_, i) => `export const line_${i} = ${i};`).join('\n');
     fs.writeFileSync(path.join(wsDir, 'src', 'sample.mjs'), `${sampleLines}\n`, 'utf8');
 
+    /** @type {NodeJS.ProcessEnv} */
     const baseEnv = {
       ...process.env,
       HOME: homeDir,

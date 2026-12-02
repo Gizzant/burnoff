@@ -45,5 +45,4 @@ Import direction is checked in CI by ESLint (`no-restricted-imports` in `eslint.
 | CI gates & pricing (`src/ci/`, `src/config/pricing/`) | Unified rate cards & PR spend attribution (`pr-cost`, `ci-gate`, `team-digest`) | On-demand in CLI & GitHub Actions |
 | FTS5 archive & `search` (`src/storage/fts5-archive.mjs`) | Core archival & search (`burnoff search`) | On by default; lazy-loaded via `process.getBuiltinModule('node:sqlite')` in `sqlite-client.mjs` & dynamic `import()` in `bin/burnoff.mjs` (degrades gracefully on Node 20) |
 | IPC auto-daemon (`src/ipc/`) | Warm workspace daemon & fast client (`hooks/*.mjs`, `daemon` CLI) | Enabled by default (`BURNOFF_AUTO_DAEMON=0` to opt out); retained based on `npm run test:bench` (`~42 ms` saved per hook: `127.6 ms` cold vs `85.8 ms` warm CLI, `9.5 ms` RPC) |
-| Standalone proxy (`packages/burnoff-proxy/`) | Standalone MIT package | Separate workspace package; `proxy` CLI removed from `bin/burnoff.mjs` |
-| IDE extension (`packages/burnoff-ide/`) | OpenVSX quota/HUD companion | Separate package & release cadence |
+| IDE extension (`packages/burnoff-ide/`) | OpenVSX quota/HUD companion | Frozen (`private: true`) pending core CLI/hook adoption |

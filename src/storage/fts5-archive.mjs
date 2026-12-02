@@ -192,9 +192,10 @@ function summarizeSearchListOutput(lines, rawOutput, command, exitCode, maxLines
       pushUniqueBounded(samples, line, 12, 140);
     }
   }
+  const safeCommand = redactSecretsPure(String(command || '')).sanitized;
   const rawBytes = Buffer.byteLength(String(rawOutput || ''), 'utf8');
   const out = [
-    `[FTS5 Compressed CLI Output] cmd="${String(command).slice(0, 80)}" exit_code=${exitCode} raw_lines=${lines.length} raw_bytes=${rawBytes}`,
+    `[FTS5 Compressed CLI Output] cmd="${safeCommand.slice(0, 80)}" exit_code=${exitCode} raw_lines=${lines.length} raw_bytes=${rawBytes}`,
     `Search/List Summary (${groups.size} matched file(s), ${samples.length} other line(s)):`
   ];
   for (const e of errors) out.push(`  ! ${e}`);
@@ -231,9 +232,10 @@ function summarizeGenericCliOutput(lines, rawOutput, command, exitCode, maxLines
     }
     nonEmpty.push(line);
   }
+  const safeCommand = redactSecretsPure(String(command || '')).sanitized;
   const rawBytes = Buffer.byteLength(String(rawOutput || ''), 'utf8');
   const out = [
-    `[FTS5 Compressed CLI Output] cmd="${String(command).slice(0, 80)}" exit_code=${exitCode} raw_lines=${lines.length} raw_bytes=${rawBytes}`,
+    `[FTS5 Compressed CLI Output] cmd="${safeCommand.slice(0, 80)}" exit_code=${exitCode} raw_lines=${lines.length} raw_bytes=${rawBytes}`,
     `Diagnostics & Head/Tail Preview (${errors.length} error/warn line(s)):`
   ];
   for (const e of errors) out.push(`  ${e}`);
@@ -405,12 +407,13 @@ function persistFts5ToolLogRow(db, { sessionId, turnId, command, exitCode, rawSt
       );
     `);
   const createdAt = new Date().toISOString();
+  const safeCommand = redactSecretsPure(String(command || '')).sanitized;
   db.prepare(
     `
       INSERT INTO tool_logs (session_id, turn_id, command, exit_code, raw_output, created_at)
       VALUES (?, ?, ?, ?, ?, ?)
     `
-  ).run(String(sessionId), String(turnId), String(command), String(exitCode), rawStr, createdAt);
+  ).run(String(sessionId), String(turnId), safeCommand, String(exitCode), rawStr, createdAt);
   try {
     pruneExpiredFts5LogsSync(db, Date.now(), Number(retentionDays ?? 30), { allowVacuum: false });
   } catch (pruneErr) {
@@ -432,15 +435,16 @@ function maybeRecordFts5LedgerSavings({
   ledgerPath
 }) {
   if (!recordLedger || tokensSaved <= 0 || DatabaseSync) return;
+  const safeCommand = redactSecretsPure(String(command || '')).sanitized;
   try {
     recordInterventionSavings(
       {
         sessionId: String(sessionId),
         turnId: String(turnId),
-        dedupeId: `fts5:${sessionId}:${turnId}:${command}`,
+        dedupeId: `fts5:${sessionId}:${turnId}:${safeCommand}`,
         category: 'CLI_FTS5_COMPRESSED',
         savedTokens: tokensSaved,
-        detail: `FTS5 compressed "${String(command).slice(0, 60)}" (${rawLines.length} -> ${summaryLines.length} lines)`
+        detail: `FTS5 compressed "${safeCommand.slice(0, 60)}" (${rawLines.length} -> ${summaryLines.length} lines)`
       },
       { homeDir, ledgerPath }
     );
@@ -500,6 +504,7 @@ export function compressCliOutputFts5Sync({
   minTokensSaved = 0,
   retentionDays = 30
 } = {}) {
+  const safeCommand = redactSecretsPure(String(command || 'pytest')).sanitized;
   const rawStr = redactSecretsPure(String(rawOutput || '')).sanitized;
   const rawLines = rawStr.split(/\r?\n/);
   const rawBytes = Buffer.byteLength(rawStr, 'utf8');
@@ -507,7 +512,7 @@ export function compressCliOutputFts5Sync({
   const precheck = evaluateFts5Precheck(rawStr, rawLines, rawBytes, rawTokens, {
     forceCompress,
     minBytes,
-    command,
+    command: safeCommand,
     exitCode,
     turnId,
     dbPath,
@@ -529,7 +534,7 @@ export function compressCliOutputFts5Sync({
         minNodeVersion: '22.13.0'
       });
     }
-    persistFts5ToolLogRow(db, { sessionId, turnId, command, exitCode, rawStr, retentionDays });
+    persistFts5ToolLogRow(db, { sessionId, turnId, command: safeCommand, exitCode, rawStr, retentionDays });
     const reductionPct = rawTokens > 0 ? Number(((tokensSaved / rawTokens) * 100).toFixed(1)) : 0;
     maybeRecordFts5LedgerSavings({
       recordLedger,
@@ -537,7 +542,7 @@ export function compressCliOutputFts5Sync({
       DatabaseSync,
       sessionId,
       turnId,
-      command,
+      command: safeCommand,
       rawLines,
       summaryLines,
       homeDir,

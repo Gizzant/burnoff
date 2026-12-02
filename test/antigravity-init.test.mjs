@@ -85,8 +85,24 @@ test('initBurnoff --client antigravity merges .agents/hooks.json safely, preserv
       });
       assert.equal(run.status, 0, `Hook exited non-zero from ${spawnCwd}: stderr=${run.stderr}`);
       const out = JSON.parse(run.stdout.trim());
-      assert.equal(out.decision, 'deny');
+      assert.equal(out.decision, 'allow');
     }
+
+    // Opt-in safety guards block `cat .env` and AbsolutePath `.env` read_file via exit 0 decision:'deny'
+    fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'guards:\n  safety: on\n', 'utf8');
+    const safeRun = spawnSync(preTokens[0], preTokens.slice(1), {
+      shell: false,
+      cwd: tmpDir,
+      input: JSON.stringify({
+        conversationId: 'init-smoke-safe',
+        cwd: tmpDir,
+        toolCall: { id: 't1s', name: 'run_command', args: { CommandLine: 'cat .env' } }
+      }),
+      encoding: 'utf8',
+      windowsHide: true
+    });
+    assert.equal(safeRun.status, 0);
+    assert.equal(JSON.parse(safeRun.stdout.trim()).decision, 'deny');
 
     // Verify AbsolutePath mapping for Antigravity read_file and live doctor spawn probe (BUG-15)
     const readRun = spawnSync(preTokens[0], preTokens.slice(1), {
@@ -107,6 +123,7 @@ test('initBurnoff --client antigravity merges .agents/hooks.json safely, preserv
     assert.equal(readRun.status, 0);
     const readOut = JSON.parse(readRun.stdout.trim());
     assert.equal(readOut.decision, 'deny');
+    fs.rmSync(path.join(tmpDir, '.burnoff.yaml'), { force: true });
 
     const projDoctor = await runDoctor({ cwd: tmpDir, homeDir: tmpHome, skipDaemonCheck: true });
     assert.equal(projDoctor.antigravityHooks?.healthCheck?.checked, true);

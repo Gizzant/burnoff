@@ -15,7 +15,7 @@ import crypto from 'node:crypto';
 import { atomicWriteFileSync, atomicWriteJsonSync } from './atomic-io.mjs';
 import { withFileLockSync } from './file-lock.mjs';
 import { noteSuppressed } from './diagnostics.mjs';
-import { getBurnoffLedgerDir, getHomeDir, ensureDirSync } from '../config/paths.mjs';
+import { getBurnoffLedgerDir, ensureDirSync } from '../config/paths.mjs';
 import { valuateCall } from '../config/pricing.mjs';
 
 export const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;

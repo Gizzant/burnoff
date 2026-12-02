@@ -13,91 +13,12 @@ import { auditRulesFiles, RULES_THRESHOLDS } from '../src/cli/startup-audit.mjs'
 import { attributeUncachedTokens } from '../src/config/uncached-attribution.mjs';
 import { formatAuditReport } from '../src/cli/audit.mjs';
 import { renderBurnoffStatusLine } from '../scripts/burnoff-statusline.mjs';
-import { getCompactionBatonPath } from '../src/guards/compaction-baton.mjs';
 
 function makeTmpDir(prefix = 'burnoff-p7-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-test('Phase 7 Workstream A: PreCompact writes <=2KB baton and re-injects once on SessionStart(compact) or UserPromptSubmit', () => {
-  const dir = makeTmpDir();
-  try {
-    // Seed session state via Edit PreToolUse + failed PostToolUse
-    runPreToolUseHook(
-      {
-        hook_event_name: 'PreToolUse',
-        session_id: 'p7-baton',
-        cwd: dir,
-        model: 'claude-sonnet-4-6',
-        tool_name: 'Edit',
-        tool_input: { file_path: path.join(dir, 'src', 'app.mjs'), old_string: 'a', new_string: 'b' }
-      },
-      { cwd: dir, homeDir: dir, persistState: true }
-    );
-
-    const warmCompact = runSessionLifecycleHook(
-      {
-        hook_event_name: 'PreCompact',
-        source: 'auto',
-        session_id: 'p7-baton',
-        cwd: dir,
-        model: 'claude-sonnet-4-6',
-        promptTokens: 64000,
-        constraints: Array.from({ length: 12 }, (_, i) => `Constraint ${i}: ${'x'.repeat(120)}`)
-      },
-      { cwd: dir, homeDir: dir, nowMs: 1_000_000 }
-    );
-    assert.equal(warmCompact.stdout, '');
-    assert.equal(warmCompact.batonWritten, true);
-
-    const batonPath = getCompactionBatonPath(dir, 'p7-baton', { homeDir: dir });
-    assert.ok(fs.existsSync(batonPath));
-    assert.ok(fs.statSync(batonPath).size <= 2048);
-
-    const resumeRes = runSessionLifecycleHook(
-      { hook_event_name: 'SessionStart', source: 'compact', session_id: 'p7-baton', cwd: dir },
-      { cwd: dir, homeDir: dir, nowMs: 1_001_000 }
-    );
-    assert.ok((resumeRes.stdout || '').includes('BO-CMP-01'));
-    assert.ok((resumeRes.stdout || '').includes('app.mjs'));
-
-    // One-shot consumption: second SessionStart must not repeat baton
-    const secondResume = runSessionLifecycleHook(
-      { hook_event_name: 'SessionStart', source: 'compact', session_id: 'p7-baton', cwd: dir },
-      { cwd: dir, homeDir: dir, nowMs: 1_002_000 }
-    );
-    assert.equal((secondResume.stdout || '').includes('BO-CMP-01'), false);
-
-    // Fallback: UserPromptSubmit consumes baton if SessionStart(compact) was skipped
-    runSessionLifecycleHook(
-      {
-        hook_event_name: 'PreCompact',
-        source: 'manual',
-        session_id: 'p7-baton-fallback',
-        cwd: dir,
-        modified_files: ['src/fallback.mjs'],
-        constraints: ['Never use empty catch blocks']
-      },
-      { cwd: dir, homeDir: dir, nowMs: 2_000_000 }
-    );
-    const prompt1 = runUserPromptSubmitHook(
-      { session_id: 'p7-baton-fallback', cwd: dir, prompt: 'Continue fixing fallback handler' },
-      { cwd: dir, homeDir: dir, persistState: true, nowMs: 2_001_000 }
-    );
-    assert.ok(prompt1.detectorIds.includes('BO-CMP-01'));
-    assert.ok((prompt1.stdout || '').includes('fallback.mjs'));
-
-    const prompt2 = runUserPromptSubmitHook(
-      { session_id: 'p7-baton-fallback', cwd: dir, prompt: 'Next check tests' },
-      { cwd: dir, homeDir: dir, persistState: true, nowMs: 2_002_000 }
-    );
-    assert.equal(prompt2.detectorIds.includes('BO-CMP-01'), false);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('Phase 7 Workstream B: cautionTokenWarning=4500, .cursorrules SessionStart scan, & BO-FMT-02 auto-format stale notice', () => {
+test('Phase 7 Workstream B: cautionTokenWarning=4500 & .cursorrules SessionStart scan', () => {
   const dir = makeTmpDir();
   try {
     assert.equal(RULES_THRESHOLDS.cautionTokenWarning, 4500);
@@ -120,42 +41,6 @@ test('Phase 7 Workstream B: cautionTokenWarning=4500, .cursorrules SessionStart 
       { cwd: dir, homeDir: dir }
     );
     assert.ok((startRes.stdout || '').includes('BO-CFG-12'));
-
-    // Opt-in auto-format runner that changes file bytes emits BO-FMT-02 notice
-    const codeFile = path.join(dir, 'src', 'fmt.js');
-    fs.mkdirSync(path.dirname(codeFile), { recursive: true });
-    fs.writeFileSync(codeFile, 'export const x=1\n');
-    const noChangeHash = crypto.createHash('sha256').update('export const x=1\n', 'utf8').digest('hex');
-
-    const cleanRes = runPostToolUseHook(
-      {
-        session_id: 'p7-fmt-clean',
-        cwd: dir,
-        tool_name: 'Edit',
-        tool_input: { file_path: codeFile },
-        tool_response: { success: true }
-      },
-      { cwd: dir, homeDir: dir, preEditHash: noChangeHash }
-    );
-    assert.equal(cleanRes.stdout, '');
-
-    const fmtRes = runPostToolUseHook(
-      {
-        session_id: 'p7-fmt-mut',
-        cwd: dir,
-        tool_name: 'Edit',
-        tool_input: { file_path: codeFile },
-        tool_response: { success: true }
-      },
-      {
-        cwd: dir,
-        homeDir: dir,
-        autoFormatOnSave: 'format',
-        formatterRunner: (fp) => fs.writeFileSync(fp, 'export const x = 1;\n')
-      }
-    );
-    assert.ok((fmtRes.stdout || '').includes('BO-FMT-02'));
-    assert.ok((fmtRes.stdout || '').includes('re-read edited lines'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

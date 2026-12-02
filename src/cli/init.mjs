@@ -11,10 +11,25 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ensureDirSync, getBurnoffHomeDir, getHomeDir, getWorkspaceStateDir, resolveGitDir } from '../config/paths.mjs';
-import { loadBurnoffPolicy } from '../config/policy.mjs';
+import {
+  ensureDirSync,
+  getBurnoffHomeDir,
+  getHomeDir,
+  getWorkspaceStateDir,
+  isBurnoffCommand,
+  resolveGitDir
+} from '../config/paths.mjs';
+import { clearBurnoffPolicyCache, loadBurnoffPolicy, parseSimpleYaml } from '../config/policy.mjs';
 import { compareSemver } from '../config/semver.mjs';
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../storage/atomic-io.mjs';
+import { detectExternalSafetyGuards } from '../guards/external-guard-detect.mjs';
+import {
+  CLAUDE_HTTP_ON_FAILURE_MIN_VERSION,
+  deriveDefaultHttpPort,
+  getOrCreateInstallHttpToken,
+  readInstallHttpToken,
+  resolveHttpTokenPath
+} from '../ipc/http-server.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { parseJsoncString } from './startup-audit/jsonc.mjs';
 
@@ -54,22 +69,6 @@ export function isEphemeralNpxPath(pkgRoot = PACKAGE_ROOT) {
 
 function normalizeCommandPath(filePath) {
   return path.resolve(filePath).replace(/\\/g, '/');
-}
-
-function isBurnoffCommand(command = '') {
-  const cmd = String(command || '').replace(/\\/g, '/');
-  if (!cmd) return false;
-  if (/\.claude\/burnoff-hook-shim\.mjs/i.test(cmd)) return true;
-  if (
-    /(?:^|[/"'\s])scripts\/burnoff-statusline\.mjs(?:["'\s]|$)/i.test(cmd) &&
-    (/burnoff/i.test(cmd) || cmd.includes(normalizeCommandPath(path.join(PACKAGE_ROOT, 'scripts'))))
-  ) {
-    return true;
-  }
-  return (
-    /(?:^|[/"'\s])hooks\/(?:(?:pre|post)-tool-use|session-lifecycle|user-prompt-submit)\.mjs(?:["'\s]|$)/i.test(cmd) &&
-    (/burnoff/i.test(cmd) || cmd.includes(normalizeCommandPath(path.join(PACKAGE_ROOT, 'hooks'))))
-  );
 }
 
 /**
@@ -125,16 +124,22 @@ function removeExcludeBlock(existingContent = '') {
   return next ? `${next}\n` : '';
 }
 
+function isBurnoffHookEntry(entry) {
+  return Boolean(
+    entry && typeof entry === 'object' && (isBurnoffCommand(entry.command) || isBurnoffCommand(entry.url))
+  );
+}
+
 function filterOutBurnoffMatcherGroups(groups) {
   if (!Array.isArray(groups)) return [];
   const kept = [];
   for (const group of groups) {
     if (!group || typeof group !== 'object') continue;
     if (!Array.isArray(group.hooks)) {
-      if (!isBurnoffCommand(group.command)) kept.push(group);
+      if (!isBurnoffHookEntry(group)) kept.push(group);
       continue;
     }
-    const remainingHooks = group.hooks.filter((h) => !isBurnoffCommand(h?.command));
+    const remainingHooks = group.hooks.filter((h) => !isBurnoffHookEntry(h));
     if (remainingHooks.length > 0) {
       kept.push({ ...group, hooks: remainingHooks });
     }
@@ -156,7 +161,7 @@ function readSettingsFile(filePath) {
   }
   const raw = fs.readFileSync(filePath, 'utf8');
   const stripped = raw.replace(/^\uFEFF/, '');
-  let strictErr = null;
+  let strictErr;
   try {
     const parsed = JSON.parse(stripped);
     if (isPlainObject(parsed)) {
@@ -392,11 +397,28 @@ function makeClaudeHookGroup(command, timeout, matcher = null) {
   return [{ ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command, timeout }] }];
 }
 
+function makeClaudeHttpHookGroup(url, authToken, { timeout = 10, onFailure = 'continue', matcher = null } = {}) {
+  return [
+    {
+      ...(matcher ? { matcher } : {}),
+      hooks: [
+        {
+          type: 'http',
+          url,
+          timeout,
+          onFailure,
+          headers: {
+            Authorization: `Bearer ${authToken}`
+          }
+        }
+      ]
+    }
+  ];
+}
+
 /**
- * Builds Claude Code hook definitions pointing to Burnoff's fast-shell hooks.
- * Emits the 6 core events (`PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `SessionStart`,
- * `PreCompact`, `SubagentStop`) by default; opt-in/version-gated events (`PreSkillShellCommand`,
- * `UserPromptSubmit`, `PreModelSwitch`, `PostModelSwitch`) are added only when enabled.
+ * Builds Claude Code hook definitions pointing to Burnoff's fast-shell hooks
+ * (or hardened localhost HTTP hooks when `options.transport === 'http'`).
  */
 export function buildClaudeHooksConfig(options = {}) {
   const pluginRoot =
@@ -414,13 +436,60 @@ export function buildClaudeHooksConfig(options = {}) {
   const sessionCmd = cmdForHook('session', 'session-lifecycle.mjs');
   const promptCmd = cmdForHook('prompt', 'user-prompt-submit.mjs');
   const timeout = Number.isFinite(Number(options.timeout)) ? Number(options.timeout) : 5;
+  const httpTimeout = Number.isFinite(Number(options.httpTimeout)) ? Number(options.httpTimeout) : 10;
   const includeAll = options.includeAllOptionalHooks === true;
+  const isHttp =
+    String(options.transport || 'command')
+      .trim()
+      .toLowerCase() === 'http';
+  const httpPort =
+    Number.isInteger(Number(options.httpPort)) && Number(options.httpPort) > 0
+      ? Number(options.httpPort)
+      : deriveDefaultHttpPort(options.cwd || process.cwd());
+  const httpToken = String(options.httpToken || '<burnoff-http-token>');
+  const httpBase = `http://127.0.0.1:${httpPort}`;
+
+  const sessionStartHooks = isHttp
+    ? (() => {
+        const cliBinNorm = normalizeCommandPath(path.join(root, 'bin', 'burnoff.mjs'));
+        const cwdArg = options.cwd ? ` --cwd "${normalizeCommandPath(path.resolve(options.cwd))}"` : '';
+        const homeArg = options.homeDir ? ` --home "${normalizeCommandPath(path.resolve(options.homeDir))}"` : '';
+        const ensureCmd = `node "${cliBinNorm}" daemon ensure --http --http-port ${httpPort}${cwdArg}${homeArg}`;
+        return [
+          {
+            matcher: options.sessionStartMatcher || SESSION_START_MATCHER,
+            hooks: [
+              { type: 'command', command: sessionCmd, timeout },
+              { type: 'command', command: ensureCmd, timeout: 10 }
+            ]
+          }
+        ];
+      })()
+    : makeClaudeHookGroup(sessionCmd, timeout, options.sessionStartMatcher || SESSION_START_MATCHER);
 
   const hooks = {
-    PreToolUse: makeClaudeHookGroup(preCmd, timeout, options.preMatcher || PRE_TOOL_MATCHER),
-    PostToolUse: makeClaudeHookGroup(postCmd, timeout, options.postMatcher || POST_TOOL_MATCHER),
-    PostToolUseFailure: makeClaudeHookGroup(postCmd, timeout, options.postMatcher || POST_TOOL_MATCHER),
-    SessionStart: makeClaudeHookGroup(sessionCmd, timeout, options.sessionStartMatcher || SESSION_START_MATCHER),
+    PreToolUse: isHttp
+      ? makeClaudeHttpHookGroup(`${httpBase}/hooks/pre-tool-use`, httpToken, {
+          timeout: httpTimeout,
+          onFailure: 'block',
+          matcher: options.preMatcher || PRE_TOOL_MATCHER
+        })
+      : makeClaudeHookGroup(preCmd, timeout, options.preMatcher || PRE_TOOL_MATCHER),
+    PostToolUse: isHttp
+      ? makeClaudeHttpHookGroup(`${httpBase}/hooks/post-tool-use`, httpToken, {
+          timeout: httpTimeout,
+          onFailure: 'continue',
+          matcher: options.postMatcher || POST_TOOL_MATCHER
+        })
+      : makeClaudeHookGroup(postCmd, timeout, options.postMatcher || POST_TOOL_MATCHER),
+    PostToolUseFailure: isHttp
+      ? makeClaudeHttpHookGroup(`${httpBase}/hooks/post-tool-use-failure`, httpToken, {
+          timeout: httpTimeout,
+          onFailure: 'continue',
+          matcher: options.postMatcher || POST_TOOL_MATCHER
+        })
+      : makeClaudeHookGroup(postCmd, timeout, options.postMatcher || POST_TOOL_MATCHER),
+    SessionStart: sessionStartHooks,
     PreCompact: makeClaudeHookGroup(sessionCmd, timeout),
     PermissionDenied: makeClaudeHookGroup(sessionCmd, timeout),
     Stop: makeClaudeHookGroup(sessionCmd, timeout)
@@ -434,7 +503,12 @@ export function buildClaudeHooksConfig(options = {}) {
     hooks.PostModelSwitch = makeClaudeHookGroup(sessionCmd, timeout);
   }
   if (includeAll || options.includeUserPromptSubmit === true) {
-    hooks.UserPromptSubmit = makeClaudeHookGroup(promptCmd, timeout);
+    hooks.UserPromptSubmit = isHttp
+      ? makeClaudeHttpHookGroup(`${httpBase}/hooks/user-prompt-submit`, httpToken, {
+          timeout: httpTimeout,
+          onFailure: 'continue'
+        })
+      : makeClaudeHookGroup(promptCmd, timeout);
   }
   return hooks;
 }
@@ -506,12 +580,16 @@ export function resolveSpaceFreeNodeBinary(execPath = process.execPath) {
   }
   if (process.platform === 'win32' && !/["%&|^<>!\r\n]/.test(candidate)) {
     try {
-      const shortRaw = execFileSync('cmd.exe', ['/d', '/s', '/c', `"for %I in ("${candidate}") do @echo %~sI"`], {
-        encoding: 'utf8',
-        timeout: 1500,
-        windowsVerbatimArguments: true,
-        windowsHide: true
-      }).trim();
+      const shortRaw = execFileSync(
+        'cmd.exe',
+        ['/d', '/s', '/c', `"for %I in ("${candidate}") do @echo %~sI"`],
+        /** @type {any} */ ({
+          encoding: 'utf8',
+          timeout: 1500,
+          windowsVerbatimArguments: true,
+          windowsHide: true
+        })
+      ).trim();
       if (shortRaw && isSpaceFreeCommandPath(shortRaw) && fs.existsSync(shortRaw)) {
         return normalizeCommandPath(shortRaw);
       }
@@ -525,13 +603,14 @@ export function resolveSpaceFreeNodeBinary(execPath = process.execPath) {
 /**
  * Chooses where the Antigravity hook shim lives so the emitted command is always an
  * absolute, unquoted, space-free path (eliminating cwd ambiguity across `.agents/` vs workspace root).
+ * @param {{ useShim?: boolean, isGlobal?: boolean, cwd?: string, homeDir?: string, pkgRoot?: string, claudeShimPath?: string | null }} [opts]
  */
 export function planAntigravityShim({
   useShim = false,
   isGlobal = false,
-  cwd,
-  homeDir,
-  pkgRoot,
+  cwd = undefined,
+  homeDir = undefined,
+  pkgRoot = undefined,
   claudeShimPath = null
 } = {}) {
   const warnings = [];
@@ -708,7 +787,7 @@ function checkTrackedFilesForInit({
   return null;
 }
 
-function buildInitClaudeHookOptions(cwd, options, pkgRoot, shimPath) {
+function buildInitClaudeHookOptions(cwd, homeDir, options, pkgRoot, shimPath, httpConfig = null) {
   const policy = options.policy || loadBurnoffPolicy(cwd);
   const detectedClaudeVersion = detectInstalledClaudeCodeVersion(options);
   const includePreSkillShellCommand =
@@ -725,16 +804,20 @@ function buildInitClaudeHookOptions(cwd, options, pkgRoot, shimPath) {
     (Boolean(policy.guards?.modelSwitchAction) && policy.guards.modelSwitchAction !== 'allow');
   return buildClaudeHooksConfig({
     ...options,
+    cwd,
+    homeDir,
     packageRoot: pkgRoot,
     includePreSkillShellCommand,
     includeUserPromptSubmit,
     includeModelSwitchHooks,
+    ...(httpConfig ? httpConfig : {}),
     ...(shimPath ? { shimPath } : {})
   });
 }
 
 function installClaudeHooksForInit({
   cwd,
+  homeDir,
   settingsPath,
   pkgRoot,
   shimPath,
@@ -743,6 +826,7 @@ function installClaudeHooksForInit({
   dryRun,
   explicitMultiClient,
   options,
+  httpConfig,
   backups,
   refusedFiles,
   dryRunMeta
@@ -778,7 +862,7 @@ function installClaudeHooksForInit({
   }
 
   const current = readRes.status === 'ok' ? readRes.data : {};
-  const hooks = buildInitClaudeHookOptions(cwd, options, pkgRoot, shimPath);
+  const hooks = buildInitClaudeHookOptions(cwd, homeDir, options, pkgRoot, shimPath, httpConfig);
   const nextHooks = isPlainObject(current.hooks) ? { ...current.hooks } : {};
   for (const evt of MANAGED_CLAUDE_HOOK_EVENTS) {
     const prev = filterOutBurnoffMatcherGroups(nextHooks[evt]);
@@ -801,7 +885,8 @@ function installClaudeHooksForInit({
   else if (readRes.status === 'missing') markSettingsCreatedByBurnoff(manifestPath, settingsPath, dryRun);
   if (!dryRun) {
     if (shimPath) atomicWriteFileSync(shimPath, buildHookShimSource(pkgRoot, options), { encoding: 'utf8' });
-    atomicWriteJsonSync(settingsPath, nextSettings);
+    const isHttp = httpConfig?.transport === 'http';
+    atomicWriteJsonSync(settingsPath, nextSettings, isHttp ? { mode: 0o600 } : undefined);
   }
   return { hooks, statusLineWired, installed: true, earlyRefusal: null };
 }
@@ -871,12 +956,165 @@ function updateGitExcludeForInit(cwd, isGlobal, claudeInstalled, antigravityInst
   return { excludePath, excludeUpdated };
 }
 
+function findExistingPolicyFile(cwd) {
+  for (const name of ['.burnoff.yaml', '.burnoff.yml', '.burnoff.json']) {
+    const p = path.join(cwd, name);
+    if (fs.existsSync(p)) return p;
+  }
+  return path.join(cwd, '.burnoff.yaml');
+}
+
+function upsertYamlTopLevelKey(raw, key, formattedValue) {
+  const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+  const lines = raw ? raw.split(/\r?\n/) : [];
+  const keyRe = new RegExp(`^['"]?${key}['"]?\\s*:`);
+  let replaced = false;
+  const nextLines = lines.map((line) => {
+    if (!replaced && keyRe.test(line)) {
+      replaced = true;
+      return `${key}: ${formattedValue}`;
+    }
+    return line;
+  });
+  if (!replaced) {
+    if (nextLines.length > 0 && nextLines[nextLines.length - 1] === '') {
+      nextLines.splice(nextLines.length - 1, 0, `${key}: ${formattedValue}`);
+    } else {
+      nextLines.push(`${key}: ${formattedValue}`);
+    }
+  }
+  let out = nextLines.join(eol);
+  if (!out.endsWith('\n')) out += eol;
+  return out;
+}
+
+function upsertYamlSectionKey(raw, section, key, formattedValue) {
+  const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+  const lines = raw ? raw.split(/\r?\n/) : [];
+  const secRe = new RegExp(`^['"]?${section}['"]?\\s*:\\s*(?:#.*)?$`);
+  const keyRe = new RegExp(`^(\\s+)['"]?${key}['"]?\\s*:`);
+  const secIdx = lines.findIndex((l) => secRe.test(l));
+  if (secIdx === -1) {
+    return `${raw ? (raw.endsWith('\n') ? raw : raw + eol) : ''}${section}:${eol}  ${key}: ${formattedValue}${eol}`;
+  }
+  let insertAt = secIdx + 1;
+  while (insertAt < lines.length && (/^\s+[^#\s]/.test(lines[insertAt]) || /^\s*(?:#.*)?$/.test(lines[insertAt]))) {
+    const m = lines[insertAt].match(keyRe);
+    if (m) {
+      lines[insertAt] = `${m[1]}${key}: ${formattedValue}`;
+      let out = lines.join(eol);
+      if (!out.endsWith('\n')) out += eol;
+      return out;
+    }
+    if (/^\S/.test(lines[insertAt])) break;
+    insertAt += 1;
+  }
+  lines.splice(secIdx + 1, 0, `  ${key}: ${formattedValue}`);
+  let out = lines.join(eol);
+  if (!out.endsWith('\n')) out += eol;
+  return out;
+}
+
+function persistInitPolicySettings({ cwd, isGlobal, dryRun, refusedFiles, warnings, options }) {
+  const budgetEntries = [
+    ['maxSessionUsd', options?.maxSessionUsd],
+    ['maxSessionTokens', options?.maxSessionTokens],
+    ['maxDailyUsd', options?.maxDailyUsd ?? options?.perUserDailyUsd],
+    ['maxDailyTokens', options?.maxDailyTokens ?? options?.perUserDailyTokens]
+  ].filter(([, val]) => val !== undefined && Number.isFinite(Number(val)) && Number(val) > 0);
+  const hasExplicitPolicyOpts =
+    options?.preset !== undefined || options?.safety !== undefined || budgetEntries.length > 0;
+  if (!hasExplicitPolicyOpts || refusedFiles.length > 0) return null;
+
+  const rawPreset = String(options?.preset || 'core')
+    .trim()
+    .toLowerCase();
+  const preset = rawPreset === 'all' ? 'all' : 'core';
+  const safetyOpt =
+    options?.safety === undefined
+      ? null
+      : options.safety === true || String(options.safety).trim().toLowerCase() === 'on'
+        ? 'on'
+        : 'off';
+
+  if (isGlobal) {
+    if (options?.preset !== undefined) {
+      warnings.push('`--preset` is project-scoped (.burnoff.yaml) and was not written during `--global` init.');
+    }
+    if (safetyOpt !== null) {
+      warnings.push('`--safety` is project-scoped (.burnoff.yaml) and was not written during `--global` init.');
+    }
+    if (budgetEntries.length > 0) {
+      warnings.push('`budget` caps are project-scoped (.burnoff.yaml) and were not written during `--global` init.');
+    }
+    return null;
+  }
+
+  const targetPath = findExistingPolicyFile(cwd);
+  const exists = fs.existsSync(targetPath);
+  if (targetPath.endsWith('.burnoff.json')) {
+    let data = {};
+    if (exists) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          warnings.push(`Skipped updating ${targetPath}: expected a JSON object.`);
+          return null;
+        }
+        data = parsed;
+      } catch (err) {
+        warnings.push(`Skipped updating ${targetPath}: ${err?.message || 'invalid JSON'}`);
+        return null;
+      }
+    }
+    const nextBudget = { ...(data.budget || {}), ...Object.fromEntries(budgetEntries.map(([k, v]) => [k, Number(v)])) };
+    const next = {
+      ...data,
+      ...(options?.preset !== undefined ? { preset } : {}),
+      ...(safetyOpt !== null ? { guards: { ...(data.guards || {}), safety: safetyOpt } } : {}),
+      ...(budgetEntries.length > 0 ? { budget: nextBudget } : {})
+    };
+    if (!dryRun) {
+      atomicWriteJsonSync(targetPath, next);
+      clearBurnoffPolicyCache();
+    }
+    return targetPath;
+  }
+
+  const prevRaw = exists ? fs.readFileSync(targetPath, 'utf8') : '';
+  if (prevRaw.trim()) {
+    try {
+      const parsed = parseSimpleYaml(prevRaw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        warnings.push(`Skipped updating ${targetPath}: expected a YAML mapping.`);
+        return null;
+      }
+    } catch (err) {
+      warnings.push(`Skipped updating ${targetPath}: ${err?.message || 'invalid YAML'}`);
+      return null;
+    }
+  }
+  let nextRaw = options?.preset !== undefined ? upsertYamlTopLevelKey(prevRaw, 'preset', preset) : prevRaw;
+  if (safetyOpt !== null) {
+    nextRaw = upsertYamlSectionKey(nextRaw, 'guards', 'safety', safetyOpt);
+  }
+  for (const [k, v] of budgetEntries) {
+    nextRaw = upsertYamlSectionKey(nextRaw, 'budget', k, String(Number(v)));
+  }
+  if (!dryRun) {
+    atomicWriteFileSync(targetPath, nextRaw, { encoding: 'utf8' });
+    clearBurnoffPolicyCache();
+  }
+  return targetPath;
+}
+
 function formatInitBurnoffResponse({
   dryRun,
   cwd,
   clients,
   isGlobal,
   settingsPath,
+  policyPath,
   claudeRes,
   agRes,
   shimPath,
@@ -887,18 +1125,23 @@ function formatInitBurnoffResponse({
   excludePath,
   excludeUpdated,
   refusedFiles,
+  httpConfig,
   options
 }) {
   const rawPreset = String(options?.preset || 'core')
     .trim()
     .toLowerCase();
   const preset = rawPreset === 'all' ? 'all' : 'core';
+  const transport = httpConfig?.transport === 'http' ? 'http' : 'command';
   const baseResult = {
     dryRun,
     cwd,
     clients,
     global: isGlobal,
     preset,
+    transport,
+    ...(transport === 'http' ? { httpPort: httpConfig.httpPort, httpTokenPath: httpConfig.httpTokenPath } : {}),
+    ...(policyPath ? { policyPath } : {}),
     settingsPath,
     statusLineWired: claudeRes.statusLineWired,
     antigravityHooksPath: agRes.antigravityHooksPath,
@@ -963,10 +1206,49 @@ export function initBurnoff(options = {}) {
   const pkgRoot = path.resolve(options.packageRoot || PACKAGE_ROOT);
   const ephemeralNpx = isEphemeralNpxPath(pkgRoot);
   const useShim = Boolean(options.useShim || ephemeralNpx);
+  const rawTransport =
+    options.transport === undefined
+      ? 'command'
+      : String(options.transport || '')
+          .trim()
+          .toLowerCase();
+  if (rawTransport !== 'command' && rawTransport !== 'http') {
+    return {
+      ok: false,
+      error: 'INVALID_TRANSPORT',
+      message: `Unsupported transport "${options.transport}". Expected "command" or "http".`,
+      dryRun,
+      cwd,
+      global: isGlobal,
+      warnings: []
+    };
+  }
   const clients = resolveInitClients(options.client || 'claude', { cwd, homeDir });
   const installClaude = clients.includes('claude');
   const installAntigravity = clients.includes('antigravity');
   const warnings = [];
+
+  let httpConfig = { transport: 'command', httpPort: null, httpToken: null, httpTokenPath: null };
+  if (rawTransport === 'http' && installClaude) {
+    const rawPort = Number(options.httpPort);
+    const httpPort =
+      options.httpPort !== undefined && Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535
+        ? rawPort
+        : deriveDefaultHttpPort(cwd);
+    const httpTokenPath = resolveHttpTokenPath({ cwd, homeDir });
+    const httpToken = dryRun
+      ? readInstallHttpToken({ cwd, homeDir }) || '<burnoff-http-token>'
+      : getOrCreateInstallHttpToken({ cwd, homeDir });
+    const detectedClaudeVer = detectInstalledClaudeCodeVersion(options);
+    if (!detectedClaudeVer || compareSemver(detectedClaudeVer, CLAUDE_HTTP_ON_FAILURE_MIN_VERSION) < 0) {
+      warnings.push(
+        `Claude Code HTTP hooks with onFailure: "block" require Claude Code >= ${CLAUDE_HTTP_ON_FAILURE_MIN_VERSION} (detected: ${detectedClaudeVer || 'unknown'}). ` +
+          `On older versions, a stopped daemon silently skips guards; prefer default command hooks unless on >= ${CLAUDE_HTTP_ON_FAILURE_MIN_VERSION}.`
+      );
+    }
+    httpConfig = { transport: 'http', httpPort, httpToken, httpTokenPath };
+  }
+
   const baseCtx = { cwd, homeDir, dryRun, isGlobal, pkgRoot, clients, warnings, options };
 
   const trackedRefusal = checkTrackedFilesForInit({
@@ -1002,7 +1284,8 @@ export function initBurnoff(options = {}) {
     manifestPath,
     explicitMultiClient,
     backups,
-    refusedFiles
+    refusedFiles,
+    httpConfig
   };
 
   const claudeRes = installClaude
@@ -1021,14 +1304,41 @@ export function initBurnoff(options = {}) {
     agRes.installed,
     dryRun
   );
+  const policyPath = persistInitPolicySettings({
+    cwd,
+    isGlobal,
+    dryRun,
+    refusedFiles,
+    warnings,
+    options
+  });
+  const effectivePolicy = !isGlobal && !dryRun ? loadBurnoffPolicy(cwd) : null;
+  const effectiveSafety =
+    options?.safety === true ||
+    String(options?.safety || '')
+      .trim()
+      .toLowerCase() === 'on'
+      ? 'on'
+      : effectivePolicy?.guards?.safety || 'off';
+  if (effectiveSafety !== 'on') {
+    const extClient = installClaude ? 'claude-code' : 'antigravity';
+    const extGuards = detectExternalSafetyGuards({ cwd, homeDir, client: extClient, noCache: true });
+    if (!extGuards.detected) {
+      warnings.push(
+        'No destructive-command guard found; consider installing dcg or cc-safety-net, or run `burnoff init --safety`.'
+      );
+    }
+  }
   return formatInitBurnoffResponse({
     ...sharedInstall,
+    policyPath,
     claudeRes,
     agRes,
     agShimPath,
     ephemeralNpx,
     excludePath,
-    excludeUpdated
+    excludeUpdated,
+    httpConfig
   });
 }
 
@@ -1122,10 +1432,14 @@ function collectAntigravityShimPaths(cwd, homeDir, isGlobal) {
   const wsHash = computeAntigravityWorkspaceHash(cwd);
   const agShimPaths = [
     path.join(cwd, '.burnoff', 'hook-shim.mjs'),
-    path.join(homeDir, '.burnoff', 'bin', 'hook-shim.mjs'),
     path.join(os.tmpdir(), 'burnoff', 'bin', `${wsHash}-hook-shim.mjs`)
   ];
-  if (isGlobal) agShimPaths.push(path.join(os.tmpdir(), 'burnoff', 'bin', 'hook-shim.mjs'));
+  if (isGlobal) {
+    agShimPaths.push(
+      path.join(homeDir, '.burnoff', 'bin', 'hook-shim.mjs'),
+      path.join(os.tmpdir(), 'burnoff', 'bin', 'hook-shim.mjs')
+    );
+  }
   if (process.platform === 'win32') {
     const pubRoot = process.env.PUBLIC || 'C:\\Users\\Public';
     agShimPaths.push(path.join(pubRoot, '.burnoff', 'bin', isGlobal ? 'hook-shim.mjs' : `${wsHash}-hook-shim.mjs`));

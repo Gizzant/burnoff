@@ -10,7 +10,6 @@ import { resolveEffortLevel } from '../config/effort.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { appendFireLogEntry, classifyOpClass, sanitizeFireTarget } from '../storage/fire-log.mjs';
 import { readBreakerStateSnapshot, updateBreakerStateAtomicSync } from './loop-breaker.mjs';
-import { detectExternalSafetyGuards } from './external-guard-detect.mjs';
 import { normalizeShellCommandInput } from './shell-walker.mjs';
 import { consumeMatchingAskSnoozeAtomicSync, getWorkspacePauseStatus, matchesSnoozeEntry } from './snooze.mjs';
 
@@ -304,15 +303,11 @@ export function buildPreToolContext(event, options, client, adapter, canonical, 
   const tIn = canonical.toolInput || {};
   const { explicitEffort, effortTier } = resolveEffortContext(event, canonical, priorSnap, options);
   const modes = resolveEventIdentityAndModes(canonical, event, options, guardsCfg, sessionId);
-  const rawSafetyMode = String(options.safetyGuards ?? guardsCfg.safety ?? 'auto')
+  const rawSafetyMode = String(options.safetyGuards ?? guardsCfg.safety ?? 'off')
     .trim()
     .toLowerCase();
-  const safetyGuardMode = rawSafetyMode === 'on' || rawSafetyMode === 'off' ? rawSafetyMode : 'auto';
-  const externalSafetyGuards =
-    options.externalSafetyGuards ??
-    (safetyGuardMode === 'auto'
-      ? detectExternalSafetyGuards({ cwd: baseCwd, homeDir: options.homeDir, noCache: Boolean(options.noCache) })
-      : { detected: false, guards: [], sources: [] });
+  const safetyGuardMode = rawSafetyMode === 'on' ? 'on' : 'off';
+  const externalSafetyGuards = options.externalSafetyGuards ?? { detected: false, guards: [], sources: [] };
 
   const command = normalizeShellCommandInput(tIn.command ?? tIn.CommandLine ?? tIn.cmd ?? event.command ?? '');
   const rawPath = resolveTargetFilePath(tIn, event);

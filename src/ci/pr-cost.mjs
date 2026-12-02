@@ -7,7 +7,8 @@
  * Zero runtime dependencies, zero license gates, zero network calls.
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -115,13 +116,69 @@ function sumProviderUsageList(list) {
   return found ? Number(total.toFixed(4)) : null;
 }
 
-function readProviderUsageExport(providerUsagePath) {
+/**
+ * Returns true if `absFilePath` is inside `cwd` and currently tracked in git.
+ * Used to reject PR-committed provider-usage exports that could otherwise spoof CI gates.
+ */
+export function isGitTrackedPath(cwd, absFilePath) {
+  if (!cwd || !absFilePath) return false;
+  const resolvedCwd = path.resolve(cwd);
+  const resolvedTarget = path.resolve(absFilePath);
+  const rel = path.relative(resolvedCwd, resolvedTarget);
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    return false;
+  }
+  const probe = spawnSync('git', ['ls-files', '--error-unmatch', '--', rel.replace(/\\/g, '/')], {
+    cwd: resolvedCwd,
+    encoding: 'utf8',
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'ignore']
+  });
+  return probe.status === 0;
+}
+
+function canonicalizeHmacValue(value) {
+  if (Array.isArray(value)) return value.map((item) => canonicalizeHmacValue(item));
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const k of Object.keys(value).sort()) {
+      if (value[k] !== undefined) out[k] = canonicalizeHmacValue(value[k]);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Verifies an optional `integrity.signature` (HMAC-SHA256) on a parsed provider usage export.
+ */
+export function verifyProviderUsageHmac(parsed, hmacKey) {
+  const key = String(hmacKey || '').trim();
+  const sig = parsed?.integrity?.signature;
+  if (!key || parsed?.integrity?.algorithm !== 'hmac-sha256' || typeof sig !== 'string' || !sig) {
+    return false;
+  }
+  const clone = { ...parsed };
+  delete clone.integrity;
+  const canonical = canonicalizeHmacValue(clone);
+  const expected = crypto.createHmac('sha256', key).update(JSON.stringify(canonical)).digest('hex');
+  const sigBuf = Buffer.from(sig, 'utf8');
+  const expBuf = Buffer.from(expected, 'utf8');
+  if (sigBuf.length !== expBuf.length) return false;
+  return crypto.timingSafeEqual(sigBuf, expBuf);
+}
+
+function readProviderUsageExport(providerUsagePath, options = {}) {
   if (!providerUsagePath || typeof providerUsagePath !== 'string') return null;
   const abs = path.resolve(providerUsagePath);
   if (!fs.existsSync(abs)) {
     throw new Error(`Provider usage export not found: ${abs}`);
   }
   const parsed = JSON.parse(fs.readFileSync(abs, 'utf8'));
+  const hmacKey = String(options.billingHmacKey ?? process.env.BURNOFF_BILLING_HMAC_KEY ?? '').trim();
+  if (hmacKey && !verifyProviderUsageHmac(parsed, hmacKey)) {
+    throw new Error('Provider usage HMAC signature missing or invalid (BURNOFF_BILLING_HMAC_KEY verification failed).');
+  }
   const direct = pickUsdField(parsed);
   const list = Array.isArray(parsed)
     ? parsed
@@ -151,10 +208,30 @@ function resolveAttributionReportSource(options = {}, hasProviderUsage = false) 
   return 'self-reported';
 }
 
-function applyProviderUsageToReport(report, providerUsagePath) {
+function makeCommittedProviderNotice() {
+  return {
+    code: 'PROVIDER_USAGE_COMMITTED_IN_REPO',
+    message:
+      'Refused git-tracked provider-usage file committed inside the PR branch. Provider billing must be fetched server-side outside the repo (e.g. $RUNNER_TEMP).'
+  };
+}
+
+function applyProviderUsageToReport(report, providerUsagePath, options = {}) {
   if (!providerUsagePath) return { ok: true, report };
+  const cwd = options.cwd || process.cwd();
+  if (!options.allowCommittedProviderUsage && isGitTrackedPath(cwd, path.resolve(providerUsagePath))) {
+    return {
+      ok: true,
+      report: {
+        ...report,
+        providerUsageApplied: false,
+        providerUsageUntrustedReason: 'committed_in_repo',
+        notices: [...(Array.isArray(report?.notices) ? report.notices : []), makeCommittedProviderNotice()]
+      }
+    };
+  }
   try {
-    const usage = readProviderUsageExport(providerUsagePath);
+    const usage = readProviderUsageExport(providerUsagePath, options);
     if (usage && Number.isFinite(usage.totalCostUsd)) {
       const estimatedCostUsd = Number(report?.summary?.estimatedCostUsd || 0);
       const reconciledCostUsd = usage.totalCostUsd;
@@ -240,7 +317,13 @@ function parseGitLogNumstat(rawText = '', cwd = '') {
  * Parses an export `--since` value: a relative duration (`90m`, `12h`, `7d`, `2w`), an ISO date/datetime,
  * or (legacy) a git revision that resolves to a commit. Anything else is `invalid`.
  */
-export function parseSinceOption(rawSince, nowMs = Date.now(), { cwd } = {}) {
+/**
+ * @param {string} rawSince
+ * @param {number} [nowMs]
+ * @param {{ cwd?: string }} [opts]
+ */
+export function parseSinceOption(rawSince, nowMs = Date.now(), opts = {}) {
+  const { cwd = undefined } = opts || {};
   const raw = String(rawSince ?? '').trim();
   if (!raw) return { kind: 'none' };
   const rel = raw.match(/^(\d+)\s*(m|h|d|w)$/i);
@@ -611,7 +694,11 @@ function loadPrSummaryWithProviderUsage(summaryPath, options, cwd, base, head) {
     wasteRatioBasis: options.wasteRatioBasis
   });
   if (!sumRes.ok) return { ok: false, errorResult: { ok: false, error: sumRes.error, code: sumRes.code, base, head } };
-  const applied = applyProviderUsageToReport(sumRes.report, options.providerUsagePath);
+  const applied = applyProviderUsageToReport(sumRes.report, options.providerUsagePath, {
+    cwd,
+    billingHmacKey: options.billingHmacKey,
+    allowCommittedProviderUsage: Boolean(options.allowCommittedProviderUsage)
+  });
   if (!applied.ok) return { ok: false, errorResult: { ok: false, error: applied.error, base, head } };
   return { ok: true, report: applied.report };
 }
@@ -1038,7 +1125,7 @@ function distributeInferredWasteAcrossCommits(commitRows, explicitWasteTokens, s
   return explicitWasteTokens + selectedInferredWaste;
 }
 
-function resolveProviderReconciliation(providerUsagePath, estimatedCostUsd, base, head) {
+function resolveProviderReconciliation(providerUsagePath, estimatedCostUsd, base, head, options = {}) {
   if (!providerUsagePath) {
     return {
       ok: true,
@@ -1049,8 +1136,22 @@ function resolveProviderReconciliation(providerUsagePath, estimatedCostUsd, base
       providerSource: null
     };
   }
+  const cwd = options.cwd || process.cwd();
+  if (!options.allowCommittedProviderUsage && isGitTrackedPath(cwd, path.resolve(providerUsagePath))) {
+    return {
+      ok: true,
+      reconciledCostUsd: null,
+      attributionVariancePct: null,
+      providerPerUserDailyUsd: null,
+      providerTeamWeeklyUsd: null,
+      providerSource: null,
+      providerUsageApplied: false,
+      untrustedReason: 'committed_in_repo',
+      notice: makeCommittedProviderNotice()
+    };
+  }
   try {
-    const usage = readProviderUsageExport(providerUsagePath);
+    const usage = readProviderUsageExport(providerUsagePath, options);
     if (!usage || !Number.isFinite(usage.totalCostUsd)) {
       return {
         ok: true,
@@ -1072,7 +1173,8 @@ function resolveProviderReconciliation(providerUsagePath, estimatedCostUsd, base
       attributionVariancePct,
       providerPerUserDailyUsd: usage.perUserDailyUsd,
       providerTeamWeeklyUsd: usage.teamWeeklyUsd,
-      providerSource: usage.provider
+      providerSource: usage.provider,
+      providerUsageApplied: true
     };
   } catch (err) {
     return { ok: false, errorResult: { ok: false, error: err?.message || String(err), base, head } };
@@ -1255,10 +1357,27 @@ function formatPrAttributionResult(args) {
     .sort((a, b) => b.attributedTokens - a.attributedTokens || b.estimatedCostUsd - a.estimatedCostUsd)
     .slice(0, 10);
 
+  const notices = buildCombinedPrNotices({
+    wasteAttr,
+    sessionMergeNotices,
+    unpricedModels,
+    unpricedTokens: helpers.tracker.unpricedTokens,
+    excludedTokens: helpers.tracker.excludedTokens,
+    excludedCostUsd,
+    excludedSessions
+  });
+  if (args.recon?.notice) {
+    notices.push(args.recon.notice);
+  }
+
   return {
     ok: true,
     format: PR_ATTRIBUTION_FORMAT,
     source: resolvePrReportSource(source),
+    ...(args.recon?.providerUsageApplied !== undefined
+      ? { providerUsageApplied: args.recon.providerUsageApplied }
+      : {}),
+    ...(args.recon?.untrustedReason ? { providerUsageUntrustedReason: args.recon.untrustedReason } : {}),
     pricingMeta: getCatalogMetadata({ nowMs: args.nowMs }),
     generatedAt: new Date().toISOString(),
     base: effectiveBase,
@@ -1266,15 +1385,7 @@ function formatPrAttributionResult(args) {
     ...(sinceInfo.kind === 'time' ? { since: sinceInfo.sinceIso } : {}),
     fallbackUsed,
     summary: buildPrSummaryBlock({ ...args, unpricedModels, excludedSessions, excludedCostUsd }),
-    notices: buildCombinedPrNotices({
-      wasteAttr,
-      sessionMergeNotices,
-      unpricedModels,
-      unpricedTokens: helpers.tracker.unpricedTokens,
-      excludedTokens: helpers.tracker.excludedTokens,
-      excludedCostUsd,
-      excludedSessions
-    }),
+    notices,
     uncachedAttribution: wasteAttr,
     commits: args.commitRows,
     topCostFiles
@@ -1406,7 +1517,11 @@ export function buildPrCostAttribution(options = {}) {
   });
   if (autoLoaded) return autoLoaded.ok ? autoLoaded.report : autoLoaded.errorResult;
 
-  const recon = resolveProviderReconciliation(options.providerUsagePath, Number(sums.costUsd.toFixed(4)), base, head);
+  const recon = resolveProviderReconciliation(options.providerUsagePath, Number(sums.costUsd.toFixed(4)), base, head, {
+    cwd,
+    billingHmacKey: options.billingHmacKey,
+    allowCommittedProviderUsage: Boolean(options.allowCommittedProviderUsage)
+  });
   if (!recon.ok) return recon.errorResult;
   const source = resolveAttributionReportSource(options, recon.reconciledCostUsd !== null);
 

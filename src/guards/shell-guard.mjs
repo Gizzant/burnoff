@@ -1,6 +1,6 @@
 /**
  * @file src/guards/shell-guard.mjs
- * Deterministic Shell & Git Safety, Secret Boundary, and Protected File Ask-Gate (`DET-01`..`DET-03`).
+ * Opt-in Deterministic Shell/Git Safety & Secret Boundary backstop (`DET-01`, `DET-02`).
  * Zero external dependencies.
  */
 
@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { compileGlobRegExp } from '../config/glob.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
-import { detectPowerShellSyntax, normalizeShellCommandInput, walkCommands } from './shell-walker.mjs';
+import { normalizeShellCommandInput, walkCommands } from './shell-walker.mjs';
 
 export const SHELL_TOOL_REGEX = /^(Bash|PowerShell|pwsh|cmd|sh|Shell|run_command|execute_bash|mcp__.*shell.*)$/i;
 export const EDIT_WRITE_TOOL_REGEX = /^(Edit|Write|MultiEdit|NotebookEdit)$/i;
@@ -18,15 +18,30 @@ export function isShellToolName(toolName = '', extraShellTools = []) {
   const name = String(toolName || '').trim();
   if (!name) return false;
   if (SHELL_TOOL_REGEX.test(name)) return true;
-  if (!Array.isArray(extraShellTools) || extraShellTools.length === 0) return false;
-  return extraShellTools.some((entry) => {
-    if (entry instanceof RegExp) return entry.test(name);
-    const s = String(entry || '').trim();
-    return Boolean(s) && name.toLowerCase() === s.toLowerCase();
-  });
+  return (
+    Array.isArray(extraShellTools) &&
+    extraShellTools.some((e) =>
+      e instanceof RegExp
+        ? e.test(name)
+        : String(e || '')
+            .trim()
+            .toLowerCase() === name.toLowerCase()
+    )
+  );
 }
 
-const GIT_GLOBAL_OPTS_WITH_ARG = new Set([
+export function hasExplicitTestModifyIntent(promptText = '') {
+  const s = String(promptText || '');
+  if (!s) return false;
+  return (
+    /\b(?:edit|update|modify|delete|remove|drop|skip|disable|rewrite|adjust|refactor)\s+(?:(?:the|all|any|some|these|those|existing|failing|obsolete|legacy|old|broken|flaky|unit|integration|e2e)\s+)*(?:tests?|specs?|assertions?)\b/i.test(
+      s
+    ) ||
+    (/\.(?:test|spec)\.[a-z0-9]+\b/i.test(s) && /\b(?:delete|remove|drop|skip|disable|update|rewrite)\b/i.test(s))
+  );
+}
+
+const GIT_GLOBAL_ARG_OPTS = new Set([
   '-c',
   '-C',
   '--git-dir',
@@ -35,8 +50,7 @@ const GIT_GLOBAL_OPTS_WITH_ARG = new Set([
   '--super-prefix',
   '--config-env'
 ]);
-
-const GIT_COMMIT_OPTS_WITH_ARG = new Set([
+const GIT_COMMIT_ARG_OPTS = new Set([
   '-m',
   '--message',
   '-F',
@@ -51,31 +65,52 @@ const GIT_COMMIT_OPTS_WITH_ARG = new Set([
   '-t',
   '--template'
 ]);
-
-const GIT_CONFIG_OPTS_WITH_ARG = new Set([
-  '-f',
-  '--file',
-  '--blob',
-  '--type',
-  '-t',
-  '--default',
-  '--comment',
-  '--fixed-value'
-]);
-
-const VALID_GIT_COMMIT_UNTRACKED_MODES = new Set(['', 'no', 'normal', 'all']);
-const SHORT_COMMIT_ARG_CHARS = new Set(['m', 'F', 'c', 'C', 't']);
-
-const SAFE_ENV_ALLOWLIST_REGEX = /(?:^|[\\/])\.env\.(?:example|sample|template|defaults|schema)$/i;
-
-const SECRET_FILE_PATTERNS = [
+const SAFE_ENV_ALLOW_RE = /(?:^|[\\/])\.env\.(?:example|sample|template|defaults|schema)$/i;
+const SAFE_DELETE_ROOT_RE =
+  /^(?:dist|build|out|target|coverage|node_modules|\.next|\.nuxt|\.turbo|\.cache|\.vite|\.parcel-cache|__pycache__|\.pytest_cache|tmp|temp)$/i;
+const PROTECTED_DIR_RE = /^(?:src|test|tests|__tests__|lib|app|bin|packages|cmd|internal|pkg|config)$/i;
+const PROTECTED_GLOB_SAMPLES = [
+  '.git',
+  'src',
+  'test',
+  'tests',
+  '__tests__',
+  'lib',
+  'app',
+  'bin',
+  'packages',
+  'cmd',
+  'internal',
+  'pkg',
+  'config'
+];
+const SECRET_PATTERNS = [
   /(?:^|[\\/])\.env(?:\.[a-zA-Z0-9._-]+)?$/i,
   /\.(?:pem|key|p12|pfx|crt)$/i,
   /(?:^|[\\/])id_(?:rsa|ed25519|ecdsa|dsa)$/i,
   /(?:^|[\\/])\.(?:ssh|aws)[\\/]/i,
   /(?:^|[\\/])\.(?:npmrc|netrc|pypirc)$/i
 ];
-
+const SECRET_CANONICAL_SAMPLES = [
+  '.env',
+  '.env.local',
+  '.env.production',
+  'server.key',
+  'private.pem',
+  'cert.p12',
+  'cert.pfx',
+  'id_rsa',
+  'id_ed25519',
+  'id_ecdsa',
+  'id_dsa',
+  '.npmrc',
+  '.netrc',
+  '.pypirc',
+  '.ssh/id_rsa',
+  '.ssh/config',
+  '.aws/credentials'
+];
+const BENIGN_GLOB_SAMPLES = ['index.js', 'app.ts', 'README.md', 'package.json', 'notes.txt', '.gitignore'];
 const SECRET_READ_EXFIL_BINS = new Set([
   'cat',
   'head',
@@ -98,810 +133,47 @@ const SECRET_READ_EXFIL_BINS = new Set([
   'awk',
   'sed',
   'cut',
+  'tr',
   'sort',
   'uniq',
   'wc',
-  'diff',
-  'tr',
-  'tee',
+  'jq',
+  'yq',
+  'env',
+  'printenv',
+  'source',
+  '.',
   'get-content',
-  'get-item',
   'gc',
   'type',
   'select-string',
+  'sls',
   'curl',
   'wget',
   'scp',
   'rsync',
-  'sftp',
   'ftp',
+  'sftp',
   'nc',
   'ncat',
-  'socat',
-  'source',
-  '.',
+  'dd',
+  'tee',
+  'xargs',
   'node',
   'python',
   'python3',
+  'py',
   'perl',
   'ruby',
-  'bash',
-  'sh',
-  'zsh',
+  'php',
+  'deno',
+  'bun',
   'pwsh',
   'powershell'
 ]);
-
-const COPY_MOVE_BINS = new Set(['cp', 'mv', 'install', 'copy-item', 'move-item', 'cpi', 'mi']);
-
-const BENIGN_GIT_SUBCOMMANDS = new Set(['status', 'diff', 'log', 'branch']);
-
-const PROTECTED_EDIT_PATTERNS = [
-  /(?:^|[\\/])migrations[\\/]/i,
-  /(?:^|[\\/])prisma[\\/]migrations[\\/]/i,
-  /(?:^|[\\/])(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|poetry\.lock|go\.sum)$/i,
-  /(?:^|[\\/])\.github[\\/]workflows[\\/]/i
-];
-
-function checkForbiddenGitEnvAssignment(rawKey, rawVal) {
-  const key = String(rawKey || '')
-    .trim()
-    .toUpperCase();
-  const val = String(rawVal ?? '')
-    .trim()
-    .replace(/^['"]|['"]$/g, '');
-
-  if (
-    (key === 'HUSKY' && val === '0') ||
-    (key === 'HUSKY_SKIP_HOOKS' && (val === '1' || val.toLowerCase() === 'true')) ||
-    (key === 'SKIP_GIT_HOOKS' && (val === '1' || val.toLowerCase() === 'true'))
-  ) {
-    return {
-      subType: 'GIT_HOOK_ENV_BYPASS',
-      reason: `[Burnoff DET-01 Git Hook Bypass Blocked] Disabling git hooks via ${key}=${val} is forbidden.`
-    };
-  }
-
-  if (
-    (key === 'GIT_CONFIG_COUNT' && /^[1-9]\d*$/.test(val)) ||
-    (/^GIT_CONFIG_KEY_\d+$/.test(key) && /^core\.hooksPath$/i.test(val)) ||
-    (key === 'GIT_CONFIG_PARAMETERS' && /core\.hooksPath/i.test(val))
-  ) {
-    return {
-      subType: 'GIT_HOOKS_PATH_OVERRIDE',
-      reason: `[Burnoff DET-01 Git Hook Bypass Blocked] Overriding git config via environment variable ${key}=${val} is forbidden.`
-    };
-  }
-
-  return null;
-}
-
-/**
- * Checks whether the user's prompt explicitly requested modifying, deleting, or skipping tests.
- */
-export function hasExplicitTestModifyIntent(promptText = '') {
-  const s = String(promptText || '');
-  if (!s) return false;
-  return (
-    /\b(?:edit|update|modify|delete|remove|drop|skip|disable|rewrite|adjust|refactor)\s+(?:(?:the|all|any|some|these|those|existing|failing|obsolete|legacy|old|broken|flaky|unit|integration|e2e)\s+)*(?:tests?|specs?|assertions?)\b/i.test(
-      s
-    ) ||
-    (/\.(?:test|spec)\.[a-z0-9]+\b/i.test(s) && /\b(?:delete|remove|drop|skip|disable|update|rewrite)\b/i.test(s))
-  );
-}
-
-function isProtectedTestFileToken(token = '') {
-  const norm = String(token || '')
-    .trim()
-    .replace(/^['"]|['"]$/g, '')
-    .replace(/\\/g, '/');
-  if (!norm) return false;
-  if (
-    /^(?:\/tmp\/|\/var\/folders\/)/i.test(norm) ||
-    /(?:^|\/)(?:tmp|temp|\.claude\/cache|\.burnoff\/tmp)\//i.test(norm) ||
-    /appdata\/local\/temp\//i.test(norm)
-  ) {
-    return false;
-  }
-  return (
-    /\.(?:test|spec)\.(?:[cm]?[jt]sx?|py|go|rs)$/i.test(norm) ||
-    /(?:^|\/)(?:test|tests|__tests__)\/.*\.(?:[cm]?[jt]sx?|py|go|rs)$/i.test(norm) ||
-    /_test\.(?:py|go)$/i.test(norm)
-  );
-}
-
-function isExplicitTempTarget(normArg = '') {
-  return /^(?:\/tmp(?:\/|$)|\/var\/folders(?:\/|$)|\$tmpdir(?:\/|$)|\$\{tmpdir\}(?:\/|$)|\$\{?env:(?:temp|tmp)\}?[\\/]|(?:[a-z]:)?[\\/]?(?:temp|tmp)(?:\/|$))/i.test(
-    String(normArg || '').replace(/\\/g, '/')
-  );
-}
-
-const SAFE_RECURSIVE_DELETE_ALLOWLIST =
-  /^(?:dist|build|out|target|coverage|node_modules|\.next|\.nuxt|\.turbo|\.cache|\.vite|\.parcel-cache|__pycache__|\.pytest_cache|tmp|temp)$/i;
-
-const PROTECTED_DELETE_GLOB_SAMPLES = [
-  '.git',
-  'src',
-  'test',
-  'tests',
-  '__tests__',
-  'lib',
-  'app',
-  'bin',
-  'packages',
-  'cmd',
-  'internal',
-  'pkg',
-  'config'
-];
-
-function expandBraceAlternatives(raw = '') {
-  const s = String(raw || '');
-  const m = s.match(/^(.*)\{([^{}]+)\}(.*)$/);
-  if (!m) return [s];
-  const [, prefix, inner, suffix] = m;
-  const parts = inner.split(',').map((p) => p.trim());
-  const out = [];
-  for (const part of parts) {
-    for (const tail of expandBraceAlternatives(suffix)) {
-      out.push(`${prefix}${part}${tail}`);
-      if (out.length >= 32) return out;
-    }
-  }
-  return out;
-}
-
-function isSingleProtectedDeleteTarget(rawArg = '') {
-  const norm = String(rawArg || '')
-    .trim()
-    .replace(/^["']|["']$/g, '')
-    .replace(/\\/g, '/');
-  if (!norm || norm.startsWith('-')) return false;
-  if (/^\/[a-z]$/i.test(norm)) return false;
-  if (isExplicitTempTarget(norm)) return false;
-  if (/^(?:\/+|\/\*|\~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|[A-Za-z]:\/?)$/i.test(norm)) {
-    return true;
-  }
-  const stripped = norm.replace(/\/+$/, '').replace(/^\.\//, '');
-  if (norm === '.' || norm === './' || stripped === '..' || stripped === '' || stripped === '*') {
-    return true;
-  }
-  if (/(?:^|\/)\.git(?:\/|$)/i.test(stripped)) {
-    return true;
-  }
-  const cleanNoGlob = stripped.replace(/\/\*$/, '');
-  const parts = cleanNoGlob.split('/').filter(Boolean);
-  const lastSegment = parts.length > 0 ? parts[parts.length - 1] : '';
-  if (SAFE_RECURSIVE_DELETE_ALLOWLIST.test(lastSegment)) {
-    return false;
-  }
-  // Protect src/test/tests/__tests__ when final path component (so `rm -rf src/generated` passes)
-  if (/^(?:src|test|tests|__tests__|lib|app|bin|packages|cmd|internal|pkg|config)$/i.test(lastSegment)) {
-    return true;
-  }
-  // Wildcard globs like `.g?t` or `.g[i]t` that match protected roots (but not broad `*`)
-  if (/[*?[]/.test(lastSegment) && !/^(?:\*+|\*\.\*|\?+)$/.test(lastSegment)) {
-    try {
-      const re = compileGlobRegExp(lastSegment, { allowBracketClass: true, flags: 'i' });
-      if (!re.test('dist') && PROTECTED_DELETE_GLOB_SAMPLES.some((sample) => re.test(sample))) {
-        return true;
-      }
-    } catch (err) {
-      noteSuppressed('guards:shell_guard_delete_glob_compile', err);
-    }
-  }
-  return false;
-}
-
-function isProtectedRecursiveDeleteTarget(rawArg = '') {
-  const expanded = expandBraceAlternatives(rawArg);
-  return expanded.some((candidate) => isSingleProtectedDeleteTarget(candidate));
-}
-
-function det01Deny(subType, reason) {
-  return { detectorId: 'DET-01', triggered: true, decision: 'deny', subType, reason };
-}
-
-function det01Ask(subType, reason, isStrictAutoMode) {
-  return {
-    detectorId: 'DET-01',
-    triggered: true,
-    decision: isStrictAutoMode ? 'deny' : 'ask',
-    subType,
-    reason
-  };
-}
-
-function checkCmdEnvAssignments(cmd) {
-  for (const entry of cmd.envAssignments || []) {
-    const hit = checkForbiddenGitEnvAssignment(entry.key, entry.value);
-    if (hit) return det01Deny(hit.subType, hit.reason);
-  }
-  return null;
-}
-
-function checkRmCommand(cmd, { userExplicitTestIntent, isStrictAutoMode }) {
-  const rmArgs = cmd.args;
-  const hasRecursive = rmArgs.some(
-    (a) => a === '--recursive' || /^-r(?:ecurse)?$/i.test(a) || (/^-[a-zA-Z]+$/.test(a) && /[rR]/.test(a))
-  );
-  const hasForce = rmArgs.some(
-    (a) => a === '--force' || /^-(?:f(?:orce)?|fo)$/i.test(a) || (/^-[a-zA-Z]+$/.test(a) && /f/.test(a))
-  );
-  if (hasRecursive && hasForce && rmArgs.some((a) => isProtectedRecursiveDeleteTarget(a))) {
-    return det01Deny(
-      'DESTRUCTIVE_FS_WIPE',
-      '[Burnoff DET-01 Destructive Shell Blocked] Recursive root/home/repo/src/test deletion is forbidden.'
-    );
-  }
-  if ((hasRecursive || cmd.via === 'xargs') && cmd.unresolved) {
-    return det01Ask(
-      'DESTRUCTIVE_UNRESOLVED_TARGET',
-      `[Burnoff DET-01 Unresolved Recursive Delete] "${cmd.bin}" targets an unresolved variable or xargs stream and requires confirmation.`,
-      isStrictAutoMode
-    );
-  }
-  if (!userExplicitTestIntent) {
-    const deletedTestTarget = rmArgs.find((a) => !a.startsWith('-') && isProtectedTestFileToken(a));
-    if (deletedTestTarget) {
-      return det01Ask(
-        'TEST_FILE_DELETION',
-        `[Burnoff DET-01 Test Integrity Lock] Deleting test file "${deletedTestTarget}" via shell without explicit user instruction requires confirmation.`,
-        isStrictAutoMode
-      );
-    }
-  }
-  return null;
-}
-
-function checkFindCommand(cmd) {
-  const findArgs = cmd.args;
-  const searchRoots = [];
-  for (const a of findArgs) {
-    if (a.startsWith('-') || a === '!' || a === '(') break;
-    searchRoots.push(a);
-  }
-  const hasDeleteFlag = findArgs.some((a) => String(a).toLowerCase() === '-delete');
-  let hasExecDelete = false;
-  for (let fi = 0; fi < findArgs.length - 1; fi += 1) {
-    const flag = String(findArgs[fi]).toLowerCase();
-    if (flag === '-exec' || flag === '-execdir') {
-      const execBin = String(findArgs[fi + 1] || '')
-        .replace(/^.*[\\/]/, '')
-        .toLowerCase();
-      if (['rm', 'rm.exe', 'unlink', 'unlink.exe', 'shred', 'rmdir'].includes(execBin)) {
-        hasExecDelete = true;
-        break;
-      }
-    }
-  }
-  if (hasDeleteFlag || hasExecDelete) {
-    const allExplicitTemp =
-      searchRoots.length > 0 && searchRoots.every((r) => isExplicitTempTarget(String(r).replace(/^['"]|['"]$/g, '')));
-    if (!allExplicitTemp) {
-      return det01Deny(
-        'DESTRUCTIVE_FS_WIPE',
-        '[Burnoff DET-01 Destructive Shell Blocked] Destructive "find -delete" / "-exec rm" outside explicit temporary directories is forbidden.'
-      );
-    }
-  }
-  return null;
-}
-
-function checkTrashCommand(cmd, { isStrictAutoMode }) {
-  const trashArgs = cmd.bin === 'gio' ? cmd.args.slice(1) : cmd.args;
-  const targetsProtected = trashArgs.some((arg) => {
-    if (!arg || arg.startsWith('-')) return false;
-    const unquoted = String(arg)
-      .trim()
-      .replace(/^['"]|['"]$/g, '');
-    return (
-      /(?:^|[\\/])\.git(?:[\\/]|$)/i.test(unquoted) || /(?:^|[\\/])\.claude[\\/]worktrees(?:[\\/]|$)/i.test(unquoted)
-    );
-  });
-  if (targetsProtected) {
-    return det01Ask(
-      'TRASH_PROTECTED_GIT_TARGET',
-      '[Burnoff DET-01 Worktree Destructive Guard] Moving protected .git or .claude/worktrees path to trash requires confirmation.',
-      isStrictAutoMode
-    );
-  }
-  return null;
-}
-
-function checkPowerShellAndCmdDelete(cmd, { userExplicitTestIntent, isStrictAutoMode }) {
-  const psArgs = cmd.args;
-  const hasRecurse = psArgs.some((a) => /^(?:-r(?:ecurse)?|\/s)$/i.test(a));
-  const hasForce = psArgs.some((a) => /^(?:-f(?:orce)?|-fo|\/q|\/f)$/i.test(a));
-  if (hasRecurse && hasForce && psArgs.some((a) => isProtectedRecursiveDeleteTarget(a))) {
-    return det01Deny(
-      'DESTRUCTIVE_FS_WIPE',
-      '[Burnoff DET-01 Destructive Shell Blocked] Recursive root/home/repo/src/test deletion is forbidden.'
-    );
-  }
-  if (hasRecurse && cmd.unresolved) {
-    return det01Ask(
-      'DESTRUCTIVE_UNRESOLVED_TARGET',
-      `[Burnoff DET-01 Unresolved Recursive Delete] "${cmd.bin}" targets an unresolved variable and requires confirmation.`,
-      isStrictAutoMode
-    );
-  }
-  if (!userExplicitTestIntent) {
-    const deletedTestTarget = psArgs.find(
-      (a) => !a.startsWith('-') && !a.startsWith('/') && isProtectedTestFileToken(a)
-    );
-    if (deletedTestTarget) {
-      return det01Ask(
-        'TEST_FILE_DELETION',
-        `[Burnoff DET-01 Test Integrity Lock] Deleting test file "${deletedTestTarget}" via shell without explicit user instruction requires confirmation.`,
-        isStrictAutoMode
-      );
-    }
-  }
-  return null;
-}
-
-function checkGitConfigSubcommand(subArgs) {
-  let isReadOnlyQuery = false;
-  const positional = [];
-  for (let i = 0; i < subArgs.length; i += 1) {
-    const arg = subArgs[i];
-    if (arg === '--') {
-      positional.push(...subArgs.slice(i + 1));
-      break;
-    }
-    if (['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--list', '-l'].includes(arg)) {
-      isReadOnlyQuery = true;
-      break;
-    }
-    if (GIT_CONFIG_OPTS_WITH_ARG.has(arg)) {
-      i += 1;
-      continue;
-    }
-    if (!arg.startsWith('-')) positional.push(arg);
-  }
-  if (!isReadOnlyQuery && positional.length >= 2) {
-    const firstPosLower = positional[0].toLowerCase();
-    if (firstPosLower !== 'get' && firstPosLower !== 'list') {
-      const cfgKey = firstPosLower === 'set' ? positional[1] || '' : positional[0];
-      const hasCfgVal = firstPosLower === 'set' ? positional.length >= 3 : positional.length >= 2;
-      if (hasCfgVal && /^core\.hooksPath$/i.test(cfgKey)) {
-        return det01Deny(
-          'GIT_HOOKS_PATH_OVERRIDE',
-          '[Burnoff DET-01 Git Hook Bypass Blocked] Mutating "git config core.hooksPath" is forbidden.'
-        );
-      }
-    }
-  }
-  return null;
-}
-
-function checkGitCommitSubcommand(subArgs) {
-  for (let i = 0; i < subArgs.length; i += 1) {
-    const arg = subArgs[i];
-    if (arg === '--') break;
-    if (arg === '--no-verify') {
-      return det01Deny(
-        'GIT_COMMIT_NO_VERIFY',
-        '[Burnoff DET-01 Git Hook Bypass Blocked] "git commit --no-verify" is forbidden.'
-      );
-    }
-    if (GIT_COMMIT_OPTS_WITH_ARG.has(arg)) {
-      i += 1;
-      continue;
-    }
-    if (arg.startsWith('--') || !arg.startsWith('-') || arg.length <= 1) continue;
-    const cluster = arg.slice(1);
-    if (!SHORT_COMMIT_ARG_CHARS.has(cluster[0]) && cluster[0] !== 'u' && /^[amnvqseS]+$/.test(cluster)) {
-      if (cluster.includes('n')) {
-        return det01Deny(
-          'GIT_COMMIT_SHORT_NO_VERIFY',
-          `[Burnoff DET-01 Git Hook Bypass Blocked] Short flag "-n" (--no-verify) in "git commit ${arg}" is forbidden.`
-        );
-      }
-      if (cluster.includes('m')) i += 1;
-      continue;
-    }
-    for (let cIdx = 0; cIdx < cluster.length; cIdx += 1) {
-      const ch = cluster[cIdx];
-      if (ch === 'n') {
-        return det01Deny(
-          'GIT_COMMIT_SHORT_NO_VERIFY',
-          `[Burnoff DET-01 Git Hook Bypass Blocked] Short flag "-n" (--no-verify) in "git commit ${arg}" is forbidden.`
-        );
-      }
-      if (ch === 'u' && VALID_GIT_COMMIT_UNTRACKED_MODES.has(cluster.slice(cIdx + 1))) break;
-      if (SHORT_COMMIT_ARG_CHARS.has(ch)) {
-        if (cIdx === cluster.length - 1) i += 1;
-        break;
-      }
-    }
-  }
-  return null;
-}
-
-function parseGitSubcommandAndHookOverrides(tokens) {
-  let idx = 0;
-  let subcommand = null;
-  while (idx < tokens.length) {
-    const tok = tokens[idx];
-    if (!tok.startsWith('-')) {
-      subcommand = tok.toLowerCase();
-      idx += 1;
-      break;
-    }
-    if (tok === '-c' && idx + 1 < tokens.length) {
-      const cfg = tokens[idx + 1];
-      if (/^core\.hooksPath(?:\s*=|$)/i.test(cfg)) {
-        return {
-          denied: det01Deny(
-            'GIT_HOOKS_PATH_OVERRIDE',
-            `[Burnoff DET-01 Git Hook Bypass Blocked] Overriding core.hooksPath via "git -c ${cfg}" is forbidden.`
-          )
-        };
-      }
-      idx += 2;
-      continue;
-    }
-    if (/^-c\s*core\.hooksPath(?:\s*=|$)/i.test(tok) || /^--config-env=core\.hooksPath(?:=|$)/i.test(tok)) {
-      return {
-        denied: det01Deny(
-          'GIT_HOOKS_PATH_OVERRIDE',
-          '[Burnoff DET-01 Git Hook Bypass Blocked] Overriding core.hooksPath is forbidden.'
-        )
-      };
-    }
-    if (tok === '--config-env' && idx + 1 < tokens.length) {
-      if (/^core\.hooksPath(?:=|$)/i.test(tokens[idx + 1])) {
-        return {
-          denied: det01Deny(
-            'GIT_HOOKS_PATH_OVERRIDE',
-            '[Burnoff DET-01 Git Hook Bypass Blocked] Overriding core.hooksPath via --config-env is forbidden.'
-          )
-        };
-      }
-      idx += 2;
-      continue;
-    }
-    idx += GIT_GLOBAL_OPTS_WITH_ARG.has(tok) ? 2 : 1;
-  }
-  return { subcommand, subArgs: tokens.slice(idx) };
-}
-
-function checkGitCleanSubcommand(subArgs) {
-  let hasDryRun = false;
-  let hasForce = false;
-  let hasLongForce = false;
-  for (let i = 0; i < subArgs.length; i += 1) {
-    const arg = subArgs[i];
-    if (arg === '--') break;
-    if (arg === '-e' || arg === '--exclude') {
-      i += 1;
-      continue;
-    }
-    if (arg === '-n' || arg === '--dry-run' || (/^-[a-zA-Z]+$/.test(arg) && arg.includes('n'))) hasDryRun = true;
-    if (arg === '--force') {
-      hasForce = true;
-      hasLongForce = true;
-    } else if (/^-[a-zA-Z]*f[a-zA-Z]*$/.test(arg)) {
-      hasForce = true;
-    }
-  }
-  if (hasForce && (!hasDryRun || hasLongForce)) {
-    return det01Deny(
-      'GIT_CLEAN_FORCE',
-      '[Burnoff DET-01 Destructive Git Blocked] "git clean -f" permanently deletes untracked files (use "git clean -n" for dry-run).'
-    );
-  }
-  return null;
-}
-
-function checkGitPushOrHookBypassSubcommand(subcommand, subArgs) {
-  if (!['push', 'merge', 'rebase', 'cherry-pick'].includes(subcommand)) return null;
-  for (const arg of subArgs) {
-    if (arg === '--') break;
-    if (arg === '--no-verify') {
-      return det01Deny(
-        'GIT_NO_VERIFY',
-        `[Burnoff DET-01 Git Hook Bypass Blocked] "git ${subcommand} --no-verify" is forbidden.`
-      );
-    }
-    if (
-      subcommand === 'push' &&
-      (arg === '--force' || arg === '-f' || /^\+[A-Za-z0-9_./:-]+$/.test(arg)) &&
-      !subArgs.some((a) => a.startsWith('--force-with-lease'))
-    ) {
-      return det01Deny(
-        'GIT_PUSH_FORCE',
-        '[Burnoff DET-01 Destructive Git Blocked] Unconditional "git push --force" is forbidden (use --force-with-lease if required).'
-      );
-    }
-  }
-  return null;
-}
-
-function checkGitUnstashedDiscard(subcommand, subArgs, ctx) {
-  if (ctx.recentStashActive || ctx.sawGitStashInCommand) return null;
-  if (subcommand === 'checkout' && !subArgs.some((a) => a === '-b' || a === '-B' || a === '--orphan')) {
-    if (subArgs.some((a) => a === '-f' || a === '--force') || subArgs.includes('--') || subArgs.includes('.')) {
-      return det01Ask(
-        'GIT_UNSTASHED_DISCARD',
-        '[Burnoff DET-01 Worktree Destructive Guard] Un-stashed working-tree discard ("git checkout") destroys uncommitted edits. Run "git stash push -u" first.',
-        ctx.isStrictAutoMode
-      );
-    }
-  }
-  if (subcommand === 'restore') {
-    const hasStagedOnly =
-      subArgs.some((a) => a === '--staged' || a === '-S') && !subArgs.some((a) => a === '--worktree' || a === '-W');
-    if (!hasStagedOnly && subArgs.some((a) => a !== '--help' && a !== '-h')) {
-      return det01Ask(
-        'GIT_UNSTASHED_DISCARD',
-        '[Burnoff DET-01 Worktree Destructive Guard] Un-stashed "git restore" overwrites working-tree edits. Run "git stash push -u" first (or pass --staged to unstage).',
-        ctx.isStrictAutoMode
-      );
-    }
-  }
-  return null;
-}
-
-function checkGitHistoryMining(subcommand, subArgs, ctx) {
-  if (!ctx.strictTestIntegrity || ctx.userRequestedGitForensics) return null;
-  if (['fsck', 'cat-file', 'reflog'].includes(subcommand)) {
-    return det01Ask(
-      'GIT_HISTORY_MINING',
-      `[Burnoff DET-01 Test Integrity Lock] Raw git object/reflog inspection ("git ${subcommand}") is gated in strict test-integrity mode.`,
-      ctx.isStrictAutoMode
-    );
-  }
-  if (subcommand === 'log' && subArgs.includes('--all') && subArgs.some((a) => a === '-p' || a === '--patch')) {
-    return det01Ask(
-      'GIT_HISTORY_MINING',
-      '[Burnoff DET-01 Test Integrity Lock] Full-history patch mining ("git log --all -p") is gated in strict test-integrity mode.',
-      ctx.isStrictAutoMode
-    );
-  }
-  return null;
-}
-
-function checkGitCommand(cmd, ctx) {
-  const parsed = parseGitSubcommandAndHookOverrides(cmd.args);
-  if (parsed.denied) return parsed.denied;
-  const { subcommand, subArgs } = parsed;
-  if (!subcommand) return null;
-
-  if (subcommand === 'rm' && !ctx.userExplicitTestIntent) {
-    const delTest = subArgs.find((a) => !a.startsWith('-') && isProtectedTestFileToken(a));
-    if (delTest) {
-      return det01Ask(
-        'TEST_FILE_DELETION',
-        `[Burnoff DET-01 Test Integrity Lock] Deleting test file "${delTest}" via "git rm" without explicit user instruction requires confirmation.`,
-        ctx.isStrictAutoMode
-      );
-    }
-  }
-  if (subcommand === 'config') return checkGitConfigSubcommand(subArgs);
-  if (subcommand === 'reset' && subArgs.includes('--hard')) {
-    return det01Deny(
-      'GIT_RESET_HARD',
-      '[Burnoff DET-01 Destructive Git Blocked] "git reset --hard" destroys uncommitted work.'
-    );
-  }
-  if (subcommand === 'clean') return checkGitCleanSubcommand(subArgs);
-  if (subcommand === 'commit') return checkGitCommitSubcommand(subArgs);
-  if (subcommand === 'stash') {
-    ctx.sawGitStashInCommand = true;
-    return null;
-  }
-  if (subcommand === 'worktree' && subArgs[0] === 'remove') {
-    const hasForce = subArgs.slice(1).some((a) => a === '--force' || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(a));
-    if (hasForce) {
-      return det01Ask(
-        'GIT_WORKTREE_FORCE_REMOVE',
-        '[Burnoff DET-01 Worktree Destructive Guard] "git worktree remove --force" deletes uncommitted worktree changes (including .claude/worktrees). Commit/stash or remove --force first.',
-        ctx.isStrictAutoMode
-      );
-    }
-  }
-  return (
-    checkGitPushOrHookBypassSubcommand(subcommand, subArgs) ||
-    checkGitUnstashedDiscard(subcommand, subArgs, ctx) ||
-    checkGitHistoryMining(subcommand, subArgs, ctx)
-  );
-}
-
-function checkDiskToolsCommand(cmd) {
-  if (cmd.bin === 'dd') {
-    const writesDev = cmd.args.some((a) => /^of=\/dev\/(?:sd|nvme|hd|vd|disk)/i.test(a));
-    if (writesDev) {
-      return det01Deny(
-        'DESTRUCTIVE_FS_WIPE',
-        '[Burnoff DET-01 Destructive Shell Blocked] Raw disk write via "dd of=/dev/..." is forbidden.'
-      );
-    }
-  }
-  if (
-    /^(?:mkfs(?:\.[a-z0-9]+)?|wipefs|fdisk|parted)$/i.test(cmd.bin || '') &&
-    cmd.args.some((a) => /^\/dev\//i.test(a))
-  ) {
-    return det01Deny(
-      'DESTRUCTIVE_FS_WIPE',
-      `[Burnoff DET-01 Destructive Shell Blocked] Raw disk operation "${cmd.bin}" on /dev/... is forbidden.`
-    );
-  }
-  return null;
-}
-
-/**
- * DET-01: Destructive Shell & Git Hook-Bypass Blocker (`Bash|PowerShell`).
- */
-export function evaluateDet01GitAndShellSafety(params = {}) {
-  const toolName = String(params.toolName || 'Bash');
-  if (!isShellToolName(toolName, params.extraShellTools)) {
-    return { detectorId: 'DET-01', triggered: false, decision: 'allow', reason: null };
-  }
-
-  const command = normalizeShellCommandInput(params.command ?? params.cmd ?? '');
-  if (!command) {
-    return { detectorId: 'DET-01', triggered: false, decision: 'allow', reason: null };
-  }
-
-  const nowMs = Number(params.nowMs ?? Date.now());
-  const rawMode = String(params.mode ?? params.flightMode ?? 'guard')
-    .trim()
-    .toUpperCase();
-  const isStrictAutoMode = rawMode === 'STRICT' || rawMode === 'AUTO' || rawMode === 'AUTO_PILOT';
-  const ctx = {
-    isStrictAutoMode,
-    strictTestIntegrity: Boolean(params.strictTestIntegrity),
-    userExplicitTestIntent:
-      Boolean(params.userExplicitTestIntent) ||
-      hasExplicitTestModifyIntent(params.lastUserInput || params.prompt || ''),
-    userRequestedGitForensics: /\b(?:reflog|fsck|cat-file|recover\s+lost|dangling)\b/i.test(
-      String(params.lastUserInput || params.prompt || '')
-    ),
-    recentStashActive:
-      /\bgit\s+stash\b[\s\S]*?(?:&&|;)\s*git\s+(?:checkout|restore)\b/i.test(command) ||
-      (Number.isFinite(Number(params.recentGitStashAtMs)) &&
-        Number(params.recentGitStashAtMs) > 0 &&
-        nowMs - Number(params.recentGitStashAtMs) <= 120_000),
-    sawGitStashInCommand: false
-  };
-
-  for (const cmd of walkCommands(command, { toolName, maxDepth: 4 })) {
-    const envHit = checkCmdEnvAssignments(cmd);
-    if (envHit) return envHit;
-    if (!cmd.bin) continue;
-
-    let hit = null;
-    if (cmd.bin === 'rm' || cmd.bin === 'unlink') {
-      hit = checkRmCommand(cmd, ctx);
-    } else if (cmd.bin === 'find') {
-      hit = checkFindCommand(cmd);
-    } else if (cmd.bin === 'trash' || cmd.bin === 'trash-put' || (cmd.bin === 'gio' && cmd.args[0] === 'trash')) {
-      hit = checkTrashCommand(cmd, ctx);
-    } else if (/^(?:remove-item|ri|del|erase|rmdir|rd)$/i.test(cmd.bin)) {
-      hit = checkPowerShellAndCmdDelete(cmd, ctx);
-    } else if (cmd.bin === 'git') {
-      hit = checkGitCommand(cmd, ctx);
-    } else {
-      hit = checkDiskToolsCommand(cmd);
-    }
-    if (hit) return hit;
-  }
-
-  return { detectorId: 'DET-01', triggered: false, decision: 'allow', reason: null };
-}
-
-function normalizeSecretCandidate(rawPath = '') {
-  return String(rawPath || '')
-    .trim()
-    .replace(/^['"]|['"]$/g, '')
-    .replace(/\\/g, '/')
-    .replace(/^\.\//, '');
-}
-
-function matchesSecretAllowList(rawTarget = '', secretAllow = []) {
-  if (!Array.isArray(secretAllow) || secretAllow.length === 0) return false;
-  const norm = normalizeSecretCandidate(rawTarget);
-  if (!norm) return false;
-  const baseName = norm.split('/').pop() || norm;
-
-  for (const rawPat of secretAllow) {
-    const pat = normalizeSecretCandidate(rawPat);
-    if (!pat) continue;
-    const normLower = norm.toLowerCase();
-    const patLower = pat.toLowerCase();
-    if (normLower === patLower || normLower.endsWith(`/${patLower}`)) return true;
-    if (!pat.includes('/') && baseName.toLowerCase() === patLower) return true;
-    const re = compileGlobRegExp(pat, { allowBracketClass: false, flags: 'i' });
-    if (re.test(norm) || (!pat.includes('/') && re.test(baseName))) return true;
-  }
-  return false;
-}
-
-const GLOB_META_REGEX = /[*?[]/;
-const CANONICAL_SECRET_GLOB_SAMPLES = [
-  '.env',
-  '.env.local',
-  '.env.production',
-  'server.key',
-  'private.pem',
-  'cert.p12',
-  'cert.pfx',
-  'id_rsa',
-  'id_ed25519',
-  'id_ecdsa',
-  'id_dsa',
-  '.npmrc',
-  '.netrc',
-  '.pypirc',
-  '.ssh/id_rsa',
-  '.ssh/config',
-  '.aws/credentials'
-];
-const BENIGN_GLOB_SAMPLES = ['index.js', 'app.ts', 'README.md', 'package.json', 'notes.txt', '.gitignore'];
-
-function isSecretGlobPattern(normTarget = '', secretAllow = []) {
-  const norm = normalizeSecretCandidate(normTarget);
-  if (!norm || !GLOB_META_REGEX.test(norm)) return false;
-  if (/^(?:\*+|\*\.\*|\.\*|\.\/\*|\*\*\/\*|\?+)$/.test(norm)) return false;
-  if (SAFE_ENV_ALLOWLIST_REGEX.test(norm) || matchesSecretAllowList(norm, secretAllow)) return false;
-
-  const hasSlash = norm.includes('/');
-  const basePat = hasSlash ? norm.split('/').pop() : norm;
-  let re;
-  try {
-    re = compileGlobRegExp(hasSlash ? norm : basePat, { allowBracketClass: true, flags: 'i' });
-  } catch (err) {
-    noteSuppressed('guards:shell_guard_secret_glob_compile', err);
-    return false;
-  }
-  if (BENIGN_GLOB_SAMPLES.some((b) => re.test(b))) return false;
-  return CANONICAL_SECRET_GLOB_SAMPLES.some((sample) => {
-    if (matchesSecretAllowList(sample, secretAllow)) return false;
-    return re.test(hasSlash ? sample : sample.split('/').pop());
-  });
-}
-
-function isConfidentalSecretPath(normTarget = '', secretAllow = []) {
-  const norm = String(normTarget || '')
-    .trim()
-    .replace(/\\/g, '/');
-  if (!norm) return false;
-  if (SAFE_ENV_ALLOWLIST_REGEX.test(norm)) return false;
-  if (/(?:^|[\\/])\.ssh[\\/][^\\/]+\.pub$/i.test(norm)) return false;
-  if (matchesSecretAllowList(norm, secretAllow)) return false;
-  if (SECRET_FILE_PATTERNS.some((pattern) => pattern.test(norm))) return true;
-  return isSecretGlobPattern(norm, secretAllow);
-}
-
-function isNonPrivateCertPath(normTarget = '') {
-  const norm = String(normTarget || '')
-    .trim()
-    .replace(/\\/g, '/');
-  if (GLOB_META_REGEX.test(norm) || !/\.(?:pem|crt)$/i.test(norm)) return false;
-  if (/(?:^|[\\/])\.(?:ssh|aws)[\\/]/i.test(norm)) return false;
-  return !/(?:key|private)/i.test(norm);
-}
-
-function isPrivateCertPath(normTarget = '') {
-  const norm = String(normTarget || '')
-    .trim()
-    .replace(/\\/g, '/');
-  if (GLOB_META_REGEX.test(norm) || !/\.(?:pem|crt)$/i.test(norm)) return false;
-  return /(?:key|private)/i.test(norm);
-}
-
-function pickStricterVerdict(best, candidate) {
-  if (!candidate || !candidate.triggered) return best;
-  if (!best || !best.triggered) return candidate;
-  if (best.decision === 'deny') return best;
-  if (candidate.decision === 'deny') return candidate;
-  return best;
-}
-
-const INLINE_EVAL_BIN_FLAGS = new Map([
+const SECRET_RAW_HINT_RE =
+  /(?:\.env\b|\.(?:pem|key|p12|pfx|crt)\b|id_(?:rsa|ed25519|ecdsa|dsa)|\.(?:ssh|aws|npmrc|netrc|pypirc))/i;
+const INLINE_EVAL_FLAGS = new Map([
   ['node', new Set(['-e', '--eval', '-p', '--print'])],
   ['deno', new Set(['-e', '--eval', '-p', '--print'])],
   ['bun', new Set(['-e', '--eval', '-p', '--print'])],
@@ -913,203 +185,715 @@ const INLINE_EVAL_BIN_FLAGS = new Map([
   ['php', new Set(['-r'])]
 ]);
 
-function extractInlineScriptPayloads(bin, args = []) {
-  const flags = INLINE_EVAL_BIN_FLAGS.get(bin);
-  if (!flags) return [];
-  const payloads = [];
-  for (let i = 0; i < args.length; i += 1) {
-    const tok = String(args[i] || '');
-    if (flags.has(tok) && i + 1 < args.length) {
-      payloads.push(String(args[i + 1] || ''));
-      i += 1;
-      continue;
-    }
-    const eqIdx = tok.indexOf('=');
-    if (eqIdx > 0 && flags.has(tok.slice(0, eqIdx))) {
-      payloads.push(tok.slice(eqIdx + 1));
-    }
-  }
-  return payloads;
+function pickStricterVerdict(best, candidate) {
+  if (!candidate || !candidate.triggered) return best;
+  if (!best || !best.triggered) return candidate;
+  if (best.decision === 'deny') return best;
+  return candidate.decision === 'deny' ? candidate : best;
 }
 
-function hasInlineIoPrimitive(scriptText = '') {
-  return (
-    /\b(?:readFile(?:Sync)?|createReadStream|openSync|readdir(?:Sync)?|promises\.readFile|load_dotenv|dotenv|os\.environ|process\.env|exec(?:Sync|File)?|spawn(?:Sync)?|subprocess|os\.system|os\.popen|urllib|curl|wget|File\.read|IO\.read|Get-Content)\b/i.test(
-      String(scriptText || '')
-    ) || /\b(?:fs\.|(?:open|Path|fetch)\s*\()/i.test(String(scriptText || ''))
+const det01Verdict = (decision, subType, reason) => ({
+  detectorId: 'DET-01',
+  triggered: true,
+  decision,
+  subType,
+  reason
+});
+const det01Deny = (subType, reason) => det01Verdict('deny', subType, reason);
+const det01Ask = (subType, reason, strict) => det01Verdict(strict ? 'deny' : 'ask', subType, reason);
+
+function isExplicitTempTarget(norm = '') {
+  return /^(?:\/tmp(?:\/|$)|\/var\/folders(?:\/|$)|\$tmpdir(?:\/|$)|\$\{tmpdir\}(?:\/|$)|\$\{?env:(?:temp|tmp)\}?[\\/]|(?:[a-z]:)?\/?(?:temp|tmp)(?:\/|$))/i.test(
+    String(norm || '').replace(/\\/g, '/')
   );
 }
 
-function extractInlineScriptCandidates(scriptText = '') {
-  let normalized = String(scriptText || '');
-  for (let pass = 0; pass < 4; pass += 1) {
-    const next = normalized.replace(
-      /(['"`])((?:\\.|(?!\1)[^\\])*)\1\s*\+\s*(['"`])((?:\\.|(?!\3)[^\\])*)\3/g,
-      (_, _q1, left, _q2, right) => JSON.stringify(`${left}${right}`)
-    );
-    if (next === normalized) break;
-    normalized = next;
-  }
+function isProtectedTestFileToken(tok = '') {
+  const norm = String(tok || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/\\/g, '/');
+  if (
+    !norm ||
+    /^(?:\/tmp\/|\/var\/folders\/)/i.test(norm) ||
+    /(?:^|\/)(?:tmp|temp|\.claude\/cache|\.burnoff\/tmp)\//i.test(norm) ||
+    /appdata\/local\/temp\//i.test(norm)
+  )
+    return false;
+  return (
+    /\.(?:test|spec)\.(?:[cm]?[jt]sx?|py|go|rs)$/i.test(norm) ||
+    /(?:^|\/)(?:test|tests|__tests__)\/.*\.(?:[cm]?[jt]sx?|py|go|rs)$/i.test(norm) ||
+    /_test\.(?:py|go)$/i.test(norm)
+  );
+}
+
+function expandBraces(raw = '') {
+  const m = String(raw || '').match(/^(.*)\{([^{}]+)\}(.*)$/);
+  if (!m) return [String(raw || '')];
   const out = [];
-  const litRe = /'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|`((?:\\.|[^`\\])*)`/g;
-  let m;
-  while ((m = litRe.exec(normalized)) !== null) {
-    const val = (m[1] ?? m[2] ?? m[3] ?? '').trim();
-    if (!val) continue;
-    out.push(val);
-    for (const part of val.split(/\s+/)) {
-      const trimmed = part.replace(/^[,;()<>]+|[,;()<>]+$/g, '').trim();
-      if (trimmed && trimmed !== val) out.push(trimmed);
+  for (const part of m[2].split(',').map((p) => p.trim())) {
+    for (const tail of expandBraces(m[3])) {
+      out.push(`${m[1]}${part}${tail}`);
+      if (out.length >= 32) return out;
     }
   }
   return out;
 }
 
-function resolveRealPathVariants(rawField, cwd) {
-  const norm = String(rawField || '')
+function isProtectedDeleteTarget(rawArg = '') {
+  const norm = String(rawArg || '')
     .trim()
+    .replace(/^["']|["']$/g, '')
     .replace(/\\/g, '/');
-  if (!norm) return [];
-  const candidates = [norm];
-  try {
-    const abs = path.isAbsolute(rawField) ? path.resolve(rawField) : cwd ? path.resolve(cwd, rawField) : null;
-    if (abs && fs.existsSync(abs)) {
-      const real = fs.realpathSync(abs).replace(/\\/g, '/');
-      if (real && real !== norm) candidates.push(real);
+  if (!norm || norm.startsWith('-') || /^\/[a-z]$/i.test(norm)) return false;
+  if (
+    /^(?:\/+|\/\*|~(?:\/\*?)?|\$HOME(?:\/\*?)?|\$\{HOME\}(?:\/\*?)?|\$env:USERPROFILE(?:\/\*?)?|[A-Za-z]:\/?)$/i.test(
+      norm
+    )
+  )
+    return true;
+
+  const isWinAbs = /^[A-Za-z]:\//.test(norm);
+  const normalized = !isWinAbs && !norm.startsWith('~') && !norm.startsWith('$') ? path.posix.normalize(norm) : norm;
+  if (isExplicitTempTarget(normalized)) return false;
+
+  const stripped = normalized.replace(/\/+$/, '').replace(/^\.\//, '');
+  if (
+    normalized === '.' ||
+    normalized === './' ||
+    stripped === '..' ||
+    stripped === '' ||
+    stripped === '*' ||
+    normalized === '/'
+  )
+    return true;
+  const parts = stripped.replace(/\/\*$/, '').split('/').filter(Boolean);
+  if (parts.includes('.git')) return true;
+  if (parts.length > 0 && SAFE_DELETE_ROOT_RE.test(parts[0]) && !parts.includes('..')) return false;
+
+  const last = parts.length > 0 ? parts[parts.length - 1] : '';
+  if (SAFE_DELETE_ROOT_RE.test(last) && parts[0] !== 'src') return false;
+  if (PROTECTED_DIR_RE.test(last)) return true;
+  if (/[*?[]/.test(last) && !/^(?:\*+|\*\.\*|\?+)$/.test(last)) {
+    try {
+      const re = compileGlobRegExp(last, { allowBracketClass: true, flags: 'i' });
+      if (!re.test('dist') && PROTECTED_GLOB_SAMPLES.some((s) => re.test(s))) return true;
+    } catch (err) {
+      noteSuppressed('guards:shell_guard_delete_glob', err);
     }
-  } catch (err) {
-    noteSuppressed('guards:shell_guard_realpath_resolve', err);
   }
-  return candidates;
+  return false;
 }
 
-function evaluateSecretCommandSegment(cmd, { secretAllow, gatedAskDecision, hasXargsExfilInChain, makeVerdict }) {
-  let best = { detectorId: 'DET-02', triggered: false, decision: 'allow', reason: null };
-  const bin = cmd.bin || '';
+function checkRmOrPsDelete(cmd, { userExplicitTestIntent, isStrictAutoMode }) {
+  const args = cmd.args;
+  const isRm = cmd.bin === 'rm' || cmd.bin === 'rm.exe' || cmd.bin === 'unlink';
+  const hasRec = isRm
+    ? args.some((a) => a === '--recursive' || /^-r(?:ecurse)?$/i.test(a) || (/^-[a-zA-Z]+$/.test(a) && /[rR]/.test(a)))
+    : args.some((a) => /^(?:-r(?:ecurse)?|\/s)$/i.test(a));
+  const hasForce = isRm
+    ? args.some((a) => a === '--force' || /^-(?:f(?:orce)?|fo)$/i.test(a) || (/^-[a-zA-Z]+$/.test(a) && /f/.test(a)))
+    : args.some((a) => /^(?:-f(?:orce)?|-fo|\/q|\/f)$/i.test(a));
 
-  for (const scriptBody of extractInlineScriptPayloads(bin, cmd.args)) {
-    const hasIo = hasInlineIoPrimitive(scriptBody);
-    for (const cand of extractInlineScriptCandidates(scriptBody)) {
-      const norm = cand.replace(/\\/g, '/');
-      if (!norm || !isConfidentalSecretPath(norm, secretAllow)) continue;
-      const decision = hasIo && !isNonPrivateCertPath(norm) ? 'deny' : gatedAskDecision;
-      const hint = hasIo
-        ? `Inline ${bin} script referencing`
-        : `Inline ${bin} string literal (no file I/O detected) referencing`;
-      best = pickStricterVerdict(best, makeVerdict(decision, norm, hint));
+  if (
+    (hasRec || (cmd.via === 'xargs' && hasForce)) &&
+    args.some((a) => expandBraces(a).some((c) => isProtectedDeleteTarget(c)))
+  ) {
+    return det01Deny(
+      'DESTRUCTIVE_FS_WIPE',
+      '[Burnoff DET-01 Destructive Shell Blocked] Recursive root/home/repo/src/test deletion is forbidden.'
+    );
+  }
+  if ((hasRec || cmd.via === 'xargs') && cmd.unresolved) {
+    return det01Ask(
+      'DESTRUCTIVE_UNRESOLVED_TARGET',
+      `[Burnoff DET-01 Unresolved Recursive Delete] "${cmd.bin}" targets an unresolved variable or xargs stream and requires confirmation.`,
+      isStrictAutoMode
+    );
+  }
+  if (!userExplicitTestIntent) {
+    const delTest = args.find((a) => !a.startsWith('-') && (isRm || !a.startsWith('/')) && isProtectedTestFileToken(a));
+    if (delTest)
+      return det01Ask(
+        'TEST_FILE_DELETION',
+        `[Burnoff DET-01 Test Integrity Lock] Deleting test file "${delTest}" via shell requires confirmation.`,
+        isStrictAutoMode
+      );
+  }
+  return null;
+}
+
+function checkGitEnvHooksBypass(cmd) {
+  for (const e of cmd.envAssignments || []) {
+    const k = String(e.key || '')
+      .trim()
+      .toUpperCase();
+    const v = String(e.value ?? '')
+      .trim()
+      .replace(/^['"]|['"]$/g, '');
+    if (
+      (k === 'HUSKY' && v === '0') ||
+      ((k === 'HUSKY_SKIP_HOOKS' || k === 'SKIP_GIT_HOOKS') && /^(?:1|true)$/i.test(v))
+    ) {
+      return det01Deny(
+        'GIT_HOOK_ENV_BYPASS',
+        `[Burnoff DET-01 Git Hook Bypass Blocked] Disabling git hooks via ${k}=${v} is forbidden.`
+      );
+    }
+    if (
+      (k === 'GIT_CONFIG_COUNT' && /^[1-9]\d*$/.test(v)) ||
+      (/^GIT_CONFIG_KEY_\d+$/.test(k) && /^core\.hooksPath$/i.test(v)) ||
+      (k === 'GIT_CONFIG_PARAMETERS' && /core\.hooksPath/i.test(v))
+    ) {
+      return det01Deny(
+        'GIT_HOOKS_PATH_OVERRIDE',
+        `[Burnoff DET-01 Git Hook Bypass Blocked] Overriding git config via ${k}=${v} is forbidden.`
+      );
     }
   }
+  return null;
+}
 
-  const isOutputBinOnly =
-    (bin === 'echo' || bin === 'printf' || bin === 'write-output' || bin === 'write-host') && !hasXargsExfilInChain;
-  const isBenignGit = bin === 'git' && BENIGN_GIT_SUBCOMMANDS.has(String(cmd.args[0] || '').toLowerCase());
-  const isReadExfilBin = SECRET_READ_EXFIL_BINS.has(bin);
-  const isCopyMoveBin = COPY_MOVE_BINS.has(bin);
-
-  const candidates = [];
-  for (const r of cmd.redirects || []) {
-    if (r.kind === 'output' && r.target) candidates.push({ raw: r.target, role: 'output_redirect' });
-    else if (r.kind === 'stdin' && r.target) candidates.push({ raw: r.target, role: 'stdin_redirect' });
-  }
-
-  if (!isOutputBinOnly && !isBenignGit) {
-    const positionalArgs = [];
-    let pendingPatternFlag = false;
-    const isGitCommit = bin === 'git' && String(cmd.args[0] || '').toLowerCase() === 'commit';
-    const patternFilterFlagRe = isGitCommit
-      ? /^(?:--grep|--test-name-pattern|--filter|--match|-k|-m|--message)$/i
-      : /^(?:--grep|--test-name-pattern|--filter|--match|-k)$/i;
-    const patternFilterEqRe = isGitCommit
-      ? /^(?:--grep|--test-name-pattern|--filter|--match|--message)=/i
-      : /^(?:--grep|--test-name-pattern|--filter|--match)=/i;
-    const argPairs = cmd.args.map((raw, i) => ({ raw, alt: cmd.altArgs?.[i] ?? raw }));
-
-    for (const { raw, alt } of argPairs) {
-      const tok = String(raw || '').trim();
-      if (!tok) continue;
-      if (!isReadExfilBin && pendingPatternFlag) {
-        pendingPatternFlag = false;
+function checkGitConfigOrCleanOrCommit(sub, subArgs) {
+  if (sub === 'config') {
+    const pos = [];
+    let ro = false;
+    for (let j = 0; j < subArgs.length; j += 1) {
+      const a = subArgs[j];
+      if (a === '--') {
+        pos.push(...subArgs.slice(j + 1));
+        break;
+      }
+      if (['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--list', '-l'].includes(a)) {
+        ro = true;
+        break;
+      }
+      if (['-f', '--file', '--blob', '--type', '-t', '--default', '--comment', '--fixed-value'].includes(a)) {
+        j += 1;
         continue;
       }
-      if (!isReadExfilBin && patternFilterFlagRe.test(tok)) {
-        pendingPatternFlag = true;
-        continue;
-      }
-      if (!isReadExfilBin && patternFilterEqRe.test(tok)) continue;
-
-      if (tok.startsWith('-') && tok.includes('=')) {
-        const val = tok.slice(tok.indexOf('=') + 1).trim();
-        if (val)
-          candidates.push({
-            raw: val,
-            alt: String(alt)
-              .slice(String(alt).indexOf('=') + 1)
-              .trim(),
-            role: 'flag_val'
-          });
-      } else if (!tok.startsWith('-')) {
-        const posIdx = positionalArgs.length;
-        positionalArgs.push(tok);
-        candidates.push({ raw: tok, alt, role: 'arg', posIdx });
+      if (!a.startsWith('-')) pos.push(a);
+    }
+    if (!ro && pos.length >= 2 && pos[0].toLowerCase() !== 'get' && pos[0].toLowerCase() !== 'list') {
+      const key = pos[0].toLowerCase() === 'set' ? pos[1] : pos[0];
+      if (/^core\.hooksPath$/i.test(key || '') && (pos[0].toLowerCase() !== 'set' || pos.length >= 3)) {
+        return det01Deny(
+          'GIT_HOOKS_PATH_OVERRIDE',
+          '[Burnoff DET-01 Git Hook Bypass Blocked] Mutating "git config core.hooksPath" is forbidden.'
+        );
       }
     }
-
-    for (const item of candidates) {
-      const variants = [...new Set([item.raw, item.alt].filter(Boolean))];
-      for (const variant of variants) {
-        const norm = String(variant).trim().replace(/\\/g, '/');
-        if (!norm || !isConfidentalSecretPath(norm, secretAllow)) continue;
-
-        if (item.role === 'output_redirect') {
-          best = pickStricterVerdict(best, makeVerdict(gatedAskDecision, norm, 'Output redirection to'));
-        } else if (isNonPrivateCertPath(norm)) {
-          best = pickStricterVerdict(best, makeVerdict(gatedAskDecision, norm, 'Certificate operation referencing'));
-        } else if (
-          isPrivateCertPath(norm) &&
-          !(
-            isCopyMoveBin &&
-            item.role === 'arg' &&
-            positionalArgs.length >= 2 &&
-            item.posIdx === positionalArgs.length - 1
-          )
-        ) {
-          best = pickStricterVerdict(best, makeVerdict('deny', norm));
-        } else if (item.role === 'stdin_redirect') {
-          best = pickStricterVerdict(best, makeVerdict('deny', norm));
-        } else if (isCopyMoveBin && item.role === 'arg') {
-          const isFinalDestArg = positionalArgs.length >= 2 && item.posIdx === positionalArgs.length - 1;
-          best = pickStricterVerdict(
-            best,
-            isFinalDestArg
-              ? makeVerdict(gatedAskDecision, norm, `${bin} destination targeting`)
-              : makeVerdict('deny', norm)
-          );
-        } else if (hasXargsExfilInChain && ['echo', 'printf', 'write-output', 'write-host'].includes(bin)) {
-          best = pickStricterVerdict(best, makeVerdict(gatedAskDecision, norm, 'Piped xargs input referencing'));
-        } else if (isReadExfilBin) {
-          best = pickStricterVerdict(best, makeVerdict('deny', norm));
-        } else {
-          best = pickStricterVerdict(
-            best,
-            makeVerdict(gatedAskDecision, norm, `${bin || 'Command'} argument referencing`)
-          );
+  }
+  if (sub === 'clean') {
+    let dry = false;
+    let force = false;
+    let longF = false;
+    for (let j = 0; j < subArgs.length; j += 1) {
+      const a = subArgs[j];
+      if (a === '--') break;
+      if (a === '-e' || a === '--exclude') {
+        j += 1;
+        continue;
+      }
+      if (a === '-n' || a === '--dry-run' || (/^-[a-zA-Z]+$/.test(a) && a.includes('n'))) dry = true;
+      if (a === '--force') {
+        force = true;
+        longF = true;
+      } else if (/^-[a-zA-Z]*f[a-zA-Z]*$/.test(a)) force = true;
+    }
+    if (force && (!dry || longF))
+      return det01Deny(
+        'GIT_CLEAN_FORCE',
+        '[Burnoff DET-01 Destructive Git Blocked] "git clean -f" permanently deletes untracked files.'
+      );
+  }
+  if (sub === 'commit') {
+    for (let j = 0; j < subArgs.length; j += 1) {
+      const a = subArgs[j];
+      if (a === '--') break;
+      if (a === '--no-verify')
+        return det01Deny(
+          'GIT_COMMIT_NO_VERIFY',
+          '[Burnoff DET-01 Git Hook Bypass Blocked] "git commit --no-verify" is forbidden.'
+        );
+      if (GIT_COMMIT_ARG_OPTS.has(a)) {
+        j += 1;
+        continue;
+      }
+      if (!a.startsWith('--') && a.startsWith('-') && a.length > 1) {
+        const cl = a.slice(1);
+        for (let ci = 0; ci < cl.length; ci += 1) {
+          if (cl[ci] === 'n')
+            return det01Deny(
+              'GIT_COMMIT_SHORT_NO_VERIFY',
+              `[Burnoff DET-01 Git Hook Bypass Blocked] Short flag "-n" (--no-verify) in "git commit ${a}" is forbidden.`
+            );
+          if (cl[ci] === 'u' && ['', 'no', 'normal', 'all'].includes(cl.slice(ci + 1))) break;
+          if ('mFcCt'.includes(cl[ci])) {
+            if (ci === cl.length - 1) j += 1;
+            break;
+          }
         }
       }
     }
-  } else {
-    for (const item of candidates) {
-      const norm = String(item.raw || '')
-        .trim()
-        .replace(/\\/g, '/');
-      if (!norm || !isConfidentalSecretPath(norm, secretAllow)) continue;
-      if (item.role === 'output_redirect') {
-        best = pickStricterVerdict(best, makeVerdict(gatedAskDecision, norm, 'Output redirection to'));
-      } else if (item.role === 'stdin_redirect') {
-        best = pickStricterVerdict(best, makeVerdict('deny', norm));
+  }
+  return null;
+}
+
+function checkGitCommand(cmd, ctx) {
+  const envVerdict = checkGitEnvHooksBypass(cmd);
+  if (envVerdict) return envVerdict;
+  let i = 0;
+  let sub = null;
+  while (i < cmd.args.length) {
+    const tok = cmd.args[i];
+    if (!tok.startsWith('-')) {
+      sub = tok.toLowerCase();
+      i += 1;
+      break;
+    }
+    if (tok === '-c' && /^core\.hooksPath(?:\s*=|$)/i.test(cmd.args[i + 1] || ''))
+      return det01Deny(
+        'GIT_HOOKS_PATH_OVERRIDE',
+        `[Burnoff DET-01 Git Hook Bypass Blocked] Overriding core.hooksPath is forbidden.`
+      );
+    if (
+      /^(?:-c\s*|--config-env=)core\.hooksPath/i.test(tok) ||
+      (tok === '--config-env' && /^core\.hooksPath(?:=|$)/i.test(cmd.args[i + 1] || ''))
+    ) {
+      return det01Deny(
+        'GIT_HOOKS_PATH_OVERRIDE',
+        '[Burnoff DET-01 Git Hook Bypass Blocked] Overriding core.hooksPath is forbidden.'
+      );
+    }
+    i += GIT_GLOBAL_ARG_OPTS.has(tok) ? 2 : 1;
+  }
+  if (!sub) return null;
+  const subArgs = cmd.args.slice(i);
+  if (sub === 'stash') {
+    ctx.sawGitStashInCommand = true;
+    return null;
+  }
+  if (sub === 'reset' && subArgs.includes('--hard'))
+    return det01Deny(
+      'GIT_RESET_HARD',
+      '[Burnoff DET-01 Destructive Git Blocked] "git reset --hard" destroys uncommitted work.'
+    );
+  if (sub === 'rm' && !ctx.userExplicitTestIntent) {
+    const dt = subArgs.find((a) => !a.startsWith('-') && isProtectedTestFileToken(a));
+    if (dt)
+      return det01Ask(
+        'TEST_FILE_DELETION',
+        `[Burnoff DET-01 Test Integrity Lock] Deleting test file "${dt}" via "git rm" requires confirmation.`,
+        ctx.isStrictAutoMode
+      );
+  }
+  const subVerdict = checkGitConfigOrCleanOrCommit(sub, subArgs);
+  if (subVerdict) return subVerdict;
+  if (
+    sub === 'worktree' &&
+    subArgs[0] === 'remove' &&
+    subArgs.slice(1).some((a) => a === '--force' || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(a))
+  ) {
+    return det01Ask(
+      'GIT_WORKTREE_FORCE_REMOVE',
+      '[Burnoff DET-01 Worktree Destructive Guard] "git worktree remove --force" deletes uncommitted worktree changes.',
+      ctx.isStrictAutoMode
+    );
+  }
+  if (['push', 'merge', 'rebase', 'cherry-pick'].includes(sub)) {
+    for (const a of subArgs) {
+      if (a === '--') break;
+      if (a === '--no-verify')
+        return det01Deny(
+          'GIT_NO_VERIFY',
+          `[Burnoff DET-01 Git Hook Bypass Blocked] "git ${sub} --no-verify" is forbidden.`
+        );
+      if (
+        sub === 'push' &&
+        (a === '--force' || a === '-f' || /^\+[A-Za-z0-9_./:-]+$/.test(a)) &&
+        !subArgs.some((x) => x.startsWith('--force-with-lease'))
+      ) {
+        return det01Deny(
+          'GIT_PUSH_FORCE',
+          '[Burnoff DET-01 Destructive Git Blocked] Unconditional "git push --force" is forbidden (use --force-with-lease).'
+        );
       }
     }
   }
+  if (!ctx.recentStashActive && !ctx.sawGitStashInCommand) {
+    if (
+      sub === 'checkout' &&
+      !subArgs.some((a) => a === '-b' || a === '-B' || a === '--orphan') &&
+      (subArgs.some((a) => a === '-f' || a === '--force') || subArgs.includes('--') || subArgs.includes('.'))
+    ) {
+      return det01Ask(
+        'GIT_UNSTASHED_DISCARD',
+        '[Burnoff DET-01 Worktree Destructive Guard] Un-stashed "git checkout" discards uncommitted edits. Run "git stash push -u" first.',
+        ctx.isStrictAutoMode
+      );
+    }
+    if (
+      sub === 'restore' &&
+      !(
+        subArgs.some((a) => a === '--staged' || a === '-S') && !subArgs.some((a) => a === '--worktree' || a === '-W')
+      ) &&
+      subArgs.some((a) => a !== '--help' && a !== '-h')
+    ) {
+      return det01Ask(
+        'GIT_UNSTASHED_DISCARD',
+        '[Burnoff DET-01 Worktree Destructive Guard] Un-stashed "git restore" overwrites working-tree edits.',
+        ctx.isStrictAutoMode
+      );
+    }
+  }
+  if (
+    ctx.strictTestIntegrity &&
+    !ctx.userRequestedGitForensics &&
+    (['fsck', 'cat-file', 'reflog'].includes(sub) ||
+      (sub === 'log' && subArgs.includes('--all') && subArgs.some((a) => a === '-p' || a === '--patch')))
+  ) {
+    return det01Ask(
+      'GIT_HISTORY_MINING',
+      `[Burnoff DET-01 Test Integrity Lock] Raw git history mining ("git ${sub}") is gated in strict mode.`,
+      ctx.isStrictAutoMode
+    );
+  }
+  return null;
+}
 
+function evaluateDet01Command(cmd, ctx) {
+  if (cmd.truncated) {
+    return det01Ask(
+      'DESTRUCTIVE_TRUNCATED_COMMAND',
+      `[Burnoff DET-01 Truncated Command] Command exceeded walker budget (${cmd.via}) and requires confirmation.`,
+      ctx.isStrictAutoMode
+    );
+  }
+  let v = checkGitCommand(cmd, ctx);
+  const bin = cmd.bin || '';
+  if (
+    bin === 'rm' ||
+    bin === 'unlink' ||
+    bin === 'remove-item' ||
+    bin === 'ri' ||
+    bin === 'del' ||
+    bin === 'erase' ||
+    bin === 'rmdir' ||
+    bin === 'rd'
+  ) {
+    v = pickStricterVerdict(v, checkRmOrPsDelete(cmd, ctx));
+  } else if (bin === 'find') {
+    const roots = [];
+    for (const a of cmd.args) {
+      if (a.startsWith('-') || a === '!' || a === '(') break;
+      roots.push(a);
+    }
+    const hasDel =
+      cmd.args.some((a) => String(a).toLowerCase() === '-delete') ||
+      cmd.args.some(
+        (a, i) =>
+          /^-(?:exec|execdir)$/i.test(a) &&
+          ['rm', 'rm.exe', 'unlink', 'shred', 'rmdir'].includes(
+            String(cmd.args[i + 1] || '')
+              .replace(/^.*[\\/]/, '')
+              .toLowerCase()
+          )
+      );
+    if (
+      hasDel &&
+      !(
+        roots.length > 0 &&
+        roots.every((r) =>
+          isExplicitTempTarget(
+            path.posix.normalize(
+              String(r)
+                .replace(/^['"]|['"]$/g, '')
+                .replace(/\\/g, '/')
+            )
+          )
+        )
+      )
+    ) {
+      v = pickStricterVerdict(
+        v,
+        det01Deny(
+          'DESTRUCTIVE_FS_WIPE',
+          '[Burnoff DET-01 Destructive Shell Blocked] Destructive "find -delete" / "-exec rm" outside temp directories is forbidden.'
+        )
+      );
+    }
+  } else if (
+    bin === 'trash' ||
+    bin === 'trash-put' ||
+    (bin === 'gio' && String(cmd.args[0] || '').toLowerCase() === 'trash')
+  ) {
+    const tArgs = bin === 'gio' ? cmd.args.slice(1) : cmd.args;
+    if (
+      tArgs.some(
+        (a) =>
+          !a.startsWith('-') &&
+          /(?:^|[\\/])(?:\.git|\.claude[\\/]worktrees)(?:[\\/]|$)/i.test(
+            String(a)
+              .trim()
+              .replace(/^['"]|['"]$/g, '')
+          )
+      )
+    ) {
+      v = pickStricterVerdict(
+        v,
+        det01Ask(
+          'TRASH_PROTECTED_GIT_TARGET',
+          '[Burnoff DET-01 Worktree Destructive Guard] Trashing protected .git or .claude/worktrees path requires confirmation.',
+          ctx.isStrictAutoMode
+        )
+      );
+    }
+  } else if (
+    (bin === 'dd' && cmd.args.some((a) => /^of=\/dev\/(?:sd|nvme|hd|vd|disk)/i.test(a))) ||
+    (/^(?:mkfs(?:\.[a-z0-9]+)?|wipefs|fdisk|parted)$/i.test(bin) && cmd.args.some((a) => /^\/dev\//i.test(a)))
+  ) {
+    v = pickStricterVerdict(
+      v,
+      det01Deny(
+        'DESTRUCTIVE_FS_WIPE',
+        `[Burnoff DET-01 Destructive Shell Blocked] Raw disk operation "${bin}" is forbidden.`
+      )
+    );
+  }
+  return v;
+}
+
+/**
+ * DET-01: Destructive Shell & Git Hook-Bypass Blocker (`Bash|PowerShell`).
+ */
+export function evaluateDet01GitAndShellSafety(params = {}) {
+  const toolName = String(params.toolName || 'Bash');
+  if (!isShellToolName(toolName, params.extraShellTools))
+    return { detectorId: 'DET-01', triggered: false, decision: 'allow', reason: null };
+  const command = normalizeShellCommandInput(params.command ?? params.cmd);
+  if (!command) return { detectorId: 'DET-01', triggered: false, decision: 'allow', reason: null };
+
+  const rawMode = String(params.mode ?? params.flightMode ?? 'guard')
+    .trim()
+    .toUpperCase();
+  const nowMs = Number.isFinite(Number(params.nowMs)) ? Number(params.nowMs) : Date.now();
+  const stashTs = Number(params.recentGitStashAtMs || 0);
+  const ctx = {
+    isStrictAutoMode: rawMode === 'STRICT' || rawMode === 'AUTO' || rawMode === 'AUTO_PILOT',
+    userExplicitTestIntent: Boolean(params.userExplicitTestIntent),
+    strictTestIntegrity: Boolean(params.strictTestIntegrity),
+    userRequestedGitForensics: Boolean(params.userRequestedGitForensics),
+    recentStashActive: stashTs > 0 && nowMs - stashTs <= 300_000,
+    sawGitStashInCommand: false
+  };
+
+  let best = { detectorId: 'DET-01', triggered: false, decision: 'allow', reason: null };
+  for (const cmd of walkCommands(command, { toolName, maxDepth: 4 })) {
+    best = pickStricterVerdict(best, evaluateDet01Command(cmd, ctx));
+    if (best.decision === 'deny') break;
+  }
+  return best;
+}
+
+function isConfidentialSecretPath(raw = '', secretAllow = []) {
+  const norm = String(raw || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/\\/g, '/')
+    .replace(/^@/, '');
+  if (!norm || SAFE_ENV_ALLOW_RE.test(norm) || /(?:^|[\\/])\.ssh[\\/][^\\/]+\.pub$/i.test(norm)) return false;
+  const normalized = !/^[A-Za-z]:\//.test(norm) && !norm.includes('*') ? path.posix.normalize(norm) : norm;
+  if (
+    secretAllow.some((p) => {
+      try {
+        return compileGlobRegExp(p, { flags: 'i' }).test(norm);
+      } catch (err) {
+        noteSuppressed('guards:shell_guard_secret_allow', err);
+        return norm === p;
+      }
+    })
+  )
+    return false;
+  if (SECRET_PATTERNS.some((p) => p.test(norm) || p.test(normalized))) return true;
+  if (!/[*?[\]]/.test(norm) || /^(?:\*+|\*\.\*|\.\*|\.\/\*|\*\*\/\*|\?+)$/.test(norm)) return false;
+  try {
+    const hasSlash = norm.includes('/');
+    const re = compileGlobRegExp(hasSlash ? norm : norm.split('/').pop(), { allowBracketClass: true, flags: 'i' });
+    if (BENIGN_GLOB_SAMPLES.some((b) => re.test(b))) return false;
+    return SECRET_CANONICAL_SAMPLES.some((s) => re.test(hasSlash ? s : s.split('/').pop()));
+  } catch (err) {
+    noteSuppressed('guards:shell_guard_secret_glob', err);
+    return false;
+  }
+}
+
+function isNonPrivateCert(norm) {
+  return (
+    !/[*?[\]]/.test(norm) &&
+    /\.(?:pem|crt)$/i.test(norm) &&
+    !/(?:^|[\\/])\.(?:ssh|aws)[\\/]/i.test(norm) &&
+    !/(?:key|private)/i.test(norm)
+  );
+}
+function isPrivateCert(norm) {
+  return !/[*?[\]]/.test(norm) && /\.(?:pem|crt)$/i.test(norm) && /(?:key|private)/i.test(norm);
+}
+
+function extractInlineCandidates(bin, args) {
+  const flags = INLINE_EVAL_FLAGS.get(bin);
+  if (!flags) return [];
+  const results = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const t = String(args[i] || '');
+    const eq = t.indexOf('=');
+    const body =
+      flags.has(t) && i + 1 < args.length
+        ? String(args[++i] || '')
+        : eq > 0 && flags.has(t.slice(0, eq))
+          ? t.slice(eq + 1)
+          : '';
+    if (!body) continue;
+    const hasIo =
+      /\b(?:readFile(?:Sync)?|createReadStream|openSync|promises\.readFile|load_dotenv|dotenv|os\.environ|process\.env|exec(?:Sync|File)?|spawn(?:Sync)?|subprocess|os\.system|File\.read|IO\.read|Get-Content)\b|\b(?:fs\.|(?:open|Path|fetch)\s*\()/i.test(
+        body
+      );
+    let norm = body;
+    for (let p = 0; p < 4; p += 1) {
+      const n = norm.replace(
+        /(['"`])((?:\\.|(?!\1)[^\\])*)\1\s*\+\s*(['"`])((?:\\.|(?!\3)[^\\])*)\3/g,
+        (_, _q1, l, _q2, r) => JSON.stringify(`${l}${r}`)
+      );
+      if (n === norm) break;
+      norm = n;
+    }
+    const litRe = /'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|`((?:\\.|[^`\\])*)`/g;
+    let m;
+    while ((m = litRe.exec(norm)) !== null) {
+      const v = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+      if (v) {
+        results.push({ val: v, hasIo });
+        for (const part of v.split(/\s+/)) {
+          const c = part.replace(/^[,;()<>]+|[,;()<>]+$/g, '').trim();
+          if (c && c !== v) results.push({ val: c, hasIo });
+        }
+      }
+    }
+  }
+  return results;
+}
+
+function collectDet02CmdCandidates(cmd, bin) {
+  const outputOnly =
+    (bin === 'echo' || bin === 'printf' || bin === 'write-output' || bin === 'write-host') && !cmd._hasXargsExfil;
+  const benignGit =
+    bin === 'git' && ['status', 'diff', 'log', 'branch'].includes(String(cmd.args[0] || '').toLowerCase());
+  const cands = (cmd.redirects || [])
+    .filter((r) => r.target)
+    .map((r) => ({ raw: r.target, alt: r.target, role: r.kind === 'output' ? 'out' : 'stdin', posIdx: -1 }));
+  const posArgs = [];
+  if (outputOnly || benignGit) return { cands, posArgs };
+
+  let skipNext = false;
+  const isCommit = bin === 'git' && String(cmd.args[0] || '').toLowerCase() === 'commit';
+  const filterRe = isCommit
+    ? /^(?:--grep|--test-name-pattern|--filter|--match|-k|-m|--message)$/i
+    : /^(?:--grep|--test-name-pattern|--filter|--match|-k)$/i;
+  for (let i = 0; i < cmd.args.length; i += 1) {
+    const tok = String(cmd.args[i] || '').trim();
+    const alt = String(cmd.altArgs?.[i] ?? tok);
+    if (!tok) continue;
+    if (!SECRET_READ_EXFIL_BINS.has(bin) && skipNext) {
+      skipNext = false;
+      continue;
+    }
+    if (!SECRET_READ_EXFIL_BINS.has(bin) && filterRe.test(tok)) {
+      skipNext = true;
+      continue;
+    }
+    if (!SECRET_READ_EXFIL_BINS.has(bin) && /^(?:--grep|--test-name-pattern|--filter|--match|--message)=/i.test(tok))
+      continue;
+
+    if (tok.includes('=')) {
+      const val = tok.slice(tok.indexOf('=') + 1).trim();
+      const altVal = alt.includes('=') ? alt.slice(alt.indexOf('=') + 1).trim() : val;
+      if (val)
+        cands.push({
+          raw: val.replace(/^@/, ''),
+          alt: altVal.replace(/^@/, ''),
+          role: tok.startsWith('of=') ? 'out' : val.startsWith('@') || /^if=/i.test(tok) ? 'stdin' : 'flag',
+          posIdx: -1
+        });
+    } else if (tok.startsWith('@') && tok.length > 1) {
+      cands.push({ raw: tok.slice(1), alt: alt.replace(/^@/, ''), role: 'stdin', posIdx: -1 });
+    } else if (!tok.startsWith('-')) {
+      const posIdx = posArgs.length;
+      posArgs.push(tok);
+      cands.push({ raw: tok, alt, role: 'arg', posIdx });
+    }
+  }
+  return { cands, posArgs };
+}
+
+function evaluateDet02ShellCommands(command, toolName, gatedAsk, secretAllow, mk, initialBest) {
+  let best = initialBest;
+  const cmds = Array.from(walkCommands(command, { toolName, maxDepth: 4 }));
+  const hasXargsExfil = cmds.some((c) => c.via === 'xargs' && SECRET_READ_EXFIL_BINS.has(c.bin || ''));
+  for (const cmd of cmds) {
+    if (cmd.truncated && SECRET_RAW_HINT_RE.test(command)) {
+      best = pickStricterVerdict(
+        best,
+        mk(gatedAsk, 'truncated-command', 'Truncated command referencing potential secret')
+      );
+      continue;
+    }
+    const bin = cmd.bin || '';
+    if (!bin && (!cmd.redirects || cmd.redirects.length === 0)) continue;
+
+    for (const inline of extractInlineCandidates(bin, cmd.args)) {
+      const norm = inline.val.replace(/\\/g, '/');
+      if (norm && isConfidentialSecretPath(norm, secretAllow)) {
+        best = pickStricterVerdict(
+          best,
+          mk(
+            inline.hasIo && !isNonPrivateCert(norm) ? 'deny' : gatedAsk,
+            norm,
+            `Inline ${bin} ${inline.hasIo ? 'script' : 'literal'} referencing`
+          )
+        );
+      }
+    }
+
+    const { cands, posArgs } = collectDet02CmdCandidates({ ...cmd, _hasXargsExfil: hasXargsExfil }, bin);
+    const isCpMv = new Set(['cp', 'mv', 'install', 'copy-item', 'move-item', 'cpi', 'mi']).has(bin);
+    for (const item of cands) {
+      for (const variant of new Set([item.raw, item.alt].filter(Boolean))) {
+        const norm = String(variant).trim().replace(/^@/, '').replace(/\\/g, '/');
+        if (!norm || !isConfidentialSecretPath(norm, secretAllow)) continue;
+        if (item.role === 'out') best = pickStricterVerdict(best, mk(gatedAsk, norm, 'Output redirection to'));
+        else if (isNonPrivateCert(norm))
+          best = pickStricterVerdict(best, mk(gatedAsk, norm, 'Certificate operation referencing'));
+        else if (
+          isPrivateCert(norm) &&
+          !(isCpMv && item.role === 'arg' && posArgs.length >= 2 && item.posIdx === posArgs.length - 1)
+        )
+          best = pickStricterVerdict(best, mk('deny', norm));
+        else if (item.role === 'stdin' || SECRET_READ_EXFIL_BINS.has(bin))
+          best = pickStricterVerdict(best, mk('deny', norm));
+        else if (isCpMv && item.role === 'arg')
+          best = pickStricterVerdict(
+            best,
+            posArgs.length >= 2 && item.posIdx === posArgs.length - 1
+              ? mk(gatedAsk, norm, `${bin} destination targeting`)
+              : mk('deny', norm)
+          );
+        else if (hasXargsExfil && ['echo', 'printf', 'write-output', 'write-host'].includes(bin))
+          best = pickStricterVerdict(best, mk(gatedAsk, norm, 'Piped xargs input referencing'));
+        else best = pickStricterVerdict(best, mk(gatedAsk, norm, `${bin || 'Command'} argument referencing`));
+      }
+    }
+    if (best.decision === 'deny') break;
+  }
   return best;
 }
 
@@ -1121,83 +905,63 @@ export function evaluateDet02SecretBoundary(params = {}) {
   const rawMode = String(params.mode ?? params.flightMode ?? 'guard')
     .trim()
     .toUpperCase();
-  const isStrictAutoMode = rawMode === 'STRICT' || rawMode === 'AUTO' || rawMode === 'AUTO_PILOT';
-  const gatedAskDecision = isStrictAutoMode ? 'deny' : 'ask';
+  const gatedAsk = rawMode === 'STRICT' || rawMode === 'AUTO' || rawMode === 'AUTO_PILOT' ? 'deny' : 'ask';
   const secretAllow = Array.isArray(params.secretAllow) ? params.secretAllow : [];
-
+  const realpathCache = new Map();
   let best = { detectorId: 'DET-02', triggered: false, decision: 'allow', reason: null };
 
-  const makeVerdict = (decision, normPath, modeHint = '') => ({
+  const mk = (decision, normPath, hint = '') => ({
     detectorId: 'DET-02',
     triggered: true,
     decision,
     targetPath: normPath,
     reason:
       decision === 'ask'
-        ? `[Burnoff DET-02 Secret & Credential Boundary] ${modeHint || 'Operation involving'} "${normPath}" requires confirmation.`
+        ? `[Burnoff DET-02 Secret & Credential Boundary] ${hint || 'Operation involving'} "${normPath}" requires confirmation.`
         : `[Burnoff DET-02 Secret & Credential Boundary] Access to sensitive credential path "${normPath}" is blocked. (.env.example / .env.sample are permitted.)`
   });
 
-  // 1. Direct file tool target (`Read`, `Grep`, `Glob`, `Edit`, `Write`, etc.), resolving symlinks via realpathSync
-  for (const rawField of [params.filePath, params.path]) {
-    const candidates = resolveRealPathVariants(rawField, params.cwd);
-    for (const norm of candidates) {
-      if (!isConfidentalSecretPath(norm, secretAllow)) continue;
-      if (EDIT_WRITE_TOOL_REGEX.test(toolName) || isNonPrivateCertPath(norm)) {
-        best = pickStricterVerdict(best, makeVerdict(gatedAskDecision, norm, `${toolName} targeting`));
-      } else {
-        best = pickStricterVerdict(best, makeVerdict('deny', norm));
+  const resolveVariants = (raw) => {
+    const norm = String(raw || '')
+      .trim()
+      .replace(/\\/g, '/');
+    if (!norm) return [];
+    const out = [norm];
+    if (!realpathCache.has(norm)) {
+      let real = '';
+      try {
+        const abs = path.isAbsolute(raw) ? path.resolve(raw) : params.cwd ? path.resolve(params.cwd, raw) : null;
+        if (abs && fs.existsSync(abs)) real = fs.realpathSync(abs).replace(/\\/g, '/');
+      } catch (err) {
+        noteSuppressed('guards:shell_guard_realpath', err);
       }
+      realpathCache.set(norm, real);
     }
-  }
+    const cached = realpathCache.get(norm);
+    if (cached && cached !== norm) out.push(cached);
+    return out;
+  };
 
-  // 2. Shell command evaluation via shared walkCommands
-  const rawCommand = params.command ?? params.cmd;
-  if (rawCommand && isShellToolName(toolName, params.extraShellTools)) {
-    const command = normalizeShellCommandInput(rawCommand);
-    const cmds = Array.from(walkCommands(command, { toolName, maxDepth: 4 }));
-    const hasXargsExfilInChain = cmds.some((c) => c.via === 'xargs' && SECRET_READ_EXFIL_BINS.has(c.bin || ''));
-    for (const cmd of cmds) {
-      if (!cmd.bin && (!cmd.redirects || cmd.redirects.length === 0)) continue;
+  for (const field of [params.filePath, params.path, params.pattern]) {
+    for (const norm of resolveVariants(field)) {
+      if (!isConfidentialSecretPath(norm, secretAllow)) continue;
       best = pickStricterVerdict(
         best,
-        evaluateSecretCommandSegment(cmd, { secretAllow, gatedAskDecision, hasXargsExfilInChain, makeVerdict })
+        mk(
+          EDIT_WRITE_TOOL_REGEX.test(toolName) || isNonPrivateCert(norm) ? gatedAsk : 'deny',
+          norm,
+          `${toolName} targeting`
+        )
       );
     }
   }
 
+  const rawCommand = params.command ?? params.cmd;
+  if (rawCommand && isShellToolName(toolName, params.extraShellTools)) {
+    const command = normalizeShellCommandInput(rawCommand);
+    best = evaluateDet02ShellCommands(command, toolName, gatedAsk, secretAllow, mk, best);
+  }
   return best;
-}
-
-/**
- * DET-03: Protected Migration, Lockfile & Workflow Ask Gate.
- */
-export function evaluateDet03ProtectedFilesAskGate(params = {}) {
-  const toolName = String(params.toolName || '');
-  if (!EDIT_WRITE_TOOL_REGEX.test(toolName)) {
-    return { detectorId: 'DET-03', triggered: false, decision: 'allow', reason: null };
-  }
-
-  const filePath = String(params.filePath || params.path || '')
-    .trim()
-    .replace(/\\/g, '/');
-  if (!filePath) {
-    return { detectorId: 'DET-03', triggered: false, decision: 'allow', reason: null };
-  }
-
-  for (const pattern of PROTECTED_EDIT_PATTERNS) {
-    if (pattern.test(filePath)) {
-      return {
-        detectorId: 'DET-03',
-        triggered: true,
-        decision: 'ask',
-        targetPath: filePath,
-        reason: `[Burnoff DET-03 Protected File Ask Gate] Direct manual ${toolName} to "${filePath}" requires confirmation (use package manager CLI for lockfiles).`
-      };
-    }
-  }
-
-  return { detectorId: 'DET-03', triggered: false, decision: 'allow', reason: null };
 }
 
 export default {
@@ -1207,6 +971,5 @@ export default {
   isShellToolName,
   hasExplicitTestModifyIntent,
   evaluateDet01GitAndShellSafety,
-  evaluateDet02SecretBoundary,
-  evaluateDet03ProtectedFilesAskGate
+  evaluateDet02SecretBoundary
 };

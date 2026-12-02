@@ -18,6 +18,8 @@ import {
   getBurnoffHomeDir,
   getBurnoffCacheDir,
   getBurnoffRunDir,
+  isBurnoffCommand,
+  containsBurnoffHookCommand,
   resolveGitDir
 } from '../config/paths.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
@@ -28,6 +30,7 @@ import {
   pruneExpiredFts5LogsSync
 } from '../storage/fts5-archive.mjs';
 import { getSavedQuotaReceiptSummary, rotateMonthlyLedger } from '../storage/ledger.mjs';
+import { FIRE_LOG_FILENAME, FIRE_LOG_ROTATED_FILENAME, pruneFireLog } from '../storage/fire-log.mjs';
 import {
   getSuppressedDiagnosticsSnapshot,
   noteSuppressed,
@@ -35,6 +38,11 @@ import {
 } from '../storage/diagnostics.mjs';
 import { detectLegacyFallbackDb, isSqliteUnavailable, openBurnoffDb } from '../storage/sqlite-client.mjs';
 import { sendDaemonRpc, resolveFastIpcPipePath } from '../ipc/fast-client.mjs';
+import {
+  CLAUDE_HTTP_ON_FAILURE_MIN_VERSION,
+  probeHttpDaemonHealth,
+  readInstallHttpToken
+} from '../ipc/http-server.mjs';
 import { resolvePostOutputMode } from '../guards/post-tool-engine.mjs';
 import { compareSemver } from '../config/semver.mjs';
 import {
@@ -296,9 +304,8 @@ function inspectAntigravityHookWiring(cwd, homeDir = getHomeDir(), options = {})
 function claudeSettingsWireBurnoff(settingsPath) {
   try {
     if (!fs.existsSync(settingsPath)) return false;
-    const hooks = JSON.parse(fs.readFileSync(settingsPath, 'utf8'))?.hooks || {};
-    const text = JSON.stringify(hooks);
-    return text.includes('pre-tool-use.mjs') || text.includes('burnoff-hook-shim.mjs');
+    const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+    return containsBurnoffHookCommand(parsed?.hooks || {});
   } catch (err) {
     noteSuppressed('cli:doctor_check_claude_settings', err);
     return false;
@@ -328,11 +335,7 @@ function collectBurnoffHookCommands(hooksObj = {}) {
   const cmds = [];
   for (const groups of Object.values(hooksObj || {})) {
     for (const cmd of extractAllCommands(groups)) {
-      if (
-        /(?:pre|post)-tool-use\.mjs|session-lifecycle\.mjs|user-prompt-submit\.mjs|burnoff-hook-shim\.mjs|hook-shim\.mjs/i.test(
-          cmd
-        )
-      ) {
+      if (isBurnoffCommand(cmd)) {
         cmds.push(cmd);
       }
     }
@@ -449,6 +452,20 @@ function verifyClaudeHookTargets(commands, cwd) {
   };
 }
 
+function extractBurnoffHttpEntries(groups = []) {
+  const entries = [];
+  if (!Array.isArray(groups)) return entries;
+  for (const g of groups) {
+    const list = Array.isArray(g?.hooks) ? g.hooks : [g];
+    for (const h of list) {
+      if (h?.type === 'http' && typeof h?.url === 'string' && isBurnoffCommand(h.url)) {
+        entries.push(h);
+      }
+    }
+  }
+  return entries;
+}
+
 function inspectHookWiring(cwd, homeDir = getHomeDir(), options = {}) {
   const settingsLocalPath = path.join(cwd, '.claude', 'settings.local.json');
   const globalSettingsPath = path.join(homeDir, '.claude', 'settings.json');
@@ -463,27 +480,63 @@ function inspectHookWiring(cwd, homeDir = getHomeDir(), options = {}) {
   let preCompactHook = false;
   let preSkillShellHook = false;
   let targetHealth = { checked: false, ok: true, missingTargets: [], error: null };
+  let httpTransport = {
+    configured: false,
+    port: null,
+    onFailureBlockConfigured: false,
+    daemonHealthy: null,
+    claudeVersionWarning: null
+  };
 
   if (fs.existsSync(activeSettingsPath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(activeSettingsPath, 'utf8'));
       const hooks = parsed?.hooks || {};
-      const containsHook = (groups, targetName, shimToken) =>
+      const containsHook = (groups, targetName, shimToken, httpSuffix = '') =>
         Array.isArray(groups) &&
         groups.some((g) => {
-          const checkCmd = (c) => {
-            const s = String(c || '');
-            return s.includes(targetName) || (s.includes('burnoff-hook-shim.mjs') && s.includes(shimToken));
+          const checkEntry = (h) => {
+            const s = String(h?.command || '');
+            if (s.includes(targetName) || (s.includes('burnoff-hook-shim.mjs') && s.includes(shimToken))) {
+              return true;
+            }
+            if (httpSuffix && h?.type === 'http' && typeof h?.url === 'string' && h.url.includes(httpSuffix)) {
+              return true;
+            }
+            return false;
           };
-          return Array.isArray(g?.hooks) ? g.hooks.some((h) => checkCmd(h?.command)) : checkCmd(g?.command);
+          return Array.isArray(g?.hooks) ? g.hooks.some(checkEntry) : checkEntry(g);
         });
-      preToolHook = containsHook(hooks.PreToolUse, 'pre-tool-use.mjs', ' pre');
-      postToolHook = containsHook(hooks.PostToolUse, 'post-tool-use.mjs', ' post');
-      postToolFailureHook = containsHook(hooks.PostToolUseFailure, 'post-tool-use.mjs', ' post');
+      preToolHook = containsHook(hooks.PreToolUse, 'pre-tool-use.mjs', ' pre', '/hooks/pre-tool-use');
+      postToolHook = containsHook(hooks.PostToolUse, 'post-tool-use.mjs', ' post', '/hooks/post-tool-use');
+      postToolFailureHook = containsHook(
+        hooks.PostToolUseFailure,
+        'post-tool-use.mjs',
+        ' post',
+        '/hooks/post-tool-use-failure'
+      );
       sessionStartHook = containsHook(hooks.SessionStart, 'session-lifecycle.mjs', ' session');
       preCompactHook = containsHook(hooks.PreCompact, 'session-lifecycle.mjs', ' session');
       preSkillShellHook = containsHook(hooks.PreSkillShellCommand, 'pre-tool-use.mjs', ' pre');
       targetHealth = verifyClaudeHookTargets(collectBurnoffHookCommands(hooks), cwd);
+
+      const preHttp = extractBurnoffHttpEntries(hooks.PreToolUse);
+      const allHttp = [
+        ...preHttp,
+        ...extractBurnoffHttpEntries(hooks.PostToolUse),
+        ...extractBurnoffHttpEntries(hooks.PostToolUseFailure),
+        ...extractBurnoffHttpEntries(hooks.UserPromptSubmit)
+      ];
+      if (allHttp.length > 0) {
+        const portMatch = String(allHttp[0].url || '').match(/:(\d+)\//);
+        httpTransport = {
+          configured: true,
+          port: portMatch ? Number(portMatch[1]) : null,
+          onFailureBlockConfigured: preHttp.some((h) => h.onFailure === 'block'),
+          daemonHealthy: null,
+          claudeVersionWarning: null
+        };
+      }
     } catch (err) {
       noteSuppressed('cli:doctor_parse_claude_settings', err);
     }
@@ -491,15 +544,27 @@ function inspectHookWiring(cwd, homeDir = getHomeDir(), options = {}) {
 
   let preSkillShellVersionWarning = null;
   let detectedClaudeVersion = null;
-  if (preSkillShellHook) {
+  if (preSkillShellHook || httpTransport.configured) {
     detectedClaudeVersion = detectInstalledClaudeCodeVersion({
       claudeVersion: options.claudeVersion,
       claudeCodeVersion: options.claudeCodeVersion,
       detectClaudeVersion: options.detectClaudeVersion,
       execFileSyncFn: options.execFileSyncFn
     });
-    if (detectedClaudeVersion && compareSemver(detectedClaudeVersion, CLAUDE_PRE_SKILL_SHELL_MIN_VERSION) === -1) {
+    if (
+      preSkillShellHook &&
+      detectedClaudeVersion &&
+      compareSemver(detectedClaudeVersion, CLAUDE_PRE_SKILL_SHELL_MIN_VERSION) === -1
+    ) {
       preSkillShellVersionWarning = `PreSkillShellCommand is wired, which opens a startup dialog on Claude Code v${detectedClaudeVersion} (< v${CLAUDE_PRE_SKILL_SHELL_MIN_VERSION}). Re-run "burnoff init" to remove it.`;
+    }
+    if (
+      httpTransport.configured &&
+      (!detectedClaudeVersion || compareSemver(detectedClaudeVersion, CLAUDE_HTTP_ON_FAILURE_MIN_VERSION) < 0)
+    ) {
+      httpTransport.claudeVersionWarning =
+        `HTTP PreToolUse onFailure: "block" requires Claude Code >= ${CLAUDE_HTTP_ON_FAILURE_MIN_VERSION} ` +
+        `(detected: ${detectedClaudeVersion || 'unknown'}).`;
     }
   }
 
@@ -531,6 +596,7 @@ function inspectHookWiring(cwd, homeDir = getHomeDir(), options = {}) {
     preSkillShellHook,
     detectedClaudeVersion,
     preSkillShellVersionWarning,
+    httpTransport,
     targetHealth,
     excludePath,
     gitExcludeProtected
@@ -543,7 +609,7 @@ function reapStaleCacheFiles(dirPath, cutoffMs, skipNames = new Set()) {
   if (!dirPath || !fs.existsSync(dirPath)) {
     return { removedFiles, reclaimedBytes };
   }
-  let entries = [];
+  let entries;
   try {
     entries = fs.readdirSync(dirPath, { withFileTypes: true });
   } catch (err) {
@@ -554,6 +620,9 @@ function reapStaleCacheFiles(dirPath, cutoffMs, skipNames = new Set()) {
     if (!entry.isFile()) continue;
     if (
       skipNames.has(entry.name) ||
+      entry.name === 'created_settings_manifest.json' ||
+      entry.name === FIRE_LOG_FILENAME ||
+      entry.name === FIRE_LOG_ROTATED_FILENAME ||
       entry.name.startsWith('tool_logs_fts5.db') ||
       entry.name.startsWith('tool_logs_fallback.json')
     ) {
@@ -591,7 +660,7 @@ function reapStaleRunFiles(runDir, nowMs, staleLockAgeMs = 5 * 60 * 1000) {
   if (!runDir || !fs.existsSync(runDir)) {
     return { removedFiles, reclaimedBytes };
   }
-  let entries = [];
+  let entries;
   try {
     entries = fs.readdirSync(runDir, { withFileTypes: true });
   } catch {
@@ -716,6 +785,7 @@ function runDoctorGarbageCollection({ cwd, explicitHomeDir, fts5DbPath, policy, 
   const wsCacheReaped = reapStaleCacheFiles(path.join(cwd, '.claude', 'cache'), cutoffMs);
   const wsArtifactsReaped = reapStaleCacheFiles(path.join(cwd, '.claude', 'cache', 'artifacts'), cutoffMs);
   const stateReaped = reapDoctorStateSubdirs(explicitHomeDir, cutoffMs);
+  pruneFireLog(cwd, { homeDir: explicitHomeDir, retentionDays, nowMs });
   const ledgerRotation = rotateMonthlyLedger({ homeDir: explicitHomeDir, nowMs });
   const runFilesReaped = reapStaleRunFiles(getBurnoffRunDir(explicitHomeDir), nowMs);
   return {
@@ -820,6 +890,7 @@ function buildDoctorReportPayload({
       exists: policy.exists,
       preset: policy.preset || 'all',
       presetExplicit: Boolean(policy.presetExplicit),
+      safetyAutoDeprecated: Boolean(policy.safetyAutoDeprecated),
       presetMigrationNote: policy.presetMigrationNote || null,
       parseError: Boolean(policy.parseError),
       parseErrorMessage: policy.parseErrorMessage || null,
@@ -901,6 +972,11 @@ export async function runDoctor(options = {}) {
         {},
         { cwd, homeDir: explicitHomeDir, ipcPath: options.ipcPath, requestTimeoutMs: 80 }
       );
+  if (hooks.httpTransport?.configured && !options.skipDaemonCheck && hooks.httpTransport.port) {
+    const httpTok = readInstallHttpToken({ cwd, homeDir: explicitHomeDir || homeDir });
+    const probe = await probeHttpDaemonHealth({ port: hooks.httpTransport.port, authToken: httpTok, timeoutMs: 200 });
+    hooks.httpTransport.daemonHealthy = Boolean(probe?.ok);
+  }
   const gcResult = options.gc
     ? runDoctorGarbageCollection({ cwd, explicitHomeDir, fts5DbPath, policy, nowMs, maxCacheAgeDays })
     : null;
@@ -914,10 +990,17 @@ export async function runDoctor(options = {}) {
   });
 
   const externalGuards = detectExternalSafetyGuards({ cwd, homeDir, noCache: true });
+  const safetyMode = policy.guards?.safety || 'off';
+  const advisoryNudge =
+    safetyMode !== 'on' && !externalGuards.detected
+      ? 'No destructive-command guard found; consider installing dcg or cc-safety-net, or run `burnoff init --safety`.'
+      : null;
   const safetyBackstop = {
-    mode: policy.guards?.safety || 'auto',
+    mode: safetyMode,
     externalGuards: externalGuards.guards,
-    summary: 'Catches common accidents (DET-01/02/03), is not a sandbox -- pair it with one.',
+    advisoryNudge,
+    safetyAutoDeprecated: Boolean(policy.safetyAutoDeprecated),
+    summary: 'Opt-in backstop (DET-01/DET-02), is not a sandbox -- pair it with one.',
     windowsNote:
       process.platform === 'win32'
         ? 'Core features are tested on native Windows in CI; run `burnoff audit --startup` to inspect client sandbox posture.'
@@ -1002,7 +1085,13 @@ export function formatDoctorReport(report = {}) {
     `  FTS5 Archive  : ${report.fts5?.logCount ?? 0} logs (~${report.fts5?.formattedSavedK || '0.0k'} tok compressed)`,
     `  Ledger        : $${Number(report.ledger?.avoidedWriteUSD || 0).toFixed(4)} avoided | $${Number(report.ledger?.platformCacheUSD || 0).toFixed(4)} cache discount (${report.ledger?.entryCount ?? 0} receipts)`,
     `  Atomic I/O    : ${report.atomicIo?.renameRetries ?? 0} rename retries, ${report.atomicIo?.renameExhausted ?? 0} exhausted, ${report.atomicIo?.lockTimeoutSkips ?? 0} writes skipped on lock timeout`,
-    `  Safety Backstop: mode=${report.safetyBackstop?.mode || 'auto'}${Array.isArray(report.safetyBackstop?.externalGuards) && report.safetyBackstop.externalGuards.length ? ` (deferring to ${report.safetyBackstop.externalGuards.join(', ')})` : ''} -- ${report.safetyBackstop?.summary || 'Catches common accidents, is not a sandbox -- pair it with one.'}`,
+    `  Safety Backstop: mode=${report.safetyBackstop?.mode || 'off'}${Array.isArray(report.safetyBackstop?.externalGuards) && report.safetyBackstop.externalGuards.length ? ` (external: ${report.safetyBackstop.externalGuards.join(', ')})` : ''} -- ${report.safetyBackstop?.summary || 'Opt-in backstop, is not a sandbox -- pair it with one.'}`,
+    ...(report.safetyBackstop?.advisoryNudge ? [`  Safety Advice : ${report.safetyBackstop.advisoryNudge}`] : []),
+    ...(report.policy?.safetyAutoDeprecated
+      ? [
+          '  Safety WARN   : `guards.safety: auto` is deprecated and treated as `off`. Set `guards.safety: on` (or run `burnoff init --safety`) to enable.'
+        ]
+      : []),
     formatDiagnosticsLine(report.diagnostics)
   ];
   if (report.fts5?.legacyFallbackPath) {
@@ -1015,6 +1104,16 @@ export function formatDoctorReport(report = {}) {
   }
   if (report.hooks?.preSkillShellVersionWarning) {
     lines.push(`  Claude Compat : WARN (${report.hooks.preSkillShellVersionWarning})`);
+  }
+  if (report.hooks?.httpTransport?.configured) {
+    const ht = report.hooks.httpTransport;
+    const healthLabel =
+      ht.daemonHealthy === true ? 'healthy' : ht.daemonHealthy === false ? 'unreachable' : 'unchecked';
+    const failSafeLabel = ht.onFailureBlockConfigured ? 'onFailure=block' : 'WARN: missing onFailure=block';
+    const compatSuffix = ht.claudeVersionWarning ? `; WARN: ${ht.claudeVersionWarning}` : '';
+    lines.push(
+      `  HTTP Transport: port=${ht.port || 'unknown'}, ${failSafeLabel}, daemon=${healthLabel}${compatSuffix}`
+    );
   }
   if (report.policy?.parseError) {
     lines.push(

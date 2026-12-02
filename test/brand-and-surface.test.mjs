@@ -69,7 +69,8 @@ test('package.json has 0 runtime dependencies and clean ESM surface', () => {
   assert.ok(Array.isArray(pkg.files) && pkg.files.includes('hooks/*.mjs'));
   assert.ok(pkg.files.includes('.claude-plugin/'));
   assert.ok(pkg.files.includes('commands/'));
-  assert.ok(pkg.files.includes('scripts/'));
+  assert.equal(pkg.files.includes('scripts/'), false);
+  assert.ok(pkg.files.includes('scripts/burnoff-statusline.mjs'));
   assert.ok(pkg.files.includes('.github/workflows/burnoff-startup-lint.yml'));
   assert.ok(pkg.files.includes('docs/CLAUDE_CODE_PLUGIN.md'));
   assert.ok(pkg.files.includes('docs/DESIGN_PARTNER_INTAKE.md'));

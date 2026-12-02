@@ -144,12 +144,14 @@ function scanAntigravityMcpToolAndManifest({
   acpStdioDetected,
   activeServersMap,
   acpManifestMaxBytes,
-  cmdSources
+  cmdSources,
+  introspectedMcp = null
 }) {
   const agMcpFiles = isRepoOnly ? [paths.projectMcpJson] : [paths.projectMcpJson, paths.userMcpJson];
   const mcpToolViolations = scanMcpToolNameLengthViolations({
     homeDir: paths.homeDir,
     workspacePath: paths.cwd,
+    observedToolNames: Array.isArray(introspectedMcp?.observedToolNames) ? introspectedMcp.observedToolNames : [],
     manifestDirs,
     repoOnly: isRepoOnly,
     includeClaudeDefaults: false,
@@ -164,6 +166,9 @@ function scanAntigravityMcpToolAndManifest({
     homeDir: paths.homeDir,
     workspacePath: paths.cwd,
     manifestDirs,
+    runtimeListChangedServers: Array.isArray(introspectedMcp?.listChangedServers)
+      ? introspectedMcp.listChangedServers
+      : [],
     repoOnly: isRepoOnly,
     includeClaudeDefaults: false,
     extraMcpFiles: agMcpFiles
@@ -220,7 +225,8 @@ export function evaluateAntigravityMcpAndAcp({
   env,
   isRepoOnly,
   manifestDirs,
-  acpManifestMaxBytes
+  acpManifestMaxBytes,
+  introspectedMcp = null
 }) {
   const { uniqueServers, activeServersMap, hasExplicitEagerServer } = scanAntigravityMcpServers(userMcp, projectMcp);
   const cmdSources = collectAntigravityCommandSources({
@@ -237,7 +243,20 @@ export function evaluateAntigravityMcpAndAcp({
   );
 
   const eagerGateActive = hasExplicitEagerServer || (acpStdioDetected && uniqueServers.length > 0);
-  const mcpTaxTokens = eagerGateActive ? uniqueServers.length * DEFAULT_MCP_INSTRUCTIONS_TOKENS_PER_SERVER : 0;
+  const introspectedByServer = introspectedMcp?.byServer || {};
+  let mcpTaxTokens = 0;
+  let allMeasured = uniqueServers.length > 0;
+  if (eagerGateActive) {
+    for (const srvName of uniqueServers) {
+      const m = introspectedByServer[srvName];
+      if (m?.ok && Number(m.schemaTokens) > 0) {
+        mcpTaxTokens += Number(m.schemaTokens);
+      } else {
+        allMeasured = false;
+        mcpTaxTokens += DEFAULT_MCP_INSTRUCTIONS_TOKENS_PER_SERVER;
+      }
+    }
+  }
   const mcpStatus = eagerGateActive && uniqueServers.length >= SUBAGENT_MCP_MIN_SERVERS ? 'warn' : 'pass';
   const mcpCheck = {
     status: mcpStatus,
@@ -246,7 +265,7 @@ export function evaluateAntigravityMcpAndAcp({
     acpStdioDetected,
     configuredServerNames: uniqueServers,
     startupTaxTokensPerTurn: mcpTaxTokens,
-    isEstimated: true,
+    isEstimated: !allMeasured,
     summaryLine: eagerGateActive
       ? `Antigravity MCP servers active: ${uniqueServers.length} (~${mcpTaxTokens} est. tok/turn)`
       : `Antigravity MCP servers active: ${uniqueServers.length} (lazy IDE loading active; 0 eager Turn-0 tok/turn)`
@@ -267,7 +286,8 @@ export function evaluateAntigravityMcpAndAcp({
     acpStdioDetected,
     activeServersMap,
     acpManifestMaxBytes,
-    cmdSources
+    cmdSources,
+    introspectedMcp
   });
   return { mcpStatus, mcpTaxTokens, mcpCheck, mcpProxyAndMetaTool, ...toolAndManifest };
 }

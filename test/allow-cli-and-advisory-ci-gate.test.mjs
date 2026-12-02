@@ -44,7 +44,7 @@ test('Phase 4 Step 1: unified burnoff allow manages scoped, --ttl, direct exec, 
     const outGrant = makeCaptureStream();
     const errGrant = makeCaptureStream();
     assert.equal(
-      await runCli(['allow', 'DET-03', '--scope', 'deploy.yml', '--cwd', ws, '--home', homeDir, '--json'], {
+      await runCli(['allow', 'DET-09', '--scope', 'deploy.yml', '--cwd', ws, '--home', homeDir, '--json'], {
         stdout: outGrant.stream,
         stderr: errGrant.stream
       }),
@@ -53,7 +53,7 @@ test('Phase 4 Step 1: unified burnoff allow manages scoped, --ttl, direct exec, 
     );
     const grantPayload = JSON.parse(outGrant.read());
     assert.equal(grantPayload.ok, true);
-    assert.equal(grantPayload.grant.detectorId, 'DET-03');
+    assert.equal(grantPayload.grant.detectorId, 'DET-09');
     assert.equal(grantPayload.grant.scope, 'deploy.yml');
     assert.equal(grantPayload.grant.remaining, 1);
 
@@ -120,7 +120,7 @@ test('Phase 4 Step 1: unified burnoff allow manages scoped, --ttl, direct exec, 
         tool_name: 'Bash',
         tool_input: { command: 'git push --force origin main' }
       },
-      { cwd: ws, homeDir }
+      { cwd: ws, homeDir, safetyGuards: 'on' }
     );
     assert.equal(ring0Shell.exitCode, 2);
     assert.equal(ring0Shell.verdict.detectorId, 'DET-01');
@@ -132,7 +132,7 @@ test('Phase 4 Step 1: unified burnoff allow manages scoped, --ttl, direct exec, 
         tool_name: 'Read',
         tool_input: { file_path: path.join(ws, '.env') }
       },
-      { cwd: ws, homeDir }
+      { cwd: ws, homeDir, safetyGuards: 'on' }
     );
     assert.equal(ring0Env.exitCode, 2);
     assert.equal(ring0Env.verdict.detectorId, 'DET-02');
@@ -173,7 +173,7 @@ test('Phase 4 Step 1: unified burnoff allow manages scoped, --ttl, direct exec, 
     // 4. Legacy aliases (allow-once, snooze --ttl 15m, bypass) remain functional
     const outAliasOnce = makeCaptureStream();
     assert.equal(
-      await runCli(['allow-once', 'DET-03', '--cwd', ws, '--home', homeDir, '--json'], {
+      await runCli(['allow-once', 'DET-09', '--cwd', ws, '--home', homeDir, '--json'], {
         stdout: outAliasOnce.stream,
         stderr: makeCaptureStream().stream
       }),

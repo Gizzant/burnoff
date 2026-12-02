@@ -234,30 +234,3 @@ test('gemini-2.5-pro uses the documented 2,048-token cache minimum; 3.x stays at
   const res31 = attributeUncachedTokens(series('gemini-3-1-pro', 'g31'));
   assert.equal(res31.subThresholdSummary.calls, 4);
 });
-
-// ============================================================================
-// Rule ID uniqueness: BO-SEC-09 self-transcript advisory
-// ============================================================================
-
-test('self-transcript read advisory is BO-SEC-09 and never reuses BO-SEC-08', () => {
-  const tmp = makeTmpDir();
-  try {
-    const res = runPreToolUseHook(
-      {
-        hook_event_name: 'PreToolUse',
-        tool_name: 'Read',
-        tool_input: { file_path: '/Users/dev/.claude/projects/my-repo/abc.jsonl' },
-        cwd: tmp
-      },
-      { cwd: tmp, persistState: false, recordLedger: false }
-    );
-    assert.equal(res.exitCode, 0);
-    assert.match(res.stdout, /BO-SEC-09 Self-Transcript Read Advisory/);
-    assert.equal(/BO-SEC-08/.test(res.stdout), false);
-
-    const src = fs.readFileSync(path.resolve('src/guards/pre-tool-engine.mjs'), 'utf8');
-    assert.equal(src.includes('BO-SEC-08'), false);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});

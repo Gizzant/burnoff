@@ -49,16 +49,23 @@ const BOOLEAN_FLAGS = new Set([
   'no-block',
   'exclude-upstream-bugs',
   'format-report',
+  'http',
+  'introspect-mcp',
+  'fix',
+  'diff',
+  'no-cache',
   'help',
   'version'
 ]);
 
-const PARSE_ARGS_OPTIONS = Object.fromEntries(
-  Array.from(BOOLEAN_FLAGS, (name) => {
-    if (name === 'help') return [name, { type: 'boolean', short: 'h' }];
-    if (name === 'version') return [name, { type: 'boolean', short: 'v' }];
-    return [name, { type: 'boolean' }];
-  })
+const PARSE_ARGS_OPTIONS = /** @type {import('node:util').ParseArgsOptionsConfig} */ (
+  Object.fromEntries(
+    Array.from(BOOLEAN_FLAGS, (name) => {
+      if (name === 'help') return [name, { type: 'boolean', short: 'h' }];
+      if (name === 'version') return [name, { type: 'boolean', short: 'v' }];
+      return [name, { type: 'boolean' }];
+    })
+  )
 );
 
 function parseCliArgs(argv = []) {
@@ -75,7 +82,7 @@ function parseCliArgs(argv = []) {
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     if (tok.kind === 'option-terminator') {
-      const trailing = tokens.slice(i + 1).map((t) => String(t.value ?? t.rawName ?? ''));
+      const trailing = /** @type {any[]} */ (tokens.slice(i + 1)).map((t) => String(t.value ?? t.rawName ?? ''));
       positionals.push(...trailing);
       flags.__rest = trailing;
       break;
@@ -121,11 +128,11 @@ function formatHelp() {
     '',
     'Commands:',
     '  preview [--days 7] [--client auto|claude|antigravity|both] [--json]  3s read-only preview receipt (default)',
-    '  init [--client claude|antigravity|both|auto] [--preset core|all] [--global] [--force] [--no-statusline] [--dry-run] [--cwd <dir>]  Install Burnoff hooks & statusline',
+    '  init [--client claude|antigravity|both|auto] [--preset core|all] [--safety] [--max-session-usd <N>] [--max-session-tokens <N>] [--max-daily-usd <N>] [--max-daily-tokens <N>] [--global] [--force] [--no-statusline] [--dry-run] [--cwd <dir>]  Install Burnoff hooks & statusline',
     '  uninstall [--client claude|antigravity|both|auto] [--global] [--dry-run] [--cwd <dir>]  Remove Burnoff hooks',
     '  doctor [--gc] [--format-report] [--json]   Run diagnostics or emit value-stripped format-drift report',
-    '  audit [--startup [--ci] [--strict] [--github-annotations]] [--client auto|claude|antigravity|both] [--session <file>] [--otel <path>] [--json]  Audit transcripts or Turn-0 config',
-    '  replay <transcript> [--preset core|all] [--json]  Replay a recorded session offline and verify cache forensics',
+    '  audit [--startup [--ci] [--strict] [--github-annotations] [--introspect-mcp] [--fix] [--diff] [--dry-run] [--claude-version <semver>]] [--client auto|claude|antigravity|both] [--session <file>] [--otel <path>] [--json]  Audit transcripts or Turn-0 config',
+    '  replay <transcript> [--preset core|all] [--corpus-export <dir>] [--limit 20] [--json]  Replay a recorded session offline and verify cache forensics',
     '  evidence export [--days 30] [--out <file>] [--json]  Export anonymized fire/override/clamp evidence locally',
     '  probe-usage [--samples 3] [--interval-sec 90] [--json]  Opt-in Antigravity /usage 5h quota sampler for A/B checks',
     '  pause [15m|1h|status|off] [--client claude|antigravity|both|auto] [--json]  Soft-pause ask gates & read clamps (safety backstop stays active)',
@@ -155,7 +162,14 @@ async function handleInit(flags, io) {
     force: Boolean(flags.force),
     noStatusline: Boolean(flags['no-statusline']),
     dryRun: Boolean(flags['dry-run']),
-    preset: typeof flags.preset === 'string' ? flags.preset : 'core'
+    preset: typeof flags.preset === 'string' ? flags.preset : 'core',
+    ...(typeof flags.transport === 'string' ? { transport: flags.transport } : {}),
+    ...(flags['http-port'] !== undefined ? { httpPort: Number(flags['http-port']) } : {}),
+    ...(flags.safety !== undefined ? { safety: flags.safety === true ? 'on' : String(flags.safety) } : {}),
+    ...(flags['max-session-usd'] !== undefined ? { maxSessionUsd: Number(flags['max-session-usd']) } : {}),
+    ...(flags['max-session-tokens'] !== undefined ? { maxSessionTokens: Number(flags['max-session-tokens']) } : {}),
+    ...(flags['max-daily-usd'] !== undefined ? { maxDailyUsd: Number(flags['max-daily-usd']) } : {}),
+    ...(flags['max-daily-tokens'] !== undefined ? { maxDailyTokens: Number(flags['max-daily-tokens']) } : {})
   });
   if (!res.ok) {
     if (flags.json) {
@@ -175,6 +189,9 @@ async function handleInit(flags, io) {
     }
     io.stdout.write(
       `Burnoff hooks ${res.dryRun ? '[DRY RUN] ' : ''}installed in ${targets.join(' and ')}\n` +
+        (res.transport === 'http' && res.httpPort
+          ? `  transport: http (http://127.0.0.1:${res.httpPort}, PreToolUse onFailure=block)\n`
+          : '') +
         (Array.isArray(res.backups) && res.backups.length > 0
           ? res.backups.map((b) => `  backup: ${b}\n`).join('')
           : '') +
@@ -190,6 +207,7 @@ async function handleInit(flags, io) {
 
 async function handleUninstall(flags, io) {
   const { uninstallBurnoff } = await import('../src/cli/init.mjs');
+  /** @type {any} */
   const res = uninstallBurnoff({
     cwd: flags.cwd || process.cwd(),
     homeDir: flags.home || undefined,
@@ -250,18 +268,46 @@ async function handleDoctor(flags, io) {
 async function handleAudit(flags, io) {
   const clientOpt = typeof flags.client === 'string' ? flags.client : 'auto';
   if (flags.startup) {
-    const { runStartupAudit, formatStartupAuditReport, evaluateStartupAuditCi } =
-      await import('../src/cli/startup-audit.mjs');
+    const {
+      runStartupAuditAsync,
+      formatStartupAuditReport,
+      evaluateStartupAuditCi,
+      planStartupAuditFixes,
+      applyStartupAuditFixes,
+      formatStartupAuditFixReport
+    } = await import('../src/cli/startup-audit.mjs');
     const cwd = flags.cwd || process.cwd();
     const isCi = Boolean(flags.ci);
-    const report = runStartupAudit({
+    const report = await runStartupAuditAsync({
       cwd,
       homeDir: flags.home || undefined,
       days: flags.days ? Number(flags.days) : 7,
       client: clientOpt,
       ci: isCi,
-      repoOnly: isCi
+      repoOnly: isCi,
+      introspectMcp: Boolean(flags['introspect-mcp']),
+      noIntrospectCache: Boolean(flags['no-cache']),
+      claudeCodeVersion: typeof flags['claude-version'] === 'string' ? flags['claude-version'] : null,
+      stderrStream: io.stderr
     });
+    if (!report?.ok) {
+      if (flags.json) {
+        writeOut(JSON.stringify(report, null, 2) + '\n', flags.out, io.stdout);
+      } else {
+        io.stderr.write(`Burnoff startup audit error: ${report?.error || 'failed'}\n`);
+      }
+      return 1;
+    }
+
+    let autoFixSection = '';
+    if (flags.fix || flags.diff) {
+      const fixPlan = planStartupAuditFixes(report, { cwd });
+      const applyChanges = Boolean(flags.fix) && !flags['dry-run'] && !flags.diff;
+      const applyResult = applyStartupAuditFixes(fixPlan, { dryRun: !applyChanges });
+      report.autoFix = { plan: fixPlan, applyResult };
+      autoFixSection = '\n' + formatStartupAuditFixReport(fixPlan, applyResult);
+    }
+
     if (isCi) {
       const ciResult = evaluateStartupAuditCi(report, {
         strict: Boolean(flags.strict),
@@ -275,11 +321,13 @@ async function handleAudit(flags, io) {
       }
       const text = flags.json
         ? JSON.stringify(report, null, 2) + '\n'
-        : `${formatStartupAuditReport(report)}CI Verdict: ${ciResult.verdict} (errors=${ciResult.errorCount}, warnings=${ciResult.warnCount}, strict=${ciResult.strict})\n`;
+        : `${formatStartupAuditReport(report)}${autoFixSection}CI Verdict: ${ciResult.verdict} (errors=${ciResult.errorCount}, warnings=${ciResult.warnCount}, strict=${ciResult.strict})\n`;
       writeOut(text, flags.out, io.stdout);
       return ciResult.exitCode;
     }
-    const text = flags.json ? JSON.stringify(report, null, 2) + '\n' : formatStartupAuditReport(report);
+    const text = flags.json
+      ? JSON.stringify(report, null, 2) + '\n'
+      : `${formatStartupAuditReport(report)}${autoFixSection}`;
     writeOut(text, flags.out, io.stdout);
     return 0;
   }
@@ -542,7 +590,16 @@ async function handleDaemon(positionals, flags, io) {
   const cwd = path.resolve(flags.cwd || process.cwd());
   const homeDir = typeof flags.home === 'string' && flags.home.trim() ? flags.home.trim() : undefined;
   const { sendDaemonRpc, resolveFastIpcPipePath } = await import('../src/ipc/fast-client.mjs');
+  const { deriveDefaultHttpPort, probeHttpDaemonHealth, readInstallHttpToken } =
+    await import('../src/ipc/http-server.mjs');
   const ipcPath = resolveFastIpcPipePath({ cwd, homeDir, ipcPath: flags.ipc });
+  const wantHttp = Boolean(flags.http);
+  const rawPort = flags['http-port'] !== undefined ? Number(flags['http-port']) : undefined;
+  const httpPort = wantHttp
+    ? Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535
+      ? rawPort
+      : deriveDefaultHttpPort(cwd)
+    : undefined;
 
   if (sub === 'status') {
     const ping = await sendDaemonRpc('daemon.ping', {}, { cwd, homeDir, ipcPath, requestTimeoutMs: 250 });
@@ -552,9 +609,10 @@ async function handleDaemon(positionals, flags, io) {
     } else {
       const idleLabel =
         Number(statusObj.idleTimeoutMs) > 0 ? `, idleTtl=${Math.round(Number(statusObj.idleTimeoutMs) / 60000)}m` : '';
+      const httpLabel = statusObj.httpPort ? `, http=127.0.0.1:${statusObj.httpPort}` : '';
       io.stdout.write(
         statusObj.running
-          ? `Burnoff daemon running (pid=${statusObj.pid}, ipc=${statusObj.ipcPath}, requests=${statusObj.requestCount}${idleLabel})\n`
+          ? `Burnoff daemon running (pid=${statusObj.pid}, ipc=${statusObj.ipcPath}, requests=${statusObj.requestCount}${idleLabel}${httpLabel})\n`
           : `Burnoff daemon stopped (ipc=${ipcPath})\n`
       );
     }
@@ -573,11 +631,24 @@ async function handleDaemon(positionals, flags, io) {
     return 0;
   }
 
-  if (sub === 'start') {
+  if (sub === 'start' || sub === 'ensure') {
     const existing = await sendDaemonRpc('daemon.ping', {}, { cwd, homeDir, ipcPath, requestTimeoutMs: 150 });
     if (existing?.pong) {
-      io.stdout.write(`Burnoff daemon already running (pid=${existing.pid}, ipc=${existing.ipcPath})\n`);
-      return 0;
+      const httpMatches =
+        !wantHttp || (existing.httpPort && (rawPort === undefined || Number(existing.httpPort) === Number(httpPort)));
+      if (httpMatches || sub === 'start') {
+        if (flags.json) {
+          io.stdout.write(JSON.stringify({ ok: true, alreadyRunning: true, ...existing }, null, 2) + '\n');
+        } else {
+          const httpSuffix = existing.httpPort ? `, http=127.0.0.1:${existing.httpPort}` : '';
+          io.stdout.write(
+            `Burnoff daemon already running (pid=${existing.pid}, ipc=${existing.ipcPath}${httpSuffix})\n`
+          );
+        }
+        return 0;
+      }
+      await sendDaemonRpc('daemon.stop', {}, { cwd, homeDir, ipcPath, requestTimeoutMs: 500 });
+      await new Promise((r) => setTimeout(r, 120));
     }
 
     const idleTimeoutMs =
@@ -591,15 +662,26 @@ async function handleDaemon(positionals, flags, io) {
         cwd,
         homeDir,
         ipcPath,
+        writeMarker: true,
+        requireAuthToken: true,
+        http: wantHttp,
+        ...(httpPort !== undefined ? { httpPort } : {}),
         ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {})
       });
       await daemon.listen();
-      io.stdout.write(`Burnoff daemon listening on ${daemon.ipcPath} (pid=${process.pid})\n`);
-      await new Promise((resolve) => {
-        const stop = () => daemon.close().finally(resolve);
-        process.once('SIGINT', stop);
-        process.once('SIGTERM', stop);
-      });
+      const httpSuffix = daemon.httpServer?.boundPort ? `, http=127.0.0.1:${daemon.httpServer.boundPort}` : '';
+      io.stdout.write(`Burnoff daemon listening on ${daemon.ipcPath}${httpSuffix} (pid=${process.pid})\n`);
+      const onSig = () => {
+        daemon.close().catch(() => {});
+      };
+      process.once('SIGINT', onSig);
+      process.once('SIGTERM', onSig);
+      try {
+        await daemon.waitForClose();
+      } finally {
+        process.off('SIGINT', onSig);
+        process.off('SIGTERM', onSig);
+      }
       return 0;
     }
 
@@ -607,6 +689,7 @@ async function handleDaemon(positionals, flags, io) {
     const spawnArgs = [cliEntry, 'daemon', 'start', '--foreground', '--cwd', cwd, '--ipc', ipcPath];
     if (homeDir) spawnArgs.push('--home', homeDir);
     if (idleTimeoutMs !== undefined) spawnArgs.push('--idle-ms', String(idleTimeoutMs));
+    if (wantHttp) spawnArgs.push('--http', '--http-port', String(httpPort));
     const child = spawn(process.execPath, spawnArgs, {
       cwd,
       detached: true,
@@ -615,15 +698,34 @@ async function handleDaemon(positionals, flags, io) {
     });
     child.unref();
     let readyPing = null;
-    for (let attempt = 0; attempt < 16; attempt += 1) {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
       readyPing = await sendDaemonRpc('daemon.ping', {}, { cwd, homeDir, ipcPath, requestTimeoutMs: 100 });
       if (readyPing?.pong) break;
-      await new Promise((r) => setTimeout(r, 50));
+      await new Promise((r) => setTimeout(r, 75));
     }
-    io.stdout.write(
-      `Burnoff daemon started (pid=${readyPing?.pid || child.pid}, ipc=${ipcPath}, ready=${Boolean(readyPing?.pong)})\n`
-    );
-    return 0;
+    let httpHealthy = !wantHttp;
+    if (wantHttp && readyPing?.httpPort) {
+      const token = readInstallHttpToken({ cwd, homeDir });
+      const h = await probeHttpDaemonHealth({ port: readyPing.httpPort, authToken: token, timeoutMs: 250 });
+      httpHealthy = Boolean(h?.ok);
+    }
+    const payload = {
+      ok: Boolean(readyPing?.pong) && httpHealthy,
+      pid: readyPing?.pid || child.pid,
+      ipcPath,
+      ready: Boolean(readyPing?.pong),
+      httpPort: readyPing?.httpPort || null,
+      httpHealthy
+    };
+    if (flags.json) {
+      io.stdout.write(JSON.stringify(payload, null, 2) + '\n');
+    } else {
+      const httpSuffix = payload.httpPort ? `, http=127.0.0.1:${payload.httpPort}` : '';
+      io.stdout.write(
+        `Burnoff daemon started (pid=${payload.pid}, ipc=${ipcPath}${httpSuffix}, ready=${payload.ready})\n`
+      );
+    }
+    return payload.ok || sub === 'start' ? 0 : 1;
   }
 
   io.stderr.write(`Unknown daemon subcommand: ${sub}\n`);
@@ -633,9 +735,11 @@ async function handleDaemon(positionals, flags, io) {
 function runDirectBypassCommand(cmd, cmdArgs, cwd, io) {
   const noticePrefix = cmd === 'bypass' ? '[Burnoff bypass]' : '[Burnoff allow]';
   io.stderr.write(`${noticePrefix} Running directly outside hook read clamps: ${cmdArgs.join(' ')}\n`);
+  /** @type {import('node:child_process').SpawnSyncOptionsWithStringEncoding} */
   const spawnOpts = { cwd, encoding: 'utf8', windowsHide: true };
   let run = spawnSync(cmdArgs[0], cmdArgs.slice(1), spawnOpts);
-  if (run.error && process.platform === 'win32' && (run.error.code === 'ENOENT' || run.error.code === 'EINVAL')) {
+  const errCode = /** @type {any} */ (run.error)?.code;
+  if (run.error && process.platform === 'win32' && (errCode === 'ENOENT' || errCode === 'EINVAL')) {
     const comSpec = process.env.ComSpec || 'cmd.exe';
     run = spawnSync(comSpec, ['/d', '/s', '/c', ...cmdArgs], spawnOpts);
   }
@@ -786,7 +890,7 @@ async function handleAllow(cmd, positionals, flags, io) {
   const detectorId = normalizeSnoozeDetectorId(rawDetArg === undefined ? '*' : rawDetArg);
   if (!detectorId) {
     io.stderr.write(
-      `Invalid detector ID "${rawDetArg}". Expected DET-01..DET-04, DET-07..DET-10, DET-17, DET-20, all, or *.\n`
+      `Invalid detector ID "${rawDetArg}". Expected DET-01, DET-02, DET-04, DET-07, DET-09, DET-10, DET-20, all, or *.\n`
     );
     return 1;
   }
@@ -888,7 +992,7 @@ async function handlePause(positionals, flags, io) {
   }
 
   const durationInput = rawArg || (flags.minutes !== undefined ? Number(flags.minutes) : '15m');
-  const durationMs = parseDurationMs(durationInput);
+  const durationMs = parseDurationMs(String(durationInput));
   if (!durationMs) {
     io.stderr.write(
       `Invalid pause argument "${positionals[1]}". Expected duration (e.g. 15m, 1h), "status", or "off".\n`
@@ -988,11 +1092,34 @@ async function handleProbeUsage(flags, io) {
 }
 
 async function handleReplay(positionals, flags, io) {
-  const { replayTranscriptSession, formatReplayReport } = await import('../src/cli/replay.mjs');
+  const { replayTranscriptSession, exportReplayCorpusMetrics, formatReplayReport } =
+    await import('../src/cli/replay.mjs');
+  const preset = typeof flags.preset === 'string' ? flags.preset : 'core';
+
+  if (flags['corpus-export']) {
+    const res = exportReplayCorpusMetrics({
+      outDir: typeof flags['corpus-export'] === 'string' ? flags['corpus-export'] : '',
+      transcriptPaths: positionals.slice(1),
+      client: typeof flags.client === 'string' ? flags.client : 'auto',
+      limit: flags.limit !== undefined ? Number(flags.limit) : 20,
+      preset,
+      homeDir: typeof flags.home === 'string' ? flags.home : undefined
+    });
+    if (!res.ok) {
+      io.stderr.write(`Burnoff replay error: ${res.error || 'corpus export failed'}\n`);
+      return 1;
+    }
+    const text = flags.json
+      ? JSON.stringify(res.summary, null, 2) + '\n'
+      : `Exported ${res.sessionCount} anonymized session metrics to ${res.outDir}\n`;
+    writeOut(text, flags.out, io.stdout);
+    return 0;
+  }
+
   const transcriptPath = positionals[1];
   const report = replayTranscriptSession(transcriptPath, {
     cwd: flags.cwd || undefined,
-    preset: typeof flags.preset === 'string' ? flags.preset : 'core'
+    preset
   });
   if (!report.ok) {
     io.stderr.write(`Burnoff replay error: ${report.error || 'failed'}\n`);

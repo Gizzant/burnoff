@@ -12,7 +12,16 @@ import { ESLint } from 'eslint';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const BASELINE_PATH = path.join(REPO_ROOT, 'lint-baseline.json');
-const TARGETS = ['src', 'bin', 'hooks', 'scripts', 'test', 'packages/burnoff-proxy'];
+const TARGETS = [
+  'src',
+  'bin',
+  'hooks',
+  'scripts',
+  'test',
+  'packages/burnoff-usage-fetch/src',
+  'packages/burnoff-usage-fetch/bin',
+  'packages/burnoff-usage-fetch/test'
+];
 
 function summarizeResults(results) {
   const fatalErrors = [];

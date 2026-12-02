@@ -1,5 +1,6 @@
 {
   "name": "burnoff-ide",
+  "private": true,
   "displayName": "Burnoff — Agent Quota & Guardrail HUD",
   "description": "Live quota runway, prompt-cache health, active DET-* circuit breakers, and one-click Pause/Snooze for Google Antigravity & VS Code. 100% local, MIT, zero telemetry.",
   "version": "0.1.0",

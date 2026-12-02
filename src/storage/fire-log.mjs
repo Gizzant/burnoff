@@ -113,23 +113,14 @@ const SUBTYPE_OP_CLASS = Object.freeze({
 });
 
 const RULE_OP_CLASS = Object.freeze({
-  'DET-03': 'protected-edit',
   'DET-04': 'loop-repeat',
   'DET-05': 'subagent-fanout',
   'DET-06': 'flood-read',
   'DET-07': 'unbounded-shell',
-  'DET-08': 'test-integrity',
   'DET-09': 'edit-thrash',
   'DET-10': 'full-rewrite',
   'DET-20': 'scope-lock',
-  'BO-CMD-01': 'command-refilter',
-  'BO-EXIT-01': 'masked-exit',
-  'BO-POL-01': 'sleep-poll',
-  'BO-TTL-04': 'cache-ttl',
-  'BO-TTL-05': 'cache-ttl',
-  'BO-MOD-01': 'model-switch',
-  'BO-MOD-02': 'model-switch',
-  'BO-SEC-09': 'protected-read'
+  'BO-MOD-02': 'model-switch'
 });
 
 const DELETE_COMMAND_RE =
@@ -148,6 +139,9 @@ const RULE_ID_ANY_RE = /\b(BO-[A-Z]+-\d+|DET-\d+)\b/i;
 export function getFireLogPath(cwd = process.cwd(), options = {}) {
   if (typeof options.fireLogPath === 'string' && options.fireLogPath.trim()) {
     return path.resolve(options.fireLogPath.trim());
+  }
+  if (typeof options.stateDir === 'string' && options.stateDir.trim()) {
+    return path.join(path.resolve(options.stateDir.trim()), FIRE_LOG_FILENAME);
   }
   const baseCwd = cwd ? path.resolve(String(cwd)) : process.cwd();
   return path.join(getWorkspaceStateDir(baseCwd, options.homeDir || null), FIRE_LOG_FILENAME);
@@ -215,13 +209,12 @@ function redactAndCap(text, maxChars = FIRE_LOG_MAX_TARGET_CHARS) {
     .replace(/\s+/g, ' ')
     .trim();
   if (!collapsed) return '';
-  const sliced = collapsed.slice(0, maxChars);
-  let scrubbed = sliced;
+  let scrubbed;
   try {
-    scrubbed = redactSecretsPure(sliced).sanitized;
+    scrubbed = redactSecretsPure(collapsed).sanitized;
   } catch (err) {
     noteSuppressed('fire-log:redactTarget', err);
-    scrubbed = sliced;
+    scrubbed = collapsed;
   }
   return String(scrubbed || '').slice(0, maxChars);
 }
@@ -437,7 +430,7 @@ export function appendFireLogEntry(entry = {}, options = {}) {
       ruleId: String(entry.ruleId),
       action: String(entry.action),
       tool: String(entry.tool || ''),
-      target: String(entry.target || '').slice(0, FIRE_LOG_MAX_TARGET_CHARS),
+      target: redactAndCap(entry.target || '', FIRE_LOG_MAX_TARGET_CHARS),
       opClass: String(entry.opClass || 'unknown')
     };
 

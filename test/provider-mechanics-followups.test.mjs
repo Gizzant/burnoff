@@ -453,39 +453,6 @@ test('Item 4: model-aware effort guidance and effort payload normalization', () 
 
   const dir = makeTmpDir('burnoff-effort-verify-');
   try {
-    const runThreeTrivial = (session, model, env = {}) => {
-      let last = null;
-      for (let i = 1; i <= 3; i += 1) {
-        const f = path.join(dir, `${session}-${i}.ts`);
-        fs.writeFileSync(f, `export const x${i} = 1;\n`);
-        last = runPreToolUseHook(
-          {
-            session_id: session,
-            cwd: dir,
-            model,
-            effort: { level: 'max' },
-            tool_name: 'Edit',
-            tool_input: { file_path: f, old_string: `x${i} = 1`, new_string: `x${i} = 2` }
-          },
-          { cwd: dir, homeDir: dir, env }
-        );
-      }
-      return String(last?.verdict?.reason || '');
-    };
-
-    const opus55Reason = runThreeTrivial('e-55', 'claude-opus-5-5', {});
-    assert.ok(opus55Reason.includes('/effort low'), opus55Reason);
-
-    const opus46Reason = runThreeTrivial('e-46', 'claude-opus-4-6', {});
-    assert.ok(opus46Reason.includes('invalidates the prompt cache'), opus46Reason);
-    assert.ok(opus46Reason.includes('lower effort at your next fresh session'), opus46Reason);
-
-    const opus55NoBetaReason = runThreeTrivial('e-55-nb', 'claude-opus-5-5', {
-      CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1'
-    });
-    assert.ok(opus55NoBetaReason.includes('invalidates the prompt cache'), opus55NoBetaReason);
-    assert.equal(opus55NoBetaReason.includes('/effort low'), false, opus55NoBetaReason);
-
     // BO-THK-01 check for CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1
     const thkNoBeta = runUserPromptSubmitHook(
       {

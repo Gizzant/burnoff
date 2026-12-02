@@ -4,9 +4,10 @@
  * session spend, cache efficiency, top cost driver, Burnoff guard savings, and CI status.
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
-import { getHomeDir } from '../config/paths.mjs';
 import { auditClaudeSessions } from '../cli/audit.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { getSavedQuotaReceiptSummary } from '../storage/ledger.mjs';
 import { loadCiBudgetPolicy } from './ci-gate.mjs';
 
@@ -78,6 +79,23 @@ export function buildTeamDigest(options = {}) {
   const avoidedTokens = Number(ledgerSummary.burnoffAvoidedWriteTokens ?? ledgerSummary.avoidedWriteTokens ?? 0);
   const interventions = Number(ledgerSummary.buckets?.avoidedWrites?.count ?? ledgerSummary.entryCount ?? 0);
 
+  let resolvedProviderUsage =
+    options.providerUsage && typeof options.providerUsage === 'object' ? options.providerUsage : null;
+  if (!resolvedProviderUsage && typeof options.providerUsagePath === 'string' && options.providerUsagePath.trim()) {
+    try {
+      const absUsage = path.resolve(options.providerUsagePath.trim());
+      if (fs.existsSync(absUsage)) {
+        resolvedProviderUsage = JSON.parse(fs.readFileSync(absUsage, 'utf8'));
+      }
+    } catch (err) {
+      noteSuppressed('ci:team_digest_provider_usage', err);
+    }
+  }
+  const providerVerifiedUsd = Number.isFinite(Number(resolvedProviderUsage?.totalCostUsd))
+    ? Number(Number(resolvedProviderUsage.totalCostUsd).toFixed(4))
+    : null;
+  const providerSource = typeof resolvedProviderUsage?.provider === 'string' ? resolvedProviderUsage.provider : null;
+
   return {
     ok: true,
     days,
@@ -92,7 +110,9 @@ export function buildTeamDigest(options = {}) {
       avoidedTokens,
       interventions,
       ring0Violations,
-      maxPrCostUsd: policy.maxPrCostUsd
+      maxPrCostUsd: policy.maxPrCostUsd,
+      ...(providerVerifiedUsd !== null ? { providerVerifiedUsd } : {}),
+      ...(providerSource ? { providerSource } : {})
     },
     topDriver: topDriver || { label: 'none', spendUsd: 0, tokens: 0 }
   };

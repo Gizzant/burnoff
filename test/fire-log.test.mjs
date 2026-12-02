@@ -262,7 +262,7 @@ test('fireLog fails open on unwritable paths and respects fireLog: "off"', async
       tool_name: 'Bash',
       tool_input: { command: 'rm -rf /' }
     }),
-    hookOptions: { homeDir, fireLogPath: badPath, recordLedger: false },
+    hookOptions: { homeDir, fireLogPath: badPath, recordLedger: false, safetyGuards: 'on' },
     ioOverride: ioBad
   });
   assert.equal(outBad.exitCode, 2, 'DET-01 block must succeed even when fire log write fails');
@@ -312,6 +312,8 @@ test('PreToolUse, PostToolUse, and PermissionDenied hooks record fires and ignor
   assert.equal(readFireLogEntries(wsDir, { homeDir }).length, 0);
 
   // PreToolUse block (DET-01).
+  const bigLog = path.join(wsDir, 'server.log');
+  fs.writeFileSync(bigLog, 'INFO line\n'.repeat(2500), 'utf8');
   const blockIo = makeIoCapture();
   await executePreToolUseCli({
     readPayload: async () => ({
@@ -321,43 +323,42 @@ test('PreToolUse, PostToolUse, and PermissionDenied hooks record fires and ignor
       tool_name: 'Bash',
       tool_input: { command: 'rm -rf src' }
     }),
-    hookOptions: { homeDir, recordLedger: false },
+    hookOptions: { homeDir, recordLedger: false, safetyGuards: 'on' },
     ioOverride: blockIo.ioOverride
   });
   assert.equal(blockIo.out.exitCode, 2);
 
-  // PreToolUse ask (DET-03 on package-lock.json).
+  // PreToolUse ask (DET-07 oversized stdout cat).
   const askIo = makeIoCapture();
   await executePreToolUseCli({
     readPayload: async () => ({
       hook_event_name: 'PreToolUse',
       session_id: 's-hooks',
       cwd: wsDir,
-      tool_name: 'Edit',
-      tool_input: { file_path: path.join(wsDir, 'package-lock.json'), old_string: 'a', new_string: 'b' }
+      tool_name: 'Bash',
+      tool_input: { command: `cat ${bigLog}` }
     }),
     hookOptions: { homeDir, recordLedger: false },
     ioOverride: askIo.ioOverride
   });
   assert.equal(askIo.out.exitCode, 0);
 
-  // PostToolUse advisory (BO-FMT-01 mixed indentation on Edit).
-  const mixedFile = path.join(wsDir, 'mixed.js');
-  fs.writeFileSync(mixedFile, '\tconst a = 1;\n  const b = 2;\n', 'utf8');
-  const postIo = makeIoCapture();
-  await executePostToolUseCli({
+  // PreToolUse advisory (BO-MOD-02 editing CLAUDE.md mid-session).
+  const claudeMd = path.join(wsDir, 'CLAUDE.md');
+  fs.writeFileSync(claudeMd, '# rules\n', 'utf8');
+  const advIo = makeIoCapture();
+  await executePreToolUseCli({
     readPayload: async () => ({
-      hook_event_name: 'PostToolUse',
+      hook_event_name: 'PreToolUse',
       session_id: 's-hooks',
       cwd: wsDir,
       tool_name: 'Edit',
-      tool_input: { file_path: mixedFile, old_string: 'a', new_string: 'b' },
-      tool_response: { stdout: 'ok' }
+      tool_input: { file_path: claudeMd, old_string: '# rules', new_string: '# rules v2' }
     }),
     hookOptions: { homeDir, recordLedger: false },
-    ioOverride: postIo.ioOverride
+    ioOverride: advIo.ioOverride
   });
-  assert.equal(postIo.out.exitCode, 0);
+  assert.equal(advIo.out.exitCode, 0);
 
   // PermissionDenied in session-hook.
   const permRes = runSessionLifecycleHook(
@@ -379,13 +380,13 @@ test('PreToolUse, PostToolUse, and PermissionDenied hooks record fires and ignor
     entries.map((e) => ({ ruleId: e.ruleId, action: e.action })),
     [
       { ruleId: 'DET-01', action: 'block' },
-      { ruleId: 'DET-03', action: 'ask' },
-      { ruleId: 'BO-FMT-01', action: 'advisory' },
+      { ruleId: 'DET-07', action: 'ask' },
+      { ruleId: 'BO-MOD-02', action: 'advisory' },
       { ruleId: 'permission', action: 'block' }
     ]
   );
   assert.equal(entries[0].opClass, 'delete');
-  assert.equal(entries[1].target, 'package-lock.json');
+  assert.ok(entries[1].target.includes('server.log'));
   assert.equal(entries[3].agentId, 'sub-1');
 });
 

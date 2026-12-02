@@ -10,6 +10,7 @@ export const CLIENT_ID = 'claude-code';
 
 /**
  * Returns true if the payload resembles a Claude Code hook event.
+ * @param {Record<string, any>} [payload]
  */
 export function detect(payload = {}) {
   if (!payload || typeof payload !== 'object') return false;
@@ -22,6 +23,8 @@ export function detect(payload = {}) {
 
 /**
  * Normalizes a Claude Code hook payload into Burnoff's `CanonicalEvent`.
+ * @param {Record<string, any>} [payload]
+ * @param {Record<string, any>} [options]
  */
 export function normalize(payload = {}, options = {}) {
   if (payload && payload.__canonical === true && payload.client === CLIENT_ID) {
@@ -141,7 +144,6 @@ export function renderPre(engineResult = {}, options = {}) {
     const allowOut = {
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
-        permissionDecision: 'allow',
         updatedInput: verdict.updatedInput,
         ...(verdict.reason ? { additionalContext: verdict.reason } : {})
       }
@@ -158,7 +160,6 @@ export function renderPre(engineResult = {}, options = {}) {
     const advOut = {
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
-        permissionDecision: 'allow',
         additionalContext: String(verdict.additionalContext || verdict.reason)
       }
     };

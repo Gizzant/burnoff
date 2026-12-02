@@ -272,12 +272,38 @@ function resolveCanonicalDedupeKey(filePath, diagSite) {
   }
 }
 
+/**
+ * Parses Claude Code `.claude/rules/*.md` YAML frontmatter for conditional `paths:` / `globs:` scoping.
+ * @param {string} markdown
+ * @returns {boolean}
+ */
+export function parseClaudeRuleCondition(markdown = '') {
+  const m = String(markdown || '').match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
+  if (!m) return false;
+  const fmLines = m[1].split(/\r?\n/);
+  for (let i = 0; i < fmLines.length; i += 1) {
+    const keyMatch = fmLines[i].match(/^\s*(paths|globs)\s*:\s*(.*)$/i);
+    if (!keyMatch) continue;
+    const inlineVal = keyMatch[2].trim();
+    if (inlineVal && inlineVal !== '[]' && inlineVal !== '""' && inlineVal !== "''") {
+      return true;
+    }
+    let j = i + 1;
+    while (j < fmLines.length && (/^\s+-\s+\S/.test(fmLines[j]) || fmLines[j].trim() === '')) {
+      if (/^\s+-\s+\S/.test(fmLines[j])) return true;
+      j += 1;
+    }
+  }
+  return false;
+}
+
 export function auditRulesFiles(filePaths = []) {
   const seen = new Set();
   const files = [];
   const contradictions = [];
   let totalTokensEst = 0;
   let totalRuleCount = 0;
+  let conditionalCount = 0;
 
   for (const fp of filePaths) {
     if (!fp || !fs.existsSync(fp)) continue;
@@ -287,6 +313,7 @@ export function auditRulesFiles(filePaths = []) {
 
     try {
       const text = fs.readFileSync(fp, 'utf8');
+      const isConditional = parseClaudeRuleCondition(text);
       const chars = text.length;
       const tokensEst = Math.ceil(chars / CHARS_PER_TOKEN);
       const ruleCount = countDiscreteRules(text);
@@ -299,10 +326,16 @@ export function auditRulesFiles(filePaths = []) {
         chars,
         tokensEst,
         ruleCount,
+        alwaysOn: !isConditional,
+        conditional: isConditional,
         contradictionCount: fileContradictions.length
       });
-      totalTokensEst += tokensEst;
-      totalRuleCount += ruleCount;
+      if (isConditional) {
+        conditionalCount += 1;
+      } else {
+        totalTokensEst += tokensEst;
+        totalRuleCount += ruleCount;
+      }
     } catch (err) {
       noteSuppressed('cli:rules_hygiene_read_rule_file', err);
     }
@@ -339,7 +372,7 @@ export function auditRulesFiles(filePaths = []) {
     );
   }
 
-  return { files, totalTokensEst, totalRuleCount, contradictions, status, advisories };
+  return { files, totalTokensEst, totalRuleCount, conditionalCount, contradictions, status, advisories };
 }
 
 const VOLATILE_NEGATION_RE =
@@ -608,8 +641,9 @@ const SKILL_TRIGGER_HIJACK_PATTERNS = Object.freeze([
 
 /**
  * BO-CFG-16: Lean static check for missing/overlong SKILL.md frontmatter, broad trigger hijacking, and `.agents/skills` placement.
+ * @param {{ cwd?: string, harness?: string }} [opts]
  */
-export function auditSkillFrontmatterLimits({ cwd, harness = 'claude-code' } = {}) {
+export function auditSkillFrontmatterLimits({ cwd = '', harness = 'claude-code' } = {}) {
   if (!cwd) return [];
   const claudeSkillsDir = path.join(cwd, '.claude', 'skills');
   const agentsSkillsDir = path.join(cwd, '.agents', 'skills');
@@ -643,7 +677,7 @@ export function auditSkillFrontmatterLimits({ cwd, harness = 'claude-code' } = {
 function lintSkillMarkdownFile(fp, harness = 'claude-code') {
   const lints = [];
   const normPath = fp.replace(/\\/g, '/');
-  let text = '';
+  let text;
   try {
     text = fs.readFileSync(fp, 'utf8');
   } catch {
@@ -698,7 +732,7 @@ function realpathKey(fp) {
 }
 
 function skillIdentity(fp) {
-  let name = '';
+  let name;
   try {
     name = parseSkillFrontmatter(fs.readFileSync(fp, 'utf8')).name || '';
   } catch {
@@ -882,7 +916,7 @@ export function auditModelSwitchConfigRisks({
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
 
-    let text = '';
+    let text;
     try {
       text = fs.readFileSync(item.path, 'utf8');
     } catch (err) {
@@ -934,17 +968,35 @@ export function auditModelSwitchConfigRisks({
   };
 }
 
-function listMarkdownFilesInDir(dirPath) {
-  if (!dirPath || !fs.existsSync(dirPath)) return [];
-  try {
-    return fs
-      .readdirSync(dirPath, { withFileTypes: true })
-      .filter((e) => e.isFile() && /\.md$/i.test(e.name))
-      .map((e) => path.join(dirPath, e.name));
-  } catch (err) {
-    noteSuppressed('cli:rules_hygiene_list_markdown', err);
-    return [];
-  }
+function listMarkdownFilesInDir(dirPath, { recursive = true, maxDepth = 4 } = {}) {
+  const out = [];
+  if (!dirPath || !fs.existsSync(dirPath)) return out;
+  const visitedDirs = new Set();
+  const walk = (dir, depth) => {
+    const dirKey = resolveCanonicalDedupeKey(dir, 'cli:rules_hygiene_realpath_rules_dir');
+    if (visitedDirs.has(dirKey)) return;
+    visitedDirs.add(dirKey);
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (err) {
+      noteSuppressed('cli:rules_hygiene_list_markdown', err);
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (recursive && depth < maxDepth) {
+          walk(full, depth + 1);
+        }
+      } else if (entry.isFile() && /\.md$/i.test(entry.name)) {
+        out.push(full);
+      }
+    }
+  };
+  walk(dirPath, 0);
+  return out.sort();
 }
 
 function parseRuleTriggerMode(markdown = '') {

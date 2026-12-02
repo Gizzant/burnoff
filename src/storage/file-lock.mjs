@@ -78,6 +78,7 @@ function tryReapStaleLock(lockPath, fsMod, expectedNonce = null) {
       if (current?.nonce !== expectedNonce) return false; // lock changed hands since inspection
     } catch (err) {
       noteSuppressed('file-lock:verifyReapNonce', err);
+      return false;
     }
   }
   const reapPath = `${lockPath}.reap.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;

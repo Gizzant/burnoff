@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { normalizePlatformPathKey } from '../../../hooks/hook-io.mjs';
+import { countFileLinesCached } from '../../config/mtime-cache.mjs';
 import { noteSuppressed } from '../../storage/diagnostics.mjs';
 import { recordInterventionSavings } from '../../storage/ledger.mjs';
 import {
@@ -150,8 +151,7 @@ function lookupReadIntervalOverlap(ctx, sliceSpec, intervalCfg) {
       entry.intervals.length > 0;
     if (!entryValid) return empty;
 
-    const rawSrc = fs.readFileSync(absPath, 'utf8');
-    const totalFileLines = rawSrc.length === 0 ? 0 : rawSrc.replace(/\r\n/g, '\n').split('\n').length;
+    const totalFileLines = countFileLinesCached(absPath, stInt);
     const reqStart = sliceSpec.offset || 1;
     const reqEnd = resolveRequestEndLine(totalFileLines, sliceSpec);
     const trimRes = trimRequestedRangeAgainstIntervals(reqStart, reqEnd, entry.intervals, { detectFullCover: true });
@@ -176,7 +176,6 @@ function buildUpdatedAllowPayload(tIn, offset, limit, baseReason, advisoryNotice
   const allowOut = {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
-      permissionDecision: 'allow',
       updatedInput,
       additionalContext: mergedContext
     }
@@ -236,8 +235,8 @@ function handleShieldClampResponse(ctx, shieldVerdict, intervalCfg) {
       const absClampPath = path.isAbsolute(ctx.rawPath)
         ? path.resolve(ctx.rawPath)
         : path.resolve(ctx.baseCwd, ctx.rawPath);
-      if (fs.existsSync(absClampPath) && fs.statSync(absClampPath).isFile()) {
-        const stClamp = fs.statSync(absClampPath);
+      const stClamp = fs.statSync(absClampPath);
+      if (stClamp.isFile()) {
         const clampStart = shieldVerdict.clampOffset || 1;
         const clampEnd = clampStart + shieldVerdict.clampLimit - 1;
         updateReadSnapStoreAtomicSync(
@@ -302,18 +301,11 @@ function handleShieldDenyResponse(ctx, shieldVerdict) {
   const mergedDenyReason = advisory
     ? `${shieldVerdict.reason}\n${advisory.additionalContext || advisory.reason}`
     : shieldVerdict.reason;
-  const denyOut = {
-    hookSpecificOutput: {
-      hookEventName: 'PreToolUse',
-      permissionDecision: 'deny',
-      permissionDecisionReason: mergedDenyReason
-    }
-  };
   return {
     rawResponse: ctx.finalize({
-      exitCode: 0,
-      stdout: JSON.stringify(denyOut),
-      stderr: '',
+      exitCode: 2,
+      stdout: '',
+      stderr: mergedDenyReason,
       verdict: {
         triggered: true,
         detectorId: shieldVerdict.detectorId,
@@ -397,12 +389,10 @@ function recordCleanReadInterval(ctx, sliceSpec, offset, limit, intervalCfg) {
     const absRecPath = path.isAbsolute(ctx.rawPath)
       ? path.resolve(ctx.rawPath)
       : path.resolve(ctx.baseCwd, ctx.rawPath);
-    if (!fs.existsSync(absRecPath) || !fs.statSync(absRecPath).isFile()) return;
     const stRec = fs.statSync(absRecPath);
-    if (stRec.size <= 0 || stRec.size > 1024 * 1024) return;
+    if (!stRec.isFile() || stRec.size <= 0 || stRec.size > 1024 * 1024) return;
 
-    const rawRecSrc = fs.readFileSync(absRecPath, 'utf8');
-    const totalRecLines = rawRecSrc.length === 0 ? 0 : rawRecSrc.replace(/\r\n/g, '\n').split('\n').length;
+    const totalRecLines = countFileLinesCached(absRecPath, stRec);
     const recStart = sliceSpec.hasExplicitLineSlice ? offset || 1 : 1;
     const recEnd =
       sliceSpec.hasExplicitLineSlice && limit ? Math.min(totalRecLines, recStart + limit - 1) : totalRecLines;

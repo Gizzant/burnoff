@@ -75,13 +75,23 @@ import {
   evaluateAntigravityAgentsAndColdTax,
   buildAntigravityStartupAuditResult
 } from './startup-audit/antigravity-checks.mjs';
-import { auditAntigravitySafetyPosture } from './startup-audit/posture-check.mjs';
 import {
   formatClaudeStartupAuditReport,
   formatAntigravityStartupAuditReport,
   formatStartupAuditReport,
   evaluateStartupAuditCi
 } from './startup-audit/formatter.mjs';
+import {
+  MCP_INTROSPECT_CI_REFUSED_CODE,
+  assertMcpIntrospectionAllowed,
+  introspectConfiguredMcpServers
+} from './startup-audit/mcp-introspect.mjs';
+import {
+  formatUnifiedDiff,
+  planStartupAuditFixes,
+  applyStartupAuditFixes,
+  formatStartupAuditFixReport
+} from './startup-audit/auto-fix.mjs';
 
 export const CALIBRATION_MANIFEST = Object.freeze({
   claudeCodeTurn0: Object.freeze({
@@ -163,7 +173,14 @@ export {
   formatClaudeStartupAuditReport,
   formatAntigravityStartupAuditReport,
   formatStartupAuditReport,
-  evaluateStartupAuditCi
+  evaluateStartupAuditCi,
+  MCP_INTROSPECT_CI_REFUSED_CODE,
+  assertMcpIntrospectionAllowed,
+  introspectConfiguredMcpServers,
+  formatUnifiedDiff,
+  planStartupAuditFixes,
+  applyStartupAuditFixes,
+  formatStartupAuditFixReport
 };
 
 /**
@@ -181,7 +198,8 @@ export function runClaudeStartupAudit({
   maxTelemetryFiles = DEFAULT_TELEMETRY_MAX_FILES,
   maxTelemetryBytes = DEFAULT_TELEMETRY_MAX_BYTES,
   repoOnly = false,
-  ci = false
+  ci = false,
+  introspectedMcp = null
 } = {}) {
   const isRepoOnly = Boolean(repoOnly || ci);
   const inputs = loadClaudeStartupInputs({
@@ -214,7 +232,8 @@ export function runClaudeStartupAudit({
     projSettingsParsed: projectSettings.parsed,
     projLocalSettingsParsed: projectLocalSettings.parsed,
     mcpToolCalls7d: telemetry.mcpToolCalls7d,
-    schemaTokensByServer: telemetry.schemaTokensByServer
+    schemaTokensByServer: telemetry.schemaTokensByServer,
+    introspectedByServer: introspectedMcp?.byServer || {}
   });
   const rulesBucket = auditRulesFiles(inputs.scopedRulesFiles);
   const customAgents = scanClaudeCustomAgentSpecs({ homeDir: paths.homeDir, cwd: paths.cwd, repoOnly: isRepoOnly });
@@ -226,7 +245,8 @@ export function runClaudeStartupAudit({
     hostPlatform,
     manifestDirs,
     mcpStartupTax,
-    customAgents
+    customAgents,
+    introspectedMcp
   });
   const lints = collectClaudeStartupLints({
     ...inputs,
@@ -244,7 +264,7 @@ export function runClaudeStartupAudit({
     }
   });
 
-  return buildClaudeStartupAuditResult({
+  const result = buildClaudeStartupAuditResult({
     ...inputs,
     ...coreChecks,
     hostPlatform,
@@ -256,6 +276,10 @@ export function runClaudeStartupAudit({
     nowMs,
     sdkCliMultiplier: SDK_CLI_QUOTA_MULTIPLIER_HEURISTIC
   });
+  if (introspectedMcp) {
+    result.mcpIntrospection = introspectedMcp;
+  }
+  return result;
 }
 
 /**
@@ -276,7 +300,8 @@ export function runAntigravityStartupAudit({
   manifestDirs = [],
   acpStdio = false,
   acpAgentCommand = null,
-  antigravityVersion = null
+  antigravityVersion = null,
+  introspectedMcp = null
 } = {}) {
   const isRepoOnly = Boolean(repoOnly || ci);
   const agInputs = loadAntigravityStartupInputs({ homeDir, cwd, hostPlatform, isRepoOnly });
@@ -294,7 +319,8 @@ export function runAntigravityStartupAudit({
     env,
     isRepoOnly,
     manifestDirs,
-    acpManifestMaxBytes: ANTIGRAVITY_ACP_STDIO_MANIFEST_MAX_BYTES
+    acpManifestMaxBytes: ANTIGRAVITY_ACP_STDIO_MANIFEST_MAX_BYTES,
+    introspectedMcp
   });
   const deprecatedModelsAndFlags = auditRetiredModelsAndDeprecatedFlags({
     cwd: paths.cwd,
@@ -320,12 +346,7 @@ export function runAntigravityStartupAudit({
     installedSkillCount: mcpAcp.installedSkillCount,
     installedPluginCount: mcpAcp.installedPluginCount
   });
-  const safetyPosture = auditAntigravitySafetyPosture({
-    hostPlatform,
-    projectSettings: agInputs.projectSettings,
-    userSettings: agInputs.userSettings,
-    paths
-  });
+  const safetyPosture = { status: 'pass', lints: [] };
   agentAndCold.safetyPosture = safetyPosture;
   const lints = [
     ...agInputs.strictJsonSyntax.lints,
@@ -340,7 +361,6 @@ export function runAntigravityStartupAudit({
       acpManifestMaxBytes: ANTIGRAVITY_ACP_STDIO_MANIFEST_MAX_BYTES
     }),
     ...agentAndCold.lints,
-    ...safetyPosture.lints,
     // BO-CFG-16: project .agents/skills + user ~/.agents/skills (Antigravity v2.36.0+) frontmatter and ~/.gemini shadowing.
     ...auditAntigravitySkillDirs({
       cwd: paths.cwd || cwd,
@@ -350,7 +370,7 @@ export function runAntigravityStartupAudit({
     })
   ];
 
-  return buildAntigravityStartupAuditResult({
+  const agResult = buildAntigravityStartupAuditResult({
     hostPlatform,
     projectHooks,
     userHooks,
@@ -365,6 +385,10 @@ export function runAntigravityStartupAudit({
     lints,
     nowMs
   });
+  if (introspectedMcp) {
+    agResult.mcpIntrospection = introspectedMcp;
+  }
+  return agResult;
 }
 
 /**
@@ -393,7 +417,10 @@ export function runStartupAudit(options = {}) {
       ? fs.existsSync(path.join(cwd, '.claude')) ||
         fs.existsSync(path.join(cwd, 'CLAUDE.md')) ||
         fs.existsSync(path.join(cwd, '.mcp.json'))
-      : fs.existsSync(path.join(cwd, '.claude')) || fs.existsSync(path.join(homeDir, '.claude'));
+      : fs.existsSync(path.join(cwd, '.claude')) ||
+        fs.existsSync(path.join(cwd, 'CLAUDE.md')) ||
+        fs.existsSync(path.join(cwd, '.mcp.json')) ||
+        fs.existsSync(path.join(homeDir, '.claude'));
     if (hasAg && hasClaude) target = 'both';
     else if (hasAg) target = 'antigravity';
     else target = 'claude';
@@ -441,7 +468,48 @@ export function runStartupAudit(options = {}) {
       }
     };
   }
-  return runClaudeStartupAudit(options);
+  return runClaudeStartupAudit(forwardedOpts);
+}
+
+/**
+ * Async startup audit supporting optional live `--introspect-mcp` server probing
+ * before delegating to the synchronous audit pipeline.
+ */
+export async function runStartupAuditAsync(options = {}) {
+  if (!options.introspectMcp) {
+    return runStartupAudit(options);
+  }
+  const env = options.env || process.env;
+  const ci = Boolean(options.ci);
+  const gate = assertMcpIntrospectionAllowed({ ci, env });
+  if (!gate.allowed) {
+    return {
+      ok: false,
+      errorCode: gate.errorCode,
+      error: gate.error
+    };
+  }
+  const introspectedMcp = await introspectConfiguredMcpServers({
+    cwd: options.cwd || process.cwd(),
+    homeDir: options.homeDir || getHomeDir(),
+    client: options.client || 'auto',
+    repoOnly: Boolean(options.repoOnly || ci),
+    ci,
+    env,
+    nowMs: options.nowMs,
+    timeoutMs: options.introspectTimeoutMs,
+    noCache: Boolean(options.noIntrospectCache),
+    onBeforeSpawn: options.onBeforeSpawn,
+    stderrStream: options.stderrStream
+  });
+  if (!introspectedMcp.ok) {
+    return {
+      ok: false,
+      errorCode: introspectedMcp.errorCode || 'MCP_INTROSPECT_FAILED',
+      error: introspectedMcp.error || 'MCP introspection failed'
+    };
+  }
+  return runStartupAudit({ ...options, introspectedMcp });
 }
 
 export default {

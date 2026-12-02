@@ -25,6 +25,9 @@ jobs:
       - name: Install devDependencies
         run: npm ci
 
+      - name: Enforce zero ESLint errors
+        run: npm run lint
+
       - name: Run ESLint ratchet
         run: npm run lint:ratchet
 
@@ -55,6 +58,9 @@ jobs:
 
       - name: Run test suite
         run: npm test
+
+      - name: Run burnoff-usage-fetch tests
+        run: npm run test:usage-fetch
 
       - name: Verify live multi-OS hook execution (HOOKS-FIRE)
         run: node scripts/verify-hooks-fire.mjs

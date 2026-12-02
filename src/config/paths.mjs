@@ -214,9 +214,12 @@ export function resolveClaudeConfigPaths({
     projectLocalSettings: path.join(resolvedCwd, '.claude', 'settings.local.json'),
     projectMcpJson: path.join(resolvedCwd, '.mcp.json'),
     projectsDir: path.join(resolvedHome, '.claude', 'projects'),
+    projectRulesDir: path.join(resolvedCwd, '.claude', 'rules'),
+    userRulesDir: path.join(resolvedHome, '.claude', 'rules'),
     rulesFiles: [
       path.join(resolvedHome, '.claude', 'CLAUDE.md'),
       path.join(resolvedCwd, 'CLAUDE.md'),
+      path.join(resolvedCwd, 'CLAUDE.local.md'),
       path.join(resolvedCwd, '.claude', 'CLAUDE.md'),
       path.join(resolvedCwd, 'AGENTS.md')
     ]
@@ -307,6 +310,61 @@ export function resolveGitDir(cwd = process.cwd()) {
   return null;
 }
 
+/**
+ * Returns `true` when a hook command or URL belongs to Burnoff (direct script,
+ * Claude/Antigravity shim, statusline script, or localhost HTTP hook endpoint).
+ */
+export function isBurnoffCommand(command = '', packageRoot = null) {
+  const cmd = String(command || '')
+    .replace(/\\/g, '/')
+    .trim();
+  if (!cmd) return false;
+  if (
+    /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/(?:hook\/(?:pre|post|session|prompt)|hooks\/(?:pre-tool-use|post-tool-use|post-tool-use-failure|user-prompt-submit))\b/i.test(
+      cmd
+    )
+  ) {
+    return true;
+  }
+  if (/(?:^|[/"'\s])(?:bin\/burnoff\.mjs|burnoff)(?:["'\s]|$)/i.test(cmd) && /\bdaemon\s+ensure\b/i.test(cmd)) {
+    return true;
+  }
+  if (/\.claude\/burnoff-hook-shim\.mjs/i.test(cmd)) return true;
+  if (
+    /(?:^|[/"'\s])(?:[0-9a-f]{6,}-)?hook-shim\.mjs(?:["'\s]|$)/i.test(cmd) &&
+    (/(?:^|\/)\.burnoff(?:\/|$)/i.test(cmd) || /\/burnoff\/bin\//i.test(cmd) || /burnoff/i.test(cmd))
+  ) {
+    return true;
+  }
+  const pkgScriptsNorm = packageRoot ? path.resolve(packageRoot, 'scripts').replace(/\\/g, '/') : '';
+  if (
+    /(?:^|[/"'\s])scripts\/burnoff-statusline\.mjs(?:["'\s]|$)/i.test(cmd) &&
+    (/burnoff/i.test(cmd) || (pkgScriptsNorm && cmd.includes(pkgScriptsNorm)))
+  ) {
+    return true;
+  }
+  const pkgHooksNorm = packageRoot ? path.resolve(packageRoot, 'hooks').replace(/\\/g, '/') : '';
+  return (
+    /(?:^|[/"'\s])hooks\/(?:(?:pre|post)-tool-use|session-lifecycle|user-prompt-submit)\.mjs(?:["'\s]|$)/i.test(cmd) &&
+    (/burnoff/i.test(cmd) || (pkgHooksNorm && cmd.includes(pkgHooksNorm)))
+  );
+}
+
+/**
+ * Returns `true` if a parsed Claude hook config object contains any Burnoff hook command or URL.
+ */
+export function containsBurnoffHookCommand(hooksObj = {}, packageRoot = null) {
+  if (!hooksObj || typeof hooksObj !== 'object') return false;
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return false;
+    if (Array.isArray(node)) return node.some(walk);
+    if (typeof node.command === 'string' && isBurnoffCommand(node.command, packageRoot)) return true;
+    if (typeof node.url === 'string' && isBurnoffCommand(node.url, packageRoot)) return true;
+    return Object.values(node).some(walk);
+  };
+  return walk(hooksObj);
+}
+
 export default {
   MIN_NODE_VERSION,
   NATIVE_SQLITE_NODE_VERSION,
@@ -327,6 +385,8 @@ export default {
   resolveClaudeConfigPaths,
   resolveAntigravityConfigPaths,
   resolveGitDir,
+  isBurnoffCommand,
+  containsBurnoffHookCommand,
   ensureDirSync,
   formatNodeUpgradeHint,
   ensureSupportedNodeVersion

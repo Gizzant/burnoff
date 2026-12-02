@@ -7,7 +7,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { getBurnoffRuntimeDir, getHomeDir, getWorkspaceStateDir } from '../config/paths.mjs';
+import {
+  containsBurnoffHookCommand,
+  getBurnoffRuntimeDir,
+  getHomeDir,
+  getWorkspaceStateDir
+} from '../config/paths.mjs';
 import { atomicWriteJsonSync } from '../storage/atomic-io.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { withFileLockSync } from '../storage/file-lock.mjs';
@@ -16,13 +21,10 @@ import { getBreakerStateFilePath, sanitizeBreakerSessionId } from './loop-breake
 export const ALLOWED_SNOOZE_DETECTORS = Object.freeze([
   'DET-01',
   'DET-02',
-  'DET-03',
   'DET-04',
   'DET-07',
-  'DET-08',
   'DET-09',
   'DET-10',
-  'DET-17',
   'DET-20',
   '*'
 ]);
@@ -45,28 +47,25 @@ const SNOOZE_HUMAN_SLUGS = Object.freeze({
   'DESTRUCTIVE-SHELL': 'DET-01',
   'SECRET-GUARD': 'DET-02',
   'SECRET-BOUNDARY': 'DET-02',
-  'PROTECTED-FILES': 'DET-03',
   'LOOP-BREAKER': 'DET-04',
   'GIT-OUTPUT-GUARD': 'DET-07',
   'STDOUT-GUARD': 'DET-07',
-  'TEST-INTEGRITY': 'DET-08',
   'EDIT-THRASH': 'DET-09',
   'FULL-REWRITE': 'DET-10',
-  'PLAN-FIRST': 'DET-17',
   'EDIT-LOCK': 'DET-20',
   'SCOPE-LOCK': 'DET-20'
 });
 
 /**
  * Normalizes a detector identifier or human-friendly slug for ask snooze grants
- * (`DET-01`..`DET-04`, `DET-07`..`DET-10`, `DET-17`, `DET-20`, human slugs like `edit-lock`, or `*`).
+ * (`DET-01`, `DET-02`, `DET-04`, `DET-07`, `DET-09`, `DET-10`, `DET-20`, human slugs like `edit-lock`, or `*`).
  * Returns `null` for unsupported or invalid IDs (such as `DET-05`, `DET-06`, or invalid input).
  */
 export function normalizeSnoozeDetectorId(raw = '*') {
   if (raw === undefined || raw === null || raw === '') return '*';
   const s = String(raw).trim().toUpperCase();
   if (!s || s === '*' || s === 'ALL') return '*';
-  if (/^DET-(?:0[1-47-9]|10|17|20)$/.test(s)) return s;
+  if (/^DET-(?:0[12479]|10|20)$/.test(s)) return s;
   const slugKey = s.replace(/[\s_]+/g, '-');
   if (SNOOZE_HUMAN_SLUGS[slugKey]) return SNOOZE_HUMAN_SLUGS[slugKey];
   return null;
@@ -77,8 +76,7 @@ function jsonFileMentionsBurnoff(filePath, { key = null } = {}) {
     if (!fs.existsSync(filePath)) return false;
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
     if (key) return Boolean(parsed && typeof parsed === 'object' && parsed[key]);
-    const text = JSON.stringify(parsed?.hooks || {});
-    return text.includes('pre-tool-use.mjs') || text.includes('burnoff-hook-shim.mjs');
+    return containsBurnoffHookCommand(parsed?.hooks || {});
   } catch (err) {
     noteSuppressed('guards:snooze_probe_hook_config', err);
     return false;
@@ -121,6 +119,9 @@ export function getWorkspaceSnoozeFilePath(options = {}) {
   if (options?.snoozeFilePath) {
     return path.resolve(String(options.snoozeFilePath));
   }
+  if (options?.stateDir) {
+    return path.join(path.resolve(String(options.stateDir)), 'breaker', 'burnoff_snoozes.json');
+  }
   if (options?.client === 'antigravity') {
     const wsCwd = options?.cwd ? path.resolve(String(options.cwd)) : process.cwd();
     return path.join(getWorkspaceStateDir(wsCwd, options.homeDir), 'burnoff_snoozes.json');
@@ -160,8 +161,10 @@ function normalizeScopeString(val = '') {
 
 /**
  * Returns true if an active snooze entry matches the detector and optional target scope.
+ * @param {Record<string, any>} entry
+ * @param {{ detectorId?: string, target?: string, nowMs?: number }} [matchOpts]
  */
-export function matchesSnoozeEntry(entry, { detectorId, target = '', nowMs = Date.now() } = {}) {
+export function matchesSnoozeEntry(entry, { detectorId = '*', target = '', nowMs = Date.now() } = {}) {
   if (!entry || typeof entry !== 'object') return false;
   const det = normalizeSnoozeDetectorId(detectorId);
   if (!det || det === '*') return false;
@@ -380,9 +383,11 @@ function tryConsumeFromFileSync(filePath, sourceLabel, { detectorId, target = ''
 /**
  * Checks session breaker state first and workspace snooze store second for an active grant
  * matching an `ask` verdict. Atomically consumes one use when `remaining` is finite.
+ * @param {{ sessionId?: string, detectorId?: string, target?: string, nowMs?: number }} [query]
+ * @param {Record<string, any>} [options]
  */
 export function consumeMatchingAskSnoozeAtomicSync(
-  { sessionId = 'default', detectorId, target = '', nowMs = Date.now() } = {},
+  { sessionId = 'default', detectorId = '*', target = '', nowMs = Date.now() } = {},
   options = {}
 ) {
   const det = normalizeSnoozeDetectorId(detectorId);

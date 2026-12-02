@@ -14,7 +14,7 @@ const JS_TS_BOUNDARY_RE =
 const PY_BOUNDARY_RE = /^(?:async\s+)?def\s+([A-Za-z_]\w*)|^class\s+([A-Za-z_]\w*)/;
 const GO_BOUNDARY_RE = /^func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)/;
 const RUST_BOUNDARY_RE = /^(?:pub(?:\([^)]+\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl)\s+([A-Za-z_]\w*)/;
-const JSON_TOP_KEY_RE = /^ {0,2}"([^"\\]{1,120})"\s*:\s*[\[{]/;
+const JSON_TOP_KEY_RE = /^ {0,2}"([^"\\]{1,120})"\s*:\s*[[{]/;
 const YAML_TOP_KEY_RE = /^([A-Za-z0-9_.-]{1,120})\s*:(?:\s|$)/;
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 

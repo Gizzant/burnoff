@@ -96,7 +96,7 @@ test('Rank 1 E2E: npm pack tarball ships clean manifest and works from space-con
     const installedCli = path.join(installRoot, 'bin', 'burnoff.mjs');
     const initRun = spawnSync(
       process.execPath,
-      [installedCli, 'init', '--client', 'both', '--cwd', wsDir, '--home', homeDir],
+      [installedCli, 'init', '--client', 'both', '--safety', '--cwd', wsDir, '--home', homeDir],
       {
         cwd: wsDir,
         env: baseEnv,

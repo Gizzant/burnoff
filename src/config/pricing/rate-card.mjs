@@ -5,6 +5,7 @@
 
 import { getCatalogMetadata, getModelSpec, loadCustomCeilings } from '../loader.mjs';
 import { loadBurnoffPolicy } from '../policy.mjs';
+import { normalizeEffortCandidate } from '../effort.mjs';
 import {
   DEFAULT_UNMAPPED_CACHED_WEIGHT,
   RATE_CARD_MODELS,
@@ -388,9 +389,7 @@ export function resolveModelRateCard({
  * @param {{ effort?: string, thinkingEffort?: string, label?: string, model?: string }} [params]
  */
 export function inferEffortTier({ effort = '', thinkingEffort = '', label = '', model = '' } = {}) {
-  const explicit = String(effort || thinkingEffort || '')
-    .trim()
-    .toLowerCase();
+  const explicit = normalizeEffortCandidate(effort) || normalizeEffortCandidate(thinkingEffort);
   const haystack = explicit || `${String(label || '')} ${String(model || '')}`.toLowerCase();
   if (/(?:^|[^a-z])(xhigh|extra)(?:$|[^a-z])/.test(haystack)) return 'xhigh';
   if (/(?:^|[^a-z])high(?:$|[^a-z])/.test(haystack)) return 'high';

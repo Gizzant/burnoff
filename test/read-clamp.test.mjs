@@ -246,7 +246,7 @@ test('BUG-16: >=128 KB JSON, YAML, and Markdown snap at structural boundaries (i
     assert.equal(jsonRes.action, 'clamp');
     assert.equal(jsonRes.structuralBoundarySnapped, true);
     assert.equal(jsonRes.structuralFallback, false);
-    assert.match(jsonLines[jsonRes.clampLimit], /^  "section_\d+": \{$/);
+    assert.match(jsonLines[jsonRes.clampLimit], /^ {2}"section_\d+": \{$/);
 
     // 2. >=128 KB YAML with top-level section keys
     const yamlSections = Array.from({ length: 120 }, (_, s) => {

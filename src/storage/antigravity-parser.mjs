@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getHomeDir, resolveAntigravityConfigPaths } from '../config/paths.mjs';
+import { computeTotalPromptTokens, extractNormalizedTokenBreakdown } from '../config/loader.mjs';
 import { readBoundedTailUtf8 } from './jsonl-parser.mjs';
 import { noteSuppressed } from './diagnostics.mjs';
 import {
@@ -138,11 +139,93 @@ export function classifyAntigravityCheckpoint(entry = {}) {
   return 'other';
 }
 
+function buildAntigravityStepFromEntry(entry, state) {
+  const usageSrc = {
+    ...(entry.usageMetadata && typeof entry.usageMetadata === 'object' ? entry.usageMetadata : {}),
+    ...(entry.usage && typeof entry.usage === 'object' ? entry.usage : {}),
+    ...entry
+  };
+  const breakdown = extractNormalizedTokenBreakdown(usageSrc);
+  const freshInputTokens = breakdown.uncachedInputTokens;
+  const cacheReadTokens = breakdown.cacheReadTokens;
+  const outputTokens = breakdown.outputTokens;
+  const thinkingTokens = breakdown.thinkingTokens;
+  const totalPromptTokens = computeTotalPromptTokens(usageSrc);
+  const model = entry.model ? String(entry.model) : state.lastModel;
+  if (model) state.lastModel = model;
+
+  const toolCalls = normalizeToolCalls(entry.tool_calls || entry.toolCalls || []);
+  for (const tc of toolCalls) {
+    if (tc.name) state.toolsUsedSet.add(tc.name);
+  }
+
+  const finishedAt = entry.finished_at || entry.finishedAt || entry.completedAt || null;
+  const rawDur = Number(entry.duration_ms ?? entry.durationMs);
+  let durationMs = Number.isFinite(rawDur) && rawDur > 0 ? Number(rawDur.toFixed(2)) : null;
+  const createdAt = entry.created_at || entry.createdAt || null;
+  if (durationMs === null && createdAt && finishedAt) {
+    const startMs = Date.parse(createdAt);
+    const endMs = Date.parse(finishedAt);
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+      durationMs = Number((endMs - startMs).toFixed(2));
+    }
+  }
+  const rawTtft = Number(entry.ttft_ms ?? entry.ttftMs);
+  const ttftMs = Number.isFinite(rawTtft) && rawTtft > 0 ? Number(rawTtft.toFixed(2)) : null;
+
+  const hadCompactionBefore = state.pendingCompaction;
+  state.pendingCompaction = false;
+
+  const stepObj = {
+    stepIndex: Number.isFinite(Number(entry.step_index)) ? Number(entry.step_index) : state.steps.length,
+    type: 'assistant',
+    rawType: entry.type,
+    client: 'antigravity',
+    entrypoint: 'antigravity',
+    createdAt,
+    finishedAt,
+    durationMs,
+    ttftMs,
+    model,
+    hadCompactionBefore,
+    freshInputTokens,
+    cacheReadTokens,
+    cacheCreationTokens: 0,
+    outputTokens,
+    thinkingTokens,
+    totalPromptTokens,
+    tokenUsage: {
+      freshInputTokens,
+      inputTokens: freshInputTokens,
+      cacheReadTokens,
+      cacheCreationTokens: 0,
+      outputTokens,
+      thinkingTokens
+    },
+    status: entry.status || null,
+    error: entry.error ?? null,
+    isError: entry.status === 'ERROR' || Boolean(entry.error),
+    toolCalls
+  };
+  state.steps.push(stepObj);
+  state.timelineEvents.push({
+    stepIndex: stepObj.stepIndex,
+    type: 'PLANNER_RESPONSE',
+    status: entry.status || null,
+    createdAt,
+    model,
+    tokenUsage: stepObj.tokenUsage,
+    error: entry.error ?? null,
+    isError: stepObj.isError,
+    toolCalls
+  });
+}
+
 /**
  * Parses an Antigravity `transcript.jsonl` string or file path into Burnoff's normalized `steps[]` contract.
  */
 export function parseAntigravityTranscript(filePathOrContent = '', options = {}) {
-  let rawContent = '';
+  let rawContent;
   let resolvedPath = null;
   if (typeof filePathOrContent === 'string' && !filePathOrContent.includes('\n') && fs.existsSync(filePathOrContent)) {
     resolvedPath = path.resolve(filePathOrContent);
@@ -157,16 +240,19 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
     knownTypes: ANTIGRAVITY_KNOWN_TYPES,
     knownFields: ANTIGRAVITY_KNOWN_FIELDS
   });
-  const steps = [];
-  let sessionTitle = '';
-  let lastModel = null;
-  const toolsUsedSet = new Set();
-  let pendingCompaction = false;
-  let compactionCheckpoints = 0;
-  let browserCheckpoints = 0;
+  const state = {
+    steps: [],
+    timelineEvents: [],
+    sessionTitle: '',
+    lastModel: null,
+    toolsUsedSet: new Set(),
+    pendingCompaction: false,
+    compactionCheckpoints: 0,
+    browserCheckpoints: 0
+  };
 
   for (let i = 0; i < lines.length; i += 1) {
-    let entry = null;
+    let entry;
     try {
       entry = JSON.parse(lines[i]);
     } catch (err) {
@@ -180,94 +266,51 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
     }
     recordParsedEntryCoverage(covTracker, entry, { recognized: isRecognizedAntigravityEntry(entry) });
 
-    if (entry.type === 'USER_INPUT' && !sessionTitle && entry.content) {
-      sessionTitle = extractSessionTitleFromUserInput(entry.content);
+    if (entry.type === 'USER_INPUT' && !state.sessionTitle && entry.content) {
+      state.sessionTitle = extractSessionTitleFromUserInput(entry.content);
+    }
+
+    if (
+      entry.type === 'USER_INPUT' ||
+      entry.type === 'GENERIC' ||
+      entry.type === 'ERROR_MESSAGE' ||
+      entry.type === 'TOOL_RESULT' ||
+      entry.type === 'ERROR'
+    ) {
+      state.timelineEvents.push({
+        stepIndex: Number.isFinite(Number(entry.step_index)) ? Number(entry.step_index) : i,
+        type: entry.type,
+        source: entry.source || null,
+        status: entry.status || null,
+        createdAt: entry.created_at || entry.createdAt || null,
+        content: typeof entry.content === 'string' ? entry.content : '',
+        error: entry.error ?? null,
+        isError:
+          entry.status === 'ERROR' || entry.type === 'ERROR_MESSAGE' || entry.type === 'ERROR' || Boolean(entry.error),
+        toolCalls: normalizeToolCalls(entry.tool_calls || entry.toolCalls || [])
+      });
     }
 
     if (entry.type === 'CHECKPOINT') {
       const kind = classifyAntigravityCheckpoint(entry);
       if (kind === 'compaction') {
-        pendingCompaction = true;
-        compactionCheckpoints += 1;
+        state.pendingCompaction = true;
+        state.compactionCheckpoints += 1;
       } else if (kind === 'browser') {
-        browserCheckpoints += 1;
+        state.browserCheckpoints += 1;
       }
+      state.timelineEvents.push({
+        stepIndex: Number.isFinite(Number(entry.step_index)) ? Number(entry.step_index) : i,
+        type: 'CHECKPOINT',
+        checkpointKind: kind,
+        createdAt: entry.created_at || entry.createdAt || null
+      });
       continue;
     }
 
-    if (entry.type !== 'PLANNER_RESPONSE') continue;
-
-    const freshInputTokens = Math.max(0, Number(entry.input_tokens ?? entry.inputTokens ?? 0));
-    const cacheReadTokens = Math.max(0, Number(entry.cache_read_tokens ?? entry.cacheReadTokens ?? 0));
-    const outputTokens = Math.max(0, Number(entry.output_tokens ?? entry.outputTokens ?? 0));
-    const thinkingTokens = Math.max(
-      0,
-      Number(
-        entry.thinking_tokens ??
-          entry.thinkingTokens ??
-          entry.thoughtsTokenCount ??
-          entry.thoughts_token_count ??
-          entry.usageMetadata?.thoughtsTokenCount ??
-          entry.usageMetadata?.thoughts_token_count ??
-          entry.usage?.thoughtsTokenCount ??
-          entry.usage?.thoughts_token_count ??
-          0
-      ) || 0
-    );
-    const totalPromptTokens = freshInputTokens + cacheReadTokens;
-    const model = entry.model ? String(entry.model) : lastModel;
-    if (model) lastModel = model;
-
-    const toolCalls = normalizeToolCalls(entry.tool_calls || entry.toolCalls || []);
-    for (const tc of toolCalls) {
-      if (tc.name) toolsUsedSet.add(tc.name);
+    if (entry.type === 'PLANNER_RESPONSE') {
+      buildAntigravityStepFromEntry(entry, state);
     }
-
-    const finishedAt = entry.finished_at || entry.finishedAt || entry.completedAt || null;
-    const rawDur = Number(entry.duration_ms ?? entry.durationMs);
-    let durationMs = Number.isFinite(rawDur) && rawDur > 0 ? Number(rawDur.toFixed(2)) : null;
-    const createdAt = entry.created_at || entry.createdAt || null;
-    if (durationMs === null && createdAt && finishedAt) {
-      const startMs = Date.parse(createdAt);
-      const endMs = Date.parse(finishedAt);
-      if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
-        durationMs = Number((endMs - startMs).toFixed(2));
-      }
-    }
-    const rawTtft = Number(entry.ttft_ms ?? entry.ttftMs);
-    const ttftMs = Number.isFinite(rawTtft) && rawTtft > 0 ? Number(rawTtft.toFixed(2)) : null;
-
-    const hadCompactionBefore = pendingCompaction;
-    pendingCompaction = false;
-
-    steps.push({
-      stepIndex: Number.isFinite(Number(entry.step_index)) ? Number(entry.step_index) : steps.length,
-      type: 'assistant',
-      rawType: entry.type,
-      client: 'antigravity',
-      entrypoint: 'antigravity',
-      createdAt,
-      finishedAt,
-      durationMs,
-      ttftMs,
-      model,
-      hadCompactionBefore,
-      freshInputTokens,
-      cacheReadTokens,
-      cacheCreationTokens: 0,
-      outputTokens,
-      thinkingTokens,
-      totalPromptTokens,
-      tokenUsage: {
-        freshInputTokens,
-        inputTokens: freshInputTokens,
-        cacheReadTokens,
-        cacheCreationTokens: 0,
-        outputTokens,
-        thinkingTokens
-      },
-      toolCalls
-    });
   }
 
   return {
@@ -277,13 +320,14 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
     sessionId:
       options.sessionId ||
       (resolvedPath ? path.basename(path.dirname(path.dirname(path.dirname(resolvedPath)))) : 'antigravity-session'),
-    sessionTitle,
+    sessionTitle: state.sessionTitle,
     entrypoint: 'antigravity',
-    compactionCheckpoints,
-    browserCheckpoints,
-    toolsUsed: Array.from(toolsUsedSet),
+    compactionCheckpoints: state.compactionCheckpoints,
+    browserCheckpoints: state.browserCheckpoints,
+    toolsUsed: Array.from(state.toolsUsedSet),
     parseCoverage: finalizeParseCoverage(covTracker),
-    steps
+    steps: state.steps,
+    timelineEvents: state.timelineEvents
   };
 }
 
@@ -306,7 +350,7 @@ function pathBelongsToWorkspace(candidatePath, targetKey) {
 function transcriptMatchesWorkspace(filePath, targetCwd) {
   if (!targetCwd) return true;
   const targetKey = normalizeWorkspaceCompareKey(targetCwd);
-  let head = '';
+  let head;
   try {
     const fd = fs.openSync(filePath, 'r');
     try {
@@ -382,7 +426,7 @@ export function discoverAntigravityTranscripts(homeDirOrOptions = getHomeDir(), 
 
   for (const brainDir of brainDirs) {
     if (!brainDir || !fs.existsSync(brainDir)) continue;
-    let convDirs = [];
+    let convDirs;
     try {
       convDirs = fs.readdirSync(brainDir, { withFileTypes: true }).filter((e) => e.isDirectory());
     } catch (err) {

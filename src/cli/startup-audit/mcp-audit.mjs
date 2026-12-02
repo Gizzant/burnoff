@@ -8,13 +8,48 @@ import path from 'node:path';
 import { compareSemver } from '../../config/semver.mjs';
 import { getHomeDir } from '../../config/paths.mjs';
 import { noteSuppressed } from '../../storage/diagnostics.mjs';
-import { CHARS_PER_TOKEN, parseJsoncReadOnly } from './jsonc.mjs';
+import { CHARS_PER_TOKEN as _CHARS_PER_TOKEN, parseJsoncReadOnly } from './jsonc.mjs';
 
 export const LIST_CHANGED_PREFIX_THRESHOLD = 20000;
 export const SUBAGENT_MCP_MIN_SERVERS = 5;
 export const DEFAULT_MCP_INSTRUCTIONS_TOKENS_PER_SERVER = 600;
 export const COARSE_META_TOOL_MIN_SERVERS = 3;
 export const COARSE_META_TOOL_MIN_TOKENS = 10000;
+
+function isMcpServerConfigEntry(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  return (
+    typeof v.command === 'string' ||
+    typeof v.url === 'string' ||
+    typeof v.type === 'string' ||
+    Array.isArray(v.tools) ||
+    Array.isArray(v.eagerTools)
+  );
+}
+
+/**
+ * Extracts a server-name -> config object map from an MCP JSON document,
+ * ignoring top-level metadata fields such as `$schema`, `version`, or `description`.
+ * @param {any} parsed
+ * @returns {Record<string, any> | null}
+ */
+export function extractMcpServersMap(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  if (parsed.mcpServers && typeof parsed.mcpServers === 'object' && !Array.isArray(parsed.mcpServers)) {
+    return parsed.mcpServers;
+  }
+  if (parsed.servers && typeof parsed.servers === 'object' && !Array.isArray(parsed.servers)) {
+    return parsed.servers;
+  }
+  const filtered = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    if (k.startsWith('$')) continue;
+    if (isMcpServerConfigEntry(v)) {
+      filtered[k] = v;
+    }
+  }
+  return Object.keys(filtered).length > 0 ? filtered : null;
+}
 
 function collectClaudeMcpServers({ workspacePath, claudeJsonParsed }) {
   const servers = new Map();
@@ -27,14 +62,21 @@ function collectClaudeMcpServers({ workspacePath, claudeJsonParsed }) {
       servers.set(name, {
         name,
         sourceFile,
-        hintTokens: Number.isFinite(hint) && hint > 0 ? hint : 0
+        hintTokens: Number.isFinite(hint) && hint > 0 ? hint : 0,
+        command: typeof cfg.command === 'string' ? cfg.command : null,
+        args: Array.isArray(cfg.args) ? cfg.args.map((a) => String(a)) : [],
+        cwd: typeof cfg.cwd === 'string' && cfg.cwd.trim() ? cfg.cwd.trim() : null,
+        env: cfg.env && typeof cfg.env === 'object' && !Array.isArray(cfg.env) ? cfg.env : null,
+        url: typeof cfg.url === 'string' ? cfg.url : null,
+        type: typeof cfg.type === 'string' ? cfg.type : null,
+        headers: cfg.headers && typeof cfg.headers === 'object' && !Array.isArray(cfg.headers) ? cfg.headers : null
       });
     }
   };
 
   const projMcp = parseJsoncReadOnly(path.join(workspacePath, '.mcp.json'));
   if (projMcp.parseOk && projMcp.parsed) {
-    addMap(projMcp.parsed.mcpServers || projMcp.parsed.servers || projMcp.parsed, projMcp.path);
+    addMap(extractMcpServersMap(projMcp.parsed), projMcp.path);
   }
 
   if (claudeJsonParsed && typeof claudeJsonParsed === 'object') {
@@ -67,6 +109,7 @@ function evaluateClaudeEagerMcpGate({
   projLocalSettingsParsed = null,
   mcpToolCalls7d = {},
   schemaTokensByServer = {},
+  introspectedByServer = {},
   gatewaySupportsToolSearch = false
 }) {
   const readLayeredEnv = (key) => {
@@ -148,8 +191,19 @@ function evaluateClaudeEagerMcpGate({
   let startupTaxTokensPerTurn = 0;
 
   for (const srv of discovered) {
+    const introspected =
+      introspectedByServer && typeof introspectedByServer === 'object' ? introspectedByServer[srv.name] : null;
+    const introspectedTokens = introspected?.ok ? Number(introspected.schemaTokens || 0) : 0;
     const telemetryTokens = Number(schemaTokensByServer[srv.name] || 0);
-    const tokensEst = telemetryTokens > 0 ? telemetryTokens : srv.hintTokens > 0 ? srv.hintTokens : 3200;
+    const tokensEst =
+      introspectedTokens > 0
+        ? introspectedTokens
+        : telemetryTokens > 0
+          ? telemetryTokens
+          : srv.hintTokens > 0
+            ? srv.hintTokens
+            : 3200;
+    const isEstimated = !(introspectedTokens > 0 || telemetryTokens > 0 || srv.hintTokens > 0);
     const calls7d = Number(mcpToolCalls7d[srv.name] || 0);
     startupTaxTokensPerTurn += tokensEst;
     if (calls7d === 0) {
@@ -157,7 +211,8 @@ function evaluateClaudeEagerMcpGate({
         name: srv.name,
         sourceFile: srv.sourceFile,
         tokensEst,
-        isEstimated: !(telemetryTokens > 0 || srv.hintTokens > 0),
+        isEstimated,
+        ...(introspected?.ok ? { toolCount: introspected.toolCount, source: 'introspected' } : {}),
         calls7d
       });
     }
@@ -342,10 +397,7 @@ export function scanMcpToolNameLengthViolations({
   if (includeClaudeDefaults) {
     const projMcp = parseJsoncReadOnly(path.join(workspacePath, '.mcp.json'));
     if (projMcp.parseOk && projMcp.parsed && typeof projMcp.parsed === 'object') {
-      inspectServerMap(
-        projMcp.parsed.mcpServers || projMcp.parsed.servers || projMcp.parsed,
-        projMcp.path.replace(/\\/g, '/')
-      );
+      inspectServerMap(extractMcpServersMap(projMcp.parsed), projMcp.path.replace(/\\/g, '/'));
     }
 
     const claudeJson = repoOnly
@@ -373,27 +425,25 @@ export function scanMcpToolNameLengthViolations({
     if (!extraPath) continue;
     const extraMcp = parseJsoncReadOnly(extraPath);
     if (extraMcp.parseOk && extraMcp.parsed && typeof extraMcp.parsed === 'object') {
-      inspectServerMap(
-        extraMcp.parsed.mcpServers || extraMcp.parsed.servers || extraMcp.parsed,
-        extraMcp.path.replace(/\\/g, '/')
-      );
+      inspectServerMap(extractMcpServersMap(extraMcp.parsed), extraMcp.path.replace(/\\/g, '/'));
     }
   }
 
   for (const mDir of Array.isArray(manifestDirs) ? manifestDirs : []) {
     if (!mDir || !fs.existsSync(mDir)) continue;
-    let serverEntries = [];
+    let serverEntries;
     try {
       serverEntries = fs.readdirSync(mDir, { withFileTypes: true });
-    } catch {
-      serverEntries = []; // ignore: unreadable MCP manifest directory
+    } catch (err) {
+      noteSuppressed('cli:mcp_audit_readdir_manifest_root', err);
+      serverEntries = [];
     }
     for (const ent of serverEntries) {
       if (!ent.isDirectory()) continue;
       const serverName = ent.name;
       if (disabledServers.has(serverName)) continue;
       const srvDir = path.join(mDir, serverName);
-      let files = [];
+      let files;
       try {
         files = fs.readdirSync(srvDir, { withFileTypes: true });
       } catch (err) {
@@ -467,7 +517,7 @@ function collectDisabledMcpServers({
   if (includeClaudeDefaults) {
     const projMcp = parseJsoncReadOnly(path.join(workspacePath, '.mcp.json'));
     if (projMcp.parseOk && projMcp.parsed && typeof projMcp.parsed === 'object') {
-      trackServerMap(projMcp.parsed.mcpServers || projMcp.parsed.servers || projMcp.parsed);
+      trackServerMap(extractMcpServersMap(projMcp.parsed));
     }
 
     const claudeJson = homeDir
@@ -495,7 +545,7 @@ function collectDisabledMcpServers({
     if (!extraPath) continue;
     const extraMcp = parseJsoncReadOnly(extraPath);
     if (extraMcp.parseOk && extraMcp.parsed && typeof extraMcp.parsed === 'object') {
-      trackServerMap(extraMcp.parsed.mcpServers || extraMcp.parsed.servers || extraMcp.parsed);
+      trackServerMap(extractMcpServersMap(extraMcp.parsed));
     }
   }
   return disabledServers;
@@ -559,7 +609,7 @@ export function scanMcpListChangedCapabilities({
   if (includeClaudeDefaults) {
     const projMcp = parseJsoncReadOnly(path.join(workspacePath, '.mcp.json'));
     if (projMcp.parseOk && projMcp.parsed && typeof projMcp.parsed === 'object') {
-      inspectConfigMap(projMcp.parsed.mcpServers || projMcp.parsed.servers || projMcp.parsed, projMcp.path);
+      inspectConfigMap(extractMcpServersMap(projMcp.parsed), projMcp.path);
     }
 
     const claudeJson = repoOnly
@@ -587,24 +637,25 @@ export function scanMcpListChangedCapabilities({
     if (!extraPath) continue;
     const extraMcp = parseJsoncReadOnly(extraPath);
     if (extraMcp.parseOk && extraMcp.parsed && typeof extraMcp.parsed === 'object') {
-      inspectConfigMap(extraMcp.parsed.mcpServers || extraMcp.parsed.servers || extraMcp.parsed, extraMcp.path);
+      inspectConfigMap(extractMcpServersMap(extraMcp.parsed), extraMcp.path);
     }
   }
 
   for (const mDir of Array.isArray(manifestDirs) ? manifestDirs : []) {
     if (!mDir || !fs.existsSync(mDir)) continue;
-    let serverEntries = [];
+    let serverEntries;
     try {
       serverEntries = fs.readdirSync(mDir, { withFileTypes: true });
-    } catch {
-      serverEntries = []; // ignore: unreadable MCP manifest directory
+    } catch (err) {
+      noteSuppressed('cli:mcp_audit_readdir_list_changed_root', err);
+      serverEntries = [];
     }
     for (const ent of serverEntries) {
       if (!ent.isDirectory()) continue;
       const serverName = ent.name;
       if (disabledServers.has(serverName)) continue;
       const srvDir = path.join(mDir, serverName);
-      let files = [];
+      let files;
       try {
         files = fs.readdirSync(srvDir, { withFileTypes: true });
       } catch (err) {
@@ -703,7 +754,15 @@ export function estimateSubagentMcpInstructionsTax({
   };
 }
 
-function collectAntigravityCommandSources({ cwd, projectHooks, userHooks, acpAgentCommand = null } = {}) {
+/**
+ * @param {{ cwd?: string, projectHooks?: any, userHooks?: any, acpAgentCommand?: string | null }} [opts]
+ */
+function collectAntigravityCommandSources({
+  cwd = undefined,
+  projectHooks = undefined,
+  userHooks = undefined,
+  acpAgentCommand = null
+} = {}) {
   const sources = [];
   if (typeof acpAgentCommand === 'string' && acpAgentCommand.trim()) {
     sources.push({ source: 'cli:acpAgentCommand', cmd: acpAgentCommand.trim() });

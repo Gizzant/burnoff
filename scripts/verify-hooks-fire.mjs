@@ -209,6 +209,7 @@ async function runWarmDaemonLatencyCheck(tmpDir, results) {
 
 export async function runHooksFireMatrix() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-hooks-fire-'));
+  fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'guards:\n  safety: on\n', 'utf8');
   const results = [];
   const check = (name, fn) => {
     const t0 = performance.now();

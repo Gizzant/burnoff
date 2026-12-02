@@ -130,7 +130,7 @@ test('Antigravity PreToolUse renders deny, ask, allow, and overwrite read-clamp 
           args: { CommandLine: 'git push --force origin main' }
         }
       },
-      { homeDir: tmpHome, persistState: false, recordLedger: false }
+      { homeDir: tmpHome, persistState: false, recordLedger: false, safetyGuards: 'on' }
     );
     assert.equal(det01Res.exitCode, 0);
     assert.equal(det01Res.stderr, '');
@@ -146,7 +146,7 @@ test('Antigravity PreToolUse renders deny, ask, allow, and overwrite read-clamp 
         cwd: tmpDir,
         toolCall: { id: 't2', name: 'read_file', args: { Path: '.env' } }
       },
-      { homeDir: tmpHome, persistState: false, recordLedger: false }
+      { homeDir: tmpHome, persistState: false, recordLedger: false, safetyGuards: 'on' }
     );
     assert.equal(secretBlock.exitCode, 0);
     assert.equal(JSON.parse(secretBlock.stdout).decision, 'deny');
@@ -157,17 +157,19 @@ test('Antigravity PreToolUse renders deny, ask, allow, and overwrite read-clamp 
         cwd: tmpDir,
         toolCall: { id: 't3', name: 'read_file', args: { Path: '.env.example', StartLine: 1, EndLine: 20 } }
       },
-      { homeDir: tmpHome, persistState: false, recordLedger: false }
+      { homeDir: tmpHome, persistState: false, recordLedger: false, safetyGuards: 'on' }
     );
     assert.equal(exampleAllow.exitCode, 0);
     assert.equal(JSON.parse(exampleAllow.stdout).decision, 'allow');
 
-    // 3. DET-03 workflow edit -> decision: "ask"
+    // 3. DET-07 oversized stdout cat -> decision: "ask"
+    const askLog = path.join(tmpDir, 'server.log');
+    fs.writeFileSync(askLog, 'INFO line\n'.repeat(2500), 'utf8');
     const askRes = runPreToolUseHook(
       {
         conversationId: 'ag-pre-3',
         cwd: tmpDir,
-        toolCall: { id: 't4', name: 'edit_file', args: { Path: '.github/workflows/deploy.yml' } }
+        toolCall: { id: 't4', name: 'run_command', args: { CommandLine: `cat ${askLog}` } }
       },
       { homeDir: tmpHome, persistState: false, recordLedger: false }
     );
@@ -335,6 +337,7 @@ test('Phase 4: Antigravity stdin/stdout fixtures satisfy live hook subprocess co
   const preHookPath = path.join(REPO_ROOT, 'hooks', 'pre-tool-use.mjs');
   const postHookPath = path.join(REPO_ROOT, 'hooks', 'post-tool-use.mjs');
   try {
+    fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'guards:\n  safety: on\n', 'utf8');
     const largeFile = path.join(tmpDir, 'LARGE_GUIDE.md');
     fs.writeFileSync(
       largeFile,
@@ -386,18 +389,33 @@ test('Phase 4: Antigravity stdin/stdout fixtures satisfy live hook subprocess co
     assert.equal(preDet02.decision, 'deny');
     assert.match(preDet02.reason, /DET-02/);
 
-    const preDet03 = runHookSubprocess(preHookPath, 'pre-edit-file-det03-workflow-ask.json');
-    assert.equal(preDet03.decision, 'ask');
-    assert.match(preDet03.reason, /DET-03/);
+    // Antigravity ask + allow-once snooze via DET-07 oversized stdout cat
+    fs.writeFileSync(largeFile, Array.from({ length: 650 }, (_, i) => `Line ${i + 1}: log text`).join('\n'), 'utf8');
+    const det07Payload = JSON.stringify({
+      hookEventName: 'PreToolUse',
+      conversationId: 'conv-fixture-det07',
+      cwd: tmpDir,
+      toolCall: { id: 'tc-det07', name: 'run_command', args: { CommandLine: `cat ${largeFile}` } }
+    });
+    const runRaw = (jsonStr) =>
+      JSON.parse(
+        spawnSync(process.execPath, [preHookPath], {
+          input: jsonStr,
+          encoding: 'utf8',
+          env: { ...process.env, HOME: tmpHome, USERPROFILE: tmpHome }
+        }).stdout
+      );
+    const preDet07 = runRaw(det07Payload);
+    assert.equal(preDet07.decision, 'ask');
+    assert.match(preDet07.reason, /DET-07/);
 
-    // Antigravity allow-once snooze turns DET-03 ask fixture into allow
     grantAskSnoozeAtomicSync(
-      { sessionId: 'conv-fixture-det03', detectorId: 'DET-03', scope: 'deploy.yml', count: 1 },
+      { sessionId: 'conv-fixture-det07', detectorId: 'DET-07', scope: 'LARGE_GUIDE.md', count: 1 },
       { cwd: tmpDir, homeDir: tmpHome, client: 'antigravity' }
     );
-    const preDet03Snoozed = runHookSubprocess(preHookPath, 'pre-edit-file-det03-workflow-ask.json');
-    assert.equal(preDet03Snoozed.decision, 'allow');
-    assert.match(preDet03Snoozed.reason || '', /Snoozed DET-03/);
+    const preDet07Snoozed = runRaw(det07Payload);
+    assert.equal(preDet07Snoozed.decision, 'allow');
+    assert.match(preDet07Snoozed.reason || '', /Snoozed DET-07/);
 
     const preMcpAllow = runHookSubprocess(preHookPath, 'pre-call-mcp-tool-allow.json');
     assert.equal(preMcpAllow.decision, 'allow');
@@ -423,6 +441,7 @@ test('Antigravity full toolCall payload with stepIdx/workspacePaths/modelName/la
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-ag-full-home-'));
   const preHookPath = path.join(REPO_ROOT, 'hooks', 'pre-tool-use.mjs');
   try {
+    fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'guards:\n  safety: on\n', 'utf8');
     const pushPayload = {
       toolCall: { name: 'run_command', args: { CommandLine: 'git push --force origin main', Cwd: tmpDir } },
       stepIdx: 19,

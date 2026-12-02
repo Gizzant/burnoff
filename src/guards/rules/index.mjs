@@ -147,11 +147,6 @@ export function selectHighestPrecedenceVerdict(verdicts = []) {
 const RULE_EXPLICIT_POLICY_KEY = Object.freeze({
   'DET-05': 'subagentFanoutEnabled',
   'DET-07': 'det07Enabled',
-  'DET-08': 'det08Enabled',
-  'DET-13': 'det13Enabled',
-  'DET-14': 'det14Enabled',
-  'DET-15': 'explorationBudgetCalls',
-  'DET-17': 'det17Enabled',
   'DET-20': 'scopeLockEnabled'
 });
 

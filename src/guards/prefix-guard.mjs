@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { resolveModelRateCard } from '../config/pricing.mjs';
 import { effortChangePreservesCache, resolveEffortLevel } from '../config/effort.mjs';
+import { readCachedJson, readCachedTailUtf8, readCachedText } from '../config/mtime-cache.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
 
 export function isOpenAiModel(modelId = '') {
@@ -25,8 +26,9 @@ function hashText(str = '') {
 
 function readMcpSection(filePath, cwd) {
   try {
-    if (!filePath || !fs.existsSync(filePath)) return null;
-    const raw = fs.readFileSync(filePath, 'utf8');
+    if (!filePath) return null;
+    const raw = readCachedText(filePath);
+    if (!raw) return null;
     const parsed = JSON.parse(raw);
     const keys = new Set();
     if (parsed?.mcpServers && typeof parsed.mcpServers === 'object') {
@@ -211,26 +213,7 @@ export function readLatestTranscriptTailMeta(transcriptPath = '') {
   }
 
   const startOffset = Math.max(0, st.size - TRANSCRIPT_TAIL_BYTES);
-  const bytesToRead = st.size - startOffset;
-  let tailText = '';
-  let fd = null;
-  try {
-    fd = fs.openSync(tPath, 'r');
-    const buf = Buffer.allocUnsafe(bytesToRead);
-    const n = fs.readSync(fd, buf, 0, bytesToRead, startOffset);
-    tailText = n > 0 ? buf.subarray(0, n).toString('utf8') : '';
-  } catch (err) {
-    noteSuppressed('guards:prefix_read_transcript_tail', err);
-    return null;
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch (closeErr) {
-        noteSuppressed('guards:prefix_close_transcript_fd', closeErr);
-      }
-    }
-  }
+  const tailText = readCachedTailUtf8(tPath, TRANSCRIPT_TAIL_BYTES);
 
   let result = null;
   if (tailText) {
@@ -361,14 +344,9 @@ export function isToolNamePositionDenyRule(rule = '') {
 }
 
 function readSettingsJsonSafe(filePath) {
-  try {
-    if (!filePath || !fs.existsSync(filePath)) return null;
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch (err) {
-    noteSuppressed('guards:prefix_read_settings_json', err);
-    return null;
-  }
+  if (!filePath) return null;
+  const parsed = readCachedJson(filePath);
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
 }
 
 function readLayeredSettingsDocs(cwd = '', homeDir = '') {
@@ -1316,6 +1294,9 @@ function pickModelId(...candidates) {
  *   and only blocks when `guards.modelSwitchAction === 'deny'` and a warm prefix or ping-pong exists.
  * - `phase: 'post'`: records `lastModel` / `recentModels` and resets cache-read baselines so the next
  *   turn does not double-report the switch or misattribute the rebuild to `BO-PFX-01`.
+ */
+/**
+ * @param {{ phase?: string, event?: Record<string, any>, prior?: Record<string, any> | null, policy?: Record<string, any> | null, effectiveTtlMs?: number, nowMs?: number, env?: any }} [opts]
  */
 export function evaluateModelSwitch({
   phase = 'pre',

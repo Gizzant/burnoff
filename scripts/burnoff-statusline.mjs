@@ -9,8 +9,10 @@ import fs from 'node:fs';
 import { readLedgerSummary } from '../src/storage/ledger.mjs';
 import { readBreakerStateSnapshot } from '../src/guards/loop-breaker.mjs';
 import { normalizeCacheTokenAccounting } from '../src/config/uncached-attribution.mjs';
-import { HARNESS_QUIRK_CONSTANTS } from '../src/config/harness-quirks.mjs';
 import { resolveModelRateCard } from '../src/config/pricing.mjs';
+
+const ANTIGRAVITY_BINARY_CLAMP_TOKENS = 256_000;
+const ANTIGRAVITY_CLAMP_WARN_PCT = 0.8;
 import { isOpenAiModel } from '../src/guards/prefix-guard.mjs';
 import { getWorkspacePauseStatus } from '../src/guards/snooze.mjs';
 import { isCliEntrypoint } from '../hooks/hook-io.mjs';
@@ -68,7 +70,7 @@ function extractUsageAndContext(payload, telemetryOpt, options) {
   const isAntigravity =
     explicitClient === 'antigravity' ||
     Boolean(payload.antigravity) ||
-    Number(payload.context_window?.binary_clamp_tokens) === HARNESS_QUIRK_CONSTANTS.ANTIGRAVITY_BINARY_CLAMP_TOKENS ||
+    Number(payload.context_window?.binary_clamp_tokens) === ANTIGRAVITY_BINARY_CLAMP_TOKENS ||
     (isGemini4 && acct?.accounting === 'gemini_inclusive');
   const explicitPrompt = Number(
     firstDefined([usageObj?.promptTokens, usageObj?.prompt_tokens, usageObj?.totalPromptTokens, 0])
@@ -102,8 +104,7 @@ function appendCacheAndCliffSegments(parts, payload, telemetryOpt, ctx) {
     if (Number.isFinite(hitPct) && hitPct >= 0 && hitPct <= 100) parts.push(`hit: ${Math.round(hitPct)}%`);
   }
 
-  const clampThreshold =
-    HARNESS_QUIRK_CONSTANTS.ANTIGRAVITY_BINARY_CLAMP_TOKENS * HARNESS_QUIRK_CONSTANTS.ANTIGRAVITY_CLAMP_WARN_PCT;
+  const clampThreshold = ANTIGRAVITY_BINARY_CLAMP_TOKENS * ANTIGRAVITY_CLAMP_WARN_PCT;
   if (isGemini4 && isAntigravity && Number.isFinite(contextTokens) && contextTokens >= clampThreshold) {
     parts.push(`clamp: ${Math.round(contextTokens / 1000)}k/256k`);
   }
@@ -212,6 +213,7 @@ function appendThinkingAndPauseSegments(parts, usageObj, telemetryOpt, snap, ctx
  * Renders a single compact terminal status line from Claude Code stdin JSON + Burnoff ledger.
  */
 export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
+  /** @type {Record<string, any>} */
   const payload = inputJson && typeof inputJson === 'object' ? inputJson : {};
   const cwd = options.cwd || payload.workspace?.current_dir || payload.cwd || process.cwd();
   const homeDir = options.homeDir;

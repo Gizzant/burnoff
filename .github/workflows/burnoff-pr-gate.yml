@@ -23,14 +23,55 @@ jobs:
         with:
           node-version: '22'
 
+      # Server-side billing fetch (non-fork PRs only): fetches directly from provider APIs
+      # into $RUNNER_TEMP outside the PR checkout and seals with an ephemeral per-run HMAC.
+      # PR-committed provider-usage files inside .burnoff-ci/ are never trusted.
+      - name: Fetch Server-Side Provider Billing
+        id: billing
+        if: github.event.pull_request.head.repo.fork == false
+        env:
+          ANTHROPIC_ADMIN_API_KEY: ${{ secrets.ANTHROPIC_ADMIN_API_KEY }}
+          OPENAI_ADMIN_KEY: ${{ secrets.OPENAI_ADMIN_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          VERTEX_BILLING_TABLE: ${{ vars.VERTEX_BILLING_TABLE }}
+          GCP_ACCESS_TOKEN: ${{ secrets.GCP_ACCESS_TOKEN }}
+        run: |
+          OUT_FILE="$RUNNER_TEMP/burnoff-provider-usage.json"
+          SOURCE=""
+          if [ -n "${ANTHROPIC_ADMIN_API_KEY:-}" ]; then
+            SOURCE="anthropic-admin"
+          elif [ -n "${OPENAI_ADMIN_KEY:-}" ]; then
+            SOURCE="openai"
+          elif [ -n "${AWS_ACCESS_KEY_ID:-}" ] && [ -n "${AWS_SECRET_ACCESS_KEY:-}" ]; then
+            SOURCE="bedrock"
+          elif [ -n "${GCP_ACCESS_TOKEN:-}" ] && [ -n "${VERTEX_BILLING_TABLE:-}" ] && [ -n "${GCP_PROJECT_ID:-}" ]; then
+            SOURCE="vertex"
+          fi
+          if [ -n "$SOURCE" ]; then
+            HMAC_KEY="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))")"
+            echo "::add-mask::$HMAC_KEY"
+            echo "BURNOFF_BILLING_HMAC_KEY=$HMAC_KEY" >> "$GITHUB_ENV"
+            START_DATE="$(node -e "process.stdout.write(new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10))")"
+            END_DATE="$(node -e "process.stdout.write(new Date().toISOString().slice(0, 10))")"
+            BURNOFF_BILLING_HMAC_KEY="$HMAC_KEY" node packages/burnoff-usage-fetch/bin/burnoff-usage-fetch.mjs \
+              --source "$SOURCE" --start-date "$START_DATE" --end-date "$END_DATE" --out "$OUT_FILE"
+            echo "provider_usage_path=$OUT_FILE" >> "$GITHUB_OUTPUT"
+          fi
+
       # If .burnoff-ci/pr-summary.json (exported locally via `burnoff pr-cost --write-summary`)
       # is committed in the PR branch, `pr-cost` automatically hydrates and verifies it with zero secrets.
+      # Provider billing files committed in the PR checkout are rejected; only $RUNNER_TEMP billing is accepted.
       - name: Compute PR Cost Attribution
         run: |
           mkdir -p .burnoff-ci
           USAGE_FLAG=""
-          if [ -s .burnoff-ci/provider-usage.json ]; then
-            USAGE_FLAG="--provider-usage .burnoff-ci/provider-usage.json"
+          SERVER_USAGE="${{ steps.billing.outputs.provider_usage_path }}"
+          if [ -n "$SERVER_USAGE" ] && [ -s "$SERVER_USAGE" ]; then
+            USAGE_FLAG="--provider-usage $SERVER_USAGE"
           fi
           if [ -f bin/burnoff.mjs ]; then
             node bin/burnoff.mjs pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --json --out .burnoff-ci/pr-cost.json

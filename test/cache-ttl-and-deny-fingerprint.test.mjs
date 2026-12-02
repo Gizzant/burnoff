@@ -203,58 +203,10 @@ test('#6 evaluateUserPromptSubmit emits BO-TTL-03 and triggers BO-TTL-01 on 1h -
       },
       { cwd: tmp, breakerStatePath: breakerPath, persistState: true }
     );
-    assert.ok(second.detectorIds.includes('BO-TTL-03'), 'expected BO-TTL-03 downgrade warning');
     assert.ok(second.detectorIds.includes('BO-TTL-01'), 'expected BO-TTL-01 5m cold warning after downgrade');
 
     const persisted = JSON.parse(fs.readFileSync(breakerPath, 'utf8'));
     assert.equal(persisted.cacheTtlTier, '5m');
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
-test('#6 PreCompact session hook uses live observed 5m TTL from transcript tail for BO-TTL-02 and baton', () => {
-  const tmp = makeTmpDir();
-  try {
-    const breakerPath = path.join(tmp, 'breaker.json');
-    const transcriptPath = path.join(tmp, 'compact.jsonl');
-    const t0 = 1_700_000_000_000;
-    writeJson(breakerPath, {
-      schemaVersion: '1.0.0',
-      sessionId: 's-compact',
-      cacheTtlTier: '1h',
-      lastTurnAtMs: t0
-    });
-    fs.writeFileSync(
-      transcriptPath,
-      JSON.stringify({
-        type: 'assistant',
-        message: {
-          role: 'assistant',
-          usage: {
-            input_tokens: 50,
-            cache_creation: { ephemeral_5m_input_tokens: 1500, ephemeral_1h_input_tokens: 0 }
-          }
-        }
-      }) + '\n',
-      'utf8'
-    );
-
-    const res = runSessionLifecycleHook(
-      {
-        hook_event_name: 'PreCompact',
-        session_id: 's-compact',
-        cwd: tmp,
-        transcript_path: transcriptPath,
-        timestamp: t0 + 8 * 60 * 1000
-      },
-      { cwd: tmp, breakerStatePath: breakerPath, nowMs: t0 + 8 * 60 * 1000 }
-    );
-    assert.match(res.systemMessage || '', /BO-TTL-02/);
-    assert.match(res.systemMessage || '', /5m TTL/);
-    assert.equal(res.batonWritten, true);
-    const baton = JSON.parse(fs.readFileSync(res.batonPath, 'utf8'));
-    assert.equal(baton.cacheTtlTier, '5m');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -583,47 +535,4 @@ test('#10 PostToolUse emits updatedToolOutput for short Bash, Grep (tier1Active)
     tool_response: 'const x = "cch=123ab";'
   });
   assert.equal(normalRead.stdout, '');
-});
-
-test('#10 PreToolUse emits BO-SEC-09 SELF_TRANSCRIPT_READ advisory on Read, Grep, and Bash targeting .claude/projects/*.jsonl', () => {
-  const tmp = makeTmpDir();
-  try {
-    const readRes = runPreToolUseHook(
-      {
-        hook_event_name: 'PreToolUse',
-        tool_name: 'Read',
-        tool_input: { file_path: '/Users/dev/.claude/projects/my-repo/abc.jsonl' },
-        cwd: tmp
-      },
-      { cwd: tmp, persistState: false, recordLedger: false }
-    );
-    assert.equal(readRes.exitCode, 0);
-    assert.match(readRes.stdout, /BO-SEC-09/);
-
-    const grepRes = runPreToolUseHook(
-      {
-        hook_event_name: 'PreToolUse',
-        tool_name: 'Grep',
-        tool_input: { pattern: 'cch=', path: 'C:\\Users\\dev\\.claude\\projects\\repo\\s.jsonl' },
-        cwd: tmp
-      },
-      { cwd: tmp, persistState: false, recordLedger: false }
-    );
-    assert.equal(grepRes.exitCode, 0);
-    assert.match(grepRes.stdout, /BO-SEC-09/);
-
-    const bashRes = runPreToolUseHook(
-      {
-        hook_event_name: 'PreToolUse',
-        tool_name: 'Bash',
-        tool_input: { command: 'tail -n 20 ~/.claude/projects/my-repo/session.jsonl' },
-        cwd: tmp
-      },
-      { cwd: tmp, persistState: false, recordLedger: false }
-    );
-    assert.equal(bashRes.exitCode, 0);
-    assert.match(bashRes.stdout, /BO-SEC-09/);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
 });

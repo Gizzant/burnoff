@@ -28,22 +28,40 @@ function normalizeWorkspaceUriOrPath(raw = '') {
 
 const ANTIGRAVITY_TOOL_MAP = Object.freeze({
   run_command: 'Bash',
+  bash: 'Bash',
   read_file: 'Read',
   view_file: 'Read',
+  read: 'Read',
   write_file: 'Write',
   write_to_file: 'Write',
+  write: 'Write',
   edit_file: 'Edit',
   replace_file_content: 'Edit',
   multi_replace_file_content: 'Edit',
+  edit: 'Edit',
   grep_search: 'Grep',
+  grep: 'Grep',
   find_by_name: 'Glob',
   list_dir: 'Glob',
+  glob: 'Glob',
   invoke_subagent: 'Task',
-  read_url_content: 'WebFetch'
+  task: 'Task',
+  read_url_content: 'WebFetch',
+  web_fetch: 'WebFetch',
+  webfetch: 'WebFetch'
 });
+
+function toSnakeLower(name = '') {
+  return String(name || '')
+    .trim()
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/[-\s]+/g, '_')
+    .toLowerCase();
+}
 
 /**
  * Returns true if the payload matches Google Antigravity's camelCase `toolCall` / `conversationId` contract.
+ * @param {Record<string, any>} [payload]
  */
 export function detect(payload = {}) {
   if (!payload || typeof payload !== 'object') return false;
@@ -56,16 +74,16 @@ export function detect(payload = {}) {
 function mapToolName(rawName, args = {}) {
   const key = String(rawName || '').trim();
   if (!key) return '';
-  const lower = key.toLowerCase();
-  if (ANTIGRAVITY_TOOL_MAP[lower]) {
-    return ANTIGRAVITY_TOOL_MAP[lower];
+  const snake = toSnakeLower(key);
+  if (ANTIGRAVITY_TOOL_MAP[snake]) {
+    return ANTIGRAVITY_TOOL_MAP[snake];
   }
-  if (lower === 'call_mcp_tool') {
+  if (snake === 'call_mcp_tool') {
     const server = String(args.ServerName || args.serverName || args.server || 'server').trim();
     const tool = String(args.ToolName || args.toolName || args.tool || 'tool').trim();
     return `mcp__${server}__${tool}`;
   }
-  if (lower.startsWith('mcp_') && !lower.startsWith('mcp__')) {
+  if (snake.startsWith('mcp_') && !snake.startsWith('mcp__')) {
     const rest = key.slice(4);
     const sep = rest.indexOf('_');
     if (sep > 0) {
@@ -77,9 +95,7 @@ function mapToolName(rawName, args = {}) {
 }
 
 function mapToolArgs(rawName, args = {}, payload = {}) {
-  const lower = String(rawName || '')
-    .trim()
-    .toLowerCase();
+  const lower = toSnakeLower(rawName);
   const mapped = { ...(args && typeof args === 'object' ? args : {}) };
 
   if (lower === 'run_command') {

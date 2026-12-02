@@ -6,6 +6,8 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   RULE_LIST,
   RULE_REGISTRY,
@@ -152,5 +154,31 @@ describe('Rule registry & PreToolUse dispatch contracts', () => {
     assert.equal(selectHighestPrecedenceVerdict([clamp, ask, adv])?.detectorId, 'R3');
     assert.equal(selectHighestPrecedenceVerdict([adv, ask, deny, clamp])?.detectorId, 'R4');
     assert.equal(selectHighestPrecedenceVerdict([null, { triggered: false, decision: 'deny' }]), null);
+  });
+
+  it('maintains 1:1 parity between the 20 registered rule IDs and implementations in src/', () => {
+    assert.equal(RULE_LIST.length, 20, `Expected 20 pruned rules, got ${RULE_LIST.length}`);
+
+    const collectMjs = (dir) => {
+      const files = [];
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) files.push(...collectMjs(full));
+        else if (ent.name.endsWith('.mjs')) files.push(full);
+      }
+      return files;
+    };
+
+    const implCorpus = collectMjs(path.resolve('src'))
+      .filter((f) => !f.endsWith(`${path.sep}rule-registry.mjs`))
+      .map((f) => fs.readFileSync(f, 'utf8'))
+      .join('\n');
+
+    for (const rule of RULE_LIST) {
+      assert.ok(implCorpus.includes(rule.id), `Registered rule ${rule.id} has no implementation reference in src/`);
+    }
+    for (const preRule of PRE_TOOL_RULES) {
+      assert.ok(RULE_REGISTRY[preRule.id], `PRE_TOOL_RULES entry ${preRule.id} missing from RULE_REGISTRY`);
+    }
   });
 });

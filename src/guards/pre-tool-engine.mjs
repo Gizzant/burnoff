@@ -80,7 +80,6 @@ function finalizePreToolScopeLockAndAllow(ctx) {
     const advOut = {
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
-        permissionDecision: 'allow',
         additionalContext: state.advisoryNotice.additionalContext || state.advisoryNotice.reason
       }
     };
@@ -119,15 +118,18 @@ function evaluatePreToolUseCore(event = {}, options = {}) {
   };
 
   const toolName = String(canonical.toolName || '');
-  const fastAllowRes = tryTier1PreToolFastPath(
-    {
-      ...event,
-      toolName,
-      toolInput: canonical.toolInput,
-      cwd: canonical.cwd || options.cwd || ''
-    },
-    options
-  );
+  const fastAllowRes =
+    options.noCache === true || options.noFastPath === true || options.stateDir
+      ? null
+      : tryTier1PreToolFastPath(
+          {
+            ...event,
+            toolName,
+            toolInput: canonical.toolInput,
+            cwd: canonical.cwd || options.cwd || ''
+          },
+          options
+        );
   if (fastAllowRes) {
     return finalize(fastAllowRes);
   }

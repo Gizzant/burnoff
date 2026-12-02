@@ -8,8 +8,8 @@
  * `BO-MOD-01`, `BO-MOD-02`, and `BO-THK-01`.
  */
 
-import fs from 'node:fs';
 import { debugConfigSuppressed } from './paths.mjs';
+import { readCachedTailUtf8 } from './mtime-cache.mjs';
 
 const BAD_EFFORT_LITERAL = '[object object]';
 const TRANSCRIPT_TAIL_BYTES = 65_536;
@@ -43,15 +43,9 @@ export function normalizeEffortCandidate(candidate) {
 export function readLastEffortFromTranscript(transcriptPath = '') {
   const filePath = String(transcriptPath || '').trim();
   if (!filePath) return '';
-  let fd = null;
   try {
-    fd = fs.openSync(filePath, 'r');
-    const { size } = fs.fstatSync(fd);
-    if (!(size > 0)) return '';
-    const start = Math.max(0, size - TRANSCRIPT_TAIL_BYTES);
-    const buf = Buffer.alloc(size - start);
-    fs.readSync(fd, buf, 0, buf.length, start);
-    const tail = buf.toString('utf8');
+    const tail = readCachedTailUtf8(filePath, TRANSCRIPT_TAIL_BYTES);
+    if (!tail) return '';
     const re =
       /"(?:effort|reasoning_effort|reasoningEffort|effortLevel)"\s*:\s*(?:"([A-Za-z]+)"|\{\s*"level"\s*:\s*"([A-Za-z]+)")/g;
     let last = '';
@@ -63,14 +57,6 @@ export function readLastEffortFromTranscript(transcriptPath = '') {
   } catch (err) {
     debugConfigSuppressed('effort:readLastEffortFromTranscript', err);
     return '';
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch (closeErr) {
-        debugConfigSuppressed('effort:closeTranscriptFd', closeErr);
-      }
-    }
   }
 }
 

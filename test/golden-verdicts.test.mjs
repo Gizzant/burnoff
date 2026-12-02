@@ -296,8 +296,6 @@ function collectTriggeredDetectors(suites) {
         if (r.detectorId) triggered.add(r.detectorId);
         if (r.verdict?.detectorId) triggered.add(r.verdict.detectorId);
         for (const id of r.verdict?.detectorIds || []) triggered.add(id);
-        if (r.verdict?.hugeFileFastClamp) triggered.add('DET-11');
-        if (String(r.verdict?.reason || '').includes('pricing cliff')) triggered.add('DET-12');
         collectText(r.stderr);
         collectText(r.verdict?.reason);
         collectText(r.verdict?.additionalContext);

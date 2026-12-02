@@ -15,7 +15,6 @@ import {
   setWorkspacePauseAtomicSync,
   getWorkspacePauseStatus
 } from '../src/guards/snooze.mjs';
-import { writeCompactionBatonAtomicSync, consumeCompactionBatonSync } from '../src/guards/compaction-baton.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -181,29 +180,6 @@ test('BUG-05: workspace allow-once / snooze preserves active softPause', () => {
     );
     const after = getWorkspacePauseStatus({ nowMs: nowMs + 3000 }, { cwd: tmpDir, homeDir: tmpDir });
     assert.equal(after.active, true, 'softPause must survive workspace snooze grant');
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('BUG-15: consumeCompactionBatonSync consumes baton atomically once', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-bug15-'));
-  try {
-    const nowMs = 1_750_000_000_000;
-    writeCompactionBatonAtomicSync(
-      tmpDir,
-      'baton-sess',
-      {
-        recentEditedFiles: ['src/app.mjs'],
-        recentCommands: ['[passed] npm test'],
-        activeConstraints: ['Keep single baton']
-      },
-      { homeDir: tmpDir, nowMs }
-    );
-    const first = consumeCompactionBatonSync(tmpDir, 'baton-sess', { homeDir: tmpDir, nowMs: nowMs + 100 });
-    const second = consumeCompactionBatonSync(tmpDir, 'baton-sess', { homeDir: tmpDir, nowMs: nowMs + 200 });
-    assert.ok(first?.context);
-    assert.equal(second, null);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

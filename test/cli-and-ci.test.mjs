@@ -450,14 +450,14 @@ test('Phase 4: CLI allow-once and snooze subcommands manage grants cleanly', asy
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-cli-snooze-'));
   try {
     const grantOut = makeCaptureStream();
-    const grantCode = await runCli(['allow-once', 'DET-03', '--scope', 'deploy.yml', '--cwd', ws, '--json'], {
+    const grantCode = await runCli(['allow-once', 'DET-09', '--scope', 'deploy.yml', '--cwd', ws, '--json'], {
       stdout: grantOut.stream,
       stderr: makeCaptureStream().stream
     });
     assert.equal(grantCode, 0);
     const granted = JSON.parse(grantOut.read());
     assert.equal(granted.ok, true);
-    assert.equal(granted.grant.detectorId, 'DET-03');
+    assert.equal(granted.grant.detectorId, 'DET-09');
     assert.equal(granted.grant.remaining, 1);
 
     const listOut = makeCaptureStream();
@@ -496,13 +496,13 @@ test('Rank 4: burnoff pause & bypass suppress soft ask/clamp gates while Ring-0 
     const bigLog = path.join(ws, 'huge.log');
     fs.writeFileSync(bigLog, Array.from({ length: 500 }, (_, i) => `line ${i + 1}`).join('\n'), 'utf8');
 
-    // Before pause: DET-03 lockfile edit asks, DET-06 read clamps
+    // Before pause: DET-07 oversized stdout cat asks, DET-06 read clamps
     const unpausedAsk = runPreToolUseHook(
       {
         session_id: 's-pause-1',
         cwd: ws,
-        tool_name: 'Edit',
-        tool_input: { file_path: path.join(ws, 'package-lock.json'), old_string: 'a', new_string: 'b' }
+        tool_name: 'Bash',
+        tool_input: { command: `cat ${bigLog}` }
       },
       { cwd: ws, homeDir: ws }
     );
@@ -541,17 +541,17 @@ test('Rank 4: burnoff pause & bypass suppress soft ask/clamp gates while Ring-0 
     assert.equal(JSON.parse(statusOut.read()).active, true);
 
     // While paused: soft ask gate & DET-06 clamp are skipped
-    const pausedLockfile = runPreToolUseHook(
+    const pausedCat = runPreToolUseHook(
       {
         session_id: 's-pause-1',
         cwd: ws,
-        tool_name: 'Edit',
-        tool_input: { file_path: path.join(ws, 'package-lock.json'), old_string: 'a', new_string: 'b' }
+        tool_name: 'Bash',
+        tool_input: { command: `cat ${bigLog}` }
       },
       { cwd: ws, homeDir: ws }
     );
-    assert.equal(pausedLockfile.exitCode, 0);
-    assert.equal(pausedLockfile.verdict.paused, true);
+    assert.equal(pausedCat.exitCode, 0);
+    assert.equal(pausedCat.verdict.paused, true);
 
     const pausedRead = runPreToolUseHook(
       {
@@ -565,7 +565,7 @@ test('Rank 4: burnoff pause & bypass suppress soft ask/clamp gates while Ring-0 
     assert.equal(pausedRead.exitCode, 0);
     assert.equal(pausedRead.verdict.triggered, false);
 
-    // Ring-0 safety MUST remain enforced while paused
+    // Ring-0 safety MUST remain enforced while paused (when safetyGuards: on)
     const pausedRing0Shell = runPreToolUseHook(
       {
         session_id: 's-pause-1',
@@ -573,7 +573,7 @@ test('Rank 4: burnoff pause & bypass suppress soft ask/clamp gates while Ring-0 
         tool_name: 'Bash',
         tool_input: { command: 'rm -rf /' }
       },
-      { cwd: ws, homeDir: ws }
+      { cwd: ws, homeDir: ws, safetyGuards: 'on' }
     );
     assert.equal(pausedRing0Shell.exitCode, 2);
     assert.equal(pausedRing0Shell.verdict.detectorId, 'DET-01');
@@ -585,7 +585,7 @@ test('Rank 4: burnoff pause & bypass suppress soft ask/clamp gates while Ring-0 
         tool_name: 'Read',
         tool_input: { file_path: path.join(ws, '.env') }
       },
-      { cwd: ws, homeDir: ws }
+      { cwd: ws, homeDir: ws, safetyGuards: 'on' }
     );
     assert.equal(pausedRing0Env.exitCode, 2);
     assert.equal(pausedRing0Env.verdict.detectorId, 'DET-02');

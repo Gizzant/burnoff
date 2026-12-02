@@ -9,6 +9,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { resolveModelRateCard } from '../config/pricing.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
+import { countFileLinesCached } from '../config/mtime-cache.mjs';
 import { getWorkspaceStateDir } from '../config/paths.mjs';
 import { withFileLockSync } from '../storage/file-lock.mjs';
 import { atomicWriteFileSync } from '../storage/atomic-io.mjs';
@@ -200,6 +201,7 @@ export function buildCompactClampLandmarks(rawLines = [], clampStart = 1, clampE
 /**
  * Evaluates whether a `clamp` is expected-value net positive once induced-turn cost is weighed
  * against avoided cache write + future cache reads.
+ * @param {{ clampSavedTokens?: number, filePath?: string, nearCliff?: boolean, promptTokens?: number, rates?: Record<string, any> }} [opts]
  */
 export function evaluateClampExpectedValue({
   clampSavedTokens = 0,
@@ -848,6 +850,11 @@ function evaluateStandardFileClamp({
   cfg,
   sharedLedgerArgs
 }) {
+  if (!isSlicedCheck && stat.size <= maxBytes) {
+    const fastLines = countFileLinesCached(absFile, stat);
+    if (fastLines <= maxLines) return { action: 'allow' };
+  }
+
   let rawText;
   try {
     rawText = fs.readFileSync(absFile, 'utf8');
@@ -959,7 +966,7 @@ function resolveRequestedSliceBounds(hasSliceBounds, hasExplicitDimensions, slic
 export function evaluateShieldReadGuard({
   sessionId = 'default',
   cwd = process.cwd(),
-  homeDir,
+  homeDir = undefined,
   filePath = '',
   hasSliceBounds = false,
   sliceOffset = null,
@@ -971,7 +978,7 @@ export function evaluateShieldReadGuard({
   forceActive = false,
   sightseeingMode = false,
   recordLedger = true,
-  ledgerPath
+  ledgerPath = undefined
 } = {}) {
   const hasExplicitDimensions = sliceOffset !== null || sliceLimit !== null;
   if (hasSliceBounds && !hasExplicitDimensions) return { action: 'allow' };
@@ -1040,7 +1047,7 @@ export function evaluateShieldReadGuard({
 }
 
 export function getReadSnapFilePath(baseCwd, sessionId = 'default', options = {}) {
-  if (!baseCwd) return '';
+  if (!baseCwd && !options?.stateDir) return '';
   const safeSid =
     typeof sessionId === 'string' && sessionId.trim()
       ? sessionId
@@ -1048,6 +1055,9 @@ export function getReadSnapFilePath(baseCwd, sessionId = 'default', options = {}
           .replace(/[^a-zA-Z0-9._-]/g, '_')
           .slice(0, 64) || 'default'
       : 'default';
+  if (options?.stateDir) {
+    return path.join(path.resolve(String(options.stateDir)), 'read-snaps', `read_snapshots_${safeSid}.json`);
+  }
   if (options?.client === 'antigravity') {
     return path.join(getWorkspaceStateDir(baseCwd, options.homeDir), `read_snapshots_${safeSid}.json`);
   }

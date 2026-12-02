@@ -160,12 +160,7 @@ export function loadCustomCeilings(options = {}) {
     candidatePaths.push(explicitPath);
   }
 
-  if (cwd && cwd !== '.') {
-    candidatePaths.push(path.join(cwd, '.claude', 'burnoff', 'customCeilings.json'));
-    candidatePaths.push(path.join(cwd, 'customCeilings.json'));
-    candidatePaths.push(path.join(cwd, '.claude', 'customCeilings.json'));
-  }
-
+  // Only load user-owned home overrides (never untrusted repo-local customCeilings.json)
   if (homeDir) {
     candidatePaths.push(path.join(homeDir, '.burnoff', 'customCeilings.json'));
     candidatePaths.push(path.join(homeDir, '.claude', 'customCeilings.json'));
@@ -407,6 +402,52 @@ function readNonNegTokenCount(usage, keys) {
   return 0;
 }
 
+function resolvePromptInputSplit(flat, isInclusive, cacheReadTokens, totalCacheWriteTokens) {
+  if (isInclusive) {
+    const promptKeys = [
+      'promptTokenCount',
+      'prompt_token_count',
+      'prompt_tokens',
+      'promptTokens',
+      'totalPromptTokens',
+      'totalInputTokens',
+      'total_input_tokens'
+    ];
+    if (flat.input_tokens_details?.cached_tokens !== undefined || flat.promptTokenAccounting === 'inclusive') {
+      promptKeys.push('inputTokens', 'input_tokens');
+    }
+    const rawTotalPrompt = Math.max(cacheReadTokens + totalCacheWriteTokens, readNonNegTokenCount(flat, promptKeys));
+    return {
+      uncachedInputTokens: Math.max(0, rawTotalPrompt - cacheReadTokens - totalCacheWriteTokens),
+      cacheReadTokens
+    };
+  }
+
+  const uncachedInputTokens = readNonNegTokenCount(flat, [
+    'uncachedTokens',
+    'uncached',
+    'uncachedInputTokens',
+    'freshInputTokens',
+    'inputTokens',
+    'input_tokens'
+  ]);
+  let adjustedCacheRead = cacheReadTokens;
+  if (
+    flat.cachedTokens === undefined &&
+    flat.cacheRead === undefined &&
+    flat.cacheReadTokens === undefined &&
+    flat.cacheReadInputTokens === undefined &&
+    flat.cache_read_input_tokens === undefined &&
+    flat.cachedContentTokenCount === undefined &&
+    flat.cached_content_token_count === undefined &&
+    flat.cached_tokens !== undefined &&
+    totalCacheWriteTokens > 0
+  ) {
+    adjustedCacheRead = Math.max(0, Number(flat.cached_tokens || 0) - totalCacheWriteTokens);
+  }
+  return { uncachedInputTokens, cacheReadTokens: adjustedCacheRead };
+}
+
 /**
  * @param {Record<string, any>} [usage]
  */
@@ -426,36 +467,57 @@ export function extractNormalizedTokenBreakdown(usage = {}) {
     };
   }
 
-  const uncachedInputTokens = readNonNegTokenCount(usage, [
-    'uncachedTokens',
-    'uncached',
-    'uncachedInputTokens',
-    'freshInputTokens',
-    'inputTokens',
-    'input_tokens'
-  ]);
-  const cacheReadTokens = readNonNegTokenCount(usage, [
-    'cachedTokens',
-    'cacheRead',
-    'cacheReadTokens',
-    'cacheReadInputTokens',
-    'cache_read_input_tokens'
-  ]);
-  const nestedCreation = usage.cache_creation && typeof usage.cache_creation === 'object' ? usage.cache_creation : null;
+  const um = usage.usageMetadata && typeof usage.usageMetadata === 'object' ? usage.usageMetadata : null;
+  const flat = um ? { ...um, ...usage } : usage;
 
-  const write5mTokens = readNonNegTokenCount({ ...usage, _nested5m: nestedCreation?.ephemeral_5m_input_tokens }, [
+  const openAiPromptCached = Number(
+    flat.prompt_tokens_details?.cached_tokens ?? flat.input_tokens_details?.cached_tokens
+  );
+  const hasExplicitExclusiveSplit =
+    flat.uncachedTokens !== undefined ||
+    flat.uncached !== undefined ||
+    flat.uncachedInputTokens !== undefined ||
+    flat.freshInputTokens !== undefined;
+  const isOpenAiInclusive =
+    flat.prompt_tokens !== undefined ||
+    flat.prompt_tokens_details?.cached_tokens !== undefined ||
+    flat.input_tokens_details?.cached_tokens !== undefined;
+  const isGeminiInclusive = flat.promptTokenCount !== undefined || flat.prompt_token_count !== undefined;
+  const isInclusive =
+    !hasExplicitExclusiveSplit &&
+    flat.promptTokenAccounting !== 'exclusive' &&
+    (flat.promptTokenAccounting === 'inclusive' || isGeminiInclusive || isOpenAiInclusive);
+
+  const initialCacheRead = Math.max(
+    readNonNegTokenCount(flat, [
+      'cachedContentTokenCount',
+      'cached_content_token_count',
+      'cachedTokens',
+      'cached_tokens',
+      'cached',
+      'cacheRead',
+      'cacheReadTokens',
+      'cache_read_tokens',
+      'cacheReadInputTokens',
+      'cache_read_input_tokens'
+    ]),
+    Number.isFinite(openAiPromptCached) ? Math.max(0, openAiPromptCached) : 0
+  );
+
+  const nestedCreation = flat.cache_creation && typeof flat.cache_creation === 'object' ? flat.cache_creation : null;
+  const write5mTokens = readNonNegTokenCount({ ...flat, _nested5m: nestedCreation?.ephemeral_5m_input_tokens }, [
     'cacheWrite5mTokens',
     'write5mTokens',
     'cache_write_5m_tokens',
     '_nested5m'
   ]);
-  const write1hTokens = readNonNegTokenCount({ ...usage, _nested1h: nestedCreation?.ephemeral_1h_input_tokens }, [
+  const write1hTokens = readNonNegTokenCount({ ...flat, _nested1h: nestedCreation?.ephemeral_1h_input_tokens }, [
     'cacheWrite1hTokens',
     'write1hTokens',
     'cache_write_1h_tokens',
     '_nested1h'
   ]);
-  const genericWriteTokens = readNonNegTokenCount(usage, [
+  const genericWriteTokens = readNonNegTokenCount(flat, [
     'cacheCreationTokens',
     'cacheWriteTokens',
     'cacheCreationInputTokens',
@@ -464,23 +526,39 @@ export function extractNormalizedTokenBreakdown(usage = {}) {
   ]);
 
   const remainingGenericWriteTokens = Math.max(0, genericWriteTokens - (write5mTokens + write1hTokens));
-  const defaultTier = usage.cacheTtlTier === '1h' || usage.ttlTier === '1h' ? '1h' : '5m';
+  const defaultTier = flat.cacheTtlTier === '1h' || flat.ttlTier === '1h' ? '1h' : '5m';
   const effectiveWrite5mTokens = write5mTokens + (defaultTier === '5m' ? remainingGenericWriteTokens : 0);
   const effectiveWrite1hTokens = write1hTokens + (defaultTier === '1h' ? remainingGenericWriteTokens : 0);
   const totalCacheWriteTokens = effectiveWrite5mTokens + effectiveWrite1hTokens;
 
-  const outputTokens = readNonNegTokenCount(usage, ['outputTokens', 'output', 'output_tokens', 'lastOutputTokens']);
+  const { uncachedInputTokens, cacheReadTokens } = resolvePromptInputSplit(
+    flat,
+    isInclusive,
+    initialCacheRead,
+    totalCacheWriteTokens
+  );
+
+  const outputTokens = readNonNegTokenCount(flat, [
+    'outputTokens',
+    'output',
+    'output_tokens',
+    'candidatesTokenCount',
+    'completion_tokens',
+    'lastOutputTokens'
+  ]);
   const thinkingTokens = readNonNegTokenCount(
     {
-      ...usage,
-      _outDetailsThink: usage.output_tokens_details?.thinking_tokens,
-      _outDetailsReason: usage.output_tokens_details?.reasoning_tokens,
-      _compDetailsReason: usage.completion_tokens_details?.reasoning_tokens,
+      ...flat,
+      _outDetailsThink: flat.output_tokens_details?.thinking_tokens,
+      _outDetailsReason: flat.output_tokens_details?.reasoning_tokens,
+      _compDetailsReason: flat.completion_tokens_details?.reasoning_tokens,
       _nestedThink: nestedCreation?.thinking_tokens
     },
     [
       'thinkingTokens',
       'thinking_tokens',
+      'thoughtsTokenCount',
+      'thoughts_token_count',
       '_outDetailsThink',
       '_outDetailsReason',
       '_compDetailsReason',
@@ -517,34 +595,37 @@ export function computeTotalPromptTokens(usage = {}) {
   }
 
   const breakdown = extractNormalizedTokenBreakdown(usage);
-  const hasExplicitCacheRead =
-    usage.cachedTokens !== undefined ||
-    usage.cacheRead !== undefined ||
-    usage.cacheReadTokens !== undefined ||
-    usage.cacheReadInputTokens !== undefined ||
-    usage.cache_read_input_tokens !== undefined;
-  const unattributedCached = !hasExplicitCacheRead
-    ? Math.max(0, Number(usage.cached_tokens ?? 0) - breakdown.totalCacheWriteTokens)
-    : 0;
-
   const computedPromptTokens =
-    breakdown.uncachedInputTokens + breakdown.cacheReadTokens + breakdown.totalCacheWriteTokens + unattributedCached;
+    breakdown.uncachedInputTokens + breakdown.cacheReadTokens + breakdown.totalCacheWriteTokens;
 
   const hasExplicitUncached =
     usage.uncachedTokens !== undefined ||
     usage.uncached !== undefined ||
     usage.uncachedInputTokens !== undefined ||
     usage.freshInputTokens !== undefined ||
-    usage.inputTokens !== undefined ||
-    usage.input_tokens !== undefined;
+    (usage.promptTokenAccounting !== 'inclusive' &&
+      usage.input_tokens_details?.cached_tokens === undefined &&
+      usage.prompt_tokens === undefined &&
+      usage.promptTokenCount === undefined &&
+      (usage.inputTokens !== undefined || usage.input_tokens !== undefined));
 
-  if (hasExplicitUncached && (hasExplicitCacheRead || breakdown.totalCacheWriteTokens > 0)) {
+  const hasCache = breakdown.cacheReadTokens > 0 || breakdown.totalCacheWriteTokens > 0;
+  if (hasExplicitUncached && hasCache) {
     return computedPromptTokens;
   }
 
   const explicitSingleTurnTotal = Math.max(
     0,
-    Number(usage.promptTokens ?? usage.totalPromptTokens ?? usage.totalInputTokens ?? usage.total_input_tokens ?? 0)
+    Number(
+      usage.promptTokenCount ??
+        usage.prompt_token_count ??
+        usage.prompt_tokens ??
+        usage.promptTokens ??
+        usage.totalPromptTokens ??
+        usage.totalInputTokens ??
+        usage.total_input_tokens ??
+        0
+    )
   );
 
   return Math.max(computedPromptTokens, explicitSingleTurnTotal);

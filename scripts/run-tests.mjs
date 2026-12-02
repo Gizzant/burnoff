@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-test-home-'));
 try {
   const args = ['--test', '--test-concurrency=1', ...process.argv.slice(2)];
+  /** @type {NodeJS.ProcessEnv} */
   const testEnv = {
     ...process.env,
     HOME: tmpHome,

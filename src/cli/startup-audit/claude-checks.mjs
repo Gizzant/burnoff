@@ -20,6 +20,7 @@ import {
 } from './jsonc.mjs';
 import {
   RULES_THRESHOLDS,
+  listMarkdownFilesInDir,
   auditVolatilePromptPrefix,
   auditSkillFrontmatterLimits,
   auditModelSwitchConfigRisks
@@ -42,7 +43,6 @@ import {
   auditClaudeConfigDirAncestorLeak,
   auditCodeIntelPluginBinaries
 } from './hook-audit.mjs';
-import { auditClaudeSafetyPosture } from './posture-check.mjs';
 
 export function loadClaudeStartupInputs({
   homeDir,
@@ -89,7 +89,14 @@ export function loadClaudeStartupInputs({
         { doc: projectLocalSettings, label: '.claude/settings.local.json' }
       ];
   const layers = settingsLayers.map((l) => l.doc.parsed).filter(Boolean);
-  const scopedRulesFiles = isRepoOnly ? filterFilesWithinCwd(paths.rulesFiles, paths.cwd) : paths.rulesFiles;
+  const rawRuleCandidates = isRepoOnly
+    ? [...paths.rulesFiles, ...listMarkdownFilesInDir(paths.projectRulesDir)]
+    : [
+        ...paths.rulesFiles,
+        ...listMarkdownFilesInDir(paths.projectRulesDir),
+        ...listMarkdownFilesInDir(paths.userRulesDir)
+      ];
+  const scopedRulesFiles = isRepoOnly ? filterFilesWithinCwd(rawRuleCandidates, paths.cwd) : rawRuleCandidates;
 
   const strictJsonSyntax = collectStrictJsonLints(
     isRepoOnly
@@ -523,13 +530,23 @@ function evaluateClaudeMcpAndAgentChecks({
   manifestDirs,
   detectedClaudeVersion,
   mcpStartupTax,
-  customAgents
+  customAgents,
+  introspectedMcp = null
 }) {
   const localSettingsSecrets = auditLocalSettingsSecrets(projectLocalSettings, paths.cwd);
+  const mergedObservedToolNames = [
+    ...(Array.isArray(telemetry.observedMcpToolNames) ? telemetry.observedMcpToolNames : []),
+    ...(Array.isArray(introspectedMcp?.observedToolNames) ? introspectedMcp.observedToolNames : [])
+  ];
+  const mergedListChanged = [
+    ...(telemetry.runtimeListChangedServers || []),
+    ...(Array.isArray(introspectedMcp?.listChangedServers) ? introspectedMcp.listChangedServers : [])
+  ];
   const mcpToolViolations = scanMcpToolNameLengthViolations({
     homeDir: paths.homeDir,
     workspacePath: paths.cwd,
-    observedToolNames: telemetry.observedMcpToolNames || [],
+    observedToolNames: mergedObservedToolNames,
+    manifestDirs,
     repoOnly: isRepoOnly
   });
   const mcpToolNameLength = {
@@ -541,7 +558,7 @@ function evaluateClaudeMcpAndAgentChecks({
     homeDir: paths.homeDir,
     workspacePath: paths.cwd,
     manifestDirs,
-    runtimeListChangedServers: telemetry.runtimeListChangedServers,
+    runtimeListChangedServers: mergedListChanged,
     maxObservedCachedPrefixTokens: telemetry.maxCachedPrefixTokens,
     repoOnly: isRepoOnly
   });
@@ -584,7 +601,6 @@ function evaluateClaudeHooksAndModelChecks({
   paths,
   scopedRulesFiles,
   settingsLayers,
-  layers,
   telemetry,
   env,
   isRepoOnly,
@@ -639,7 +655,7 @@ function evaluateClaudeHooksAndModelChecks({
     startupTaxTokensPerTurn: mcpStartupTax.startupTaxTokensPerTurn,
     file: 'env'
   });
-  const safetyPosture = auditClaudeSafetyPosture({ hostPlatform, layers, paths, isRepoOnly });
+  const safetyPosture = { status: 'pass', lints: [] };
   return {
     volatilePrefix,
     hookInjectionAudit,

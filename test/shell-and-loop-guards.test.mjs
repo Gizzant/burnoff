@@ -3,11 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {
-  evaluateDet01GitAndShellSafety,
-  evaluateDet02SecretBoundary,
-  evaluateDet03ProtectedFilesAskGate
-} from '../src/guards/shell-guard.mjs';
+import { evaluateDet01GitAndShellSafety, evaluateDet02SecretBoundary } from '../src/guards/shell-guard.mjs';
 import {
   acquireScopeLock,
   releaseScopeLock,
@@ -119,14 +115,6 @@ test('DET-02 blocks credential paths while allowlisting .env.example and .env.sa
   assert.equal(evaluateDet02SecretBoundary({ toolName: 'Read', filePath: '/home/dev/.ssh/id_rsa' }).decision, 'deny');
   assert.equal(evaluateDet02SecretBoundary({ toolName: 'Read', filePath: '.env.example' }).decision, 'allow');
   assert.equal(evaluateDet02SecretBoundary({ toolName: 'Read', filePath: 'config/.env.sample' }).decision, 'allow');
-});
-
-test('DET-03 gates lockfiles and workflow edits with ask', () => {
-  assert.equal(evaluateDet03ProtectedFilesAskGate({ toolName: 'Edit', filePath: 'package-lock.json' }).decision, 'ask');
-  assert.equal(
-    evaluateDet03ProtectedFilesAskGate({ toolName: 'Write', filePath: '.github/workflows/ci.yml' }).decision,
-    'ask'
-  );
 });
 
 test('DET-04 trips on 4th attempt after 3 failures and resets on success or stash', () => {
@@ -358,13 +346,18 @@ test('Phase 4: allow-once and timed snooze allow matching ask gates without ever
     assert.equal(normalizeSnoozeDetectorId('DET-05'), null);
     assert.equal(normalizeSnoozeDetectorId('all'), '*');
 
+    const deployLog = path.join(ws, 'deploy.log');
+    const releaseLog = path.join(ws, 'release.log');
+    fs.writeFileSync(deployLog, 'INFO line\n'.repeat(2500), 'utf8');
+    fs.writeFileSync(releaseLog, 'INFO line\n'.repeat(2500), 'utf8');
+
     const baseNow = 1_700_000_000_000;
-    // 1. Scoped allow-once (1 use) on DET-03 deploy.yml
+    // 1. Scoped allow-once (1 use) on DET-07 deploy.log
     grantAskSnoozeAtomicSync(
       {
         sessionId: 'sess-alpha',
-        detectorId: 'DET-03',
-        scope: 'deploy.yml',
+        detectorId: 'DET-07',
+        scope: 'deploy.log',
         count: 1,
         ttlMs: 30 * 60 * 1000,
         nowMs: baseNow
@@ -377,8 +370,8 @@ test('Phase 4: allow-once and timed snooze allow matching ask gates without ever
       {
         session_id: 'sess-alpha',
         cwd: ws,
-        tool_name: 'Edit',
-        tool_input: { file_path: '.github/workflows/release.yml' }
+        tool_name: 'Bash',
+        tool_input: { command: `cat ${releaseLog}` }
       },
       { persistState: true, recordLedger: false, nowMs: baseNow + 1000 }
     );
@@ -389,8 +382,8 @@ test('Phase 4: allow-once and timed snooze allow matching ask gates without ever
       {
         session_id: 'sess-beta',
         cwd: ws,
-        tool_name: 'Edit',
-        tool_input: { file_path: '.github/workflows/deploy.yml' }
+        tool_name: 'Bash',
+        tool_input: { command: `cat ${deployLog}` }
       },
       { persistState: true, recordLedger: false, nowMs: baseNow + 2000 }
     );
@@ -401,8 +394,8 @@ test('Phase 4: allow-once and timed snooze allow matching ask gates without ever
       {
         session_id: 'sess-alpha',
         cwd: ws,
-        tool_name: 'Edit',
-        tool_input: { file_path: '.github/workflows/deploy.yml' }
+        tool_name: 'Bash',
+        tool_input: { command: `cat ${deployLog}` }
       },
       { persistState: true, recordLedger: false, nowMs: baseNow + 3000 }
     );
@@ -415,8 +408,8 @@ test('Phase 4: allow-once and timed snooze allow matching ask gates without ever
       {
         session_id: 'sess-alpha',
         cwd: ws,
-        tool_name: 'Edit',
-        tool_input: { file_path: '.github/workflows/deploy.yml' }
+        tool_name: 'Bash',
+        tool_input: { command: `cat ${deployLog}` }
       },
       { persistState: true, recordLedger: false, nowMs: baseNow + 4000 }
     );
@@ -435,13 +428,13 @@ test('Phase 4: allow-once and timed snooze allow matching ask gates without ever
     );
     assert.equal(listActiveSnoozes({ nowMs: baseNow + 1000 }, { cwd: ws }).length, 1);
 
-    // Timed snooze lets DET-03 pass repeatedly while active
+    // Timed snooze lets DET-07 pass repeatedly while active
     const timedAllow = runPreToolUseHook(
       {
         session_id: 'sess-gamma',
         cwd: ws,
-        tool_name: 'Edit',
-        tool_input: { file_path: '.github/workflows/release.yml' }
+        tool_name: 'Bash',
+        tool_input: { command: `cat ${releaseLog}` }
       },
       { persistState: true, recordLedger: false, nowMs: baseNow + 5000 }
     );
@@ -455,7 +448,7 @@ test('Phase 4: allow-once and timed snooze allow matching ask gates without ever
         tool_name: 'Bash',
         tool_input: { command: 'git push --force origin main' }
       },
-      { persistState: true, recordLedger: false, nowMs: baseNow + 5500 }
+      { persistState: true, recordLedger: false, safetyGuards: 'on', nowMs: baseNow + 5500 }
     );
     assert.equal(det01Deny.exitCode, 2);
 
@@ -466,7 +459,7 @@ test('Phase 4: allow-once and timed snooze allow matching ask gates without ever
         tool_name: 'Read',
         tool_input: { file_path: '.env' }
       },
-      { persistState: true, recordLedger: false, nowMs: baseNow + 5600 }
+      { persistState: true, recordLedger: false, safetyGuards: 'on', nowMs: baseNow + 5600 }
     );
     assert.equal(det02Deny.exitCode, 2);
 
@@ -486,8 +479,8 @@ test('Phase 4: allow-once and timed snooze allow matching ask gates without ever
       {
         session_id: 'sess-gamma',
         cwd: ws,
-        tool_name: 'Edit',
-        tool_input: { file_path: '.github/workflows/release.yml' }
+        tool_name: 'Bash',
+        tool_input: { command: `cat ${releaseLog}` }
       },
       { persistState: true, recordLedger: false, nowMs: baseNow + 15_000 }
     );
@@ -563,7 +556,7 @@ test('Task 4 (BUG-03, BUG-05, BUG-09): Stage-1 false-positive battery, TDD edit 
         tool_name: 'Bash',
         tool_input: { command: 'docker compose --env-file .env up' }
       },
-      { cwd: tmpDir, homeDir: tmpDir, recordLedger: true, persistState: false }
+      { cwd: tmpDir, homeDir: tmpDir, recordLedger: true, persistState: false, safetyGuards: 'on' }
     );
     assert.equal(askRes.exitCode, 0);
     assert.equal(JSON.parse(askRes.stdout).hookSpecificOutput?.permissionDecision, 'ask');
@@ -689,7 +682,7 @@ test('Phase 1: blocks subshell/brace groups, cmd /c secret reads, .e* globs, and
         tool_name: 'Bash',
         tool_input: { command }
       },
-      { persistState: false, recordLedger: false }
+      { persistState: false, recordLedger: false, safetyGuards: 'on' }
     );
     assert.equal(pre.exitCode, 2, `Expected exitCode 2 hard block for: ${command}`);
   }

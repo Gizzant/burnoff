@@ -11,5 +11,12 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src/types.mjs", "src/config/**/*.mjs", "src/storage/**/*.mjs"]
+  "include": [
+    "src/**/*.mjs",
+    "bin/**/*.mjs",
+    "hooks/**/*.mjs",
+    "scripts/**/*.mjs",
+    "packages/burnoff-usage-fetch/src/**/*.mjs",
+    "packages/burnoff-usage-fetch/bin/**/*.mjs"
+  ]
 }

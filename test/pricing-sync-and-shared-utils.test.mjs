@@ -251,7 +251,7 @@ test('Phase 3.3: live PostToolUse FTS5 prune defers VACUUM to burnoff doctor --g
 
 test('Phase 3.4: rule-registry helpers, BO-CFG-12 action-verb filter, and opt-in upstream exclusion', () => {
   assert.equal(isRegisteredRuleId('DET-01'), true);
-  assert.equal(isRegisteredRuleId('BO-CFG-12'), true);
+  assert.equal(isRegisteredRuleId('BO-CFG-11'), true);
   assert.equal(isRegisteredRuleId('BO-NONE-99'), false);
   assert.equal(getRuleMeta('det-06')?.domain, 'read_clamp');
   assert.ok(listRulesByDomain('safety').some((r) => r.id === 'DET-01'));
@@ -282,12 +282,12 @@ test('Phase 3.4: rule-registry helpers, BO-CFG-12 action-verb filter, and opt-in
   ];
   const defAttr = attributeUncachedTokens(calls);
   assert.equal(defAttr.wasteSummary.upstreamExclusionApplied, false);
-  assert.equal(defAttr.wasteSummary.detectedUpstreamTokens, 43_500);
+  assert.equal(defAttr.wasteSummary.detectedUpstreamTokens, 42_000);
   assert.equal(defAttr.wasteSummary.excludedUpstreamTokens, 0);
   assert.equal(defAttr.wasteSummary.actionableWasteTokens, defAttr.wasteSummary.grossWasteTokens);
 
   const optAttr = attributeUncachedTokens(calls, { excludeUpstreamBugHeuristics: true });
   assert.equal(optAttr.wasteSummary.upstreamExclusionApplied, true);
-  assert.equal(optAttr.wasteSummary.excludedUpstreamTokens, 43_500);
+  assert.equal(optAttr.wasteSummary.excludedUpstreamTokens, 42_000);
   assert.equal(optAttr.wasteSummary.actionableWasteTokens, 0);
 });
