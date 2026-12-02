@@ -231,7 +231,7 @@ test('3b Option A: session 120 min before window is excluded and fails --strict 
   }
 });
 
-test('3c: invalid summary metrics fail with INVALID_SUMMARY, unknown/unparseable policy fails --strict and warns otherwise, and v1 summaries still load', () => {
+test('3c: invalid summary metrics fail with INVALID_SUMMARY, unknown/unparseable policy fails closed with INVALID_POLICY, and v1 summaries still load', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-gate-valid-'));
   try {
     clearBurnoffPolicyCache();
@@ -263,7 +263,7 @@ test('3c: invalid summary metrics fail with INVALID_SUMMARY, unknown/unparseable
       );
     }
 
-    // 2. Unknown .burnoff.yaml ciBudgetGate key -> WARN without strict, FAIL with --strict
+    // 2. Unknown .burnoff.yaml ciBudgetGate key -> FAIL closed with INVALID_POLICY (even without --strict)
     fs.writeFileSync(
       path.join(tmpDir, '.burnoff.yaml'),
       'ciBudgetGate:\n  maxPrCostUsd: 50\n  unknownBogusKey: 123\n',
@@ -283,22 +283,24 @@ test('3c: invalid summary metrics fail with INVALID_SUMMARY, unknown/unparseable
       },
       notices: []
     };
-    const warnPolicy = evaluateCiBudgetGate({ cwd: tmpDir, attribution: okSummary, isCi: false });
-    assert.equal(warnPolicy.exitCode, 0);
-    assert.equal(warnPolicy.verdict, 'WARN');
-    assert.ok(warnPolicy.notices.some((n) => n.code === 'INVALID_POLICY'));
+    const advisoryBadPolicy = evaluateCiBudgetGate({ cwd: tmpDir, attribution: okSummary, isCi: false });
+    assert.equal(advisoryBadPolicy.exitCode, 1);
+    assert.equal(advisoryBadPolicy.verdict, 'FAIL');
+    assert.ok(advisoryBadPolicy.notices.some((n) => n.code === 'INVALID_POLICY'));
+    assert.ok(advisoryBadPolicy.violations.some((v) => v.ruleId === 'INVALID_POLICY'));
 
     const strictPolicy = evaluateCiBudgetGate({ cwd: tmpDir, attribution: okSummary, strict: true, isCi: false });
     assert.equal(strictPolicy.exitCode, 1);
     assert.equal(strictPolicy.verdict, 'FAIL');
     assert.ok(strictPolicy.violations.some((v) => v.ruleId === 'INVALID_POLICY'));
 
-    // Unparseable .burnoff.yaml -> WARN without strict, FAIL with --strict
+    // Unparseable .burnoff.yaml -> FAIL closed with INVALID_POLICY (even without --strict)
     fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'ciBudgetGate:\n\tbadTab: 1\n', 'utf8');
     clearBurnoffPolicyCache();
-    const warnParse = evaluateCiBudgetGate({ cwd: tmpDir, attribution: okSummary, isCi: false });
-    assert.equal(warnParse.exitCode, 0);
-    assert.equal(warnParse.verdict, 'WARN');
+    const advisoryParse = evaluateCiBudgetGate({ cwd: tmpDir, attribution: okSummary, isCi: false });
+    assert.equal(advisoryParse.exitCode, 1);
+    assert.equal(advisoryParse.verdict, 'FAIL');
+    assert.ok(advisoryParse.violations.some((v) => v.ruleId === 'INVALID_POLICY'));
     const strictParse = evaluateCiBudgetGate({ cwd: tmpDir, attribution: okSummary, strict: true, isCi: false });
     assert.equal(strictParse.exitCode, 1);
 
