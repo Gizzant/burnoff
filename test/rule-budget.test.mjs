@@ -111,3 +111,14 @@ test('Turn-0 startup lint workflow uses bash with set -euo pipefail before pipel
   assert.ok(teeIdx !== -1, 'Startup lint step must pipe to tee burnoff-startup-lint.txt');
   assert.ok(pipefailIdx < teeIdx, 'set -euo pipefail must appear before | tee pipeline');
 });
+
+test('burnoff-pr-gate workflow pins valid 40-char SHAs without broken artifact refs', () => {
+  const wf = readWorkflow('.github/workflows/burnoff-pr-gate.yml');
+  const refs = [...wf.matchAll(/uses:\s*([^\s#]+)/g)].map((m) => m[1]);
+  assert.ok(refs.length >= 4, 'Expected action uses: entries in burnoff-pr-gate.yml');
+  for (const ref of refs) {
+    assert.match(ref, /@[0-9a-f]{40}$/i, `Action must be pinned to 40-char SHA: ${ref}`);
+  }
+  assert.doesNotMatch(wf, /ea165f8d65b6e75b5fd2b08d0cbd28a89f188154/);
+  assert.doesNotMatch(wf, /d3f86a106a0bac45b975a62879b590290c2497ec/);
+});
