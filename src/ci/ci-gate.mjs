@@ -13,6 +13,15 @@ import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { getCatalogMetadata } from '../config/pricing.mjs';
 import { buildPrCostAttribution } from './pr-cost.mjs';
 import { SUPPORTED_PR_SUMMARY_FORMATS, readPrSummary, resolvePrReportSource } from './pr-summary.mjs';
+import {
+  NULLABLE_NUMERIC_POLICY_KEYS,
+  NUMERIC_POLICY_KEYS,
+  collectPolicyValueIssues,
+  finiteNonNegOrZero,
+  finiteOrNull,
+  isValidNonNegNum,
+  validateGateSummary
+} from './ci-gate-validation.mjs';
 
 export const DEFAULT_CI_BUDGET_POLICY = Object.freeze({
   maxPrCostUsd: 15.0,
@@ -38,21 +47,6 @@ function toFiniteNumber(value) {
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
 }
-
-const NUMERIC_POLICY_KEYS = [
-  'maxPrCostUsd',
-  'maxPrTokens',
-  'maxRing0Violations',
-  'maxUnattributedPct',
-  'maxReconciliationGapPct'
-];
-
-const NULLABLE_NUMERIC_POLICY_KEYS = [
-  'maxPrQuotaUnits',
-  'unknownModelRateUsdPer1M',
-  'perUserDailyUsd',
-  'teamWeeklyUsd'
-];
 
 function applyPolicyLayer(merged, layer) {
   if (!layer || typeof layer !== 'object') return;
@@ -191,36 +185,6 @@ function resolveGateAttribution(options, cwd, policy) {
       };
 }
 
-function validateGateSummary(rawSummary) {
-  const errors = [];
-  if (!rawSummary) {
-    errors.push('Summary object is missing or malformed.');
-    return errors;
-  }
-  const checkFiniteNonNeg = (key, required = true) => {
-    const val = rawSummary[key];
-    if (val === undefined || val === null) {
-      if (required) errors.push(`summary.${key} is missing.`);
-      return;
-    }
-    if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
-      errors.push(`summary.${key} must be a finite non-negative number (got ${JSON.stringify(val)}).`);
-    }
-  };
-  checkFiniteNonNeg('estimatedCostUsd', true);
-  checkFiniteNonNeg('totalTokens', true);
-  checkFiniteNonNeg('sessionCount', false);
-  return errors;
-}
-
-function isValidNonNegNum(v) {
-  return typeof v === 'number' && Number.isFinite(v) && v >= 0;
-}
-
-function finiteOrNull(v) {
-  return typeof v === 'number' && Number.isFinite(v) ? v : null;
-}
-
 function resolveEffectiveCostUsd(summary, policy, unpricedTokens) {
   let estimatedCostUsd = isValidNonNegNum(summary.estimatedCostUsd) ? summary.estimatedCostUsd : 0;
   const fallbackRate = policy.unknownModelRateUsdPer1M;
@@ -234,38 +198,38 @@ function resolveEffectiveCostUsd(summary, policy, unpricedTokens) {
 }
 
 function extractWasteAndQuotaGateMetrics(summary, policy) {
-  const grossWasteRatioPct = Number(summary.grossWasteRatioPct ?? summary.wasteRatioPct ?? 0);
-  const actionableWasteRatioPct = Number(summary.actionableWasteRatioPct ?? summary.wasteRatioPct ?? 0);
+  const grossWasteRatioPct = finiteNonNegOrZero(summary.grossWasteRatioPct ?? summary.wasteRatioPct ?? 0);
+  const actionableWasteRatioPct = finiteNonNegOrZero(summary.actionableWasteRatioPct ?? summary.wasteRatioPct ?? 0);
   return {
-    estimatedQuotaUnits: Number(summary.estimatedQuotaUnits ?? 0),
+    estimatedQuotaUnits: finiteNonNegOrZero(summary.estimatedQuotaUnits ?? 0),
     quotaWeightsDisclosure:
       summary.quotaWeightsDisclosure || 'est.; weights: Carbon/Argon 3.0x, sdk-cli 1.8x heuristic, baseline 1.0x',
     quotaBreakdown:
       summary.quotaBreakdown && typeof summary.quotaBreakdown === 'object' ? summary.quotaBreakdown : null,
     wasteRatioBasis: policy.wasteRatioBasis,
-    grossWasteTokens: Number(summary.grossWasteTokens ?? summary.estimatedWasteTokens ?? 0),
+    grossWasteTokens: finiteNonNegOrZero(summary.grossWasteTokens ?? summary.estimatedWasteTokens ?? 0),
     grossWasteRatioPct,
-    excludedUpstreamTokens: Number(summary.excludedUpstreamTokens ?? 0),
-    appendFloorTokens: Number(summary.appendFloorTokens ?? 0),
-    upstreamEvictionTokens: Number(summary.upstreamEvictionTokens ?? 0),
+    excludedUpstreamTokens: finiteNonNegOrZero(summary.excludedUpstreamTokens ?? 0),
+    appendFloorTokens: finiteNonNegOrZero(summary.appendFloorTokens ?? 0),
+    upstreamEvictionTokens: finiteNonNegOrZero(summary.upstreamEvictionTokens ?? 0),
     evictionByPattern:
       summary.evictionByPattern && typeof summary.evictionByPattern === 'object' ? summary.evictionByPattern : {},
-    actionableWasteTokens: Number(summary.actionableWasteTokens ?? summary.estimatedWasteTokens ?? 0),
+    actionableWasteTokens: finiteNonNegOrZero(summary.actionableWasteTokens ?? summary.estimatedWasteTokens ?? 0),
     actionableWasteRatioPct,
     wasteRatioPct: policy.wasteRatioBasis === 'gross' ? grossWasteRatioPct : actionableWasteRatioPct
   };
 }
 
 function extractGateMetrics(summary, policy) {
-  const totalInputTokens = Number(summary.totalInputTokens || 0);
-  const totalCacheReadTokens = Number(summary.totalCacheReadTokens || 0);
-  const unpricedTokens = isValidNonNegNum(summary.unpricedTokens) ? summary.unpricedTokens : 0;
+  const totalInputTokens = finiteNonNegOrZero(summary.totalInputTokens ?? 0);
+  const totalCacheReadTokens = finiteNonNegOrZero(summary.totalCacheReadTokens ?? 0);
+  const unpricedTokens = finiteNonNegOrZero(summary.unpricedTokens);
   const { estimatedCostUsd, reconciledCostUsd, effectiveCostUsd } = resolveEffectiveCostUsd(
     summary,
     policy,
     unpricedTokens
   );
-  const totalTokens = isValidNonNegNum(summary.totalTokens) ? summary.totalTokens : 0;
+  const totalTokens = finiteNonNegOrZero(summary.totalTokens);
   const sessionCount = finiteOrNull(summary.sessionCount);
   const missingUsageTranscripts =
     totalTokens === 0 &&
@@ -284,15 +248,15 @@ function extractGateMetrics(summary, policy) {
       attributionVariancePct: finiteOrNull(summary.attributionVariancePct),
       ...extractWasteAndQuotaGateMetrics(summary, policy),
       totalTokens,
-      cacheHitPct: Number(summary.cacheHitPct || 0),
-      ring0Violations: Number(summary.ring0Violations || 0),
+      cacheHitPct: finiteNonNegOrZero(summary.cacheHitPct ?? 0),
+      ring0Violations: finiteNonNegOrZero(summary.ring0Violations ?? 0),
       totalInputTokens,
       totalCacheReadTokens,
       sessionCount,
       unpricedTokens,
       unpricedModels: Array.isArray(summary.unpricedModels) ? summary.unpricedModels : [],
-      excludedTokens: isValidNonNegNum(summary.excludedTokens) ? summary.excludedTokens : 0,
-      excludedCostUsd: isValidNonNegNum(summary.excludedCostUsd) ? summary.excludedCostUsd : 0
+      excludedTokens: finiteNonNegOrZero(summary.excludedTokens),
+      excludedCostUsd: finiteNonNegOrZero(summary.excludedCostUsd)
     },
     excludedSessions: Array.isArray(summary.excludedSessions) ? summary.excludedSessions : [],
     missingUsageTranscripts,
@@ -329,11 +293,7 @@ const CI_GATE_RULES = [
       if (ctx.policyIssues.length === 0) return;
       const msg = `Invalid .burnoff.yaml policy configuration: ${ctx.policyIssues.join(' ')}`;
       ctx.notices.push({ code: 'INVALID_POLICY', message: msg });
-      if (ctx.policy.mode === 'enforce' || ctx.options.strict === true) {
-        ctx.violations.push({ ruleId: 'INVALID_POLICY', actual: null, limit: null, message: msg });
-      } else {
-        ctx.policyWarningTriggered = true;
-      }
+      ctx.violations.push({ ruleId: 'INVALID_POLICY', actual: null, limit: null, message: msg });
     }
   },
   {
@@ -602,9 +562,15 @@ function resolveGateVerdictAndAnnotations({
       String(loadedPolicy.rawCiBudgetGate?.mode || '').toLowerCase() === 'advisory') ||
     String(policyOverrides?.mode || '').toLowerCase() === 'advisory';
 
+  const hasFailClosedViolation = violations.some(
+    (v) => v.ruleId === 'INVALID_SUMMARY' || v.ruleId === 'INVALID_POLICY'
+  );
   let verdict = 'PASS';
   let exitCode = 0;
-  if (violations.length > 0) {
+  if (hasFailClosedViolation) {
+    verdict = 'FAIL';
+    exitCode = 1;
+  } else if (violations.length > 0) {
     if (policy.mode === 'advisory' && !(hasExplicitQuotaFailViolation && !explicitAdvisoryMode)) {
       verdict = 'WARN';
     } else {
@@ -637,7 +603,7 @@ function resolveRawSummaryObject(attribution) {
   return null;
 }
 
-function collectPolicyIssues(loadedPolicy) {
+function collectPolicyIssues(loadedPolicy, rawOverrides) {
   const issues = [];
   if (loadedPolicy.exists && loadedPolicy.parseError) {
     issues.push(
@@ -647,6 +613,22 @@ function collectPolicyIssues(loadedPolicy) {
   if (Array.isArray(loadedPolicy.unknownGateKeys) && loadedPolicy.unknownGateKeys.length > 0) {
     issues.push(`Unknown ciBudgetGate key(s): ${loadedPolicy.unknownGateKeys.join(', ')}`);
   }
+  if (loadedPolicy.exists && !loadedPolicy.parseError) {
+    if (loadedPolicy.budget && typeof loadedPolicy.budget === 'object') {
+      issues.push(
+        ...collectPolicyValueIssues(
+          {
+            perUserDailyUsd: loadedPolicy.budget.perUserDailyUsd,
+            teamWeeklyUsd: loadedPolicy.budget.teamWeeklyUsd
+          },
+          'budget'
+        )
+      );
+    }
+    const filePolicy = loadedPolicy.rawCiBudgetGate || loadedPolicy.ciBudgetGate;
+    issues.push(...collectPolicyValueIssues(filePolicy, 'ciBudgetGate'));
+  }
+  issues.push(...collectPolicyValueIssues(rawOverrides, 'overrides'));
   return issues;
 }
 
@@ -680,12 +662,13 @@ function appendGateTrustAndFreshnessNotices({ notices, attribution, pricingMeta,
 export function evaluateCiBudgetGate(options = {}) {
   const cwd = path.resolve(options.cwd || process.cwd());
   const loadedPolicy = loadBurnoffPolicy(cwd);
+  const rawOverrides = options.policyOverrides || options;
   const policyOverrides = {
-    ...(options.policyOverrides || options),
+    ...rawOverrides,
     ...(options.strict ? { strict: true, mode: 'enforce' } : {})
   };
   const policy = loadCiBudgetPolicy(cwd, policyOverrides);
-  const policyIssues = collectPolicyIssues(loadedPolicy);
+  const policyIssues = collectPolicyIssues(loadedPolicy, rawOverrides);
 
   const resolvedAttr = resolveGateAttribution(options, cwd, policy);
   if (!resolvedAttr.ok) return resolvedAttr.errorResult;
