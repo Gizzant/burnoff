@@ -121,4 +121,15 @@ test('burnoff-pr-gate workflow pins valid 40-char SHAs without broken artifact r
   }
   assert.doesNotMatch(wf, /ea165f8d65b6e75b5fd2b08d0cbd28a89f188154/);
   assert.doesNotMatch(wf, /d3f86a106a0bac45b975a62879b590290c2497ec/);
+  const uploadIdx = wf.indexOf('Upload PR attribution artifact');
+  assert.ok(uploadIdx !== -1, 'Expected Upload PR attribution artifact step');
+  const uploadBlock = wf.slice(uploadIdx, wf.indexOf('pr-comment:', uploadIdx));
+  assert.match(uploadBlock, /include-hidden-files:\s*true/);
+});
+
+test('scripts/run-tests.mjs isolates outer GitHub Actions event env vars from unit tests', () => {
+  const runnerSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'run-tests.mjs'), 'utf8');
+  assert.match(runnerSrc, /delete testEnv\.GITHUB_ACTIONS/);
+  assert.match(runnerSrc, /delete testEnv\.GITHUB_EVENT_PATH/);
+  assert.match(runnerSrc, /delete testEnv\.GITHUB_WORKSPACE/);
 });

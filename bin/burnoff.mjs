@@ -5,6 +5,7 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -585,6 +586,16 @@ async function handleSearch(positionals, flags, io) {
   return 0;
 }
 
+async function waitForSpawnedDaemonReady({ cwd, homeDir, ipcPath, wantHttp, sendDaemonRpc }) {
+  let readyPing = null;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    readyPing = await sendDaemonRpc('daemon.ping', {}, { cwd, homeDir, ipcPath, requestTimeoutMs: 150 });
+    if (readyPing?.pong && (!wantHttp || Boolean(readyPing.httpPort))) break;
+    await new Promise((r) => setTimeout(r, 80));
+  }
+  return readyPing;
+}
+
 async function handleDaemon(positionals, flags, io) {
   const sub = String(positionals[1] || 'status').toLowerCase();
   const cwd = path.resolve(flags.cwd || process.cwd());
@@ -691,18 +702,13 @@ async function handleDaemon(positionals, flags, io) {
     if (idleTimeoutMs !== undefined) spawnArgs.push('--idle-ms', String(idleTimeoutMs));
     if (wantHttp) spawnArgs.push('--http', '--http-port', String(httpPort));
     const child = spawn(process.execPath, spawnArgs, {
-      cwd,
+      cwd: os.tmpdir(),
       detached: true,
       stdio: 'ignore',
       windowsHide: true
     });
     child.unref();
-    let readyPing = null;
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      readyPing = await sendDaemonRpc('daemon.ping', {}, { cwd, homeDir, ipcPath, requestTimeoutMs: 100 });
-      if (readyPing?.pong) break;
-      await new Promise((r) => setTimeout(r, 75));
-    }
+    const readyPing = await waitForSpawnedDaemonReady({ cwd, homeDir, ipcPath, wantHttp, sendDaemonRpc });
     let httpHealthy = !wantHttp;
     if (wantHttp && readyPing?.httpPort) {
       const token = readInstallHttpToken({ cwd, homeDir });
