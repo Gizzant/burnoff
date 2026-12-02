@@ -15,6 +15,9 @@ try {
     BURNOFF_NO_AUTO_DAEMON: '1'
   };
   delete testEnv.BURNOFF_HOME;
+  delete testEnv.GITHUB_ACTIONS;
+  delete testEnv.GITHUB_EVENT_PATH;
+  delete testEnv.GITHUB_WORKSPACE;
   const res = spawnSync(process.execPath, args, {
     stdio: 'inherit',
     env: testEnv,

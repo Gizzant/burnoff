@@ -351,6 +351,19 @@ test('BurnoffHttpHookServer enforces Host, Origin, Sec-Fetch-Site, Bearer auth, 
   }
 });
 
+function findFreeLocalPort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
+
 test('init --transport http, doctor HTTP checks, daemon ensure --http, and uninstall work end-to-end', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-init-http-'));
   const wsDir = path.join(tmpDir, 'ws');
@@ -362,7 +375,7 @@ test('init --transport http, doctor HTTP checks, daemon ensure --http, and unins
   assert.equal(invalid.ok, false);
   assert.equal(invalid.error, 'INVALID_TRANSPORT');
 
-  let daemonPort = 49888;
+  let daemonPort = await findFreeLocalPort();
   try {
     // Old Claude version (< 2.1.295) emits onFailure="block" warning
     const warnRes = initBurnoff({
@@ -443,6 +456,6 @@ test('init --transport http, doctor HTTP checks, daemon ensure --http, and unins
     assert.equal(fs.existsSync(path.join(wsDir, '.claude', 'settings.local.json')), false);
   } finally {
     await sendDaemonRpc('daemon.stop', {}, { cwd: wsDir, homeDir, requestTimeoutMs: 250 }).catch(() => {});
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

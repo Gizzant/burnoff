@@ -102,6 +102,7 @@ jobs:
         with:
           name: burnoff-pr-cost
           path: .burnoff-ci/
+          include-hidden-files: true
           if-no-files-found: ignore
 
   pr-comment:
