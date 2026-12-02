@@ -55,6 +55,10 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: ${{ matrix.node-version }}
+          cache: 'npm'
+
+      - name: Install devDependencies
+        run: npm ci
 
       - name: Run test suite
         run: npm test
@@ -74,23 +78,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check 600-line PR soft cap
+      - name: Enforce 600-line PR hard cap
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          node -e '
-            const { execFileSync } = require("node:child_process");
-            const out = execFileSync("git", ["diff", "--numstat", process.env.BASE_SHA + "..." + process.env.HEAD_SHA], { encoding: "utf8" });
-            const ignore = /^(?:test\/fixtures\/|docs\/RULES\.md$|lint-baseline\.json$|package-lock\.json$|CHANGELOG\.md$)/;
-            let changed = 0;
-            for (const line of out.split(/\r?\n/)) {
-              const [add, del, file] = line.split("\t");
-              if (!file || ignore.test(file)) continue;
-              changed += (Number(add) || 0) + (Number(del) || 0);
-            }
-            console.log(`Non-generated PR diff size: ${changed} changed lines (soft cap: 600).`);
-            if (changed > 600) {
-              console.log(`::warning::PR changes ${changed} lines outside fixtures/generated files (soft cap: 600). Consider splitting into smaller PRs.`);
-            }
-          '
+        run: node scripts/check-pr-size.mjs
