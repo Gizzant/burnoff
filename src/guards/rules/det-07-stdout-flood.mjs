@@ -346,7 +346,8 @@ function inspectUnboundedSearchSegment(segment) {
 }
 
 function findCommandOutputViolation(command, toolName, params, maxBytes, maxLines) {
-  for (const inv of walkCommands(command, { toolName })) {
+  const cmds = Array.isArray(params.walkedCommands) ? params.walkedCommands : walkCommands(command, { toolName });
+  for (const inv of cmds) {
     if (inv.pipedTo && BOUNDING_PIPE_BINS.has(String(inv.pipedTo).toLowerCase())) continue;
     if ((inv.redirects || []).some((r) => /^(?:>>?|1>>?|&>>?)$/.test(String(r?.op || '')))) continue;
     if (/<</.test(String(inv.rawSegment || ''))) continue;
@@ -436,6 +437,7 @@ export const det07StdoutFlood = {
     const verdict = evaluateDet07CommandOutputGuard({
       toolName,
       command,
+      walkedCommands: ctx.getWalkedCommands?.(),
       cwd: baseCwd,
       mode: guardMode,
       flightMode,

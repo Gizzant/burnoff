@@ -121,6 +121,7 @@ const det01Destructive = {
     const verdict = evaluateDet01GitAndShellSafety({
       toolName,
       command,
+      walkedCommands: ctx.getWalkedCommands?.(),
       mode: event.mode ?? options.mode ?? guardsCfg.mode ?? 'guard',
       flightMode: event.flightMode ?? options.flightMode,
       recentGitStashAtMs: event.recentGitStashAtMs ?? options.recentGitStashAtMs ?? priorSnap?.lastGitStashAtMs ?? null,
@@ -164,6 +165,7 @@ const det02Secrets = {
       pattern: tIn?.pattern ?? event.pattern,
       cwd: baseCwd,
       command,
+      walkedCommands: ctx.getWalkedCommands?.(),
       mode: guardMode,
       flightMode,
       secretAllow: options.secretAllow ?? guardsCfg.secretAllow ?? []

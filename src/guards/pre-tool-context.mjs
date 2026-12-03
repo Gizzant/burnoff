@@ -10,7 +10,7 @@ import { resolveEffortLevel } from '../config/effort.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { appendFireLogEntry, classifyOpClass, sanitizeFireTarget } from '../storage/fire-log.mjs';
 import { readBreakerStateSnapshot, updateBreakerStateAtomicSync } from './loop-breaker.mjs';
-import { normalizeShellCommandInput } from './shell-walker.mjs';
+import { normalizeShellCommandInput, walkCommands } from './shell-walker.mjs';
 import { consumeMatchingAskSnoozeAtomicSync, getWorkspacePauseStatus, matchesSnoozeEntry } from './snooze.mjs';
 
 const SINGLE_EDIT_RE = /^(?:Edit|edit_file|replace_file_content)$/i;
@@ -311,6 +311,14 @@ export function buildPreToolContext(event, options, client, adapter, canonical, 
 
   const command = normalizeShellCommandInput(tIn.command ?? tIn.CommandLine ?? tIn.cmd ?? event.command ?? '');
   const rawPath = resolveTargetFilePath(tIn, event);
+  /** @type {Array<Record<string, any>> | null} */
+  let walkedCommandsCache = null;
+  const getWalkedCommands = () => {
+    if (walkedCommandsCache === null) {
+      walkedCommandsCache = command ? Array.from(walkCommands(command, { toolName, maxDepth: 4 })) : [];
+    }
+    return walkedCommandsCache;
+  };
 
   return {
     event,
@@ -334,6 +342,7 @@ export function buildPreToolContext(event, options, client, adapter, canonical, 
     softPause,
     tIn,
     command,
+    getWalkedCommands,
     rawPath,
     ...modes,
     explicitEffort,

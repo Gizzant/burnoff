@@ -106,6 +106,7 @@ export function normalizeShellCommandInput(command) {
 export function detectPowerShellSyntax(toolName = 'Bash', command = '') {
   if (/^(?:PowerShell|pwsh)$/i.test(String(toolName || ''))) return true;
   const str = String(command || '');
+  if (!str.includes('&') && !str.includes('`') && !str.includes('$')) return false;
   // Match PowerShell `& <cmd>` call operator (never Bash `&&` or redirections like `2>&1`), `$env:VAR`, or backtick flags
   return (
     /(?:^|[;\r\n])\s*&\s*(?=['"A-Za-z_.\\/])(?!&|>)/.test(str) ||
@@ -163,22 +164,67 @@ function normalizeBinName(raw = '') {
     .replace(/\.exe$/i, '');
 }
 
+function isAsciiAlphaCode(c) {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+function isWinDrivePrefixAt(s, offset) {
+  return (
+    offset + 2 < s.length && isAsciiAlphaCode(s.charCodeAt(offset)) && s[offset + 1] === ':' && s[offset + 2] === '\\'
+  );
+}
+
+function isCurWindowsPath(s = '') {
+  if (!s) return false;
+  const start = s[0] === '"' || s[0] === "'" ? 1 : 0;
+  if (s.length - start < 2) return false;
+  if (s[start] === '\\' && s[start + 1] === '\\') return true;
+  if (s[start] === '.' && (s[start + 1] === '\\' || (s[start + 1] === '.' && s[start + 2] === '\\'))) return true;
+  return isWinDrivePrefixAt(s, start);
+}
+
 function tokenizeShellSegment(segment = '', options = {}) {
   const tokens = [];
   const str = String(segment || '').trim();
   const isPs = Boolean(options?.isPowerShell);
   const preserve = options?.preserveWindowsBackslash ?? isPs;
   let cur = '';
+  let curStartsWinPath = false;
   let q = null;
   const keepBs = (idx) => {
     if (preserve === true) return true;
     if (preserve !== 'auto') return false;
-    const rest = str.slice(idx);
-    return (
-      (cur === '' && /^(?:\\\\|\.\.?\\|[A-Za-z]:\\)/.test(rest)) ||
-      (/^(?:\.\.?|[A-Za-z]:)$/.test(cur) && str[idx] === '\\') ||
-      isWindowsPathToken(cur)
-    );
+    if (curStartsWinPath) return true;
+    if (cur === '') {
+      if (
+        str[idx + 1] === '\\' ||
+        (str[idx] === '.' && (str[idx + 1] === '\\' || (str[idx + 1] === '.' && str[idx + 2] === '\\'))) ||
+        isWinDrivePrefixAt(str, idx)
+      ) {
+        curStartsWinPath = true;
+        return true;
+      }
+      return false;
+    }
+    if (cur.length > 4) return false;
+    const start = cur[0] === '"' || cur[0] === "'" ? 1 : 0;
+    const n = cur.length - start;
+    if (
+      (n === 1 && cur[start] === '.') ||
+      (n === 2 && cur[start] === '.' && cur[start + 1] === '.') ||
+      (n === 2 && isAsciiAlphaCode(cur.charCodeAt(start)) && cur[start + 1] === ':')
+    ) {
+      if (str[idx] === '\\') {
+        curStartsWinPath = true;
+        return true;
+      }
+      return false;
+    }
+    if (isCurWindowsPath(cur)) {
+      curStartsWinPath = true;
+      return true;
+    }
+    return false;
   };
   for (let i = 0; i < str.length; i += 1) {
     const ch = str[i];
@@ -194,11 +240,11 @@ function tokenizeShellSegment(segment = '', options = {}) {
         const n = str[++i];
         cur += n === 'n' ? '\n' : n === 'r' ? '\r' : n === 't' ? '\t' : n;
       } else if (
-        !isPs &&
-        !keepBs(i) &&
         ch === '\\' &&
+        !isPs &&
         i + 1 < str.length &&
-        ['"', '\\', '$', '`'].includes(str[i + 1])
+        ['"', '\\', '$', '`'].includes(str[i + 1]) &&
+        !keepBs(i)
       ) {
         cur += str[++i];
       } else if (ch === '\\' && str[i + 1] === '"') {
@@ -210,12 +256,13 @@ function tokenizeShellSegment(segment = '', options = {}) {
     else if (isPs && ch === '`' && i + 1 < str.length) {
       const n = str[++i];
       cur += n === 'n' ? '\n' : n === 'r' ? '\r' : n === 't' ? '\t' : n;
-    } else if (!isPs && !keepBs(i) && ch === '\\' && i + 1 < str.length) cur += str[++i];
+    } else if (ch === '\\' && !isPs && i + 1 < str.length && !keepBs(i)) cur += str[++i];
     else if (cur.length === 0 && ch === '&' && str[i + 1] !== '&' && str[i + 1] !== '>') tokens.push('&');
     else if (/\s/.test(ch)) {
       if (cur.length > 0) {
         tokens.push(cur);
         cur = '';
+        curStartsWinPath = false;
       }
     } else cur += ch;
   }
@@ -304,12 +351,14 @@ function splitCommandSegmentsWithMeta(commandLine = '', { isPowerShell = false }
   const str = String(commandLine || '');
   const segs = [];
   let cur = '';
+  let hasNonWs = false;
   let q = null;
   let subDepth = 0;
   const push = (pipedToNext) => {
     const t = cur.trim();
     if (t) segs.push({ text: t, pipedToNext });
     cur = '';
+    hasNonWs = false;
   };
   for (let i = 0; i < str.length; i += 1) {
     const ch = str[i];
@@ -319,33 +368,39 @@ function splitCommandSegmentsWithMeta(commandLine = '', { isPowerShell = false }
         if (isPs && str[i + 1] === "'") cur += str[++i];
         else q = null;
       }
+      hasNonWs = true;
       continue;
     }
     if (q === '"') {
       cur += ch;
       if ((ch === '\\' || (isPs && ch === '`')) && i + 1 < str.length) cur += str[++i];
       else if (ch === '"') q = null;
+      hasNonWs = true;
       continue;
     }
     if (ch === '"' || ch === "'") {
       q = ch;
       cur += ch;
+      hasNonWs = true;
       continue;
     }
     if ((ch === '\\' || (isPs && ch === '`')) && i + 1 < str.length) {
       cur += ch + str[++i];
+      hasNonWs = true;
       continue;
     }
     if (ch === '$' && str[i + 1] === '(') {
       subDepth += 1;
       cur += '$(';
       i += 1;
+      hasNonWs = true;
       continue;
     }
     if (subDepth > 0) {
       if (ch === '(') subDepth += 1;
       else if (ch === ')') subDepth -= 1;
       cur += ch;
+      if (ch !== ' ' && ch !== '\t') hasNonWs = true;
       continue;
     }
     if (ch === ';' || ch === '\n' || ch === '\r') {
@@ -364,11 +419,12 @@ function splitCommandSegmentsWithMeta(commandLine = '', { isPowerShell = false }
     }
     const prev = i > 0 ? str[i - 1] : '';
     const next = i + 1 < str.length ? str[i + 1] : '';
-    if (ch === '&' && cur.trim().length > 0 && prev !== '>' && prev !== '<' && next !== '>' && next !== '&') {
+    if (ch === '&' && hasNonWs && prev !== '>' && prev !== '<' && next !== '>' && next !== '&') {
       push(false);
       continue;
     }
     cur += ch;
+    if (ch !== ' ' && ch !== '\t') hasNonWs = true;
   }
   push(false);
   return segs;
@@ -489,6 +545,10 @@ function parseRedirectTokens(tokens = []) {
       pending = null;
       continue;
     }
+    if (!s.includes('>') && !s.includes('<')) {
+      cleanArgs.push(tok);
+      continue;
+    }
     if (/^(?:&>>?|(?:\d*)>>?|\d*>\|)$/.test(s)) {
       pending = 'output';
       continue;
@@ -525,6 +585,10 @@ function splitEnvKeyVal(token = '') {
   return m ? { key: m[1], value: m[2] } : null;
 }
 
+const PS_ENV_STICKY_RE = /\$\{?env:([A-Za-z_][A-Za-z0-9_]*)\}?/iy;
+const BRACED_VAR_STICKY_RE = /([A-Za-z_][A-Za-z0-9_]*)\}/y;
+const SIMPLE_VAR_STICKY_RE = /([A-Za-z_][A-Za-z0-9_]*)/y;
+
 function expandSegmentVars(segment = '', literalEnv = new Map(), isPs = false) {
   let unresolved = false;
   const unresolvedArgs = [];
@@ -549,26 +613,30 @@ function expandSegmentVars(segment = '', literalEnv = new Map(), isPs = false) {
       continue;
     }
     if (ch === '$') {
-      if (segment[i + 1] === '(') {
+      const nextCh = segment[i + 1];
+      if (nextCh === '(') {
         unresolved = true;
-        unresolvedArgs.push('$(...)');
+        if (unresolvedArgs.length < 32) unresolvedArgs.push('$(...)');
         out += ch;
         continue;
       }
-      const psEnv = segment.slice(i).match(/^\$\{?env:([A-Za-z_][A-Za-z0-9_]*)\}?/i);
-      if (psEnv) {
-        if (!SPECIAL_ENV.has(psEnv[1].toUpperCase())) {
-          unresolved = true;
-          unresolvedArgs.push(psEnv[0]);
+      if (nextCh === 'e' || nextCh === 'E' || nextCh === '{') {
+        PS_ENV_STICKY_RE.lastIndex = i;
+        const psEnv = PS_ENV_STICKY_RE.exec(segment);
+        if (psEnv) {
+          if (!SPECIAL_ENV.has(psEnv[1].toUpperCase())) {
+            unresolved = true;
+            if (unresolvedArgs.length < 32) unresolvedArgs.push(psEnv[0]);
+          }
+          out += psEnv[0];
+          i += psEnv[0].length - 1;
+          continue;
         }
-        out += psEnv[0];
-        i += psEnv[0].length - 1;
-        continue;
       }
-      const braced = segment[i + 1] === '{';
-      const m = braced
-        ? segment.slice(i + 2).match(/^([A-Za-z_][A-Za-z0-9_]*)\}/)
-        : segment.slice(i + 1).match(/^([A-Za-z_][A-Za-z0-9_]*)/);
+      const braced = nextCh === '{';
+      const stickyRe = braced ? BRACED_VAR_STICKY_RE : SIMPLE_VAR_STICKY_RE;
+      stickyRe.lastIndex = braced ? i + 2 : i + 1;
+      const m = stickyRe.exec(segment);
       if (m) {
         const name = m[1];
         const rawRef = braced ? `\${${name}}` : `$${name}`;
@@ -581,14 +649,14 @@ function expandSegmentVars(segment = '', literalEnv = new Map(), isPs = false) {
           const val = literalEnv.get(name);
           if (val === UNRESOLVED) {
             unresolved = true;
-            unresolvedArgs.push(rawRef);
+            if (unresolvedArgs.length < 32) unresolvedArgs.push(rawRef);
             out += rawRef;
           } else out += String(val);
           i += rawRef.length - 1;
           continue;
         }
         unresolved = true;
-        unresolvedArgs.push(rawRef);
+        if (unresolvedArgs.length < 32) unresolvedArgs.push(rawRef);
         out += rawRef;
         i += rawRef.length - 1;
         continue;
@@ -839,9 +907,10 @@ function* walkLineBlock(block, state) {
       const rawArgs = unwrapped.bin ? nonRedirectTokens.slice(unwrapped.binIdx + 1) : [];
       const { cleanArgs, redirects: argRedirects } = parseRedirectTokens(rawArgs);
       const redirects = nonRedirectTokens.length === rawTokensAll.length ? argRedirects : leadingOrAllRedirects;
-      const altArgs = !isPowerShell
-        ? cleanArgs.map((t) => (t.includes('\\') && !/^(?:[A-Za-z]:\\|\\\\)/.test(t) ? unescapePosixToken(t) : t))
-        : cleanArgs;
+      const altArgs =
+        !isPowerShell && expanded.text.includes('\\')
+          ? cleanArgs.map((t) => (t.includes('\\') && !/^(?:[A-Za-z]:\\|\\\\)/.test(t) ? unescapePosixToken(t) : t))
+          : cleanArgs;
       let pipedTo = null;
       if (seg.pipedToNext && segments[sIdx + 1]) {
         const expNext = expandSegmentVars(segments[sIdx + 1].text, new Map(literalEnv), isPowerShell);
