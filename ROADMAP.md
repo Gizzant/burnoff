@@ -21,7 +21,7 @@ If a plan isn't in `ROADMAP.md`, it isn't a plan.
 ## Scope Freeze & Rule Budget
 
 - **Feature freeze** completed for Milestone 1 (`v2.4.0`): keep new additions aligned with the wedge and avoid unnecessary surface bloat.
-- **Rule budget:** Hard cap of `<= 25` registered rules in `RULE_LIST` (currently 20, enforced in CI). After Milestone 1, any new rule must replace or delete an existing one.
+- **Rule budget:** Hard cap of `<= 25` registered rules in `RULE_LIST` (currently 19, enforced in CI). After Milestone 1, any new rule must replace or delete an existing one.
 - **Parking-lot gate:** *"Does this make the wedge better for a real user this month?"* If not, log it in `IDEAS.md` with a date.
 
 ## Milestone 1: "Stable 2.4" (Complete — v2.4.0)
@@ -37,7 +37,7 @@ All exit criteria below passed across 3-OS CI and cleared `docs/REVIEW_RUBRIC.md
 
 ## Milestone 2: "Real-Session Proof & Adoption" (Active)
 
-- Publish reproducible net-positive billed-token savings across `>= 20` real sessions (beyond the single-dev `n = 22` baseline).
+- Publish reproducible net-positive billed-token savings across `>= 20` real sessions (beyond the single-dev `n = 30` baseline).
 - Reach 5 outside users and 10 GitHub issues filed by outside users.
 
 ## Not Doing

@@ -19,6 +19,8 @@ burnoff evidence export --days 30 --out burnoff-evidence.json
 | Startup-config lint (`BO-CFG-*`, `BO-MCP-*`) | `n = 0` (collecting partner corpus) | Pending | Pending | Zero speculative global findings (`BUG-14`) |
 
 > **Corpus Status:** Real-session partner collection is open via [`docs/DESIGN_PARTNER_INTAKE.md`](DESIGN_PARTNER_INTAKE.md). Submit anonymized counts (zero paths, commands, or prompts) with `burnoff evidence export` or `burnoff replay --corpus-export <external-dir>`.
+>
+> **Single-Developer Baseline (`uniqueUsers: 1`, not Milestone 2 multi-user proof):** Offline replay across `n = 30` local sessions (`15` Claude Code, `15` Antigravity) on `burnoff@2.4.3` (`preset: core`, `guards.safety: off`) measured `+174,269` net billed tokens saved (`194,203` gross avoided minus `19,934` advisory/extra-round-trip penalties across `260,459,807` billed tokens; `6/30` net positive, `0/30` net negative, `0%` max cache reconciliation error). See [`bench/evidence/real-sessions-v2/REPORT.md`](../bench/evidence/real-sessions-v2/REPORT.md).
 
 ### Net Billed-Token Savings Methodology (Milestone 2)
 

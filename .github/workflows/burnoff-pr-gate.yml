@@ -80,8 +80,8 @@ jobs:
           if [ -n "$SERVER_USAGE" ] && [ -s "$SERVER_USAGE" ]; then
             USAGE_FLAG="--provider-usage $SERVER_USAGE"
           fi
-          npx -y burnoff@2.4.2 pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --json --out .burnoff-ci/pr-cost.json
-          npx -y burnoff@2.4.2 pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --markdown --out .burnoff-ci/pr-cost.md
+          npx -y burnoff@2.4.3 pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --json --out .burnoff-ci/pr-cost.json
+          npx -y burnoff@2.4.3 pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --markdown --out .burnoff-ci/pr-cost.md
 
       # Advisory PR spend report by default: self-reported summaries (.burnoff-ci/pr-summary.json)
       # inform reviewers but cannot enforce against edits/omissions. Supply --provider-usage
@@ -89,7 +89,7 @@ jobs:
       - name: Run Burnoff PR Spend Report (Advisory)
         id: gate
         run: |
-          npx -y burnoff@2.4.2 ci-gate --input .burnoff-ci/pr-cost.json --github-annotations --out .burnoff-ci/ci-gate.md
+          npx -y burnoff@2.4.3 ci-gate --input .burnoff-ci/pr-cost.json --github-annotations --out .burnoff-ci/ci-gate.md
           cat .burnoff-ci/pr-cost.md >> "$GITHUB_STEP_SUMMARY"
           cat .burnoff-ci/ci-gate.md >> "$GITHUB_STEP_SUMMARY"
           echo "summary_path=.burnoff-ci/pr-cost.md" >> "$GITHUB_OUTPUT"

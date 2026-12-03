@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.4.3] - 2026-12-03
+
+### Fixed
+- **Spend Tracker Consolidation, Subagent Tailing & Contention Hardening (`src/guards/spend-tracker.mjs`, `test/spend-tracker-rewrite.test.mjs`):** Added streaming `message.id` delta consolidation via bounded LRU (`seenUsage`), `<dirname>/<stem>/subagents/*.jsonl` subagent transcript tailing, UTC `dailyBuckets` with `default:<cwd-hash>` ledger scoping, `SPEND_CAP_UNPRICED_MODEL` advisory reporting, lock-timeout read-only fallbacks (`updateSessionSpendFromTranscript`, `syncDailySpendLedger`), legacy `v1.0.0` `seenIds` LRU migration, linear chunk accumulation (`streamFdLines`), and Antigravity/Claude dedupe and Unix-second timestamp normalization.
+
+### Changed
+- **Re-Baselined Single-Dev Real-Session Replay v2 Evidence (`bench/evidence/real-sessions-v2/`, `docs/BENCHMARKS.md`, `docs/launch/LAUNCH_KIT.md`, `ROADMAP.md`):** Re-ran offline `burnoff replay --corpus-export` on `v2.4.3` post-`BO-PFX-01` removal (`n = 30`, `15` Claude Code / `15` Antigravity, `+174,269` net billed tokens saved, `6/30` net positive, `0/30` net negative, `0%` max cache reconciliation error) and aligned `docs/launch/LAUNCH_KIT.md`, `ROADMAP.md` (19 active rules), and `docs/BENCHMARKS.md` to `v2.4.3`.
+
 ## [2.4.2] - 2026-12-03
 
 ### Security

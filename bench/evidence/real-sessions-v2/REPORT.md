@@ -1,55 +1,62 @@
-# Burnoff Replay v2 Real-Session ROI Report (n = 22)
+# Burnoff Replay v2 Real-Session ROI Report (n = 30)
 
-> **Single-Developer Data Notice:** All metrics below come from **1 developer's local sessions** (`uniqueUsers: 1`, `n = 22` sessions across `claude-code` and `antigravity`) using Burnoff `v2.3.0` (`preset: core`, `guards.safety: off`). Raw transcripts are **not** included; each row is traceable locally via its `sourceFileSha256`.
+> **Single-Developer Data Notice:** All metrics below come from **1 developer's local sessions** (`uniqueUsers: 1`, `n = 30` sessions across `claude-code` and `antigravity`) using Burnoff `v2.4.3` (`preset: core`, `guards.safety: off`). Raw transcripts are **not** included; each row is traceable locally via its `sourceFileSha256`.
 
 ## Aggregate Summary
 
 | Metric | Value |
 |---|---:|
-| Sessions Replayed | 22 (8 Claude Code, 14 Antigravity) |
-| API Round-Trips | 1,430 |
-| Tool Calls Replayed (Pre / Post / Fail) | 2,502 / 2,472 / 14 |
-| Total Billed Tokens | 249,142,180 |
-| Est. Provider Spend | $124.6146 |
-| Rule Fires | 275 |
-| Gross Avoided Tokens (Clamps + PostTool + Loops) | 11 |
-| Friction Tax (Advisory Injection + Extra Round-Trips + Asks) | -73 |
-| **Net Estimated Tokens Saved** | **-62** (0% of billed) |
-| Positive vs Negative Net Sessions | 2 positive / 1 negative (rest 0) |
+| Sessions Replayed | 30 (15 Claude Code, 15 Antigravity) |
+| API Round-Trips | 1,368 |
+| Tool Calls Replayed (Pre / Post / Fail) | 2,573 / 2,559 / 21 |
+| Total Billed Tokens | 260,459,807 |
+| Est. Provider Spend | $91.6947 |
+| Rule Fires | 5 |
+| Gross Avoided Tokens (Clamps + PostTool + Loops) | 194,203 |
+| Friction Tax (Advisory Injection + Extra Round-Trips + Asks) | -19,934 |
+| **Net Estimated Tokens Saved** | **174,269** (0.07% of billed) |
+| Positive vs Negative Net Sessions | 6 positive / 0 negative (rest 24) |
 
 ## Rules Fired Across Corpus
 
 | Rule | Fires | Block | Ask | Clamp | Advisory | Tokens Affected |
 |---|---:|---:|---:|---:|---:|---:|
-| BO-PFX-01 | 274 | 0 | 0 | 0 | 274 | 0 |
-| BO-MOD-02 | 1 | 0 | 0 | 0 | 1 | 0 |
+| DET-06 | 5 | 3 | 0 | 0 | 2 | 188,202 |
 
 ## Per-Session Metrics
 
 | # | Client | SHA-256 (prefix) | Model | RT | Calls (Pre/Fail) | Outcome | Billed Tok | Est. USD | Fires | Gross | Penalty | Net Saved |
 |---:|---|---|---|---:|---:|---|---:|---:|---:|---:|---:|---:|
-| 1 | claude-code | `e021ccdc5abd` | claude-sonnet-5-5 | 6 | 6/1 | completed | 413,795 | $0.0897 | 0 | 0 | 0 | 0 |
-| 2 | claude-code | `52bed73cf9dd` | claude-sonnet-5-5 | 6 | 4/0 | completed | 412,170 | $0.1022 | 1 | 0 | 73 | -73 |
-| 3 | claude-code | `e9ffa24ce944` | claude-opus-5-5 | 4 | 2/0 | completed | 115,642 | $0.0911 | 0 | 0 | 0 | 0 |
-| 4 | claude-code | `15094ab6f470` | claude-opus-5-5 | 4 | 2/0 | completed | 121,325 | $0.1625 | 0 | 0 | 0 | 0 |
-| 5 | claude-code | `478ea5cefd8a` | claude-opus-5-5 | 4 | 2/0 | completed | 123,905 | $0.1224 | 0 | 9 | 0 | 9 |
-| 6 | claude-code | `46d77ec614e4` | claude-opus-5-5 | 6 | 3/0 | completed | 194,010 | $0.1721 | 0 | 0 | 0 | 0 |
-| 7 | claude-code | `abfbd6c96f35` | claude-opus-5-5 | 6 | 3/0 | completed | 195,871 | $0.2158 | 0 | 0 | 0 | 0 |
-| 8 | claude-code | `9a376b456f28` | claude-opus-5-5 | 5 | 2/1 | completed | 164,073 | $0.2165 | 0 | 2 | 0 | 2 |
-| 9 | antigravity | `0720def55186` | gemini-4-hydrogen-high | 358 | 1043/4 | completed | 85,866,713 | $28.5838 | 131 | 0 | 0 | 0 |
-| 10 | antigravity | `0613ed03a7c0` | claude-sonnet-5-5 | 831 | 829/7 | completed | 131,778,063 | $78.6442 | 80 | 0 | 0 | 0 |
-| 11 | antigravity | `d78e123c5676` | gemini-4-hydrogen-tiered-high | 4 | 3/0 | completed | 77,386 | $0.0544 | 0 | 0 | 0 | 0 |
-| 12 | antigravity | `589437e68c89` | gemini-4-hydrogen-tiered-high | 5 | 4/0 | completed | 97,056 | $0.0574 | 0 | 0 | 0 | 0 |
-| 13 | antigravity | `4e6616972f22` | gemini-4-hydrogen-tiered-high | 10 | 9/0 | completed | 332,900 | $0.1808 | 0 | 0 | 0 | 0 |
-| 14 | antigravity | `bdc190b7d34f` | gemini-4-hydrogen-tiered-high | 60 | 54/0 | completed | 3,516,198 | $1.4274 | 2 | 0 | 0 | 0 |
-| 15 | antigravity | `c54d82971cb7` | gemini-4-hydrogen-tiered-high | 9 | 8/0 | completed | 312,913 | $0.1643 | 0 | 0 | 0 | 0 |
-| 16 | antigravity | `e5757b735db6` | gemini-4-neon-xhigh | 25 | 108/0 | completed | 6,282,561 | $3.3025 | 9 | 0 | 0 | 0 |
-| 17 | antigravity | `ed68968854d4` | gemini-4-hydrogen-tiered-high | 4 | 3/0 | completed | 64,709 | $0.0464 | 0 | 0 | 0 | 0 |
-| 18 | antigravity | `92dbd4b8e543` | gemini-4-neon-xhigh | 15 | 88/1 | completed | 3,717,472 | $2.5412 | 15 | 0 | 0 | 0 |
-| 19 | antigravity | `d8edde448f86` | gemini-4-neon-xhigh | 19 | 100/0 | completed | 5,228,597 | $2.4575 | 12 | 0 | 0 | 0 |
-| 20 | antigravity | `20dd19ebd672` | gemini-4-neon-xhigh | 15 | 86/0 | completed | 3,938,924 | $2.1654 | 10 | 0 | 0 | 0 |
-| 21 | antigravity | `12b7d80bb542` | gemini-4-neon-xhigh | 14 | 82/0 | completed | 3,992,967 | $2.3079 | 14 | 0 | 0 | 0 |
-| 22 | antigravity | `91dba6cd8385` | gemini-4-neon-xhigh | 20 | 61/0 | completed | 2,194,930 | $1.5090 | 1 | 0 | 0 | 0 |
+| 1 | claude-code | `f19108b6d2f0` | claude-fable-5-2 | 2 | 5/0 | completed | 198,214 | $1.1806 | 0 | 0 | 0 | 0 |
+| 2 | claude-code | `6a9719ef7727` | claude-fable-5-2 | 22 | 52/0 | completed | 3,959,513 | $5.2868 | 0 | 0 | 0 | 0 |
+| 3 | claude-code | `e021ccdc5abd` | claude-sonnet-5-5 | 6 | 6/1 | completed | 413,795 | $0.1122 | 0 | 0 | 0 | 0 |
+| 4 | claude-code | `52bed73cf9dd` | claude-sonnet-5-5 | 6 | 4/0 | completed | 412,170 | $0.1376 | 0 | 0 | 0 | 0 |
+| 5 | claude-code | `2db66314adc6` | claude-opus-5-5 | 2 | 1/0 | completed | 57,312 | $0.0881 | 0 | 0 | 0 | 0 |
+| 6 | claude-code | `4cb4695d4bd5` | claude-opus-5-5 | 2 | 1/0 | completed | 64,877 | $0.1683 | 0 | 5,983 | 0 | 5,983 |
+| 7 | claude-code | `ed2335015f02` | claude-opus-5-5 | 2 | 1/0 | completed | 56,718 | $0.1076 | 0 | 0 | 0 | 0 |
+| 8 | claude-code | `70f4dda00604` | claude-opus-5-5 | 2 | 1/0 | completed | 56,705 | $0.0923 | 0 | 0 | 0 | 0 |
+| 9 | claude-code | `da9ab1f626dc` | claude-opus-5-5 | 2 | 1/0 | completed | 57,260 | $0.0964 | 0 | 9 | 0 | 9 |
+| 10 | claude-code | `e9ffa24ce944` | claude-opus-5-5 | 4 | 2/0 | completed | 115,642 | $0.1226 | 0 | 0 | 0 | 0 |
+| 11 | claude-code | `9a6e6e7fce7d` | claude-opus-5-5 | 2 | 1/0 | completed | 56,107 | $0.0862 | 0 | 0 | 0 | 0 |
+| 12 | claude-code | `faee51dd858c` | claude-opus-5-5 | 2 | 1/0 | completed | 56,289 | $0.0883 | 0 | 0 | 0 | 0 |
+| 13 | claude-code | `53241bf889b9` | claude-opus-5-5 | 2 | 1/1 | ended_with_error | 56,552 | $0.0931 | 0 | 0 | 0 | 0 |
+| 14 | claude-code | `15094ab6f470` | claude-opus-5-5 | 4 | 2/0 | completed | 121,325 | $0.2405 | 0 | 0 | 0 | 0 |
+| 15 | claude-code | `478ea5cefd8a` | claude-opus-5-5 | 4 | 2/0 | completed | 123,905 | $0.1783 | 0 | 9 | 0 | 9 |
+| 16 | antigravity | `04947c6b77ec` | gemini-4-hydrogen-high | 85 | 181/10 | completed | 12,614,765 | $4.3896 | 2 | 152,222 | 13,053 | 139,169 |
+| 17 | antigravity | `1d1ab76b9181` | gemini-4-neon-high | 184 | 437/4 | completed | 49,933,945 | $13.8505 | 0 | 0 | 0 | 0 |
+| 18 | antigravity | `e060fad0facb` | gemini-4-neon-high | 33 | 65/0 | completed | 6,608,113 | $2.5532 | 0 | 0 | 0 | 0 |
+| 19 | antigravity | `5ed685f400cb` | gemini-4-neon-high | 24 | 61/0 | completed | 4,020,649 | $1.9010 | 0 | 0 | 0 | 0 |
+| 20 | antigravity | `62a60aafd603` | gemini-4-neon-high | 15 | 64/0 | completed | 2,250,112 | $1.3613 | 0 | 0 | 0 | 0 |
+| 21 | antigravity | `dc1ea287d590` | gemini-4-hydrogen-high | 673 | 1066/3 | completed | 139,274,457 | $48.5812 | 0 | 0 | 0 | 0 |
+| 22 | antigravity | `18ecb96c7f2a` | gemini-4-hydrogen-tiered-high | 59 | 97/2 | completed | 7,452,719 | $1.7523 | 2 | 30,710 | 6,881 | 23,829 |
+| 23 | antigravity | `ba69d27e2e4b` | gemini-4-hydrogen-tiered-high | 29 | 41/0 | completed | 3,215,471 | $0.9236 | 0 | 0 | 0 | 0 |
+| 24 | antigravity | `88f67ec418e7` | gemini-4-hydrogen-tiered-high | 34 | 63/0 | completed | 3,700,257 | $0.9229 | 0 | 0 | 0 | 0 |
+| 25 | antigravity | `5025fbbfa3b0` | gemini-4-hydrogen-tiered-high | 21 | 26/0 | completed | 1,734,271 | $0.4585 | 0 | 0 | 0 | 0 |
+| 26 | antigravity | `00d7de1a04b6` | gemini-4-hydrogen-tiered-high | 26 | 53/0 | completed | 2,610,935 | $0.7503 | 0 | 0 | 0 | 0 |
+| 27 | antigravity | `58ce645f69de` | gemini-4-hydrogen-tiered-high | 27 | 52/0 | completed | 2,618,840 | $0.7262 | 1 | 5,270 | 0 | 5,270 |
+| 28 | antigravity | `e75389be9a2c` | gemini-4-neon-high | 27 | 124/0 | completed | 7,726,083 | $3.5349 | 0 | 0 | 0 | 0 |
+| 29 | antigravity | `b9e55ef553b0` | gemini-4-hydrogen-high | 36 | 80/0 | completed | 6,140,824 | $0.9888 | 0 | 0 | 0 | 0 |
+| 30 | antigravity | `1f84a1ffbe18` | gemini-4-hydrogen-high | 31 | 82/0 | completed | 4,751,982 | $0.9214 | 0 | 0 | 0 | 0 |
 
 ## Methodology & Honest Caveats
 

@@ -89,7 +89,7 @@ Hooks run locally with a **warm workspace IPC daemon enabled by default** (`BURN
 
 ## How Burnoff Compares
 
-| Capability | **Burnoff (`v2.4.2`)** | Native Defaults (`/cost`, `/compact`, `/usage`) | Dedicated Guards (`dcg`, `cc-safety-net`) | CLI Output Compressors (`RTK`, `Context Mode`) | Usage Viewers (`ccusage`) |
+| Capability | **Burnoff (`v2.4.3`)** | Native Defaults (`/cost`, `/compact`, `/usage`) | Dedicated Guards (`dcg`, `cc-safety-net`) | CLI Output Compressors (`RTK`, `Context Mode`) | Usage Viewers (`ccusage`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Deterministic Loop / Thrash / Rewrite Breakers** | **Yes (`DET-04/09/10/20`)** | No | No | No | No |
 | **Bounded File-Read Clamp & Overlap Trim (`DET-06`)** | **Yes (250-line cap)** | No | No | No | No |
@@ -231,7 +231,7 @@ ciBudgetGate:
 
 ## Known limitations
 
-- **Single-developer session replay baseline (`n = 22`):** Net billed-token savings numbers so far come from offline replay of single-developer transcripts and synthetic test fixtures (`bench/evidence/`); broad multi-team proof (`>= 20` external sessions) is tracked in Milestone 2.
+- **Single-developer session replay baseline (`n = 30`):** Net billed-token savings numbers so far come from offline replay of single-developer transcripts and synthetic test fixtures (`bench/evidence/`); broad multi-team proof (`>= 20` external sessions) is tracked in Milestone 2.
 - **Opt-in safety backstop (`guards.safety: "off"` default):** Regex/AST shell checks (`DET-01`/`DET-02`) are off until enabled via `burnoff init --safety` or `.burnoff.yaml`, do not replace an OS process/filesystem sandbox, and defer to dedicated safety tools such as `dcg` or `cc-safety-net`.
 - **Subprocess startup floor (`~50 ms`):** Even when the warm workspace IPC daemon handles RPC in single-digit milliseconds, each Claude Code / Antigravity hook invocation spawns `node` (`~80.7–82.6 ms` warm end-to-end on Windows 11, `120–133 ms` cold).
 - **Approximate inline sizing & unpriced models:** Inline read/output clamps estimate tokens with `bytes / 4` (±20–40% variance on dense code/JSON); `burnoff audit` and `burnoff pr-cost` report unknown model IDs as `$0 (unpriced)` instead of guessing prices.

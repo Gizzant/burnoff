@@ -1,6 +1,6 @@
-# Burnoff `v2.4.1` Launch Kit (Drafts — Not Yet Posted)
+# Burnoff `v2.4.3` Launch Kit (Drafts — Not Yet Posted)
 
-> `burnoff@2.4.1` prepares the initial patch release with the single-dev `n = 22` replay baseline in [`docs/BENCHMARKS.md`](../BENCHMARKS.md).
+> `burnoff@2.4.3` prepares the patch release with the single-dev `n = 30` replay baseline in [`bench/evidence/real-sessions-v2/REPORT.md`](../../bench/evidence/real-sessions-v2/REPORT.md) and [`docs/BENCHMARKS.md`](../BENCHMARKS.md).
 >
 > All items below remain staged drafts for user review and manual publishing; Milestone 2 multi-user real-session proof is tracked in [`ROADMAP.md`](../../ROADMAP.md).
 
@@ -28,7 +28,7 @@ Repo: https://github.com/Gizzant/burnoff. Happy to answer questions about Claude
 ## 2. `r/ClaudeCode` Post Draft
 
 **Title:**
-`Burnoff (v2.4.1): 0-dep local tool that breaks 3x retry loops, clamps giant Read calls, and explains prompt-cache misses`
+`Burnoff (v2.4.3): 0-dep local tool that breaks 3x retry loops, clamps giant Read calls, and explains prompt-cache misses`
 
 **Body:**
 Burnoff stops coding agents from wasting tokens: it breaks retry and edit-thrash loops, clamps oversized file reads, and shows what invalidated your prompt cache—all locally with `0` runtime npm deps and `0` telemetry.
@@ -75,11 +75,11 @@ Feedback on noise levels or default rules is super welcome (`preset: core` ships
 ## 5. Direct Outreach & Milestone 2 Corpus Call-to-Action (Drafts — Not Yet Posted)
 
 ### 1. Direct Outreach / Community DM Template (Target: First 5 Outside Users — Issue #26)
-Hey — I just shipped `burnoff@2.4.1` (MIT, `0` runtime npm deps, `0` telemetry), a local hook tool for Claude Code & Google Antigravity that breaks 3x retry loops, clamps oversized file reads, and pinpoints prompt-cache invalidation. You can preview the last 7 days strictly read-only in ~3 seconds with `npx -y burnoff@2.4.1` (it leaves `guards.safety: "off"` by default so your existing workflow stays intact). If you try it on a real repo, honest noise/bug feedback via GitHub Issues (`https://github.com/Gizzant/burnoff/issues`) would help a ton.
+Hey — I just shipped `burnoff@2.4.3` (MIT, `0` runtime npm deps, `0` telemetry), a local hook tool for Claude Code & Google Antigravity that breaks 3x retry loops, clamps oversized file reads, and pinpoints prompt-cache invalidation. You can preview the last 7 days strictly read-only in ~3 seconds with `npx -y burnoff@2.4.3` (it leaves `guards.safety: "off"` by default so your existing workflow stays intact). If you try it on a real repo, honest noise/bug feedback via GitHub Issues (`https://github.com/Gizzant/burnoff/issues`) would help a ton.
 
 ### 2. Milestone 2 Anonymized Corpus Call-to-Action (Target: `>= 20` Real Sessions — Issue #25)
 Want to help benchmark real multi-user net token ROI in `docs/BENCHMARKS.md`? Run the sanitized offline exporters (`--corpus-export` refuses git directories and strips paths, commands, and prompts) and paste `burnoff-evidence.json` or `corpus-summary.json` via [Anonymized Session Evidence Submission](https://github.com/Gizzant/burnoff/issues/new?template=evidence-submission.yml):
 ```bash
-npx -y burnoff@2.4.1 evidence export --days 30 --out burnoff-evidence.json
-npx -y burnoff@2.4.1 replay --corpus-export ~/burnoff-metrics --preset core
+npx -y burnoff@2.4.3 evidence export --days 30 --out burnoff-evidence.json
+npx -y burnoff@2.4.3 replay --corpus-export ~/burnoff-metrics --preset core
 ```

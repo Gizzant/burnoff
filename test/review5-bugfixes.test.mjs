@@ -80,7 +80,9 @@ test('Corpus aggregator, replay Antigravity advisory penalty, BO-PFX-01 removal,
   );
   assert.equal(aggRun.status, 0, aggRun.stderr);
   const agg = JSON.parse(aggRun.stdout);
-  assert.equal(agg.replay.sessionCount, 22);
+  assert.equal(agg.replay.sessionCount >= 22, true);
+  assert.equal(agg.replay.totalNetTokensSaved >= 0, true);
+  assert.equal(agg.replay.maxCacheReconciliationErrorPct, 0);
 
   const val = valuateCall({
     model: 'claude-sonnet-5-5',

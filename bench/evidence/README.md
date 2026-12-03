@@ -19,6 +19,6 @@ Every security, compression, and latency figure cited in [`README.md`](../../REA
    burnoff replay <path-to-transcript.jsonl> --preset core --json
    burnoff replay --corpus-export ~/burnoff-metrics-out --limit 30 --preset core
    ```
-   Metrics-only (`n = 22`, single-developer dataset, `uniqueUsers: 1`) Replay v2 results across real Claude Code (`8` sessions) and Google Antigravity (`14` sessions) transcripts in [`real-sessions-v2/metrics.json`](real-sessions-v2/metrics.json), reporting actual billed tokens/USD, round-trips, task outcomes, and net token ROI (subtracting `additionalContext` injection and counterfactual extra-round-trip penalties). Raw transcripts are never committed.
+   Metrics-only (`n = 30`, single-developer dataset, `uniqueUsers: 1`) Replay v2 results across real Claude Code (`15` sessions) and Google Antigravity (`15` sessions) transcripts in [`real-sessions-v2/metrics.json`](real-sessions-v2/metrics.json), reporting actual billed tokens/USD, round-trips, task outcomes, and net token ROI (subtracting `additionalContext` injection and counterfactual extra-round-trip penalties). Raw transcripts are never committed.
 
 > **Honest Accounting Note:** Local hook token estimates use `bytes / 4` (±20–40% margin on minified JSON or dense code) and never claim that cutting tool stdout equals an identical cut to total provider bills. Session USD & PR cost reports (`burnoff audit`, `burnoff pr-cost`) read actual provider usage tokens when present and mark unknown models as `$0 (unpriced)`.
