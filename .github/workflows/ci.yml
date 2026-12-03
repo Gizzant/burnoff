@@ -40,6 +40,9 @@ jobs:
       - name: Run TypeScript checkJs typecheck
         run: npm run typecheck
 
+      - name: Verify README claims match code
+        run: npm run check:claims
+
   test:
     strategy:
       fail-fast: false
