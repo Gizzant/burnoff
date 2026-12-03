@@ -7,7 +7,12 @@
 
 import path from 'node:path';
 import { getHomeDir } from '../config/paths.mjs';
-import { discoverClaudeCodeSessions, parseTranscriptIncremental } from '../storage/jsonl-parser.mjs';
+import {
+  buildTranscriptTruncatedNotice,
+  discoverClaudeCodeSessions,
+  extractTruncatedFields,
+  parseTranscriptIncremental
+} from '../storage/jsonl-parser.mjs';
 import {
   discoverAntigravityTranscripts,
   isAntigravityTranscriptFile,
@@ -332,6 +337,7 @@ function buildSummarizedSessionRecord(meta, parsed, acc, derived, steps, session
     compactionCyclesSource: derived.compactionCyclesSource,
     cliffTurns: acc.cliffTurns,
     unknownModelTurns: acc.unknownModelTurns,
+    ...extractTruncatedFields(parsed),
     rewindBranches: derived.rawRewindBranches.length,
     rewindAbandonedTokens: derived.rewindAbandonedTokens,
     subagentSpawns: acc.subagentSpawnWrites.length,
@@ -740,6 +746,8 @@ function loadAndSummarizeCandidateSession(meta, agDbBySessionId, mergedDbPaths, 
       mergeNotices: merged.notices
     };
     if (Array.isArray(merged.notices) && merged.notices.length > 0) notices.push(...merged.notices);
+  } else if (parsed?.truncated) {
+    notices.push(buildTranscriptTruncatedNotice(meta.sessionId, parsed, options.tailBytes));
   }
   return { summarized: summarizeParsedSession(meta, parsed, options), notices, dbScanned };
 }

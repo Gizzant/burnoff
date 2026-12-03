@@ -16,7 +16,11 @@ import { resolveModelRateCard, valuateCall } from '../config/pricing.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { attributeUncachedTokens, ATTRIBUTION_BUCKETS } from '../config/uncached-attribution.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
-import { discoverClaudeCodeSessions, parseTranscriptIncremental } from '../storage/jsonl-parser.mjs';
+import {
+  buildTruncatedResultMeta,
+  discoverClaudeCodeSessions,
+  parseTranscriptIncremental
+} from '../storage/jsonl-parser.mjs';
 import {
   discoverAntigravityTranscripts,
   isAntigravityTranscriptFile,
@@ -660,6 +664,7 @@ export function replayTranscriptSession(transcriptPath, options = {}) {
     client,
     clientVersion: parsed?.parseCoverage?.clientVersion || null,
     preset,
+    ...buildTruncatedResultMeta(sessionId, parsed, options.tailBytes),
     transcriptSteps: steps.length,
     roundTrips: billedUsage.roundTrips,
     taskOutcome,
@@ -794,6 +799,11 @@ export function formatReplayReport(report = {}) {
     `  Cache Forensics : ${rec.providerUncachedTokens ?? 0} uncached tok, 6-bucket sum=${rec.attributedBucketSum ?? 0}, delta=${rec.reconciliationDeltaTokens ?? 0} (${rec.reconciliationErrorPct ?? 0}% error)`
   ];
   const entries = Object.entries(report.firesByRule || {});
+  if (report.truncated) {
+    lines.push(
+      `  Truncation Warn : ${report.notices?.[0]?.message || `${report.truncatedBytes || 0} prefix bytes skipped via tailBytes`}`
+    );
+  }
   if (entries.length > 0) {
     lines.push('  Rules Triggered :');
     for (const [ruleId, info] of entries) {

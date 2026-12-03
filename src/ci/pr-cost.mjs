@@ -25,7 +25,11 @@ import {
 import { attributeUncachedTokens } from '../config/uncached-attribution.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { readLedgerEntries } from '../storage/ledger.mjs';
-import { discoverClaudeCodeSessions, parseTranscriptIncremental } from '../storage/jsonl-parser.mjs';
+import {
+  buildTranscriptTruncatedNotice,
+  discoverClaudeCodeSessions,
+  parseTranscriptIncremental
+} from '../storage/jsonl-parser.mjs';
 import { discoverAntigravityTranscripts, parseAntigravityTranscript } from '../storage/antigravity-parser.mjs';
 import {
   discoverAntigravityConversationDbs,
@@ -754,7 +758,13 @@ function loadDiskSessionSteps({ options, cwd, homeDir, explicitHomeDir }) {
   }
 
   for (const meta of claudeDiscovered) {
-    const parsed = parseTranscriptIncremental(meta.filePath, { homeDir: explicitHomeDir });
+    const parsed = parseTranscriptIncremental(meta.filePath, {
+      homeDir: explicitHomeDir,
+      tailBytes: options.tailBytes
+    });
+    if (parsed?.truncated) {
+      sessionMergeNotices.push(buildTranscriptTruncatedNotice(meta.sessionId, parsed, options.tailBytes));
+    }
     if (Array.isArray(parsed?.steps)) {
       rawSteps.push(...parsed.steps.map((st) => ({ ...st, sessionId: st.sessionId || meta.sessionId || 'default' })));
     }
