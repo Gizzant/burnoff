@@ -60,6 +60,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "doctor": "node bin/burnoff.mjs doctor",
     "release:check": "node scripts/release.mjs --check",
+    "check:claims": "node scripts/check-readme-claims.mjs",
     "release": "node scripts/release.mjs"
   },
   "devDependencies": {
