@@ -798,7 +798,7 @@ function runDoctorGarbageCollection({ cwd, explicitHomeDir, fts5DbPath, policy, 
   const wsCacheReaped = reapStaleCacheFiles(path.join(cwd, '.claude', 'cache'), cutoffMs);
   const wsArtifactsReaped = reapStaleCacheFiles(path.join(cwd, '.claude', 'cache', 'artifacts'), cutoffMs);
   const stateReaped = reapDoctorStateSubdirs(explicitHomeDir, cutoffMs);
-  pruneFireLog(cwd, { homeDir: explicitHomeDir, retentionDays, nowMs });
+  pruneFireLog(cwd, { homeDir: explicitHomeDir, maxAgeDays: retentionDays, nowMs });
   const ledgerRotation = rotateMonthlyLedger({ homeDir: explicitHomeDir, nowMs });
   const runFilesReaped = reapStaleRunFiles(getBurnoffRunDir(explicitHomeDir), nowMs);
   return {

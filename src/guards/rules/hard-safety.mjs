@@ -163,6 +163,7 @@ const det02Secrets = {
       filePath: rawPath,
       path: rawPath,
       pattern: tIn?.pattern ?? event.pattern,
+      glob: tIn?.glob ?? event.glob,
       cwd: baseCwd,
       command,
       walkedCommands: ctx.getWalkedCommands?.(),

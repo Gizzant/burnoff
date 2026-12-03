@@ -330,8 +330,10 @@ function checkFindCommand(cmd) {
 }
 
 function isExplicitTempTarget(norm = '') {
+  const s = String(norm || '').replace(/\\/g, '/');
+  if (/(?:^|\/)\.\.(?:\/|$)/.test(s)) return false;
   return /^(?:\/tmp(?:\/|$)|\/var\/(?:folders|tmp)(?:\/|$)|\$tmpdir(?:\/|$)|\$\{tmpdir\}(?:\/|$)|\$\{?env:(?:temp|tmp)\}?[\\/]|(?:[a-z]:)?\/?(?:temp|tmp)(?:\/|$))/i.test(
-    String(norm || '').replace(/\\/g, '/')
+    s
   );
 }
 
@@ -367,6 +369,20 @@ function expandBraces(raw = '') {
   return out;
 }
 
+function normalizeDeletePathCandidate(norm) {
+  if (/^[A-Za-z]:\//.test(norm)) {
+    return norm.slice(0, 2) + path.posix.normalize(norm.slice(2));
+  }
+  const envMatch = norm.match(/^(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|\$env:[A-Za-z_][A-Za-z0-9_]*)\/(.*)$/i);
+  if (envMatch && /(?:^|\/)\.\.(?:\/|$)/.test(envMatch[1])) {
+    return path.posix.normalize(envMatch[1]).replace(/^(?:\.\.\/)+/, '');
+  }
+  if (!norm.startsWith('~') && !norm.startsWith('$')) {
+    return path.posix.normalize(norm);
+  }
+  return norm;
+}
+
 function isProtectedDeleteTarget(rawArg = '') {
   const norm = String(rawArg || '')
     .trim()
@@ -380,8 +396,7 @@ function isProtectedDeleteTarget(rawArg = '') {
   )
     return true;
 
-  const isWinAbs = /^[A-Za-z]:\//.test(norm);
-  const normalized = !isWinAbs && !norm.startsWith('~') && !norm.startsWith('$') ? path.posix.normalize(norm) : norm;
+  const normalized = normalizeDeletePathCandidate(norm);
   if (isExplicitTempTarget(normalized)) return false;
   if (isSystemProtectedDeletePath(normalized)) return true;
 
@@ -1059,7 +1074,7 @@ export function evaluateDet02SecretBoundary(params = {}) {
     return out;
   };
 
-  for (const field of [params.filePath, params.path, params.pattern]) {
+  for (const field of [params.filePath, params.path, params.pattern, params.glob]) {
     for (const norm of resolveVariants(field)) {
       if (!isConfidentialSecretPath(norm, secretAllow)) continue;
       best = pickStricterVerdict(

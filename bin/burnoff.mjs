@@ -59,15 +59,25 @@ const BOOLEAN_FLAGS = new Set([
   'version'
 ]);
 
+const STRING_FLAGS = new Set(['scope', 'grant']);
+
 const PARSE_ARGS_OPTIONS = /** @type {import('node:util').ParseArgsOptionsConfig} */ (
-  Object.fromEntries(
-    Array.from(BOOLEAN_FLAGS, (name) => {
+  Object.fromEntries([
+    ...Array.from(BOOLEAN_FLAGS, (name) => {
       if (name === 'help') return [name, { type: 'boolean', short: 'h' }];
       if (name === 'version') return [name, { type: 'boolean', short: 'v' }];
       return [name, { type: 'boolean' }];
-    })
-  )
+    }),
+    ...Array.from(STRING_FLAGS, (name) => [name, { type: 'string' }])
+  ])
 );
+
+function coerceInlineBooleanFlag(value) {
+  const s = String(value ?? '')
+    .trim()
+    .toLowerCase();
+  return !(s === 'false' || s === '0' || s === 'no');
+}
 
 function parseCliArgs(argv = []) {
   const normalized = argv.map((a) => String(a ?? ''));
@@ -93,13 +103,13 @@ function parseCliArgs(argv = []) {
       continue;
     }
     if (tok.kind === 'option') {
-      if (tok.inlineValue) {
+      if (BOOLEAN_FLAGS.has(tok.name)) {
+        flags[tok.name] = tok.inlineValue ? coerceInlineBooleanFlag(tok.value) : true;
+      } else if (tok.inlineValue || tok.value !== undefined) {
         flags[tok.name] = tok.value ?? true;
-      } else if (BOOLEAN_FLAGS.has(tok.name)) {
-        flags[tok.name] = true;
       } else {
         const next = tokens[i + 1];
-        if (next && next.kind === 'positional') {
+        if (!STRING_FLAGS.has(tok.name) && next && next.kind === 'positional') {
           flags[tok.name] = next.value;
           i += 1;
         } else {
@@ -163,7 +173,7 @@ async function handleInit(flags, io) {
     force: Boolean(flags.force),
     noStatusline: Boolean(flags['no-statusline']),
     dryRun: Boolean(flags['dry-run']),
-    preset: typeof flags.preset === 'string' ? flags.preset : 'core',
+    ...(typeof flags.preset === 'string' ? { preset: flags.preset } : {}),
     ...(typeof flags.transport === 'string' ? { transport: flags.transport } : {}),
     ...(flags['http-port'] !== undefined ? { httpPort: Number(flags['http-port']) } : {}),
     ...(flags.safety !== undefined ? { safety: flags.safety === true ? 'on' : String(flags.safety) } : {}),
@@ -872,6 +882,18 @@ function resolveSnoozeTtlAndCount(
   };
 }
 
+function resolveAllowScopeFlag(flags, io) {
+  const missingScopeFlag =
+    flags.scope === true ||
+    (typeof flags.scope === 'string' &&
+      /^--(?:cwd|home|client|ttl|minutes|count|reason|session|json|list|clear)$/.test(flags.scope.trim()));
+  if (missingScopeFlag) {
+    io.stderr.write('Error: --scope requires a non-empty value (e.g. --scope src/app.mjs or --scope "*").\n');
+    return { errorExitCode: 1 };
+  }
+  return { scope: typeof flags.scope === 'string' && flags.scope.trim() ? flags.scope.trim() : '*' };
+}
+
 async function handleAllow(cmd, positionals, flags, io) {
   const cwd = path.resolve(flags.cwd || process.cwd());
   const homeDir = flags.home || undefined;
@@ -918,8 +940,10 @@ async function handleAllow(cmd, positionals, flags, io) {
   const resolved = resolveSnoozeTtlAndCount(cmd, flags, io, snoozeMod);
   if (resolved.errorExitCode) return resolved.errorExitCode;
 
+  const scopeRes = resolveAllowScopeFlag(flags, io);
+  if (scopeRes.errorExitCode) return scopeRes.errorExitCode;
   const count = flags.count !== undefined ? Math.max(1, Math.floor(Number(flags.count) || 1)) : resolved.defaultCount;
-  const scope = typeof flags.scope === 'string' && flags.scope.trim() ? flags.scope.trim() : '*';
+  const scope = scopeRes.scope;
   const reason = typeof flags.reason === 'string' ? flags.reason : '';
 
   const grants = targetClients.map((client) =>

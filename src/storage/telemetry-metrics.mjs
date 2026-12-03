@@ -469,6 +469,7 @@ export function validateAntigravityDbCounters(dbResult) {
     return { valid: false, reason: 'empty_db_steps' };
   }
 
+  let totalNonZero = 0;
   for (let i = 0; i < steps.length; i += 1) {
     const st = steps[i] || {};
     for (const field of ['inputTokens', 'cacheReadTokens', 'outputTokens']) {
@@ -476,6 +477,7 @@ export function validateAntigravityDbCounters(dbResult) {
       if (!Number.isFinite(val) || !Number.isInteger(val) || val < 0 || val > MAX_SANITY_STEP_TOKENS) {
         return { valid: false, reason: `invalid_${field}`, stepIndex: st.idx ?? i, value: st[field] };
       }
+      totalNonZero += val;
     }
     if (i > 0 && st.cacheReadTokens > 0) {
       const prev = steps[i - 1];
@@ -492,6 +494,10 @@ export function validateAntigravityDbCounters(dbResult) {
         };
       }
     }
+  }
+
+  if (totalNonZero === 0) {
+    return { valid: false, reason: 'all_zero_db_counters' };
   }
 
   return { valid: true, reason: null };

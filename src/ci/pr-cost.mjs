@@ -199,7 +199,8 @@ function readProviderUsageExport(providerUsagePath, options = {}) {
     totalCostUsd: Number(totalCostUsd.toFixed(4)),
     perUserDailyUsd: pickUsdField(parsed, ['perUserDailyUsd', 'per_user_daily_usd']),
     teamWeeklyUsd: pickUsdField(parsed, ['teamWeeklyUsd', 'team_weekly_usd']),
-    provider: typeof parsed?.provider === 'string' ? parsed.provider : null
+    provider: typeof parsed?.provider === 'string' ? parsed.provider : null,
+    scope: typeof parsed?.scope === 'string' ? parsed.scope.trim().toLowerCase() : null
   };
 }
 
@@ -220,6 +221,28 @@ function makeCommittedProviderNotice() {
   };
 }
 
+function buildOrgProviderUsageReport(report, usage) {
+  const nextSource = report.source === 'ci-generated' ? 'ci-generated' : 'provider-reported';
+  return {
+    ok: true,
+    report: {
+      ...report,
+      source: nextSource,
+      providerUsageApplied: true,
+      summary: {
+        ...(report.summary || {}),
+        reconciledCostUsd: report?.summary?.reconciledCostUsd ?? null,
+        providerOrgTotalCostUsd: usage.totalCostUsd,
+        providerPerUserDailyUsd: usage.perUserDailyUsd,
+        providerTeamWeeklyUsd: usage.teamWeeklyUsd,
+        providerSource: usage.provider,
+        providerScope: 'org',
+        attributionVariancePct: report?.summary?.attributionVariancePct ?? null
+      }
+    }
+  };
+}
+
 function applyProviderUsageToReport(report, providerUsagePath, options = {}) {
   if (!providerUsagePath) return { ok: true, report };
   const cwd = options.cwd || process.cwd();
@@ -237,7 +260,21 @@ function applyProviderUsageToReport(report, providerUsagePath, options = {}) {
   try {
     const usage = readProviderUsageExport(providerUsagePath, options);
     if (usage && Number.isFinite(usage.totalCostUsd)) {
+      if (usage.scope === 'org') return buildOrgProviderUsageReport(report, usage);
       const estimatedCostUsd = Number(report?.summary?.estimatedCostUsd || 0);
+      if (usage.scope === 'org') {
+        return {
+          ok: true,
+          reconciledCostUsd: null,
+          attributionVariancePct: null,
+          providerOrgTotalCostUsd: usage.totalCostUsd,
+          providerPerUserDailyUsd: usage.perUserDailyUsd,
+          providerTeamWeeklyUsd: usage.teamWeeklyUsd,
+          providerSource: usage.provider,
+          providerScope: 'org',
+          providerUsageApplied: true
+        };
+      }
       const reconciledCostUsd = usage.totalCostUsd;
       const attributionVariancePct =
         reconciledCostUsd > 0
@@ -1172,6 +1209,19 @@ function resolveProviderReconciliation(providerUsagePath, estimatedCostUsd, base
         providerSource: null
       };
     }
+    if (usage.scope === 'org') {
+      return {
+        ok: true,
+        reconciledCostUsd: null,
+        attributionVariancePct: null,
+        providerOrgTotalCostUsd: usage.totalCostUsd,
+        providerPerUserDailyUsd: usage.perUserDailyUsd,
+        providerTeamWeeklyUsd: usage.teamWeeklyUsd,
+        providerSource: usage.provider,
+        providerScope: 'org',
+        providerUsageApplied: true
+      };
+    }
     const reconciledCostUsd = usage.totalCostUsd;
     const attributionVariancePct =
       reconciledCostUsd > 0
@@ -1315,9 +1365,11 @@ function buildPrSummaryBlock({
     cacheHitPct: cacheDenom > 0 ? Math.round((sums.cache / cacheDenom) * 100) : 0,
     estimatedCostUsd,
     reconciledCostUsd: recon.reconciledCostUsd,
+    ...(recon.providerOrgTotalCostUsd !== undefined ? { providerOrgTotalCostUsd: recon.providerOrgTotalCostUsd } : {}),
     providerPerUserDailyUsd: recon.providerPerUserDailyUsd ?? null,
     providerTeamWeeklyUsd: recon.providerTeamWeeklyUsd ?? null,
     providerSource: recon.providerSource ?? null,
+    ...(recon.providerScope ? { providerScope: recon.providerScope } : {}),
     attributionVariancePct: recon.attributionVariancePct,
     estimatedSavedUsd: Number(ledgerSavedUsd.toFixed(4)),
     estimatedQuotaUnits: Number(sums.quotaUnits.toFixed(4)),
@@ -1533,7 +1585,10 @@ export function buildPrCostAttribution(options = {}) {
     allowCommittedProviderUsage: Boolean(options.allowCommittedProviderUsage)
   });
   if (!recon.ok) return recon.errorResult;
-  const source = resolveAttributionReportSource(options, recon.reconciledCostUsd !== null);
+  const source = resolveAttributionReportSource(
+    options,
+    recon.reconciledCostUsd !== null || recon.providerUsageApplied === true
+  );
 
   return formatPrAttributionResult({
     effectiveBase,

@@ -36,6 +36,14 @@ function sumCreditsAmount(credits) {
   return sum;
 }
 
+function resolveRowCredits(row) {
+  const ct = row?.credits_total;
+  if (ct !== undefined && ct !== null && ct !== '' && Number.isFinite(Number(ct))) {
+    return Number(ct);
+  }
+  return sumCreditsAmount(row?.credits);
+}
+
 /**
  * Normalizes Google Cloud Vertex AI billing export rows (BigQuery REST response or plain JSON array)
  * into `burnoff-provider-usage/v1`.
@@ -65,9 +73,7 @@ export function normalizeVertexBillingExport(payload = {}, options = {}) {
       costUsd = Number(netField);
     } else {
       const gross = Number(row.cost ?? row.totalCostUsd ?? row.costUsd ?? 0) || 0;
-      const credits = Number.isFinite(Number(row.credits_total))
-        ? Number(row.credits_total)
-        : sumCreditsAmount(row.credits);
+      const credits = resolveRowCredits(row);
       costUsd = gross + credits;
     }
 
@@ -94,6 +100,7 @@ export function normalizeVertexBillingExport(payload = {}, options = {}) {
     format: PROVIDER_USAGE_FORMAT,
     source: 'provider-reported',
     provider: 'gcp-vertex-billing',
+    scope: 'org',
     generatedAt: new Date().toISOString(),
     ...(options.pagesFetched ? { pagesFetched: options.pagesFetched } : {}),
     totalCostUsd: Number(totalCostUsd.toFixed(4)),
@@ -102,6 +109,46 @@ export function normalizeVertexBillingExport(payload = {}, options = {}) {
     recordCount: records.length,
     records
   };
+}
+
+function buildBigQueryResultsUrl(projectId, jobId, baseUrl, { location = '', pageToken = '', timeoutMs = null } = {}) {
+  const u = new URL(
+    `/bigquery/v2/projects/${encodeURIComponent(String(projectId).trim())}/queries/${encodeURIComponent(jobId)}`,
+    baseUrl
+  );
+  if (location) u.searchParams.set('location', location);
+  if (pageToken) u.searchParams.set('pageToken', pageToken);
+  if (timeoutMs !== null) u.searchParams.set('timeoutMs', String(timeoutMs));
+  return u;
+}
+
+async function pollIncompleteBigQueryJob({
+  payload,
+  projectId,
+  jobId,
+  location,
+  baseUrl,
+  headers,
+  fetchImpl,
+  maxPollAttempts = 10
+}) {
+  let current = payload;
+  let extraPages = 0;
+  let attempts = 0;
+  while (current?.jobComplete === false && jobId && attempts < maxPollAttempts) {
+    attempts += 1;
+    const pollUrl = buildBigQueryResultsUrl(projectId, jobId, baseUrl, { location, timeoutMs: 10000 });
+    const pollRes = await fetchImpl(pollUrl.toString(), { method: 'GET', headers });
+    if (!pollRes.ok) {
+      throw new Error(`BigQuery job poll failed (${pollRes.status} ${pollRes.statusText || ''})`.trim());
+    }
+    current = await pollRes.json();
+    extraPages += 1;
+  }
+  if (current?.jobComplete === false) {
+    throw new Error('BigQuery billing query did not complete within polling limit.');
+  }
+  return { payload: current, extraPages };
 }
 
 /**
@@ -176,9 +223,23 @@ export async function fetchVertexBigQueryUsage({
 
   let payload = await initRes.json();
   let pagesFetched = 1;
+  const jobId = payload?.jobReference?.jobId;
+  const location = payload?.jobReference?.location || '';
+  if (payload?.jobComplete === false) {
+    const polled = await pollIncompleteBigQueryJob({
+      payload,
+      projectId,
+      jobId,
+      location,
+      baseUrl,
+      headers,
+      fetchImpl
+    });
+    payload = polled.payload;
+    pagesFetched += polled.extraPages;
+  }
   const schema = payload?.schema || { fields: [] };
   const allRows = Array.isArray(payload?.rows) ? [...payload.rows] : [];
-  const jobId = payload?.jobReference?.jobId;
   const seenTokens = new Set();
 
   while (
@@ -190,11 +251,7 @@ export async function fetchVertexBigQueryUsage({
   ) {
     const token = payload.pageToken.trim();
     seenTokens.add(token);
-    const pageUrl = new URL(
-      `/bigquery/v2/projects/${encodeURIComponent(String(projectId).trim())}/queries/${encodeURIComponent(jobId)}`,
-      baseUrl
-    );
-    pageUrl.searchParams.set('pageToken', token);
+    const pageUrl = buildBigQueryResultsUrl(projectId, jobId, baseUrl, { location, pageToken: token });
     const pageRes = await fetchImpl(pageUrl.toString(), { method: 'GET', headers });
     if (!pageRes.ok) {
       throw new Error(`BigQuery pagination failed (${pageRes.status} ${pageRes.statusText || ''})`.trim());

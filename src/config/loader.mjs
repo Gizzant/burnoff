@@ -509,12 +509,16 @@ export function extractNormalizedTokenBreakdown(usage = {}) {
     'cacheWrite5mTokens',
     'write5mTokens',
     'cache_write_5m_tokens',
+    'cache_creation_ephemeral_5m_input_tokens',
+    'cacheCreationEphemeral5mInputTokens',
     '_nested5m'
   ]);
   const write1hTokens = readNonNegTokenCount({ ...flat, _nested1h: nestedCreation?.ephemeral_1h_input_tokens }, [
     'cacheWrite1hTokens',
     'write1hTokens',
     'cache_write_1h_tokens',
+    'cache_creation_ephemeral_1h_input_tokens',
+    'cacheCreationEphemeral1hInputTokens',
     '_nested1h'
   ]);
   const genericWriteTokens = readNonNegTokenCount(flat, [

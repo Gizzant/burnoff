@@ -109,8 +109,26 @@ function computeNumericStats(values) {
 
 /** @param {any} data @returns {any[] | null} */
 function extractReplaySessions(data) {
-  if (data.format === 'burnoff-corpus-metrics/v2' && Array.isArray(data.sessions)) return data.sessions;
-  if (typeof data.sessionHash === 'string' && data.billedUsage && data.savings) return [data];
+  if (
+    (data.format === 'burnoff-corpus-metrics/v2' || data.format === 'burnoff-real-sessions-metrics/v2') &&
+    Array.isArray(data.sessions)
+  ) {
+    return data.sessions;
+  }
+  if (
+    (typeof data.sessionHash === 'string' || typeof data.sourceFileSha256 === 'string') &&
+    data.billedUsage &&
+    data.savings
+  ) {
+    return [data];
+  }
+  return null;
+}
+
+/** @param {any} session @returns {string | null} */
+function resolveReplaySessionHash(session) {
+  if (typeof session?.sessionHash === 'string' && session.sessionHash) return session.sessionHash;
+  if (typeof session?.sourceFileSha256 === 'string' && session.sourceFileSha256) return session.sourceFileSha256;
   return null;
 }
 
@@ -273,13 +291,13 @@ export function aggregateCorpusBundles(bundles = []) {
     if (replayList) {
       contributors.add(String(bundle.contributorId || label));
       for (const session of replayList) {
-        if (!session?.sessionHash || typeof session.sessionHash !== 'string')
-          return { ok: false, errors: [`${label}: replay session missing string sessionHash`] };
-        if (seenHashes.has(session.sessionHash)) {
+        const sHash = resolveReplaySessionHash(session);
+        if (!sHash) return { ok: false, errors: [`${label}: replay session missing string sessionHash`] };
+        if (seenHashes.has(sHash)) {
           duplicateSessionsSkipped += 1;
           continue;
         }
-        seenHashes.add(session.sessionHash);
+        seenHashes.add(sHash);
         replaySessions.push(session);
       }
       continue;

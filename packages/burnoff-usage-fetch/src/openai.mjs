@@ -80,6 +80,7 @@ export function normalizeOpenAiCostsReport(apiPayload = {}, options = {}) {
     format: PROVIDER_USAGE_FORMAT,
     source: 'provider-reported',
     provider: 'openai-costs-api',
+    scope: 'org',
     generatedAt: new Date().toISOString(),
     ...(options.pagesFetched ? { pagesFetched: options.pagesFetched } : {}),
     totalCostUsd: Number(totalCostUsd.toFixed(4)),

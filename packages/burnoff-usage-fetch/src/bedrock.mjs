@@ -21,6 +21,10 @@ function formatAmzDate(date = new Date()) {
   return iso.replace(/[:-]|\.\d{3}/g, '');
 }
 
+function encodeRfc3986(str) {
+  return encodeURIComponent(String(str)).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
 /**
  * Signs an AWS HTTP request using AWS Signature Version 4 (zero dependencies).
  */
@@ -63,10 +67,14 @@ export function signAwsSigV4Request({
 
   const queryParams = [...parsedUrl.searchParams.entries()]
     .sort(([aKey, aVal], [bKey, bVal]) => (aKey === bKey ? aVal.localeCompare(bVal) : aKey.localeCompare(bKey)))
-    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
     .join('&');
 
-  const canonicalUri = parsedUrl.pathname || '/';
+  const canonicalUri =
+    (parsedUrl.pathname || '/')
+      .split('/')
+      .map((seg) => encodeRfc3986(decodeURIComponent(seg)))
+      .join('/') || '/';
   const canonicalRequest = [
     String(method || 'POST').toUpperCase(),
     canonicalUri,
@@ -140,6 +148,7 @@ export function normalizeBedrockCostExplorerReport(apiPayload = {}, options = {}
     format: PROVIDER_USAGE_FORMAT,
     source: 'provider-reported',
     provider: 'aws-bedrock-ce',
+    scope: 'org',
     generatedAt: new Date().toISOString(),
     ...(options.pagesFetched ? { pagesFetched: options.pagesFetched } : {}),
     totalCostUsd: Number(totalCostUsd.toFixed(4)),
@@ -158,14 +167,16 @@ export async function fetchBedrockUsage({
   accessKeyId = process.env.AWS_ACCESS_KEY_ID || '',
   secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY || '',
   sessionToken = process.env.AWS_SESSION_TOKEN || '',
-  region = process.env.AWS_REGION || 'us-east-1',
+  region = 'us-east-1',
   startDate = undefined,
   endDate = undefined,
   serviceName = 'Amazon Bedrock',
-  endpoint = `https://ce.${process.env.AWS_REGION || 'us-east-1'}.amazonaws.com/`,
+  endpoint = 'https://ce.us-east-1.amazonaws.com/',
   maxPages = 25,
   fetchImpl = globalThis.fetch
 } = {}) {
+  const resolvedEndpoint = String(endpoint || 'https://ce.us-east-1.amazonaws.com/');
+  const signingRegion = resolvedEndpoint === 'https://ce.us-east-1.amazonaws.com/' ? 'us-east-1' : region;
   if (!accessKeyId || !secretAccessKey) {
     throw new Error('Missing AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.');
   }
@@ -190,8 +201,8 @@ export async function fetchBedrockUsage({
     const body = JSON.stringify(reqBodyObj);
     const signedHeaders = signAwsSigV4Request({
       method: 'POST',
-      url: endpoint,
-      region,
+      url: resolvedEndpoint,
+      region: signingRegion,
       service: 'ce',
       body,
       accessKeyId,
@@ -203,7 +214,7 @@ export async function fetchBedrockUsage({
       }
     });
 
-    const res = await fetchImpl(endpoint, {
+    const res = await fetchImpl(resolvedEndpoint, {
       method: 'POST',
       headers: signedHeaders,
       body

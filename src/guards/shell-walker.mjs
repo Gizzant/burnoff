@@ -41,7 +41,11 @@ const WRAPPER_OPTS = new Map([
   ['setsid', { flags: new Set() }],
   [
     'env',
-    { flags: new Set(['-u', '--unset', '-C', '--chdir']), splitFlag: /^-(?:S|-split-string)(?:=(.*))?$/, env: true }
+    {
+      flags: new Set(['-u', '--unset', '-C', '--chdir']),
+      splitFlag: /^(?:-[a-zA-Z]*S(.*)|--split-string(?:=(.*))?)$/,
+      env: true
+    }
   ],
   ['nice', { flags: new Set(['-n', '--adjustment']) }],
   ['ionice', { flags: new Set(['-c', '--class', '-n', '--classdata', '-p', '--pid', '-P', '--pgid', '-u', '--uid']) }],
@@ -110,7 +114,7 @@ export function detectPowerShellSyntax(toolName = 'Bash', command = '') {
   // Match PowerShell `& <cmd>` call operator (never Bash `&&` or redirections like `2>&1`), `$env:VAR`, or backtick flags
   return (
     /(?:^|[;\r\n])\s*&\s*(?=['"A-Za-z_.\\/])(?!&|>)/.test(str) ||
-    /[^&<>|\d\s]\s+&\s+(?=['"A-Za-z_.\\/])(?!&|>)/.test(str) ||
+    /[^&<>|\d\s]\s+&\s+(?:['"]|\.\\|[A-Za-z]:\\)/.test(str) ||
     /(?:\$env:[A-Za-z_])|(?:`--|`-[A-Za-z])/i.test(str)
   );
 }
@@ -747,8 +751,8 @@ function consumePrefixesAndBuiltins(tokens, literalEnv, multiLoopEnv, envAssignm
   if (head === 'for' && idx + 2 < tokens.length && tokens[idx + 2].toLowerCase() === 'in') {
     const loopVar = tokens[idx + 1];
     const loopVals = tokens.slice(idx + 3);
-    if (loopVals.length > 0 && loopVals.every((v) => !/^\$|\$\(|\*/.test(v))) {
-      const cleaned = loopVals.slice(0, MAX_FOR_ITEMS).map((v) => v.replace(/^['"]|['"]$/g, ''));
+    if (loopVals.length > 0 && loopVals.length <= MAX_FOR_ITEMS && loopVals.every((v) => !/^\$|\$\(|\*/.test(v))) {
+      const cleaned = loopVals.map((v) => v.replace(/^['"]|['"]$/g, ''));
       if (cleaned.length === 1) literalEnv.set(loopVar, cleaned[0]);
       else multiLoopEnv.set(loopVar, cleaned);
     } else literalEnv.set(loopVar, UNRESOLVED);
@@ -804,7 +808,9 @@ function unwrapCommand(tokens, literalEnv, multiLoopEnv, envAssignments) {
       }
       const sm = spec.splitFlag && a.match(spec.splitFlag);
       if (sm) {
-        const splitStr = sm[1] !== undefined ? sm[1] : tokens[++k];
+        const inlineRaw = sm[1] !== undefined ? sm[1] : sm[2];
+        const inlineVal = inlineRaw !== undefined ? inlineRaw.replace(/^=/, '') : '';
+        const splitStr = inlineVal !== '' ? inlineVal : tokens[++k];
         if (splitStr) extraCmds.push({ cmd: splitStr, toolName: 'Bash' });
         k += 1;
         continue;

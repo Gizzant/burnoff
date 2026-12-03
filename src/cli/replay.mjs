@@ -393,21 +393,34 @@ function estimatePreToolSavedTokens(res, ev) {
   return 0;
 }
 
+function extractStdoutAdvisoryText(stdout) {
+  if (typeof stdout !== 'string' || !stdout.trim()) return '';
+  try {
+    const parsed = JSON.parse(stdout);
+    const ctx =
+      parsed?.hookSpecificOutput?.additionalContext ||
+      parsed?.additionalContext ||
+      (parsed?.decision === 'allow' && typeof parsed?.reason === 'string' ? parsed.reason : '');
+    return typeof ctx === 'string' ? ctx : '';
+  } catch (err) {
+    noteSuppressed('replay:parseStdoutContext', err);
+    return '';
+  }
+}
+
+function extractVerdictAdvisoryText(verdict) {
+  if (typeof verdict?.additionalContext === 'string' && verdict.additionalContext) {
+    return verdict.additionalContext;
+  }
+  if ((verdict?.action === 'advisory' || verdict?.decision === 'allow') && typeof verdict?.reason === 'string') {
+    return verdict.reason;
+  }
+  return '';
+}
+
 function extractAdditionalContextTokens(res) {
   if (!res || typeof res !== 'object') return 0;
-  let text = '';
-  if (typeof res.stdout === 'string' && res.stdout.trim()) {
-    try {
-      const parsed = JSON.parse(res.stdout);
-      const ctx = parsed?.hookSpecificOutput?.additionalContext || parsed?.additionalContext;
-      if (typeof ctx === 'string') text = ctx;
-    } catch (err) {
-      noteSuppressed('replay:parseStdoutContext', err);
-    }
-  }
-  if (!text && typeof res?.verdict?.additionalContext === 'string') {
-    text = res.verdict.additionalContext;
-  }
+  const text = extractStdoutAdvisoryText(res.stdout) || extractVerdictAdvisoryText(res.verdict);
   return text ? Math.ceil(Buffer.byteLength(text, 'utf8') / CHARS_PER_TOKEN) : 0;
 }
 
@@ -445,7 +458,7 @@ function replaySingleTimelineEvent(ev, state) {
     agent_id: ev.agentId,
     is_sidechain: ev.isSidechain,
     last_user_prompt: ev.lastUserInput,
-    ...(client === 'antigravity' ? { agent_tool_name: ev.toolName } : {})
+    ...(client === 'antigravity' ? { agent_tool_name: ev.toolName, args: toolInput } : {})
   };
 
   const preRes = runPreToolUseHook(preEvent, {
@@ -467,7 +480,8 @@ function replaySingleTimelineEvent(ev, state) {
     homeDir: tmpHome,
     stateDir,
     nowMs: ev.nowMs,
-    sessionId
+    sessionId,
+    fireLog: true
   });
 
   state.advisoryInjectionTokens += extractAdditionalContextTokens(preRes);

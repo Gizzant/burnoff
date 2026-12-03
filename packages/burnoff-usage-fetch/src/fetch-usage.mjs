@@ -154,6 +154,15 @@ function readOtelAttrMap(rawSpan) {
   return map;
 }
 
+function hashActorId(rawActor = 'org-user') {
+  const str = String(rawActor || 'org-user').trim();
+  if (!str) return 'org-user';
+  if (str.includes('@')) {
+    return `user_${crypto.createHash('sha256').update(str.toLowerCase()).digest('hex').slice(0, 12)}`;
+  }
+  return str;
+}
+
 /**
  * Normalizes a Claude Code Analytics or Cost Admin API response into `burnoff-provider-usage/v1`.
  */
@@ -171,7 +180,7 @@ export function normalizeAnthropicAdminReport(apiPayload = {}, options = {}) {
   const normalizedRecords = [];
 
   for (const row of rows) {
-    const userId = String(row?.actor?.email_address || row?.user_id || row?.actor_id || 'org-user');
+    const userId = hashActorId(row?.actor?.email_address || row?.user_id || row?.actor_id || 'org-user');
     const dateKey = String(row?.date || row?.starting_at || options.date || 'unknown').slice(0, 10);
     const rowUsd = extractAnthropicRowUsd(row);
     const rowTok = extractAnthropicRowTokens(row);
@@ -195,6 +204,7 @@ export function normalizeAnthropicAdminReport(apiPayload = {}, options = {}) {
     format: PROVIDER_USAGE_FORMAT,
     source: 'provider-reported',
     provider: 'anthropic-admin-api',
+    scope: 'org',
     generatedAt: new Date().toISOString(),
     ...(options.pagesFetched ? { pagesFetched: options.pagesFetched } : {}),
     ...(options.window ? { window: options.window } : {}),
@@ -245,6 +255,7 @@ export function normalizeOtelUsageExport(otelPayload = {}) {
     totalTokens,
     perUserDailyUsd: null,
     teamWeeklyUsd: Number(totalCostUsd.toFixed(4)),
+    scope: 'pr',
     recordCount: records.length,
     records
   };

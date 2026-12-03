@@ -1430,10 +1430,13 @@ function uninstallClaudeHooksForUninstall({
 
 function collectAntigravityShimPaths(cwd, homeDir, isGlobal) {
   const wsHash = computeAntigravityWorkspaceHash(cwd);
-  const agShimPaths = [
-    path.join(cwd, '.burnoff', 'hook-shim.mjs'),
-    path.join(os.tmpdir(), 'burnoff', 'bin', `${wsHash}-hook-shim.mjs`)
-  ];
+  const agShimPaths = [];
+  if (!isGlobal) {
+    agShimPaths.push(
+      path.join(cwd, '.burnoff', 'hook-shim.mjs'),
+      path.join(os.tmpdir(), 'burnoff', 'bin', `${wsHash}-hook-shim.mjs`)
+    );
+  }
   if (isGlobal) {
     agShimPaths.push(
       path.join(homeDir, '.burnoff', 'bin', 'hook-shim.mjs'),

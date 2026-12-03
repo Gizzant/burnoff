@@ -250,6 +250,16 @@ export class BurnoffHttpHookServer {
         noteSuppressed('ipc:http_req_stream_error', err);
         done({ status: 400, error: 'Request stream error' });
       });
+
+      req.on('aborted', () => {
+        done({ status: 499, error: 'Client aborted request' });
+      });
+
+      req.on('close', () => {
+        if (!req.complete) {
+          done({ status: 499, error: 'Client closed request' });
+        }
+      });
     });
   }
 
@@ -401,6 +411,9 @@ export class BurnoffHttpHookServer {
           sendJsonResponse(res, 500, { error: 'Internal server error' });
         });
       });
+      this.server.headersTimeout = 10_000;
+      this.server.requestTimeout = 15_000;
+      this.server.keepAliveTimeout = 5_000;
       const onBootErr = (err) => reject(err);
       this.server.once('error', onBootErr);
       this.server.listen(this.requestedPort, '127.0.0.1', () => {

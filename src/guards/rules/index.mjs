@@ -167,6 +167,27 @@ function shouldEvaluateRuleForPreset(rule, ctx) {
   return false;
 }
 
+function isDenyResponse(res) {
+  return Boolean(res && (res.exitCode === 2 || res.verdict?.decision === 'deny'));
+}
+
+function runHardSafetyStage(ctx, rules, hookName) {
+  let pendingAsk = null;
+  for (const rule of rules) {
+    if (!rule || rule.hook !== hookName || rule.stage !== 'hard_safety') continue;
+    if (!shouldEvaluateRuleForPreset(rule, ctx)) continue;
+    if (!matchesRuleTools(rule.tools, ctx.toolName)) continue;
+
+    const evalResult = unwrapRuleEvaluation(rule.evaluate(ctx), rule);
+    if (!evalResult) continue;
+    const terminal = dispatchEvaluatedRule(ctx, rule, evalResult);
+    if (!terminal) continue;
+    if (isDenyResponse(terminal)) return terminal;
+    if (!pendingAsk) pendingAsk = terminal;
+  }
+  return pendingAsk;
+}
+
 /**
  * Evaluates registered PreToolUse rules in stage order, merging advisories and
  * returning immediately on terminal `deny`, unsnoozed `ask`, or `clamp` responses.
@@ -180,6 +201,11 @@ export function runPreToolRules(ctx, options = {}) {
 
   for (const stage of PRE_TOOL_STAGE_ORDER) {
     if (stageSet && !stageSet.has(stage)) continue;
+    if (stage === 'hard_safety') {
+      const hardRes = runHardSafetyStage(ctx, rules, hookName);
+      if (hardRes) return hardRes;
+      continue;
+    }
     if (stage === 'telemetry_and_habits') prepareTelemetryState(ctx);
     for (const rule of rules) {
       if (!rule || rule.hook !== hookName || rule.stage !== stage) continue;
