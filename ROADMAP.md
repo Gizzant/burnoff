@@ -20,13 +20,13 @@ If a plan isn't in `ROADMAP.md`, it isn't a plan.
 
 ## Scope Freeze & Rule Budget
 
-- **Feature freeze** until Milestone 1 ships: no new rules, commands, platforms, packages, or major versions.
+- **Feature freeze** completed for Milestone 1 (`v2.4.0`): keep new additions aligned with the wedge and avoid unnecessary surface bloat.
 - **Rule budget:** Hard cap of `<= 25` registered rules in `RULE_LIST` (currently 20, enforced in CI). After Milestone 1, any new rule must replace or delete an existing one.
 - **Parking-lot gate:** *"Does this make the wedge better for a real user this month?"* If not, log it in `IDEAS.md` with a date.
 
-## Milestone 1: "Stable 2.4" (Active)
+## Milestone 1: "Stable 2.4" (Complete — v2.4.0)
 
-Ship `2.4.0` only when every criterion below passes in CI and clears `docs/REVIEW_RUBRIC.md` (patch releases `2.3.x` only until then):
+All exit criteria below passed across 3-OS CI and cleared `docs/REVIEW_RUBRIC.md` (`0` P0, `0` P1):
 
 1. Keep `guards.safety: "off"` default (README aligned to opt-in), fix `rm -rf /etc` miss and `find . -name __pycache__ -exec rm -rf {} +` false deny, and pass 200+ benign and known-bad command corpora.
 2. Remove quadratic slowdowns in `shell-walker.mjs`, `post-tool-engine.mjs`, and `Write` checks; enforce in-process (`p95 < 25 ms`, `max < 100 ms`) and warm-daemon (`p95 < 50 ms`) latency gates in CI.
@@ -35,7 +35,7 @@ Ship `2.4.0` only when every criterion below passes in CI and clears `docs/REVIE
 5. Run `npm ci` in CI `test` job so `fast-check` tests execute on clean runners; make the 600-line PR cap a hard failure (added+modified lines, excluding pure deletions and generated files).
 6. Keep `npm run lint` at 0 errors (`lint:ratchet <= 219`), add README `Known limitations` + `npm run check:claims` CI verifier, and pass a fresh outside review against `docs/REVIEW_RUBRIC.md`.
 
-## Milestone 2: "Real-Session Proof & Adoption" (Next)
+## Milestone 2: "Real-Session Proof & Adoption" (Active)
 
 - Publish reproducible net-positive billed-token savings across `>= 20` real sessions (beyond the single-dev `n = 22` baseline).
 - Reach 5 outside users and 10 GitHub issues filed by outside users.
@@ -51,4 +51,4 @@ Ship `2.4.0` only when every criterion below passes in CI and clears `docs/REVIE
 
 ## Task Tracking
 
-All Milestone 1 work is tracked 1-to-1 in GitHub Issues (`Gizzant/burnoff`, milestone `Stable 2.4`).
+Milestone 1 (`Stable 2.4`) items are tracked in GitHub Issues (`Gizzant/burnoff`, milestone `Stable 2.4`), with `v2.4.0` release preparation open against `main`.

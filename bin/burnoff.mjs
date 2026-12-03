@@ -27,7 +27,7 @@ function getPackageVersion() {
   } catch (err) {
     noteSuppressed('cli:bin_read_package_version', err);
   }
-  return '2.3.0';
+  return '2.4.0';
 }
 
 const BOOLEAN_FLAGS = new Set([

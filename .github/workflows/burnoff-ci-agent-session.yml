@@ -28,8 +28,8 @@ jobs:
           BURNOFF_CI_GENERATED: '1'
         run: |
           mkdir -p .burnoff-ci
-          npx -y burnoff@2.3.0 pr-cost --source ci-generated --base "origin/${{ github.base_ref || 'main' }}" --json --out .burnoff-ci/pr-cost.json
+          npx -y burnoff@2.4.0 pr-cost --source ci-generated --base "origin/${{ github.base_ref || 'main' }}" --json --out .burnoff-ci/pr-cost.json
 
       - name: Enforce Burnoff CI Spend Gate
         run: |
-          npx -y burnoff@2.3.0 ci-gate --input .burnoff-ci/pr-cost.json --source ci-generated --strict --github-annotations
+          npx -y burnoff@2.4.0 ci-gate --input .burnoff-ci/pr-cost.json --source ci-generated --strict --github-annotations
