@@ -124,6 +124,12 @@ function formatAuditHeadlineLines(report) {
       `  Parse Coverage : WARN ${report.parseCoverage.unrecognizedPct}% of transcript lines not recognised (cost figures unreliable; run \`burnoff doctor --format-report\`)`
     );
   }
+  const truncNotices = (report.notices || []).filter((n) => n?.code === 'TRANSCRIPT_TRUNCATED');
+  if (truncNotices.length > 0) {
+    lines.push(
+      `  Truncation Warn: ${truncNotices.length} session(s) truncated via opt-in tailBytes (${truncNotices[0].message})`
+    );
+  }
   formatAuditCoreAndCompactionLines(report, lines);
   const rtLine = formatAuditRoundTripLine(report.roundTripSummary);
   if (rtLine) lines.push(rtLine);

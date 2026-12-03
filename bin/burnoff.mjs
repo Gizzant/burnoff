@@ -339,6 +339,7 @@ async function handleAudit(flags, io) {
     client: clientOpt,
     sessionPath: typeof flags.session === 'string' ? flags.session : undefined,
     otelPath: typeof flags.otel === 'string' ? flags.otel : undefined,
+    tailBytes: flags['tail-bytes'] !== undefined ? Number(flags['tail-bytes']) : undefined,
     limit: flags.limit ? Number(flags.limit) : undefined
   });
   const text = flags.json ? JSON.stringify(report, null, 2) + '\n' : formatAuditReport(report);
@@ -360,6 +361,7 @@ async function handlePrCost(flags, io) {
     providerUsagePath: typeof flags['provider-usage'] === 'string' ? flags['provider-usage'] : undefined,
     summaryPath: typeof flags.summary === 'string' ? flags.summary : undefined,
     source: typeof flags.source === 'string' ? flags.source : undefined,
+    tailBytes: flags['tail-bytes'] !== undefined ? Number(flags['tail-bytes']) : undefined,
     expectedHeadSha:
       typeof flags['expected-head-sha'] === 'string' && flags['expected-head-sha'].trim()
         ? flags['expected-head-sha'].trim()
@@ -1125,6 +1127,7 @@ async function handleReplay(positionals, flags, io) {
   const transcriptPath = positionals[1];
   const report = replayTranscriptSession(transcriptPath, {
     cwd: flags.cwd || undefined,
+    tailBytes: flags['tail-bytes'] !== undefined ? Number(flags['tail-bytes']) : undefined,
     preset
   });
   if (!report.ok) {
