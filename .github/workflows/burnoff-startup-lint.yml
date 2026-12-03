@@ -30,12 +30,12 @@ jobs:
 
       - name: Run Repo-Local Turn-0 Startup Audit
         shell: bash
-        # External consumers copying this workflow can use npx -y burnoff@2.4.0 directly.
+        # External consumers copying this workflow can use npx -y burnoff@2.4.1 directly.
         run: |
           set -euo pipefail
           trap '[ -f burnoff-startup-lint.txt ] && cat burnoff-startup-lint.txt >> "$GITHUB_STEP_SUMMARY" || true' EXIT
           if [ -f bin/burnoff.mjs ]; then
             node bin/burnoff.mjs audit --startup --ci --github-annotations --client auto | tee burnoff-startup-lint.txt
           else
-            npx -y burnoff@2.4.0 audit --startup --ci --github-annotations --client auto | tee burnoff-startup-lint.txt
+            npx -y burnoff@2.4.1 audit --startup --ci --github-annotations --client auto | tee burnoff-startup-lint.txt
           fi
