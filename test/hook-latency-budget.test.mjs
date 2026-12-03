@@ -17,7 +17,7 @@ function percentile(values, p) {
   return sorted[idx];
 }
 
-function measureLatency(label, fn, iterations = 15, warmups = 2) {
+function measureLatency(label, fn, iterations = 40, warmups = 3) {
   for (let i = 0; i < warmups; i += 1) fn();
   const samples = [];
   for (let i = 0; i < iterations; i += 1) {
@@ -143,7 +143,7 @@ test('Gate C: warm IPC daemon RPC stays under p95 < 50ms across PreToolUse mixed
       await tryFastDaemonRpc('hook.claude.preToolUse', { event: events[i % events.length] }, { ipcPath });
     }
     const samples = [];
-    for (let i = 0; i < 25; i += 1) {
+    for (let i = 0; i < 40; i += 1) {
       const t0 = performance.now();
       const res = await tryFastDaemonRpc('hook.claude.preToolUse', { event: events[i % events.length] }, { ipcPath });
       samples.push(performance.now() - t0);
