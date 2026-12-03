@@ -31,7 +31,7 @@ function makeTmpDir(prefix = 'burnoff-wave4-') {
 // Wave 4 (#11): Resume Cache Rebuild Detection
 // ============================================================================
 
-test('#11 SessionStart(resume) sets pendingResumeCheck, emits BO-PFX-01 RESUME_CACHE_REBUILD once, and clears flag', () => {
+test('#11 SessionStart(resume) sets pendingResumeCheck, clears flag on next turn, and does not emit noisy BO-PFX-01', () => {
   const tmp = makeTmpDir();
   try {
     const cwd = path.join(tmp, 'repo');
@@ -81,25 +81,10 @@ test('#11 SessionStart(resume) sets pendingResumeCheck, emits BO-PFX-01 RESUME_C
       },
       { cwd, homeDir, breakerStatePath: breakerPath, persistState: true }
     );
-    assert.ok(t2.detectorIds.includes('BO-PFX-01'));
-    assert.ok(t2.stdout.includes('Resume Cache Rebuild'));
+    assert.equal(t2.detectorIds.includes('BO-PFX-01'), false);
 
     const snapAfterTurn2 = readBreakerStateSnapshot('s-resume-1', { cwd, breakerStatePath: breakerPath });
     assert.equal(snapAfterTurn2.pendingResumeCheck, false);
-
-    // Subsequent cold turn should NOT mislabel as RESUME_CACHE_REBUILD once flag cleared
-    const t3 = evaluateUserPromptSubmit(
-      {
-        session_id: 's-resume-1',
-        cwd,
-        prompt: 'Turn 3 later',
-        model: 'claude-sonnet-4-6',
-        usage: { input_tokens: 1500, cache_creation_input_tokens: 25000, cache_read_input_tokens: 0 },
-        timestamp: t0 + 60_000
-      },
-      { cwd, homeDir, breakerStatePath: breakerPath, persistState: true }
-    );
-    assert.equal(t3.stdout.includes('Resume Cache Rebuild'), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

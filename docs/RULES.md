@@ -2,7 +2,7 @@
 
 > Auto-generated from `src/config/rule-registry.mjs` (`node scripts/generate-rules-doc.mjs`). Do not edit manually.
 
-Registered rules: **20**
+Registered rules: **19**
 
 | ID | Domain | Category | Severity | Action | Summary |
 | --- | --- | --- | --- | --- | --- |
@@ -21,7 +21,6 @@ Registered rules: **20**
 | BO-MCP-07 | mcp | unused_servers | warn | advisory | Excessive configured MCP servers contributing eager context schema tax |
 | BO-CLF-01 | pricing | long_context_cliff | warn | advisory | Approaching model long-context pricing cliff (90% threshold) |
 | BO-MOD-02 | model_effort | model_effort_switch | warn | advisory | Mid-session model, effort, or static prefix file switch invalidating KV cache |
-| BO-PFX-01 | prompt_cache | prefix_integrity | warn | advisory | Mid-history mutation, resume rebuild, sliding-window cut, or fast-mode toggle breaking prefix |
 | BO-READ-01 | efficiency | redundant_reads | warn | advisory | Redundant repeated full-file reads detected in session audit |
 | BO-RULE-01 | startup_audit | rules_bloat | warn | advisory | Always-on rules markdown token/count bloat warning |
 | BO-SEC-08 | security | git_unexcluded | warn | advisory | Local Burnoff/Claude config unexcluded from git or containing inline secret tokens |

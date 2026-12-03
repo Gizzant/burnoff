@@ -900,56 +900,6 @@ function checkFastAndThinkingConfig(ctx, prior, findings) {
   return { fastModeChanged, thinkingConfigChanged };
 }
 
-function isEligibleForColdRebuildCheck(ctx, flags, event) {
-  if (!ctx.hasPriorTurn || ctx.isIdleExpired || event.hadCompactionBefore || event.isCompactionBoundary) return false;
-  if (flags.modelChanged || flags.toolsetChanged || flags.fastModeChanged || flags.thinkingConfigChanged) return false;
-  return !flags.effortChanged || flags.effortSwitchPreservesCache;
-}
-
-function checkColdPrefixRebuild(u, ctx, prior, event, flags, findings) {
-  if (!isEligibleForColdRebuildCheck(ctx, flags, event)) return;
-
-  const prevPrompt = Number(prior.lastPromptTokens || 0);
-  const prevCacheRead = Number(prior.lastCacheReadTokens || 0);
-  const rebuildTok = u.cacheCreation + u.uncached;
-  if (prevPrompt < 10_000 || u.promptTokens < 10_000 || rebuildTok < 10_000) return;
-
-  const isPendingResume = Boolean(prior?.pendingResumeCheck || event.hadResumeBefore || event.resumedFromSession);
-  const standardCold = prevCacheRead >= 4096 && u.cacheRead < prevPrompt * 0.5;
-  const resumeCold = isPendingResume && u.cacheRead === 0;
-  if (!standardCold && !resumeCold) return;
-
-  if (isPendingResume) {
-    findings.push({
-      detectorId: 'BO-PFX-01',
-      subType: 'RESUME_CACHE_REBUILD',
-      reason:
-        `[Burnoff BO-PFX-01 Resume Cache Rebuild] Session resumed (--resume/--continue) inside the prompt-cache TTL but rebuilt ` +
-        `~${rebuildTok.toLocaleString('en-US')} tok cold (${u.cacheRead.toLocaleString('en-US')} matched of prior ` +
-        `~${prevPrompt.toLocaleString('en-US')} tok; see Claude Code #42338). Avoid exit+resume cycles during warm sessions, or use /handoff + /clear.`
-    });
-  } else if (u.cacheRead === 0) {
-    findings.push({
-      detectorId: 'BO-PFX-01',
-      subType: 'FRONT_SLICE_HISTORY_MUTATION',
-      reason:
-        `[Burnoff BO-PFX-01 Sliding-Window Front-Slice Detected] 0 matched prefix tokens of prior ` +
-        `~${prevPrompt.toLocaleString('en-US')} tok (~${rebuildTok.toLocaleString('en-US')} tok cold rebuild). ` +
-        'Avoid dropping oldest messages mid-thread; use /compact or start a clean session.'
-    });
-  } else {
-    const pct = ((u.cacheRead / prevPrompt) * 100).toFixed(1);
-    findings.push({
-      detectorId: 'BO-PFX-01',
-      subType: 'MID_HISTORY_MUTATION',
-      reason:
-        `[Burnoff BO-PFX-01 Mid-History Prefix Mutation] Matched prefix dropped to ` +
-        `~${u.cacheRead.toLocaleString('en-US')} tok (${pct}% of prior ~${prevPrompt.toLocaleString('en-US')} tok; ` +
-        `~${rebuildTok.toLocaleString('en-US')} tok rebuild). Avoid editing or pruning earlier messages mid-session.`
-    });
-  }
-}
-
 function checkOpenAiTpmVelocity(effectiveModel, u, prior, policy, nowMs, findings) {
   let nextOpenAiEvents = Array.isArray(prior?.recentOpenAiInputEvents)
     ? prior.recentOpenAiInputEvents.filter((e) => e && Number.isFinite(Number(e.ts)) && nowMs - Number(e.ts) <= 60_000)
@@ -1246,12 +1196,11 @@ export function evaluatePrefixIntegrity({
     env
   });
   const findings = [];
-  const toolsetChanged = checkToolsetAndCwdMutations(ctx, prior, event, findings);
+  checkToolsetAndCwdMutations(ctx, prior, event, findings);
   const modelState = checkModelEffortAndRecent(ctx, prior, findings);
-  const cfgFlags = checkFastAndThinkingConfig(ctx, prior, findings);
+  checkFastAndThinkingConfig(ctx, prior, findings);
   const u = extractUsageMetrics(event);
 
-  checkColdPrefixRebuild(u, ctx, prior, event, { ...modelState, ...cfgFlags, toolsetChanged }, findings);
   const cliffEval = evaluatePreCliffAlarm({ model: ctx.effectiveModel, promptTokens: u.promptTokens, policy, prior });
   if (cliffEval.finding) findings.push(cliffEval.finding);
 

@@ -3,7 +3,7 @@
  * `UserPromptSubmit` guard engine:
  * - `DET-04`: Frustration / repeated-failure prompt cue coaching
  * - `BO-TTL-01`: Cold-cache resume warning when idle exceeds 5m / 1h cache TTL
- * - `BO-MOD-02` / `BO-PFX-01`: Mid-session model, effort, or static prefix integrity warnings
+ * - `BO-MOD-02`: Mid-session model, effort, or static prefix integrity warnings
  */
 
 import path from 'node:path';

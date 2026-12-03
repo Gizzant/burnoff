@@ -1,7 +1,7 @@
 /**
  * @file src/config/rule-registry.mjs
  * Centralized registry of all active `DET-*` runtime detectors and `BO-*` policy,
- * prompt-cache, and startup-audit rules in Burnoff (20 high-signal rules).
+ * prompt-cache, and startup-audit rules in Burnoff (19 high-signal rules).
  */
 
 function def(id, domain, category, defaultSeverity, defaultAction, summary) {
@@ -119,14 +119,6 @@ export const RULE_LIST = Object.freeze([
     'Mid-session model, effort, or static prefix file switch invalidating KV cache'
   ),
   def(
-    'BO-PFX-01',
-    'prompt_cache',
-    'prefix_integrity',
-    'warn',
-    'advisory',
-    'Mid-history mutation, resume rebuild, sliding-window cut, or fast-mode toggle breaking prefix'
-  ),
-  def(
     'BO-READ-01',
     'efficiency',
     'redundant_reads',
@@ -171,7 +163,6 @@ export const CORE_PRESET_RULE_IDS = Object.freeze(
     'DET-09',
     'DET-10',
     'DET-20',
-    'BO-PFX-01',
     'BO-SEC-08',
     ...RULE_LIST.filter((r) => r.domain === 'startup_audit' || r.domain === 'mcp').map((r) => r.id)
   ])

@@ -156,8 +156,8 @@ describe('Rule registry & PreToolUse dispatch contracts', () => {
     assert.equal(selectHighestPrecedenceVerdict([null, { triggered: false, decision: 'deny' }]), null);
   });
 
-  it('maintains 1:1 parity between the 20 registered rule IDs and implementations in src/', () => {
-    assert.equal(RULE_LIST.length, 20, `Expected 20 pruned rules, got ${RULE_LIST.length}`);
+  it('maintains 1:1 parity between the 19 registered rule IDs and implementations in src/', () => {
+    assert.equal(RULE_LIST.length, 19, `Expected 19 pruned rules, got ${RULE_LIST.length}`);
 
     const collectMjs = (dir) => {
       const files = [];

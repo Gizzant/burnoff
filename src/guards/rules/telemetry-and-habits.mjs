@@ -1,7 +1,7 @@
 /**
  * @file src/guards/rules/telemetry-and-habits.mjs
- * Stage 3 (`telemetry_and_habits`) PreToolUse rules:
- * BO-MOD-02 (static prefix file edits) and BO-PFX-01 (prefix integrity).
+ * Stage 3 (`telemetry_and_habits`) PreToolUse rule:
+ * BO-MOD-02 (static prefix file edits and mid-session model/effort/toolset switches).
  */
 
 import path from 'node:path';
@@ -17,7 +17,7 @@ const boMod02StaticPrefix = {
   category: 'static_prefix_mutation',
   severity: 'low',
   defaultAction: 'advisory',
-  summary: 'Mid-session edits to rules, .mcp.json, and subagent definitions',
+  summary: 'Mid-session edits to rules, .mcp.json, subagent definitions, and model/effort switches',
 
   evaluate(ctx) {
     const tel = ctx.state.telemetry;
@@ -48,26 +48,6 @@ const boMod02StaticPrefix = {
       });
     }
 
-    return null;
-  }
-};
-
-/** @type {import('../../types.mjs').Rule} */
-const boPfx01PrefixIntegrity = {
-  id: 'BO-PFX-01',
-  hook: 'PreToolUse',
-  stage: 'telemetry_and_habits',
-  tools: '*',
-  domain: 'prefix_stability',
-  category: 'prefix_integrity',
-  severity: 'high',
-  defaultAction: 'advisory',
-  summary: 'Mid-session static prefix mutations, toggles, model flips, and TTL boundaries',
-
-  evaluate(ctx) {
-    const tel = ctx.state.telemetry;
-    if (!tel) return null;
-
     const prefixEval = evaluatePrefixIntegrity({
       event: ctx.event,
       prior: ctx.priorSnap,
@@ -96,4 +76,4 @@ const boPfx01PrefixIntegrity = {
   }
 };
 
-export const TELEMETRY_AND_HABITS_RULES = Object.freeze([boMod02StaticPrefix, boPfx01PrefixIntegrity]);
+export const TELEMETRY_AND_HABITS_RULES = Object.freeze([boMod02StaticPrefix]);

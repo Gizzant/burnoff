@@ -408,7 +408,7 @@ test('Phase 6: prefix-guard detects MCP mutation, A->B->A ping-pong, BO-PFX-01 s
     assert.equal(p3.verdict?.detectorId, 'BO-MOD-02');
     assert.equal(p3.verdict?.subType, 'MODEL_ROUTER_PING_PONG');
 
-    // 3. BO-PFX-01 front-slice & mid-history mutation + negative controls (warm growth / idle expiry)
+    // 3. BO-PFX-01 removed: front-slice and mid-history cache drops must NOT emit noisy BO-PFX-01 advisories
     runUserPromptSubmitHook(
       {
         session_id: 'p6-pfx-front',
@@ -429,8 +429,7 @@ test('Phase 6: prefix-guard detects MCP mutation, A->B->A ping-pong, BO-PFX-01 s
       },
       { cwd: dir, homeDir: dir }
     );
-    assert.ok(frontSlice.detectorIds.includes('BO-PFX-01'));
-    assert.match(frontSlice.stdout, /FRONT_SLICE|Front-Slice/i);
+    assert.equal(frontSlice.detectorIds.includes('BO-PFX-01'), false);
 
     runUserPromptSubmitHook(
       {
@@ -452,8 +451,7 @@ test('Phase 6: prefix-guard detects MCP mutation, A->B->A ping-pong, BO-PFX-01 s
       },
       { cwd: dir, homeDir: dir }
     );
-    assert.ok(midMut.detectorIds.includes('BO-PFX-01'));
-    assert.match(midMut.stdout, /12,000 tok/);
+    assert.equal(midMut.detectorIds.includes('BO-PFX-01'), false);
 
     const warmGrowth = evaluatePrefixIntegrity({
       event: {
