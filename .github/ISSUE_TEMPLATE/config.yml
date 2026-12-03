@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Design Partner Intake
+    url: https://github.com/Gizzant/burnoff/blob/main/docs/DESIGN_PARTNER_INTAKE.md
+    about: Onboard an engineering team to validate Turn-0 lints, read clamps, and PR cost gates
+  - name: Security Policy & Privacy Guarantees
+    url: https://github.com/Gizzant/burnoff/blob/main/SECURITY.md
+    about: Local-first network model, filesystem paths, and safety backstop scope
+  - name: Benchmarks & Reproduction Guide
+    url: https://github.com/Gizzant/burnoff/blob/main/docs/BENCHMARKS.md
+    about: Offline replay methodology, hook latency gates, and multi-session corpus status

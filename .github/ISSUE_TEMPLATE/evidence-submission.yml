@@ -1,0 +1,56 @@
+name: Anonymized Session Evidence Submission
+description: Contribute anonymized replay or evidence counts for Milestone 2 real-session benchmarks
+title: "[evidence]: "
+labels: ["documentation", "help wanted"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for contributing anonymized session data to [`docs/BENCHMARKS.md`](https://github.com/Gizzant/burnoff/blob/main/docs/BENCHMARKS.md)!
+
+        Generate sanitized outputs locally with **zero paths, commands, or prompts**:
+        ```bash
+        npx burnoff evidence export --days 30 --out burnoff-evidence.json
+        npx burnoff replay path/to/session.jsonl --json
+        ```
+  - type: dropdown
+    id: harness
+    attributes:
+      label: Coding Harness
+      options:
+        - Claude Code
+        - Google Antigravity
+        - Both
+    validations:
+      required: true
+  - type: input
+    id: session_window
+    attributes:
+      label: Session Count & Time Window
+      description: Number of real sessions covered and lookback window (e.g., `12 sessions over 14 days`)
+      placeholder: "12 sessions over 14 days"
+    validations:
+      required: true
+  - type: input
+    id: version_preset
+    attributes:
+      label: Burnoff Version & Preset
+      description: e.g., `2.4.0 / preset: core / safety: off`
+      placeholder: "2.4.0 / preset: core / safety: off"
+    validations:
+      required: true
+  - type: textarea
+    id: sanitized_payload
+    attributes:
+      label: Sanitized `burnoff evidence export` or `replay --json` Summary
+      description: Paste anonymized rule counts, clamp metrics, and token deltas only (no raw session logs).
+      render: json
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy_attestation
+    attributes:
+      label: Privacy Check
+      options:
+        - label: I verified this submission contains no file paths, prompts, commands, secrets, or proprietary code
+          required: true

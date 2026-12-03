@@ -1,0 +1,54 @@
+name: Rule False Positive / False Negative
+description: Report a noisy guard, false block, or missed pattern on DET-* or BO-* rules
+title: "[rule]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Help improve Burnoff's signal-to-noise ratio (`<10%` false-positive target). Please redact any private paths, tokens, or secrets before submitting.
+  - type: input
+    id: rule_id
+    attributes:
+      label: Rule ID
+      description: e.g., `DET-04`, `DET-06`, `DET-01`, `BO-CFG-27`, `BO-MCP-05`
+      placeholder: "DET-06"
+    validations:
+      required: true
+  - type: dropdown
+    id: report_type
+    attributes:
+      label: Report Type
+      options:
+        - False positive (blocked or clamped benign action)
+        - False negative (missed wasteful or unsafe pattern)
+        - Too noisy / UX friction
+    validations:
+      required: true
+  - type: dropdown
+    id: preset_and_safety
+    attributes:
+      label: Preset & Safety Mode
+      options:
+        - core / safety: off (default)
+        - core / safety: on
+        - all / safety: off
+        - all / safety: on
+        - custom .burnoff.yaml
+    validations:
+      required: true
+  - type: textarea
+    id: redacted_scenario
+    attributes:
+      label: Redacted Command or Scenario
+      description: Minimal sanitized command, file shape, or snippet that triggered (or missed) the rule
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: Expected vs. Actual Verdict
+      description: What Burnoff emitted (`allow`, `deny`, `clamp`, lint warning) vs. what should happen
+    validations:
+      required: true
