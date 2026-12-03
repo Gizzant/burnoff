@@ -3,7 +3,7 @@
 Burnoff (`MIT`, zero runtime dependencies, 100% local execution) is onboarding a small cohort of engineering teams using Claude Code and/or Google Antigravity to validate Turn-0 CI config linting, bounded file-read savings, and PR cost gates on real repositories.
 
 - **Cost & Terms:** Free open-source MIT CLI during design partnership — no public SaaS tier, no seat license keys, and zero external telemetry uploads without explicit export.
-- **How to Submit:** Open a private discussion/issue on `https://github.com/Gizzant/burnoff/issues` marked `[Design Partner]` (sanitized — do **not** paste secrets or `.env` values), or email maintainers with the template below.
+- **How to Submit:** GitHub Issues are public — open a sanitized issue marked `[Design Partner]` on `https://github.com/Gizzant/burnoff/issues` (zero secrets, `.env` values, file paths, or proprietary code), use one of our structured forms ([Evidence Submission](https://github.com/Gizzant/burnoff/issues/new?template=evidence-submission.yml), [Bug Report](https://github.com/Gizzant/burnoff/issues/new?template=bug-report.yml), [Rule False Positive](https://github.com/Gizzant/burnoff/issues/new?template=rule-false-positive.yml)), or email maintainers privately if needed.
 
 ---
 
@@ -33,6 +33,13 @@ Run inside a representative repo and paste sanitized summary lines only:
 npx -y burnoff@2.4.1 doctor
 npx -y burnoff@2.4.1 audit --startup --ci
 npx -y burnoff@2.4.1 team-digest --days 7
+```
+
+Optional sanitized Milestone 2 corpus exports (`--corpus-export` refuses directories inside a git repo and writes path-free `corpus-summary.json`):
+
+```bash
+npx -y burnoff@2.4.1 evidence export --days 30 --out burnoff-evidence.json
+npx -y burnoff@2.4.1 replay --corpus-export ~/burnoff-metrics --preset core
 ```
 
 ### 4. Security & Privacy Requirements

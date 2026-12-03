@@ -8,10 +8,10 @@ body:
       value: |
         Thank you for contributing anonymized session data to [`docs/BENCHMARKS.md`](https://github.com/Gizzant/burnoff/blob/main/docs/BENCHMARKS.md)!
 
-        Generate sanitized outputs locally with **zero paths, commands, or prompts**:
+        Generate sanitized outputs locally with **zero paths, commands, or prompts**, then paste `burnoff-evidence.json` or `<export-dir>/corpus-summary.json` below (the `--corpus-export` directory must be outside any git repo):
         ```bash
-        npx burnoff evidence export --days 30 --out burnoff-evidence.json
-        npx burnoff replay path/to/session.jsonl --json
+        npx -y burnoff@2.4.1 evidence export --days 30 --out burnoff-evidence.json
+        npx -y burnoff@2.4.1 replay --corpus-export ~/burnoff-metrics --preset core
         ```
   - type: dropdown
     id: harness
@@ -35,14 +35,14 @@ body:
     id: version_preset
     attributes:
       label: Burnoff Version & Preset
-      description: e.g., `2.4.0 / preset: core / safety: off`
-      placeholder: "2.4.0 / preset: core / safety: off"
+      description: e.g., `2.4.1 / preset: core / safety: off`
+      placeholder: "2.4.1 / preset: core / safety: off"
     validations:
       required: true
   - type: textarea
     id: sanitized_payload
     attributes:
-      label: Sanitized `burnoff evidence export` or `replay --json` Summary
+      label: Sanitized `burnoff evidence export` or `replay --corpus-export` (`corpus-summary.json`) Summary
       description: Paste anonymized rule counts, clamp metrics, and token deltas only (no raw session logs).
       render: json
     validations:
