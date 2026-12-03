@@ -57,9 +57,16 @@ jobs:
             echo "BURNOFF_BILLING_HMAC_KEY=$HMAC_KEY" >> "$GITHUB_ENV"
             START_DATE="$(node -e "process.stdout.write(new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10))")"
             END_DATE="$(node -e "process.stdout.write(new Date().toISOString().slice(0, 10))")"
-            BURNOFF_BILLING_HMAC_KEY="$HMAC_KEY" node packages/burnoff-usage-fetch/bin/burnoff-usage-fetch.mjs \
-              --source "$SOURCE" --start-date "$START_DATE" --end-date "$END_DATE" --out "$OUT_FILE"
-            echo "provider_usage_path=$OUT_FILE" >> "$GITHUB_OUTPUT"
+            BASE_REF="origin/${{ github.base_ref }}"
+            if git cat-file -e "${BASE_REF}:packages/burnoff-usage-fetch/bin/burnoff-usage-fetch.mjs" 2>/dev/null; then
+              TRUSTED_FETCH_DIR="$RUNNER_TEMP/burnoff-trusted-fetch"
+              rm -rf "$TRUSTED_FETCH_DIR"
+              mkdir -p "$TRUSTED_FETCH_DIR"
+              git archive "$BASE_REF" packages/burnoff-usage-fetch | tar -x -C "$TRUSTED_FETCH_DIR"
+              BURNOFF_BILLING_HMAC_KEY="$HMAC_KEY" node "$TRUSTED_FETCH_DIR/packages/burnoff-usage-fetch/bin/burnoff-usage-fetch.mjs" \
+                --source "$SOURCE" --start-date "$START_DATE" --end-date "$END_DATE" --out "$OUT_FILE"
+              echo "provider_usage_path=$OUT_FILE" >> "$GITHUB_OUTPUT"
+            fi
           fi
 
       # If .burnoff-ci/pr-summary.json (exported locally via `burnoff pr-cost --write-summary`)
@@ -73,25 +80,16 @@ jobs:
           if [ -n "$SERVER_USAGE" ] && [ -s "$SERVER_USAGE" ]; then
             USAGE_FLAG="--provider-usage $SERVER_USAGE"
           fi
-          if [ -f bin/burnoff.mjs ]; then
-            node bin/burnoff.mjs pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --json --out .burnoff-ci/pr-cost.json
-            node bin/burnoff.mjs pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --markdown --out .burnoff-ci/pr-cost.md
-          else
-            npx -y burnoff@2.4.1 pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --json --out .burnoff-ci/pr-cost.json
-            npx -y burnoff@2.4.1 pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --markdown --out .burnoff-ci/pr-cost.md
-          fi
+          npx -y burnoff@2.4.1 pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --json --out .burnoff-ci/pr-cost.json
+          npx -y burnoff@2.4.1 pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --markdown --out .burnoff-ci/pr-cost.md
 
       # Advisory PR spend report by default: self-reported summaries (.burnoff-ci/pr-summary.json)
       # inform reviewers but cannot enforce against edits/omissions. Supply --provider-usage
-      # (.burnoff-ci/provider-usage.json) or run in CI-generated mode with --strict to enforce.
+      # from server-side billing or run in CI-generated mode with --strict to enforce.
       - name: Run Burnoff PR Spend Report (Advisory)
         id: gate
         run: |
-          if [ -f bin/burnoff.mjs ]; then
-            node bin/burnoff.mjs ci-gate --input .burnoff-ci/pr-cost.json --github-annotations --out .burnoff-ci/ci-gate.md
-          else
-            npx -y burnoff@2.4.1 ci-gate --input .burnoff-ci/pr-cost.json --github-annotations --out .burnoff-ci/ci-gate.md
-          fi
+          npx -y burnoff@2.4.1 ci-gate --input .burnoff-ci/pr-cost.json --github-annotations --out .burnoff-ci/ci-gate.md
           cat .burnoff-ci/pr-cost.md >> "$GITHUB_STEP_SUMMARY"
           cat .burnoff-ci/ci-gate.md >> "$GITHUB_STEP_SUMMARY"
           echo "summary_path=.burnoff-ci/pr-cost.md" >> "$GITHUB_OUTPUT"

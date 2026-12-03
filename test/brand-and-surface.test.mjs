@@ -247,15 +247,16 @@ test('Turn-0 CI lint workflow, Claude plugin manifest, statusline, and intake do
   }
 });
 
-test('Release script parity check and PR gate repo-local fallback stay enforced', async () => {
+test('Release script parity check and PR gate trusted-CLI execution stay enforced', async () => {
   const { verifyReleaseParity } = await import('../scripts/release.mjs');
   const parity = verifyReleaseParity(REPO_ROOT);
   assert.equal(parity.ok, true, `Release parity failed: ${parity.errors.join('; ')}`);
 
   const prGateYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'burnoff-pr-gate.yml'), 'utf8');
-  assert.match(prGateYml, /if \[ -f bin\/burnoff\.mjs \]; then/);
-  assert.match(prGateYml, /node bin\/burnoff\.mjs pr-cost/);
-  assert.match(prGateYml, /node bin\/burnoff\.mjs ci-gate/);
+  assert.doesNotMatch(prGateYml, /if \[ -f bin\/burnoff\.mjs \]; then/);
+  assert.match(prGateYml, /npx -y burnoff@\d+\.\d+\.\d+ pr-cost/);
+  assert.match(prGateYml, /npx -y burnoff@\d+\.\d+\.\d+ ci-gate/);
+  assert.match(prGateYml, /git archive "\$BASE_REF" packages\/burnoff-usage-fetch/);
 
   const relSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'release.mjs'), 'utf8');
   assert.match(relSrc, /verifyReleaseQualityGates/);

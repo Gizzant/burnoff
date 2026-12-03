@@ -461,6 +461,35 @@ export function writePrSummary(report, options = {}) {
   }
 }
 
+const UNTRUSTED_SUMMARY_PROVIDER_FIELDS = Object.freeze([
+  'reconciledCostUsd',
+  'providerPerUserDailyUsd',
+  'providerTeamWeeklyUsd',
+  'providerSource',
+  'attributionVariancePct'
+]);
+
+function sanitizeHydratedSummaryProvenance(doc, summary, notices, options = {}) {
+  const claimedSource = resolvePrReportSource(doc?.source);
+  if (options.trustSummarySource === true) return claimedSource;
+
+  let downgraded = claimedSource !== 'self-reported';
+  for (const field of UNTRUSTED_SUMMARY_PROVIDER_FIELDS) {
+    if (summary[field] !== undefined && summary[field] !== null) {
+      downgraded = true;
+      summary[field] = null;
+    }
+  }
+  if (downgraded) {
+    notices.push({
+      code: 'PR_SUMMARY_SOURCE_DOWNGRADED',
+      message:
+        'Downgraded unverified PR summary provenance to self-reported; provider billing must be supplied externally via --provider-usage.'
+    });
+  }
+  return 'self-reported';
+}
+
 /**
  * Reads, checksum-verifies, and hydrates a `.burnoff-ci/pr-summary.json` into a `pr-cost` report
  * for self-reported PR usage accounting.
@@ -550,6 +579,7 @@ export function readPrSummary(summaryPath, options = {}) {
     }
   }
 
+  const source = sanitizeHydratedSummaryProvenance(doc, summary, notices, options);
   const commits = (Array.isArray(doc.commits) ? doc.commits : []).map((c) => sanitizeCommitRow(c).row);
   const topCostFiles = sanitizeTopCostFiles(doc.topCostFiles, cwd);
   const relativePath = sanitizeRepoPath(absPath, cwd) || DEFAULT_PR_SUMMARY_REL_PATH;
@@ -563,7 +593,7 @@ export function readPrSummary(summaryPath, options = {}) {
     report: {
       ok: true,
       format: PR_ATTRIBUTION_FORMAT,
-      source: resolvePrReportSource(doc.source),
+      source,
       hydratedFrom: 'pr-summary',
       summaryFormat: doc.format,
       summarySourcePath: relativePath,
