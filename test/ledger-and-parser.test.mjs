@@ -133,7 +133,7 @@ test('rotateMonthlyLedger shards prior months into YYYY-MM.jsonl and updates rol
   }
 });
 
-test('jsonl-parser schemaRev 4 incremental append seeks in <20 ms and detects prefix rewrite rewind', (t) => {
+test('jsonl-parser schemaRev 5 incremental append seeks in <20 ms and detects prefix rewrite rewind', (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-parser-'));
   try {
     const transcriptPath = path.join(tmpDir, 'session-abc.jsonl');
@@ -167,7 +167,7 @@ test('jsonl-parser schemaRev 4 incremental append seeks in <20 ms and detects pr
 
     const initial = parseTranscriptIncremental(transcriptPath, cacheDir);
     assert.equal(initial.schemaRev, SCHEMA_REV);
-    assert.equal(SCHEMA_REV, 4);
+    assert.equal(SCHEMA_REV, 5);
     assert.match(initial.prefixSha256, /^[0-9a-f]{64}$/);
     assert.equal(initial.steps.length, 30);
     assert.equal(initial.rewindDetected, false);
