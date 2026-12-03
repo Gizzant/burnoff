@@ -343,7 +343,17 @@ function collectBurnoffHookCommands(hooksObj = {}) {
   return [...new Set(cmds)];
 }
 
-function resolveShimCandidates(shimPath, arg, cwd) {
+/**
+ * Returns true when `createRequire().resolve` fails simply because a candidate directory has no installed package.
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+function isExpectedModuleProbeMiss(err) {
+  const code = err && typeof err === 'object' ? /** @type {any} */ (err).code : null;
+  return code === 'MODULE_NOT_FOUND' || code === 'ERR_PACKAGE_PATH_NOT_EXPORTED';
+}
+
+function resolveShimCandidates(shimPath, arg, cwd, homeDir = null) {
   const targetParts = CLAUDE_SHIM_ARG_MAP[arg] || CLAUDE_SHIM_ARG_MAP.pre;
   const parentDir = path.dirname(cwd);
   const shimDir = path.dirname(shimPath);
@@ -353,13 +363,16 @@ function resolveShimCandidates(shimPath, arg, cwd) {
     path.join(shimDir, '..', 'node_modules', 'burnoff', ...targetParts)
   ];
 
-  for (const baseDir of [cwd, parentDir, path.join(shimDir, '..')]) {
+  const baseDirs = [...new Set([cwd, parentDir, path.join(shimDir, '..')].map((d) => path.resolve(d)))];
+  for (const baseDir of baseDirs) {
     try {
       const req = createRequire(path.join(baseDir, 'package.json'));
       const pkgPath = req.resolve('burnoff/package.json');
       candidates.push(path.join(path.dirname(pkgPath), ...targetParts));
     } catch (err) {
-      noteSuppressed('cli:doctor_resolve_pkg_shim_target', err);
+      if (!isExpectedModuleProbeMiss(err)) {
+        noteSuppressed('cli:doctor_resolve_pkg_shim_target', err, homeDir ? { homeDir } : undefined);
+      }
     }
   }
 
@@ -382,7 +395,7 @@ function resolveShimCandidates(shimPath, arg, cwd) {
       }
     }
   } catch (err) {
-    noteSuppressed('cli:doctor_read_shim_source', err);
+    noteSuppressed('cli:doctor_read_shim_source', err, homeDir ? { homeDir } : undefined);
   }
 
   const globalDirs = [];
@@ -411,7 +424,7 @@ function resolveShimCandidates(shimPath, arg, cwd) {
   return candidates;
 }
 
-function verifyClaudeHookTargets(commands, cwd) {
+function verifyClaudeHookTargets(commands, cwd, homeDir = null) {
   if (!Array.isArray(commands) || commands.length === 0) {
     return { checked: false, ok: true, missingTargets: [], error: null };
   }
@@ -425,12 +438,12 @@ function verifyClaudeHookTargets(commands, cwd) {
       continue;
     }
     if (/(?:burnoff-)?hook-shim\.mjs$/i.test(absEntry)) {
-      const candidates = resolveShimCandidates(absEntry, parsed.arg || 'pre', cwd);
+      const candidates = resolveShimCandidates(absEntry, parsed.arg || 'pre', cwd, homeDir);
       const found = candidates.some((c) => {
         try {
           return fs.existsSync(c);
         } catch (err) {
-          noteSuppressed('cli:doctor_probe_shim_candidate', err);
+          noteSuppressed('cli:doctor_probe_shim_candidate', err, homeDir ? { homeDir } : undefined);
           return false;
         }
       });
@@ -518,7 +531,7 @@ function inspectHookWiring(cwd, homeDir = getHomeDir(), options = {}) {
       sessionStartHook = containsHook(hooks.SessionStart, 'session-lifecycle.mjs', ' session');
       preCompactHook = containsHook(hooks.PreCompact, 'session-lifecycle.mjs', ' session');
       preSkillShellHook = containsHook(hooks.PreSkillShellCommand, 'pre-tool-use.mjs', ' pre');
-      targetHealth = verifyClaudeHookTargets(collectBurnoffHookCommands(hooks), cwd);
+      targetHealth = verifyClaudeHookTargets(collectBurnoffHookCommands(hooks), cwd, homeDir);
 
       const preHttp = extractBurnoffHttpEntries(hooks.PreToolUse);
       const allHttp = [
@@ -538,7 +551,7 @@ function inspectHookWiring(cwd, homeDir = getHomeDir(), options = {}) {
         };
       }
     } catch (err) {
-      noteSuppressed('cli:doctor_parse_claude_settings', err);
+      noteSuppressed('cli:doctor_parse_claude_settings', err, { homeDir });
     }
   }
 

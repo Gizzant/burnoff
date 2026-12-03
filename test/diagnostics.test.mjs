@@ -12,6 +12,7 @@ import {
   resetSuppressedDiagnostics
 } from '../src/storage/diagnostics.mjs';
 import { formatDoctorReport, runDoctor } from '../src/cli/doctor.mjs';
+import { initBurnoff } from '../src/cli/init.mjs';
 
 test('noteSuppressed counts in-memory errors, filters benign codes unless BURNOFF_DEBUG=1, and rotates', () => {
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-diag-'));
@@ -86,6 +87,80 @@ test('burnoff doctor surfaces suppressed error counts by site', async () => {
     assert.ok(report.diagnostics.inMemory.total >= 2);
     const formatted = formatDoctorReport(report);
     assert.match(formatted, /Diagnostics\s+:\s+\d+\s+suppressed error\(s\).*jsonl-parser:parseLine=/);
+  } finally {
+    resetSuppressedDiagnostics();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+function createFakeNpxShimWorkspace(prefix) {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const tmpHome = path.join(tmpRoot, 'home');
+  const tmpCwd = path.join(tmpRoot, 'repo');
+  const fakeNpxRoot = path.join(tmpRoot, '_npx', 'deadbeef', 'node_modules', 'burnoff');
+  fs.mkdirSync(tmpHome, { recursive: true });
+  fs.mkdirSync(tmpCwd, { recursive: true });
+  fs.mkdirSync(path.join(fakeNpxRoot, 'hooks'), { recursive: true });
+  fs.mkdirSync(path.join(fakeNpxRoot, 'scripts'), { recursive: true });
+  fs.writeFileSync(
+    path.join(fakeNpxRoot, 'package.json'),
+    JSON.stringify({ name: 'burnoff', version: '2.4.0' }),
+    'utf8'
+  );
+  for (const rel of [
+    'hooks/pre-tool-use.mjs',
+    'hooks/post-tool-use.mjs',
+    'hooks/session-lifecycle.mjs',
+    'scripts/burnoff-statusline.mjs'
+  ]) {
+    fs.writeFileSync(path.join(fakeNpxRoot, rel), '// stub hook\n', 'utf8');
+  }
+  const initRes = initBurnoff({ cwd: tmpCwd, homeDir: tmpHome, client: 'claude', packageRoot: fakeNpxRoot });
+  assert.equal(initRes.ok, true);
+  assert.equal(fs.existsSync(path.join(tmpCwd, '.claude', 'burnoff-hook-shim.mjs')), true);
+  return { tmpRoot, tmpHome, tmpCwd };
+}
+
+test('burnoff doctor suppresses zero diagnostics on clean ephemeral npx shim installs', async () => {
+  const { tmpRoot, tmpHome, tmpCwd } = createFakeNpxShimWorkspace('burnoff-npx-quiet-');
+  resetSuppressedDiagnostics();
+  try {
+    const report = await runDoctor({
+      cwd: tmpCwd,
+      homeDir: tmpHome,
+      skipDaemonCheck: true,
+      skipHookHealth: true,
+      skipFormatCoverage: true
+    });
+    assert.equal(report.status, 'OK');
+    assert.equal(report.hooks.targetHealth.ok, true);
+    assert.equal(report.diagnostics.inMemory.total, 0);
+    assert.equal(report.diagnostics.persisted.total, 0);
+    assert.match(formatDoctorReport(report), /Diagnostics\s+:\s+0 suppressed errors/);
+    assert.equal(fs.existsSync(getDiagnosticsLogPath(tmpHome)), false);
+  } finally {
+    resetSuppressedDiagnostics();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('burnoff doctor still surfaces non-MODULE_NOT_FOUND shim probe errors in homeDir', async () => {
+  const { tmpRoot, tmpHome, tmpCwd } = createFakeNpxShimWorkspace('burnoff-npx-err-');
+  const badPkgDir = path.join(tmpCwd, 'node_modules', 'burnoff');
+  fs.mkdirSync(badPkgDir, { recursive: true });
+  fs.writeFileSync(path.join(badPkgDir, 'package.json'), '{ invalid json', 'utf8');
+  resetSuppressedDiagnostics();
+  try {
+    const report = await runDoctor({
+      cwd: tmpCwd,
+      homeDir: tmpHome,
+      skipDaemonCheck: true,
+      skipHookHealth: true,
+      skipFormatCoverage: true
+    });
+    assert.ok((report.diagnostics.inMemory.bySite['cli:doctor_resolve_pkg_shim_target']?.count || 0) >= 1);
+    assert.ok((report.diagnostics.persisted.bySite['cli:doctor_resolve_pkg_shim_target'] || 0) >= 1);
+    assert.equal(fs.existsSync(getDiagnosticsLogPath(tmpHome)), true);
   } finally {
     resetSuppressedDiagnostics();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
