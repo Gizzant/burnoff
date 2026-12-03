@@ -250,7 +250,7 @@ test('BUG-21: shim falls back when primary package disappears and doctor FAILs o
   fs.rmSync(fakePkgA, { recursive: true, force: true });
   const runFallback = spawnSync(process.execPath, [shimPath, 'pre-tool-use.mjs'], {
     cwd: ws,
-    env: { ...process.env, NODE_PATH: fakeGlobalNodeModules },
+    env: { ...process.env, NODE_PATH: fakeGlobalNodeModules, APPDATA: dir, NPM_CONFIG_PREFIX: dir },
     encoding: 'utf8',
     windowsHide: true
   });

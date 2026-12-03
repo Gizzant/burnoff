@@ -10,7 +10,7 @@ Local-first circuit breakers, bounded file-read clamps, prompt-cache forensics, 
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](package.json)
 [![Socket Security](https://socket.dev/api/badge/npm/package/burnoff)](https://socket.dev/npm/package/burnoff)
 
-Native `/cost` and `/compact` report spend only after a session burns your tokens. **Burnoff** acts inside local `PreToolUse` / `PostToolUse` hooks to break 3x identical retry loops (`DET-04`), edit-thrash cycles (`DET-09`), full-file rewrite thrash (`DET-10`), and subagent scope collisions (`DET-20`); clamp unbounded `Read` / `view_file` calls (`DET-06`); compress noisy CLI tool output into local SQLite FTS5; and pinpoint what broke your prompt cache across 6 forensic buckets (`burnoff audit`, `burnoff replay`, `burnoff evidence`). It also lints committed `CLAUDE.md`, `GEMINI.md`, and `.mcp.json` startup configs (`burnoff audit --startup --ci`), generates transparent PR spend reports, and includes an opt-in accident backstop (`guards.safety: "off"` by default; enable with `burnoff init --safety` or `guards.safety: "on"|"auto"`, deferring to dedicated guards like `dcg` or `cc-safety-net`). Core hooks, loop/read/cache detectors, and the `BO-CFG-28` OS-sandbox posture check are tested on native Windows in CI—run `npx burnoff` to inspect your last 7 days of sessions in 3 seconds with zero mutations.
+Native `/cost` and `/compact` report spend only after a session burns your tokens. **Burnoff** acts inside local `PreToolUse` / `PostToolUse` hooks to break 3x identical retry loops (`DET-04`), edit-thrash cycles (`DET-09`), full-file rewrite thrash (`DET-10`), and subagent scope collisions (`DET-20`); clamp unbounded `Read` / `view_file` calls (`DET-06`); compress noisy CLI tool output into local SQLite FTS5; and pinpoint what broke your prompt cache across 6 forensic buckets (`burnoff audit`, `burnoff replay`, `burnoff evidence`). It also lints committed `CLAUDE.md`, `GEMINI.md`, and `.mcp.json` startup configs (`burnoff audit --startup --ci`), generates transparent PR spend reports, and includes an opt-in accident backstop (`guards.safety: "off"` by default; enable with `burnoff init --safety` or `guards.safety: "on"`, or pair with dedicated guards like `dcg` or `cc-safety-net`). Core hooks, loop/read/cache detectors, and the `BO-CFG-28` OS-sandbox posture check are tested on native Windows in CI—run `npx burnoff` to inspect your last 7 days of sessions in 3 seconds with zero mutations.
 
 ![Burnoff DET-06 Read-clamp demo](docs/assets/read-clamp-demo.gif)
 
@@ -85,7 +85,7 @@ Hooks run locally with a **warm workspace IPC daemon enabled by default** (`BURN
 | `PostToolUse` inline `pytest` filter | `<4 KB` inline compression | **`2,343 B -> 154 B`** | `node --test test/det07-09-output-and-edit-guards.test.mjs` ([`cli-output-filters.mjs`](src/guards/cli-output-filters.mjs)) |
 | Synthetic fixture replay (`bench-savings.mjs`) | Synthetic offline test fixtures (not live usage) | **Deterministic fixture check** | `node scripts/bench-savings.mjs` ([`bench/evidence/`](bench/evidence/README.md)) |
 
-> **Honest Measurement & Threat-Model Caveat:** Burnoff leads with **tokens first** everywhere and appends dated dollar estimates (`prices as of YYYY-MM-DD`, preferring OpenTelemetry `gen_ai.cost` when available). Inline estimates use `bytes / 4` (±20–40% margin on dense code/JSON); `burnoff audit` and `burnoff pr-cost` read exact provider usage tokens whenever present and mark unrecognized models as `$0 (unpriced)` without fabricating rates. Burnoff's opt-in accident backstop (`guards.safety: "off"` default, `DET-01`/`DET-02`) guards against accidental mistakes when enabled (and defers when `dcg` or `cc-safety-net` is installed), not intentional adversaries—always pair coding agents with your client's OS sandbox (`BO-CFG-28` warns when missing).
+> **Honest Measurement & Threat-Model Caveat:** Burnoff leads with **tokens first** everywhere and appends dated dollar estimates (`prices as of YYYY-MM-DD`, preferring OpenTelemetry `gen_ai.cost` when available). Inline estimates use `bytes / 4` (±20–40% margin on dense code/JSON); `burnoff audit` and `burnoff pr-cost` read exact provider usage tokens whenever present and mark unrecognized models as `$0 (unpriced)` without fabricating rates. Burnoff's opt-in accident backstop (`guards.safety: "off"` default, `DET-01`/`DET-02`) guards against accidental mistakes when enabled via `guards.safety: "on"` (pair with dedicated guards like `dcg` or `cc-safety-net` for specialized shell safety), not intentional adversaries—always pair coding agents with your client's OS sandbox (`BO-CFG-28` warns when missing).
 
 ## How Burnoff Compares
 
@@ -96,7 +96,7 @@ Hooks run locally with a **warm workspace IPC daemon enabled by default** (`BURN
 | **Prompt-Cache Invalidation Forensics** | **Yes (6-bucket audit)** | No | No | No | Counts tokens |
 | **Turn-0 `CLAUDE.md` / `.mcp.json` Lint & PR Spend Report** | **Yes (`--startup`, `pr-cost`)** | No | No | No | No |
 | **Inline CLI Filters + FTS5 Search** | **Yes (`PostToolUse` + `burnoff search`)** | Auto-compact ~95% | No | Yes (`<25 ms` / FTS5) | No |
-| **Accident Backstop (`rm -rf` / `.env`)** | **Opt-in backstop (`guards.safety: "off"` default; defers to `dcg`/`cc-safety-net`)** | Partial permissions | **Yes (dedicated specialist)** | Gateway/manual only | No |
+| **Accident Backstop (`rm -rf` / `.env`)** | **Opt-in backstop (`guards.safety: "off"` default; pair with `dcg`/`cc-safety-net` for dedicated safety)** | Partial permissions | **Yes (dedicated specialist)** | Gateway/manual only | No |
 | **OS Process / Filesystem Sandbox** | **Posture check (`BO-CFG-28`)** | Client sandbox / VM | No | No | No |
 | **License & Telemetry** | **100% MIT, `0` network** | Proprietary | OSS | `BUSL-1.1` / `ELv2` | MIT (opt-out ping) |
 
@@ -142,7 +142,7 @@ Every single file path read or written by Burnoff in production (`src/config/loc
 | :--- | :---: | :---: |
 | **DET-04 / 09 / 10 / 20** (Loop, thrash, rewrite & scope-lock breakers) | Yes (`PermissionDenied`/`Stop` wired) | Yes (`PostToolUse.error` + TTL) |
 | **DET-06** (Bounded file-read clamp & overlap trim) | Yes (`updatedInput`) | Yes (`overwrite` + clear `reason`) |
-| **DET-01 / 02 / 03** (Opt-in accident backstop; defers to `dcg`/`cc-safety-net`) | Opt-in (`guards.safety: off` default \| `auto` \| `on`) | Yes (`decision: deny \| ask` when enabled) |
+| **DET-01 / 02 / 03** (Opt-in accident backstop; pair with `dcg`/`cc-safety-net`) | Opt-in (`guards.safety: "off"` default \| `"on"`) | Yes (`decision: deny \| ask` when enabled) |
 | **Inline CLI Filters + FTS5 Search** | Yes (`PostToolUse` + `burnoff search`) | `PostToolUse` `{}` only |
 | **IDE / Quota HUD** | Terminal `statusLine` | [`burnoff.burnoff-ide`](https://open-vsx.org/extension/burnoff/burnoff-ide) ([`packages/burnoff-ide/`](packages/burnoff-ide/README.md)) |
 | **Turn-0 Lint & FinOps (`audit`, `pr-cost`, `ci-gate`)** | Yes | Turn-0 Lint: Yes · Cost Attribution: **Yes (experimental)** (`schema_changed_fallback`) |
@@ -152,7 +152,7 @@ Every single file path read or written by Burnoff in production (`src/config/loc
 <!-- BEGIN:TESTED_VERSIONS -->
 | Client | Tested Version | Parser Schema | Cost Support | Fixture |
 | :--- | :---: | :---: | :--- | :--- |
-| Claude Code | `2.1.332` | `rev 4` | Full (transcript + OTel spans) | [`claude-sample.jsonl`](test/fixtures/transcripts/claude-sample.jsonl) |
+| Claude Code | `2.1.332` | `rev 5` | Full (transcript + OTel spans) | [`claude-sample.jsonl`](test/fixtures/transcripts/claude-sample.jsonl) |
 | Google Antigravity | `1.5.18` | `rev 1` | Experimental (JSONL + SQLite DB fallback) | [`antigravity-sample.jsonl`](test/fixtures/transcripts/antigravity-sample.jsonl) |
 <!-- END:TESTED_VERSIONS -->
 
@@ -186,7 +186,7 @@ Every single file path read or written by Burnoff in production (`src/config/loc
 preset: core # "core" (recommended for new installs) or "all"
 guards:
   mode: guard
-  safety: off # "off" (default) | "on" | "auto" (defers DET-01/02 when dcg or cc-safety-net hooks are installed)
+  safety: off # "off" (default) | "on" (legacy "auto" is deprecated and treated as "off")
   det04Threshold: 3
   det09Action: advisory
   promptCoachEnabled: false

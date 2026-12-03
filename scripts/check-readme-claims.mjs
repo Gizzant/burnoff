@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_POLICY, parseSimpleYaml } from '../src/config/policy.mjs';
 import { RULE_LIST } from '../src/config/rule-registry.mjs';
+import { SCHEMA_REV } from '../src/storage/jsonl-parser.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -88,26 +89,39 @@ function checkLatencyProofTable(readme, repoRoot, errors) {
   }
 }
 
-/**
- * Validates README claims against code truth (`DEFAULT_POLICY`, `RULE_LIST`, `package.json`).
- * @param {{ readme?: string, packageJson?: any, policy?: any, ruleList?: any, repoRoot?: string }} [options]
- */
-export function checkReadmeClaims(options = {}) {
-  const repoRoot = options.repoRoot ? path.resolve(options.repoRoot) : REPO_ROOT;
-  const readme = options.readme ?? fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
-  const packageJson = options.packageJson ?? JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
-  const policy = options.policy ?? DEFAULT_POLICY;
-  const ruleList = options.ruleList ?? RULE_LIST;
-  /** @type {string[]} */
-  const errors = [];
+/** @param {{ readme: string, security: string, manifest: any, schemaRev: number, errors: string[] }} ctx */
+function checkSafetyAndSchemaParity({ readme, security, manifest, schemaRev, errors }) {
+  if (/guards\.safety:\s*"?on"?\s*\|\s*"?auto"?/i.test(readme)) {
+    errors.push('README.md still presents deprecated `guards.safety: "auto"` as an active option');
+  }
+  if (/guards\.safety:\s*off[^\n]*\|\s*`?auto`?/i.test(readme)) {
+    errors.push('README.md client matrix still lists deprecated `auto` safety mode');
+  }
+  if (/safety:\s*off\s*#[^\n]*"auto"\s*\(defers/i.test(readme)) {
+    errors.push('README.md YAML comment still claims deprecated `"auto"` defers DET-01/02');
+  }
+  if (/default-on backstop|guards\.safety:\s*`?auto`?\s*\(default\)/i.test(security)) {
+    errors.push('SECURITY.md still describes `guards.safety: auto` / default-on safety backstop');
+  }
+  const claudeFixture = Array.isArray(manifest?.fixtures)
+    ? manifest.fixtures.find((/** @type {any} */ f) => f?.clientKey === 'claude-code')
+    : null;
+  if (claudeFixture?.schemaRev !== schemaRev) {
+    errors.push(`manifest.json claude-code schemaRev=${claudeFixture?.schemaRev} expected ${schemaRev}`);
+  }
+  if (!readme.includes(`\`rev ${schemaRev}\``)) {
+    errors.push(`README.md tested-versions table missing Claude Code \`rev ${schemaRev}\``);
+  }
+}
 
+/** @param {{ readme: string, packageJson: any, policy: any, ruleList: any, errors: string[] }} ctx */
+function checkSurfaceClaims({ readme, packageJson, policy, ruleList, errors }) {
   if (/default-on accident backstop/i.test(readme)) {
     errors.push('README.md still describes safety backstop as default-on instead of opt-in `off`');
   }
   const knownLim = extractMarkdownSection(readme, /^##\s+Known limitations\s*$/im);
   const limBullets = knownLim ? knownLim.split(/\r?\n/).filter((l) => /^\s*[-*]\s+\S/.test(l)) : [];
   if (limBullets.length < 3) errors.push('README.md must include `## Known limitations` with >= 3 bullet points');
-
   if (readme.includes('`0` runtime npm deps') && Object.keys(packageJson.dependencies || {}).length !== 0) {
     errors.push('README.md claims `0` runtime npm deps but package.json has dependencies');
   }
@@ -127,10 +141,31 @@ export function checkReadmeClaims(options = {}) {
   if (!Array.isArray(ruleList) || ruleList.length > 25) {
     errors.push(`RULE_LIST exceeds hard rule budget of 25 (got ${ruleList?.length})`);
   }
+}
 
+/**
+ * Validates README/SECURITY/manifest claims against code truth (`DEFAULT_POLICY`, `RULE_LIST`, `SCHEMA_REV`, `package.json`).
+ * @param {{ readme?: string, security?: string, manifest?: any, schemaRev?: number, packageJson?: any, policy?: any, ruleList?: any, repoRoot?: string }} [options]
+ */
+export function checkReadmeClaims(options = {}) {
+  const repoRoot = options.repoRoot ? path.resolve(options.repoRoot) : REPO_ROOT;
+  const readme = options.readme ?? fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
+  const security = options.security ?? fs.readFileSync(path.join(repoRoot, 'SECURITY.md'), 'utf8');
+  const manifest =
+    options.manifest ??
+    JSON.parse(fs.readFileSync(path.join(repoRoot, 'test/fixtures/transcripts/manifest.json'), 'utf8'));
+  const schemaRev = options.schemaRev ?? SCHEMA_REV;
+  const packageJson = options.packageJson ?? JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+  const policy = options.policy ?? DEFAULT_POLICY;
+  const ruleList = options.ruleList ?? RULE_LIST;
+  /** @type {string[]} */
+  const errors = [];
+
+  checkSurfaceClaims({ readme, packageJson, policy, ruleList, errors });
+  checkSafetyAndSchemaParity({ readme, security, manifest, schemaRev, errors });
   checkYamlDefaults(readme, policy, errors);
   checkLatencyProofTable(readme, repoRoot, errors);
-  return { ok: errors.length === 0, errors, checksRun: 8 };
+  return { ok: errors.length === 0, errors, checksRun: 9 };
 }
 
 /** @returns {number} */

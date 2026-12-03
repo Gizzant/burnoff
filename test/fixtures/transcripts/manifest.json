@@ -6,7 +6,7 @@
       "clientKey": "claude-code",
       "clientVersion": "2.1.332",
       "fixture": "test/fixtures/transcripts/claude-sample.jsonl",
-      "schemaRev": 4,
+      "schemaRev": 5,
       "costSupport": "Full (transcript + OTel spans)",
       "notes": "PreSkillShellCommand + worktree dedup + prompt-cache 6-bucket attribution"
     },

@@ -12,6 +12,8 @@ try {
     ...process.env,
     HOME: tmpHome,
     USERPROFILE: tmpHome,
+    APPDATA: tmpHome,
+    NPM_CONFIG_PREFIX: tmpHome,
     BURNOFF_NO_AUTO_DAEMON: '1'
   };
   delete testEnv.BURNOFF_HOME;
