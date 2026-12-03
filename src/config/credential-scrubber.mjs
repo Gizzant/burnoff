@@ -8,12 +8,14 @@ export const LIVE_SECRET_DEFINITIONS = Object.freeze([
   {
     id: 'pem_private_key',
     label: 'PEM Private Key',
+    hint: 'PRIVATE KEY',
     re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----|$)/g,
     redaction: '[REDACTED:PEM_PRIVATE_KEY]'
   },
   {
     id: 'url_userinfo',
     label: 'URL Userinfo Credentials',
+    hint: '://',
     re: /\b([a-zA-Z][a-zA-Z0-9+.-]{1,15}:\/\/)([^\s/:@'"<>]+):([^\s/@'"<>]{4,})@/g,
     redaction: '[REDACTED:URL_PASSWORD]',
     replaceFn: (full, proto, user, pass) => {
@@ -24,90 +26,106 @@ export const LIVE_SECRET_DEFINITIONS = Object.freeze([
   {
     id: 'anthropic_api_key',
     label: 'Anthropic API Key (sk-ant-api03-)',
+    hint: 'sk-ant-',
     re: /\bsk-ant-(?:api03-)?[A-Za-z0-9_-]{16,}\b/g,
     redaction: '[REDACTED:ANTHROPIC_KEY]'
   },
   {
     id: 'stripe_api_key',
     label: 'Stripe Live Key (sk_live_/rk_live_)',
+    hint: 'k_live_',
     re: /\b[rs]k_live_[0-9A-Za-z]{16,}\b/g,
     redaction: '[REDACTED:STRIPE_KEY]'
   },
   {
     id: 'google_api_key',
     label: 'Google API Key (AIzaSy)',
+    hint: 'AIzaSy',
     re: /\bAIzaSy[0-9A-Za-z_-]{25,}\b/g,
     redaction: '[REDACTED:GOOGLE_API_KEY]'
   },
   {
     id: 'github_classic_pat',
     label: 'GitHub PAT (ghp_)',
+    hints: ['ghp_', 'gho_', 'ghu_', 'ghs_', 'ghr_'],
     re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g,
     redaction: '[REDACTED:GITHUB_PAT]'
   },
   {
     id: 'github_fine_pat',
     label: 'GitHub Fine-Grained PAT (github_pat_)',
+    hint: 'github_pat_',
     re: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
     redaction: '[REDACTED:GITHUB_PAT]'
   },
   {
     id: 'aws_access_key',
     label: 'AWS Access Key ID (AKIA/ASIA)',
+    hints: ['AKIA', 'ASIA'],
     re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
     redaction: '[REDACTED:AWS_ACCESS_KEY]'
   },
   {
     id: 'slack_bot_token',
     label: 'Slack Token (xoxb-)',
+    hint: 'xox',
     re: /\bxox[baprs]-[0-9]{8,}-[0-9A-Za-z-]{16,}\b/g,
     redaction: '[REDACTED:SLACK_TOKEN]'
   },
   {
     id: 'npm_token',
     label: 'npm Access Token (npm_)',
+    hint: 'npm_',
     re: /\bnpm_[A-Za-z0-9]{20,}\b/g,
     redaction: '[REDACTED:NPM_TOKEN]'
   },
   {
     id: 'pypi_token',
     label: 'PyPI API Token (pypi-)',
+    hint: 'pypi-',
     re: /\bpypi-[A-Za-z0-9_-]{20,}\b/g,
     redaction: '[REDACTED:PYPI_TOKEN]'
   },
   {
     id: 'huggingface_token',
     label: 'Hugging Face Token (hf_)',
+    hint: 'hf_',
     re: /\bhf_[A-Za-z0-9]{20,}\b/g,
     redaction: '[REDACTED:HF_TOKEN]'
   },
   {
     id: 'gitlab_pat',
     label: 'GitLab PAT (glpat-)',
+    hint: 'glpat-',
     re: /\bglpat-[A-Za-z0-9_-]{18,}\b/g,
     redaction: '[REDACTED:GITLAB_PAT]'
   },
   {
     id: 'sendgrid_key',
     label: 'SendGrid API Key (SG.)',
+    hint: 'SG.',
     re: /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b/g,
     redaction: '[REDACTED:SENDGRID_KEY]'
   },
   {
     id: 'openai_api_key',
     label: 'OpenAI API Key (sk-...)',
+    hint: 'sk-',
     re: /\bsk-(?:(?:proj|live|svcacct|admin)-[A-Za-z0-9_-]{16,}|[A-Za-z0-9_-]{20,})\b/g,
     redaction: '[REDACTED:OPENAI_KEY]'
   },
   {
     id: 'bearer_token',
     label: 'Bearer Authorization Token',
+    hint: 'bearer',
+    hintCi: true,
     re: /\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*/gi,
     redaction: 'Bearer [REDACTED:TOKEN]'
   },
   {
     id: 'jwt_token',
     label: 'JSON Web Token (JWT)',
+    hint: 'eyJ',
     re: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
     redaction: '[REDACTED:JWT]'
   }
@@ -167,11 +185,24 @@ function isSecretAssignmentKey(keyName = '') {
  */
 export function redactSecretsPure(rawText = '') {
   let out = String(rawText ?? '');
+  if (!out) return { sanitized: out, redactedCount: 0 };
   let redactedCount = 0;
+  let lowerOut = null;
+  const getLowerOut = () => {
+    if (lowerOut === null) lowerOut = out.toLowerCase();
+    return lowerOut;
+  };
+  const matchesHint = (def) => {
+    if (def.hintCi) return getLowerOut().includes(def.hint);
+    if (def.hint) return out.includes(def.hint);
+    if (def.hints) return def.hints.some((h) => out.includes(h));
+    return true;
+  };
 
   for (const def of /** @type {any[]} */ (LIVE_SECRET_DEFINITIONS)) {
+    if (!matchesHint(def)) continue;
     const re = new RegExp(def.re.source, def.re.flags);
-    out = out.replace(re, (...args) => {
+    const nextOut = out.replace(re, (...args) => {
       const match = args[0];
       if (typeof def.replaceFn === 'function') {
         const replaced = def.replaceFn(...args);
@@ -185,28 +216,38 @@ export function redactSecretsPure(rawText = '') {
       redactedCount += 1;
       return def.redaction;
     });
+    if (nextOut !== out) {
+      out = nextOut;
+      lowerOut = null;
+    }
   }
 
   // Strictly O(N) bounded key-value matcher (never backtracks across repeated TOKEN_ prefixes)
   if (out.includes('=') || out.includes(':')) {
     const kvAssignRe = /\b([A-Za-z_][A-Za-z0-9_-]{1,127})[ \t]*([:=])[ \t]*(['"]?)([^\s'"\r\n#,;]+)\3/g;
-    out = out.replace(kvAssignRe, (full, keyName, sep, _quote, val) => {
+    const nextOut = out.replace(kvAssignRe, (full, keyName, sep, _quote, val) => {
       if (!isSecretAssignmentKey(keyName)) return full;
       if (/^(?:true|false|null|\d+)$/i.test(val)) return full;
       if (isPlaceholderSecretValue(val)) return full;
       redactedCount += 1;
       return `${keyName}${sep}[REDACTED:ENV_SECRET]`;
     });
+    if (nextOut !== out) {
+      out = nextOut;
+      lowerOut = null;
+    }
   }
 
   // Redact cch= billing hashes (e.g. x-anthropic-billing-header ... cch=a1b2c)
   // while preserving cch=00000 placeholders and bypassing the < 8 char skip.
-  const cchBillingRe = /\bcch=([0-9a-f]{5,16})\b/gi;
-  out = out.replace(cchBillingRe, (match, hex) => {
-    if (/^0+$/.test(hex)) return match;
-    redactedCount += 1;
-    return 'cch=[REDACTED:BILLING_HASH]';
-  });
+  if (out.includes('=') && getLowerOut().includes('cch=')) {
+    const cchBillingRe = /\bcch=([0-9a-f]{5,16})\b/gi;
+    out = out.replace(cchBillingRe, (match, hex) => {
+      if (/^0+$/.test(hex)) return match;
+      redactedCount += 1;
+      return 'cch=[REDACTED:BILLING_HASH]';
+    });
+  }
 
   return {
     sanitized: out,

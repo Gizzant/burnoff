@@ -77,7 +77,40 @@ const DOWNLOAD_NOISE_LINE_REGEX =
 
 const PASSING_TEST_LINE_REGEX = /^\s*(?:✔|✓|PASS\s+\S+|ok\s+\d+\s+-\s+)/;
 
-const HTML_BOILERPLATE_BLOCK_REGEX = /<(nav|footer|script|style|svg|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi;
+const HTML_BOILERPLATE_START_RE = /<(nav|footer|script|style|svg|noscript)\b[^>]*>/gi;
+
+function stripHtmlBoilerplateBlocks(text = '') {
+  const str = String(text || '');
+  HTML_BOILERPLATE_START_RE.lastIndex = 0;
+  if (!HTML_BOILERPLATE_START_RE.test(str)) return str;
+
+  const lower = str.toLowerCase();
+  HTML_BOILERPLATE_START_RE.lastIndex = 0;
+  const missingClose = new Set();
+  let out = '';
+  let cursor = 0;
+  let m;
+  while ((m = HTML_BOILERPLATE_START_RE.exec(str)) !== null) {
+    if (m.index < cursor) continue;
+    const tag = m[1].toLowerCase();
+    if (missingClose.has(tag)) continue;
+    const closeIdx = lower.indexOf(`</${tag}`, HTML_BOILERPLATE_START_RE.lastIndex);
+    if (closeIdx === -1) {
+      missingClose.add(tag);
+      continue;
+    }
+    const closeEnd = str.indexOf('>', closeIdx + 2 + tag.length);
+    if (closeEnd === -1) {
+      missingClose.add(tag);
+      continue;
+    }
+    out += str.slice(cursor, m.index);
+    cursor = closeEnd + 1;
+    HTML_BOILERPLATE_START_RE.lastIndex = cursor;
+  }
+  if (cursor === 0) return str;
+  return out + str.slice(cursor);
+}
 
 const SHELL_TOOL_NAME_RE = /^(?:Bash|PowerShell|pwsh|cmd|sh|run_command|execute_bash)$/i;
 const PROTECTED_WORKSPACE_TOOL_RE =
@@ -276,7 +309,7 @@ export function isHostTruncatedShellOutput(toolName, rawOutput, opts = {}) {
   return String(rawOutput || '').length >= resolveHostShellOutputCap(opts || {}) - 100;
 }
 
-export function didToolExecutionFail(event = {}, toolNameHint = '') {
+export function didToolExecutionFail(event = {}, toolNameHint = '', preExtractedText = null) {
   const hookEventName = String(event.hook_event_name || event.hookEventName || '');
   if (hookEventName === 'PostToolUseFailure') {
     return true;
@@ -313,14 +346,17 @@ export function didToolExecutionFail(event = {}, toolNameHint = '') {
   ).trim();
   const isShellLike = !rawTool || SHELL_TOOL_NAME_RE.test(rawTool) || /^(?:Shell|Command)$/i.test(rawTool);
   if (isShellLike) {
-    const rawText = stripAnsiAndSpinners(extractPostToolText(event));
-    if (rawText) {
-      const exitMarkerRe =
-        /(?:^|\r?\n)\s*(?:exit\s+(?:code|status)|command\s+exited\s+with\s+(?:code|status)|process\s+exited\s+with\s+(?:code|status)|returned\s+non-zero\s+exit\s+status)\s*[:=]?\s*(-?\d+)\b/gim;
-      for (const m of rawText.matchAll(exitMarkerRe)) {
-        const code = Number(m[1]);
-        if (Number.isFinite(code) && code !== 0) {
-          return true;
+    const extracted = preExtractedText !== null ? preExtractedText : extractPostToolText(event);
+    if (extracted && (extracted.includes('\x1b') || /(?:exit|status)/i.test(extracted))) {
+      const rawText = stripAnsiAndSpinners(extracted);
+      if (rawText && /(?:exit|status)/i.test(rawText)) {
+        const exitMarkerRe =
+          /(?:^|\r?\n)\s*(?:exit\s+(?:code|status)|command\s+exited\s+with\s+(?:code|status)|process\s+exited\s+with\s+(?:code|status)|returned\s+non-zero\s+exit\s+status)\s*[:=]?\s*(-?\d+)\b/gim;
+        for (const m of rawText.matchAll(exitMarkerRe)) {
+          const code = Number(m[1]);
+          if (Number.isFinite(code) && code !== 0) {
+            return true;
+          }
         }
       }
     }
@@ -666,15 +702,22 @@ function buildWebFetchBudgetDigest(cleanText, maxTokens, baseCwd, stateDir = nul
 function sanitizePostOutputFallback(
   toolName,
   rawOutput,
-  { baseCwd, stateDir = null, allowOffload, offloadThresholdTokens, webFetchMaxTokens = DEFAULT_WEBFETCH_MAX_TOKENS }
+  {
+    baseCwd,
+    stateDir = null,
+    allowOffload,
+    offloadThresholdTokens,
+    webFetchMaxTokens = DEFAULT_WEBFETCH_MAX_TOKENS,
+    preScrubbed = null
+  }
 ) {
   const originalTokens = Math.ceil(rawOutput.length / CHARS_PER_TOKEN_ESTIMATE);
-  const scrubbedInit = redactSecretsPure(stripAnsiAndSpinners(rawOutput));
+  const scrubbedInit = preScrubbed || redactSecretsPure(stripAnsiAndSpinners(rawOutput));
   let cleaned = scrubbedInit.sanitized;
   let redactedSecrets = scrubbedInit.redactedCount;
   const isWebFetch = isFetchLikeTool(toolName);
   if (isWebFetch) {
-    cleaned = cleaned.replace(HTML_BOILERPLATE_BLOCK_REGEX, '');
+    cleaned = stripHtmlBoilerplateBlocks(cleaned);
   }
 
   // Never apply stack-trace error line extraction to scraped WebFetch documentation prose,
@@ -726,9 +769,6 @@ function sanitizePostOutputFallback(
   let finalOutput = sanitizedText;
 
   if (isWebFetch && postFilterTokens > webFetchMaxTokens) {
-    const cleanScrub = redactSecretsPure(cleaned);
-    cleaned = cleanScrub.sanitized;
-    redactedSecrets = Math.max(redactedSecrets, cleanScrub.redactedCount);
     const wfDigest = buildWebFetchBudgetDigest(
       cleaned,
       webFetchMaxTokens,
@@ -743,9 +783,6 @@ function sanitizePostOutputFallback(
     (baseCwd || stateDir) &&
     (originalTokens > offloadThresholdTokens || postFilterTokens > offloadThresholdTokens)
   ) {
-    const cleanScrub = redactSecretsPure(cleaned);
-    cleaned = cleanScrub.sanitized;
-    redactedSecrets = Math.max(redactedSecrets, cleanScrub.redactedCount);
     const offRes = offloadOversizedOutput(toolName, cleaned, filteredLines, criticalErrorLines, baseCwd, {
       stateDir
     });
@@ -753,9 +790,7 @@ function sanitizePostOutputFallback(
     artifactPath = offRes.artifactPath;
     finalOutput = redactSecretsPure(offRes.output).sanitized;
   } else {
-    const finalScrub = redactSecretsPure(finalOutput);
-    finalOutput = finalScrub.sanitized;
-    redactedSecrets = Math.max(redactedSecrets, finalScrub.redactedCount);
+    finalOutput = scrubbedInit.sanitized === finalOutput ? finalOutput : redactSecretsPure(finalOutput).sanitized;
   }
 
   const finalTokens = Math.ceil(finalOutput.length / CHARS_PER_TOKEN_ESTIMATE);
@@ -969,8 +1004,8 @@ function tryScrubJsonlReadSecrets(rawEvent, toolName, unprefixed, filePath, rawO
   };
 }
 
-function tryInlineCliFilter({ cmdStr, rawOutput, options, inlineMaxTokens, sanitized }) {
-  const ansiCleanForFilter = redactSecretsPure(stripAnsiAndSpinners(rawOutput)).sanitized;
+function tryInlineCliFilter({ cmdStr, rawOutput, options, inlineMaxTokens, sanitized, preScrubbed = null }) {
+  const ansiCleanForFilter = (preScrubbed || redactSecretsPure(stripAnsiAndSpinners(rawOutput))).sanitized;
   const inlineRes = applyDeterministicCliFilter(cmdStr, ansiCleanForFilter, {
     minSavedTokens: Number(options.minInlineSavedTokens ?? 80)
   });
@@ -1037,10 +1072,11 @@ function tryFts5CliCompression({
   failed,
   postCfg,
   minFtsBytes,
-  sanitized
+  sanitized,
+  preScrubbed = null
 }) {
   try {
-    const ftsScrub = redactSecretsPure(stripAnsiAndSpinners(rawOutput));
+    const ftsScrub = preScrubbed || redactSecretsPure(stripAnsiAndSpinners(rawOutput));
     const ansiCleanShell = ftsScrub.sanitized;
     const criticalLines = extractCriticalErrorLines(ansiCleanShell);
     const ftsDbPath =
@@ -1299,7 +1335,7 @@ function resolvePostToolExecutionEnv(event, options) {
   const rawEvent = canonical.raw || event;
   const toolName = String(canonical.toolName || 'Bash');
   const rawOutput = extractPostToolText(rawEvent);
-  const failed = canonical.failed === true || didToolExecutionFail(rawEvent, toolName);
+  const failed = canonical.failed === true || didToolExecutionFail(rawEvent, toolName, rawOutput);
   const sessionId = String(canonical.sessionId || 'default');
   const hasExplicitCwd = Boolean(canonical.cwd || options.cwd);
   const baseCwd = path.resolve(String(canonical.cwd || options.cwd || process.cwd()));
@@ -1423,6 +1459,11 @@ function runPostToolCompressionPipeline({
   let wasModified = false;
   let ftsSavedTokens = 0;
 
+  let preScrubbed = null;
+  const getPreScrubbed = () => {
+    if (preScrubbed === null) preScrubbed = redactSecretsPure(stripAnsiAndSpinners(rawOutput));
+    return preScrubbed;
+  };
   const { ftsEnabled, minFtsBytes, inlineMaxTokens, canInline } = resolveCompressionSettings(
     postCfg,
     options,
@@ -1430,7 +1471,14 @@ function runPostToolCompressionPipeline({
     rawOutput
   );
   if (canInline && isShellTool && cmdStr) {
-    const inlineHit = tryInlineCliFilter({ cmdStr, rawOutput, options, inlineMaxTokens, sanitized });
+    const inlineHit = tryInlineCliFilter({
+      cmdStr,
+      rawOutput,
+      options,
+      inlineMaxTokens,
+      sanitized,
+      preScrubbed: getPreScrubbed()
+    });
     if (inlineHit) ({ finalOutput, ftsSavedTokens, wasModified, sanitized } = inlineHit);
   }
   if (!wasModified && ftsEnabled && hasExplicitCwd && isShellTool && cmdStr && shellPolicy.allowFts5 !== false) {
@@ -1446,7 +1494,8 @@ function runPostToolCompressionPipeline({
       failed,
       postCfg,
       minFtsBytes,
-      sanitized
+      sanitized,
+      preScrubbed: getPreScrubbed()
     });
     if (ftsHit) ({ finalOutput, ftsSavedTokens, wasModified, sanitized } = ftsHit);
   }
@@ -1462,7 +1511,8 @@ function runPostToolCompressionPipeline({
       offloadThresholdTokens: Number(
         options.offloadThresholdTokens ?? postCfg.offloadThresholdTokens ?? OFFLOAD_TOKEN_THRESHOLD
       ),
-      webFetchMaxTokens: Number(options.webFetchMaxTokens ?? postCfg.webFetchMaxTokens ?? DEFAULT_WEBFETCH_MAX_TOKENS)
+      webFetchMaxTokens: Number(options.webFetchMaxTokens ?? postCfg.webFetchMaxTokens ?? DEFAULT_WEBFETCH_MAX_TOKENS),
+      preScrubbed: getPreScrubbed()
     });
     finalOutput = sanitized.updatedToolOutput;
     wasModified = sanitized.sanitized;

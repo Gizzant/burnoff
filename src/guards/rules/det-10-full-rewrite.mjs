@@ -28,6 +28,34 @@ function readExistingSmallFileUtf8(filePath, cwd) {
   }
 }
 
+function countLines(text = '') {
+  let count = 1;
+  for (let idx = text.indexOf('\n'); idx !== -1; idx = text.indexOf('\n', idx + 1)) {
+    count += 1;
+  }
+  return count;
+}
+
+function hasAtLeastLines(text = '', minLines = 1) {
+  if (minLines <= 1) return true;
+  let count = 1;
+  for (let idx = text.indexOf('\n'); idx !== -1; idx = text.indexOf('\n', idx + 1)) {
+    count += 1;
+    if (count >= minLines) return true;
+  }
+  return false;
+}
+
+function splitNormalizedLines(text = '') {
+  const lines = text.split('\n');
+  if (text.includes('\r')) {
+    for (let i = 0; i < lines.length; i += 1) {
+      if (lines[i].endsWith('\r')) lines[i] = lines[i].slice(0, -1);
+    }
+  }
+  return lines;
+}
+
 function countSharedLineOverlap(oldLines, newLines) {
   const counts = new Map();
   for (const line of oldLines) counts.set(line, (counts.get(line) || 0) + 1);
@@ -69,25 +97,35 @@ export function evaluateDet10FullFileRewriteGuard(params = {}) {
   const toolInput = params.toolInput || {};
   const writeContent = toolInput.content ?? toolInput.Content ?? toolInput.CodeContent ?? toolInput.new_source;
   if (typeof writeContent !== 'string' || writeContent.length === 0) return basePass;
+  if (!hasAtLeastLines(writeContent, 170)) return basePass;
 
   const oldText = readExistingSmallFileUtf8(filePath, params.cwd);
-  if (oldText === null) return basePass;
+  if (oldText === null || !hasAtLeastLines(oldText, 200)) return basePass;
 
-  const oldLines = oldText.replace(/\r\n/g, '\n').split('\n');
-  if (oldLines.length < 200) return basePass;
-  const newLines = writeContent.replace(/\r\n/g, '\n').split('\n');
-
-  const sharedLines = countSharedLineOverlap(oldLines, newLines);
-  const unchangedRatio = sharedLines / oldLines.length;
-  const changedLines = Math.max(oldLines.length, newLines.length) - sharedLines;
-  const maxChangedAllowed = Math.max(60, Math.ceil(oldLines.length * 0.15));
+  let oldLineCount;
+  let newLineCount;
+  let sharedLines;
+  if (oldText === writeContent) {
+    oldLineCount = countLines(oldText);
+    newLineCount = oldLineCount;
+    sharedLines = oldLineCount;
+  } else {
+    const oldLines = splitNormalizedLines(oldText);
+    const newLines = splitNormalizedLines(writeContent);
+    oldLineCount = oldLines.length;
+    newLineCount = newLines.length;
+    sharedLines = countSharedLineOverlap(oldLines, newLines);
+  }
+  const unchangedRatio = sharedLines / oldLineCount;
+  const changedLines = Math.max(oldLineCount, newLineCount) - sharedLines;
+  const maxChangedAllowed = Math.max(60, Math.ceil(oldLineCount * 0.15));
   if (unchangedRatio < 0.85 || changedLines > maxChangedAllowed) return basePass;
 
   const pct = Math.round(unchangedRatio * 100);
   const estTok = Math.ceil(writeContent.length / 4);
   const reason =
-    `[Burnoff DET-10 Full-File Rewrite Guard] ${toolName} rewrites ${newLines.length} lines (~${estTok.toLocaleString('en-US')} output tok) ` +
-    `of "${path.basename(filePath)}" with ${pct}% (${sharedLines}/${oldLines.length}) unchanged lines (~${changedLines} changed). ` +
+    `[Burnoff DET-10 Full-File Rewrite Guard] ${toolName} rewrites ${newLineCount} lines (~${estTok.toLocaleString('en-US')} output tok) ` +
+    `of "${path.basename(filePath)}" with ${pct}% (${sharedLines}/${oldLineCount}) unchanged lines (~${changedLines} changed). ` +
     `Use targeted Edit / MultiEdit hunks instead of regurgitating the entire file.`;
   const finalDecision = resolvedDecision === 'advisory' ? 'allow' : resolvedDecision;
 

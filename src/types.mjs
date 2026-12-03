@@ -86,6 +86,7 @@
  * @property {Record<string, any>} softPause
  * @property {Record<string, any>} tIn
  * @property {string} command
+ * @property {() => Array<Record<string, any>>} [getWalkedCommands]
  * @property {string} rawPath
  * @property {string} modelId
  * @property {string} explicitEventModel

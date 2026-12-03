@@ -779,7 +779,10 @@ export function evaluateDet01GitAndShellSafety(params = {}) {
   };
 
   let best = { detectorId: 'DET-01', triggered: false, decision: 'allow', reason: null };
-  for (const cmd of walkCommands(command, { toolName, maxDepth: 4 })) {
+  const cmds = Array.isArray(params.walkedCommands)
+    ? params.walkedCommands
+    : walkCommands(command, { toolName, maxDepth: 4 });
+  for (const cmd of cmds) {
     best = pickStricterVerdict(best, evaluateDet01Command(cmd, ctx));
     if (best.decision === 'deny') break;
   }
@@ -787,7 +790,18 @@ export function evaluateDet01GitAndShellSafety(params = {}) {
 }
 
 function isConfidentialSecretPath(raw = '', secretAllow = []) {
-  const norm = String(raw || '')
+  const sRaw = String(raw || '');
+  if (
+    secretAllow.length === 0 &&
+    !sRaw.includes('.') &&
+    !sRaw.includes('*') &&
+    !sRaw.includes('?') &&
+    !sRaw.includes('[') &&
+    !sRaw.includes('_')
+  ) {
+    return false;
+  }
+  const norm = sRaw
     .trim()
     .replace(/^['"]|['"]$/g, '')
     .replace(/\\/g, '/')
@@ -925,10 +939,15 @@ function collectDet02CmdCandidates(cmd, bin) {
   return { cands, posArgs };
 }
 
-function evaluateDet02ShellCommands(command, toolName, gatedAsk, secretAllow, mk, initialBest) {
+const DET02_CP_MV_BINS = new Set(['cp', 'mv', 'install', 'copy-item', 'move-item', 'cpi', 'mi']);
+
+function evaluateDet02ShellCommands(command, toolName, gatedAsk, secretAllow, mk, initialBest, walkedCommands = null) {
   let best = initialBest;
-  const cmds = Array.from(walkCommands(command, { toolName, maxDepth: 4 }));
+  const cmds = Array.isArray(walkedCommands)
+    ? walkedCommands
+    : Array.from(walkCommands(command, { toolName, maxDepth: 4 }));
   const hasXargsExfil = cmds.some((c) => c.via === 'xargs' && SECRET_READ_EXFIL_BINS.has(c.bin || ''));
+  const nonSecretRawCache = new Set();
   for (const cmd of cmds) {
     if (cmd.truncated && SECRET_RAW_HINT_RE.test(command)) {
       best = pickStricterVerdict(
@@ -942,7 +961,7 @@ function evaluateDet02ShellCommands(command, toolName, gatedAsk, secretAllow, mk
 
     for (const inline of extractInlineCandidates(bin, cmd.args)) {
       const norm = inline.val.replace(/\\/g, '/');
-      if (norm && isConfidentialSecretPath(norm, secretAllow)) {
+      if (norm && !nonSecretRawCache.has(norm) && isConfidentialSecretPath(norm, secretAllow)) {
         best = pickStricterVerdict(
           best,
           mk(
@@ -951,15 +970,23 @@ function evaluateDet02ShellCommands(command, toolName, gatedAsk, secretAllow, mk
             `Inline ${bin} ${inline.hasIo ? 'script' : 'literal'} referencing`
           )
         );
+      } else if (norm) {
+        nonSecretRawCache.add(norm);
       }
     }
 
     const { cands, posArgs } = collectDet02CmdCandidates({ ...cmd, _hasXargsExfil: hasXargsExfil }, bin);
-    const isCpMv = new Set(['cp', 'mv', 'install', 'copy-item', 'move-item', 'cpi', 'mi']).has(bin);
+    const isCpMv = DET02_CP_MV_BINS.has(bin);
     for (const item of cands) {
-      for (const variant of new Set([item.raw, item.alt].filter(Boolean))) {
+      const variants = item.raw === item.alt || !item.alt ? [item.raw] : [item.raw, item.alt];
+      for (const variant of variants) {
+        if (!variant || nonSecretRawCache.has(variant)) continue;
         const norm = String(variant).trim().replace(/^@/, '').replace(/\\/g, '/');
-        if (!norm || !isConfidentialSecretPath(norm, secretAllow)) continue;
+        if (!norm || nonSecretRawCache.has(norm) || !isConfidentialSecretPath(norm, secretAllow)) {
+          nonSecretRawCache.add(variant);
+          if (norm) nonSecretRawCache.add(norm);
+          continue;
+        }
         if (item.role === 'out') best = pickStricterVerdict(best, mk(gatedAsk, norm, 'Output redirection to'));
         else if (isNonPrivateCert(norm))
           best = pickStricterVerdict(best, mk(gatedAsk, norm, 'Certificate operation referencing'));
@@ -1049,7 +1076,7 @@ export function evaluateDet02SecretBoundary(params = {}) {
   const rawCommand = params.command ?? params.cmd;
   if (rawCommand && isShellToolName(toolName, params.extraShellTools)) {
     const command = normalizeShellCommandInput(rawCommand);
-    best = evaluateDet02ShellCommands(command, toolName, gatedAsk, secretAllow, mk, best);
+    best = evaluateDet02ShellCommands(command, toolName, gatedAsk, secretAllow, mk, best, params.walkedCommands);
   }
   return best;
 }
