@@ -99,11 +99,21 @@ test('DET-02 resolves symlinks with realpathSync on Read/Edit and blocks fast-pa
     });
     assert.equal(fastPath, null, 'Fast-path must not allow a symlink pointing to .env');
 
-    const pre = runPreToolUseHook({
+    const defaultPre = runPreToolUseHook({
       tool_name: 'Read',
       tool_input: { file_path: linkFile, offset: 1, limit: 10 },
       cwd: tmpDir
     });
+    assert.equal(defaultPre.exitCode, 0, 'Default guards.safety=off must not deny symlink Read');
+
+    const pre = runPreToolUseHook(
+      {
+        tool_name: 'Read',
+        tool_input: { file_path: linkFile, offset: 1, limit: 10 },
+        cwd: tmpDir
+      },
+      { safetyGuards: 'on' }
+    );
     assert.equal(pre.exitCode, 2);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

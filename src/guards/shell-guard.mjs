@@ -202,8 +202,135 @@ const det01Verdict = (decision, subType, reason) => ({
 const det01Deny = (subType, reason) => det01Verdict('deny', subType, reason);
 const det01Ask = (subType, reason, strict) => det01Verdict(strict ? 'deny' : 'ask', subType, reason);
 
+const SYSTEM_PROTECTED_PATH_RE =
+  /^(?:\/(?:etc|usr|var|boot|bin|sbin|lib(?:32|64|exec)?|root|proc|sys|dev|System|Library)|[A-Za-z]:\/(?:Windows|Program Files(?: \(x86\))?|ProgramData|System Volume Information))(?:\/|$)/i;
+const HOME_ROOT_OR_USER_RE = /^(?:\/(?:home|Users)|[A-Za-z]:\/Users)(?:\/[^/]+(?:\/\*?)?|\/\*?)?$/i;
+const SAFE_FIND_ARTIFACT_RE =
+  /^(?:__pycache__|node_modules|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.tox|\.nox|\.coverage|htmlcov|\.nyc_output|\.next|\.nuxt|\.turbo|\.parcel-cache|\.vite|\.cache|dist|build|coverage|target|\*\.(?:pyc|pyo|pyd|class|o|obj|tmp|bak|swp|orig|DS_Store)|\.DS_Store|Thumbs\.db)$/i;
+const FIND_RM_BINS = new Set(['rm', 'rm.exe', 'unlink', 'shred', 'rmdir']);
+const FIND_FORBIDDEN_PREDICATES = new Set(['!', '-not', '-regex', '-iregex', '-path', '-ipath', '-wholename']);
+
+function isSystemProtectedDeletePath(normalized = '') {
+  return SYSTEM_PROTECTED_PATH_RE.test(normalized) || HOME_ROOT_OR_USER_RE.test(normalized);
+}
+
+function isSafeRelativeFindRoot(rawRoot = '') {
+  const clean = String(rawRoot || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/\\/g, '/');
+  if (!clean || clean.startsWith('/') || clean.startsWith('~') || clean.startsWith('$') || /^[A-Za-z]:/.test(clean)) {
+    return false;
+  }
+  return !clean.split('/').includes('..');
+}
+
+function hasOnlyPlaceholderRmTargets(args = []) {
+  let sawExec = false;
+  for (let i = 0; i < args.length; i += 1) {
+    if (!/^-(?:exec|execdir)$/i.test(String(args[i] || ''))) continue;
+    const bin = String(args[i + 1] || '')
+      .replace(/^.*[\\/]/, '')
+      .toLowerCase();
+    if (!FIND_RM_BINS.has(bin)) continue;
+    sawExec = true;
+    let sawPlaceholder = false;
+    for (let j = i + 2; j < args.length; j += 1) {
+      const tok = String(args[j] || '').replace(/^['"]|['"]$/g, '');
+      if (tok === '+' || tok === ';') {
+        i = j;
+        break;
+      }
+      if (tok.startsWith('-')) continue;
+      if (tok !== '{}') return false;
+      sawPlaceholder = true;
+    }
+    if (!sawPlaceholder) return false;
+  }
+  return sawExec;
+}
+
+function scanSafeFindPredicates(tokens = []) {
+  let parenDepth = 0;
+  const namePatterns = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const raw = String(tokens[i] || '');
+    const tok = raw === '\\(' ? '(' : raw === '\\)' ? ')' : raw.toLowerCase();
+    if (FIND_FORBIDDEN_PREDICATES.has(tok)) return false;
+    if (tok === '(') {
+      parenDepth += 1;
+      continue;
+    }
+    if (tok === ')') {
+      parenDepth -= 1;
+      if (parenDepth < 0) return false;
+      continue;
+    }
+    if (tok === '-o' || tok === '-or') {
+      const next = String(tokens[i + 1] || '').toLowerCase();
+      if (parenDepth === 0 || /^-(?:delete|exec|execdir|true)$/.test(next) || next === ')' || next === '\\)') {
+        return false;
+      }
+      continue;
+    }
+    if ((tok === '-delete' || tok === '-exec' || tok === '-execdir') && parenDepth > 0) return false;
+    if (tok === '-name' || tok === '-iname') {
+      const pat = String(tokens[i + 1] || '').replace(/^['"]|['"]$/g, '');
+      if (!pat) return false;
+      namePatterns.push(pat);
+      i += 1;
+    }
+  }
+  return parenDepth === 0 && namePatterns.length > 0 && namePatterns.every((p) => SAFE_FIND_ARTIFACT_RE.test(p));
+}
+
+function checkFindCommand(cmd) {
+  const roots = [];
+  for (const a of cmd.args) {
+    if (a.startsWith('-') || a === '!' || a === '(' || a === '\\(') break;
+    roots.push(a);
+  }
+  const hasDeleteFlag = cmd.args.some((a) => String(a).toLowerCase() === '-delete');
+  const hasExecRm = cmd.args.some(
+    (a, i) =>
+      /^-(?:exec|execdir)$/i.test(a) &&
+      FIND_RM_BINS.has(
+        String(cmd.args[i + 1] || '')
+          .replace(/^.*[\\/]/, '')
+          .toLowerCase()
+      )
+  );
+  if (!hasDeleteFlag && !hasExecRm) return null;
+
+  const deny = () =>
+    det01Deny(
+      'DESTRUCTIVE_FS_WIPE',
+      '[Burnoff DET-01 Destructive Shell Blocked] Destructive "find -delete" / "-exec rm" outside temp directories or safe cache predicates is forbidden.'
+    );
+  if (hasExecRm && !hasOnlyPlaceholderRmTargets(cmd.args)) return deny();
+
+  const allTempRoots =
+    roots.length > 0 &&
+    roots.every((r) =>
+      isExplicitTempTarget(
+        path.posix.normalize(
+          String(r)
+            .replace(/^['"]|['"]$/g, '')
+            .replace(/\\/g, '/')
+        )
+      )
+    );
+  if (allTempRoots) return null;
+
+  const effectiveRoots = roots.length > 0 ? roots : ['.'];
+  if (effectiveRoots.every((r) => isSafeRelativeFindRoot(r)) && scanSafeFindPredicates(cmd.args.slice(roots.length))) {
+    return null;
+  }
+  return deny();
+}
+
 function isExplicitTempTarget(norm = '') {
-  return /^(?:\/tmp(?:\/|$)|\/var\/folders(?:\/|$)|\$tmpdir(?:\/|$)|\$\{tmpdir\}(?:\/|$)|\$\{?env:(?:temp|tmp)\}?[\\/]|(?:[a-z]:)?\/?(?:temp|tmp)(?:\/|$))/i.test(
+  return /^(?:\/tmp(?:\/|$)|\/var\/(?:folders|tmp)(?:\/|$)|\$tmpdir(?:\/|$)|\$\{tmpdir\}(?:\/|$)|\$\{?env:(?:temp|tmp)\}?[\\/]|(?:[a-z]:)?\/?(?:temp|tmp)(?:\/|$))/i.test(
     String(norm || '').replace(/\\/g, '/')
   );
 }
@@ -256,6 +383,7 @@ function isProtectedDeleteTarget(rawArg = '') {
   const isWinAbs = /^[A-Za-z]:\//.test(norm);
   const normalized = !isWinAbs && !norm.startsWith('~') && !norm.startsWith('$') ? path.posix.normalize(norm) : norm;
   if (isExplicitTempTarget(normalized)) return false;
+  if (isSystemProtectedDeletePath(normalized)) return true;
 
   const stripped = normalized.replace(/\/+$/, '').replace(/^\.\//, '');
   if (
@@ -584,45 +712,7 @@ function evaluateDet01Command(cmd, ctx) {
   ) {
     v = pickStricterVerdict(v, checkRmOrPsDelete(cmd, ctx));
   } else if (bin === 'find') {
-    const roots = [];
-    for (const a of cmd.args) {
-      if (a.startsWith('-') || a === '!' || a === '(') break;
-      roots.push(a);
-    }
-    const hasDel =
-      cmd.args.some((a) => String(a).toLowerCase() === '-delete') ||
-      cmd.args.some(
-        (a, i) =>
-          /^-(?:exec|execdir)$/i.test(a) &&
-          ['rm', 'rm.exe', 'unlink', 'shred', 'rmdir'].includes(
-            String(cmd.args[i + 1] || '')
-              .replace(/^.*[\\/]/, '')
-              .toLowerCase()
-          )
-      );
-    if (
-      hasDel &&
-      !(
-        roots.length > 0 &&
-        roots.every((r) =>
-          isExplicitTempTarget(
-            path.posix.normalize(
-              String(r)
-                .replace(/^['"]|['"]$/g, '')
-                .replace(/\\/g, '/')
-            )
-          )
-        )
-      )
-    ) {
-      v = pickStricterVerdict(
-        v,
-        det01Deny(
-          'DESTRUCTIVE_FS_WIPE',
-          '[Burnoff DET-01 Destructive Shell Blocked] Destructive "find -delete" / "-exec rm" outside temp directories is forbidden.'
-        )
-      );
-    }
+    v = pickStricterVerdict(v, checkFindCommand(cmd));
   } else if (
     bin === 'trash' ||
     bin === 'trash-put' ||
