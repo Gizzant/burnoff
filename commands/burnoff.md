@@ -3,7 +3,7 @@ description: Run Burnoff diagnostics, Turn-0 startup audits, pause/allow overrid
 argument-hint: "[doctor|audit|startup|pause [15m|1h|status|off]|allow <DET-xx|slug> [--ttl 15m]|pr-cost|team-digest|init]"
 ---
 
-Run Burnoff (`npx -y burnoff@2.4.1` or local `node bin/burnoff.mjs` when developing in the Burnoff repo) according to `$ARGUMENTS`:
+Run Burnoff (`npx -y burnoff@2.4.2` or local `node bin/burnoff.mjs` when developing in the Burnoff repo) according to `$ARGUMENTS`:
 
 - Empty arguments: run `burnoff doctor` and `burnoff team-digest --days 7` and summarize findings clearly.
 - `doctor`: run `burnoff doctor` to verify Node/SQLite FTS5, hooks, statusLine, and warm daemon health.

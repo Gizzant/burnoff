@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.4.2] - 2026-12-03
+
+### Security
+- **CI Trust-Boundary Hardening (`.github/workflows/burnoff-pr-gate.yml`, `.github/workflows/burnoff-startup-lint.yml`, `src/ci/pr-summary.mjs`):** Removed PR-HEAD `bin/burnoff.mjs` execution fallbacks (always invoking pinned `npx -y burnoff@2.4.2`), extracted `packages/burnoff-usage-fetch` from trusted `$BASE_REF` via `git archive`, and downgraded untrusted PR-authored `source: "provider-reported"` / `"ci-generated"` summaries to `self-reported` with `PR_SUMMARY_SOURCE_DOWNGRADED` unless explicitly trusted.
+
+### Removed
+- **Removed Noisy `BO-PFX-01` Advisories (`src/guards/prefix-guard.mjs`, `src/guards/rules/telemetry-and-habits.mjs`, `src/config/rule-registry.mjs`, `docs/RULES.md`):** Deleted `BO-PFX-01` cold-rebuild/front-slice advisory spam (`20 -> 19` registered rules) while keeping `BO-MOD-02` under `preset: all` and `UserPromptSubmit`.
+
+### Fixed & Changed
+- **Turn-0 Startup Audit Polish (`src/cli/startup-audit/formatter.mjs`, `claude-checks.mjs`, `antigravity-checks.mjs`, `hook-audit.mjs`):** Deduplicated `BO-CFG-10` warning output in `formatClaudeStartupAuditReport`, included excess rules bloat (`> 8,000` est. tokens) in `estimatedTurn0ReclaimableTokens`, and gated `BO-CFG-23` subagent `1h` cache TTL suggestions on measured `> 5m` idle gaps while noting higher `1h` cache-write billing rates.
+- **Replay, Corpus, Billing, Safety, CLI & Server Fixes (`src/cli/replay.mjs`, `scripts/aggregate-corpus.mjs`, `src/config/loader.mjs`, `src/ci/pr-cost.mjs`, `packages/burnoff-usage-fetch/`, `src/guards/rules/index.mjs`, `shell-guard.mjs`, `shell-walker.mjs`, `bin/burnoff.mjs`, `src/cli/init.mjs`, `doctor.mjs`, `src/ipc/http-server.mjs`, `src/storage/telemetry-metrics.mjs`):** Fixed Antigravity replay `args` forwarding and `out.reason` advisory penalty accounting, `aggregate-corpus.mjs` v2 schema support, `1h` ephemeral cache token valuation, org-vs-PR provider billing separation + PII email hashing + Bedrock `us-east-1` Cost Explorer endpoint + Vertex `jobComplete` polling, `DET-01 -> DET-02` deny precedence and shell-walker/Grep bypasses, CLI `--flag=false` / `--scope` validation, `init` preset preservation, `doctor --gc` retention forwarding, HTTP abort/timeout handling, and all-zero Antigravity DB counter rejection.
+
 ## [2.4.1] - 2026-12-03
 
 ### Added

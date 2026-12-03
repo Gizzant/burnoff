@@ -1,6 +1,6 @@
 {
   "name": "burnoff",
-  "version": "2.4.1",
+  "version": "2.4.2",
   "description": "Stop coding agents from wasting tokens: loop & edit-thrash breakers, bounded file-read clamps, prompt-cache forensics, and startup-config lint for Claude Code.",
   "author": {
     "name": "Gizzant"
