@@ -1,8 +1,8 @@
 /**
  * @file src/storage/jsonl-parser.mjs
- * Streaming Claude Code JSONL parser & DAG stitcher (`schemaRev: 4`).
- * Supports incremental byte-offset seek, 4 KB prefix SHA-256 rewind detection,
- * bounded 8 MB tail seek, and `/rewind` branch stitching.
+ * Streaming Claude Code JSONL parser & DAG stitcher (`schemaRev: 5`).
+ * Supports incremental byte-offset seek, tip UUID + message/request dedupe,
+ * 4 KB prefix SHA-256 rewind detection, full bounded-chunk streaming, and opt-in tail seek.
  */
 
 import fs from 'node:fs';
@@ -24,7 +24,7 @@ import {
 import { getHomeDir, getBurnoffCacheDir, getClaudeProjectsDir, canonicalizePath } from '../config/paths.mjs';
 import { computeTotalPromptTokens, extractNormalizedTokenBreakdown } from '../config/loader.mjs';
 
-export const SCHEMA_REV = 4;
+export const SCHEMA_REV = 5;
 export const ATTRIBUTION_SCHEMA_REV = 2;
 export const DEFAULT_CLAUDE_TAIL_BYTES = 8 * 1024 * 1024;
 const PREFIX_HASH_BYTES = 4096;
@@ -226,22 +226,40 @@ function mergeStreamingAssistantNode(prev, node, msg) {
   };
 }
 
+/** @param {any} node @param {any} [msg] */
+function extractMessageRequestKeys(node, msg = null) {
+  const m = msg ?? (node?.message && typeof node.message === 'object' ? node.message : null);
+  const role = String(m?.role || node?.role || node?.type || '').toLowerCase();
+  const isAssistant = role === 'assistant' || node?.type === 'assistant';
+  const keys = [];
+  if (isAssistant) {
+    const msgId = firstNonEmptyStrOrNull([m?.id, node?.message_id, node?.messageId]);
+    if (msgId) keys.push(`m:${msgId}`);
+  }
+  const reqId = firstNonEmptyStrOrNull([node?.requestId, node?.request_id, m?.requestId, m?.request_id]);
+  if (reqId) keys.push(`r:${reqId}`);
+  return keys;
+}
+
 /** @param {any[]} activeChain */
 function consolidateStreamingAssistantChunks(activeChain) {
   /** @type {any[]} */
   const consolidated = [];
-  const msgIdIndexMap = new Map();
+  const keyIndexMap = new Map();
   for (const node of activeChain) {
     const msg = node?.message && typeof node.message === 'object' ? node.message : null;
     const role = String(msg?.role || node?.role || node?.type || '').toLowerCase();
     const isAssistant = role === 'assistant' || node?.type === 'assistant';
-    const msgId = isAssistant ? String(firstDefinedVal([msg?.id, node?.message_id, node?.messageId]) || '').trim() : '';
+    const keys = isAssistant ? extractMessageRequestKeys(node, msg) : [];
+    const existingKey = keys.find((k) => keyIndexMap.has(k));
 
-    if (msgId && msgIdIndexMap.has(msgId)) {
-      const idx = msgIdIndexMap.get(msgId);
+    if (existingKey) {
+      const idx = keyIndexMap.get(existingKey);
       consolidated[idx] = mergeStreamingAssistantNode(consolidated[idx], node, msg);
+      for (const k of keys) keyIndexMap.set(k, idx);
     } else {
-      if (msgId) msgIdIndexMap.set(msgId, consolidated.length);
+      const idx = consolidated.length;
+      for (const k of keys) keyIndexMap.set(k, idx);
       consolidated.push(node);
     }
   }
@@ -278,7 +296,7 @@ function ingestDagStreamItem(acc, item) {
 }
 
 /** @param {any} acc */
-function finalizeDagStream(acc) {
+function finalizeDagStreamWithMeta(acc) {
   const { nodeMap, childrenMap, explicitLeafUuid, lastEntryUuid } = acc.graph;
   const activeTipUuid = explicitLeafUuid && nodeMap.has(explicitLeafUuid) ? explicitLeafUuid : lastEntryUuid;
   const activeUuidSet = new Set();
@@ -295,23 +313,36 @@ function finalizeDagStream(acc) {
 
   const rewindBranches = collectRewindBranches(activeChain, activeUuidSet, nodeMap, childrenMap);
   const consolidatedActiveChain = consolidateStreamingAssistantChunks(activeChain);
+  const seenMessageKeys = new Set();
+  for (const node of nodeMap.values()) {
+    for (const k of extractMessageRequestKeys(node)) seenMessageKeys.add(k);
+  }
 
   return {
-    leafUuid: activeTipUuid || null,
-    activeBranchSteps: consolidatedActiveChain.map((n, idx) => ({ ...n, stepIndex: idx })),
-    rewindBranches,
-    restorePoints: acc.graph.restorePoints,
-    inferredSystemPromptTokens: acc.graph.inferredSystemPromptTokens,
-    sessionEntrypoint: acc.graph.sessionEntrypoint,
-    toolsUsed: acc.graph.toolsUsed,
-    compactRawIndices: acc.graph.compactRawIndices,
-    parseCoverage: finalizeParseCoverage(acc.covTracker)
+    dag: {
+      leafUuid: activeTipUuid || null,
+      activeBranchSteps: consolidatedActiveChain.map((n, idx) => ({ ...n, stepIndex: idx })),
+      rewindBranches,
+      restorePoints: acc.graph.restorePoints,
+      inferredSystemPromptTokens: acc.graph.inferredSystemPromptTokens,
+      sessionEntrypoint: acc.graph.sessionEntrypoint,
+      toolsUsed: acc.graph.toolsUsed,
+      compactRawIndices: acc.graph.compactRawIndices,
+      parseCoverage: finalizeParseCoverage(acc.covTracker)
+    },
+    meta: {
+      rawEntryCount: acc.rawEntryCount,
+      lastEntryUuid,
+      hasExplicitLeafUuid: Boolean(explicitLeafUuid),
+      seenUuids: Array.from(nodeMap.keys()),
+      seenMessageKeys: Array.from(seenMessageKeys)
+    }
   };
 }
 
 /**
  * Stitches a Claude Code JSONL transcript into an active linear branch (`activeBranchSteps`)
- * while identifying abandoned `/rewind` branches and consolidating streaming chunks sharing `message.id`.
+ * while identifying abandoned `/rewind` branches and consolidating streaming chunks sharing `message.id`/`requestId`.
  * @param {string | any[]} [jsonlLinesOrContent]
  */
 export function stitchClaudeCodeDag(jsonlLinesOrContent = []) {
@@ -323,7 +354,7 @@ export function stitchClaudeCodeDag(jsonlLinesOrContent = []) {
   } else if (Array.isArray(jsonlLinesOrContent)) {
     for (const item of jsonlLinesOrContent) ingestDagStreamItem(acc, item);
   }
-  return finalizeDagStream(acc);
+  return finalizeDagStreamWithMeta(acc).dag;
 }
 
 function peekSessionWorkspacePath(fullPath) {
@@ -793,11 +824,9 @@ function isNodeResumeBoundary(node, role) {
   return /^SessionStart$/i.test(hookEv) && src === 'resume' && role !== 'assistant';
 }
 
-/** @param {any[]} usageTurns @param {any[]} steps @param {string | null} latestModel */
-function buildGenMetadataFromUsageTurns(usageTurns, steps, latestModel) {
-  if (usageTurns.length === 0) return null;
-  const last = usageTurns[usageTurns.length - 1];
-  const prev = usageTurns.length > 1 ? usageTurns[usageTurns.length - 2] : null;
+/** @param {any} last @param {any} prev @param {number} userTurnCount @param {string | null} latestModel @param {any[]} recentTurns */
+function assembleGenMetadata(last, prev, userTurnCount, latestModel, recentTurns) {
+  if (!last) return null;
   let prefixBustDetected = false;
   /** @type {number | null} */
   let prefixBustDeltaSec = null;
@@ -812,7 +841,6 @@ function buildGenMetadataFromUsageTurns(usageTurns, steps, latestModel) {
       }
     }
   }
-  const userTurnCount = steps.filter((s) => s.type === 'USER_INPUT').length || usageTurns.length;
   return {
     inputTokens: last.inputTokens,
     cacheReadTokens: last.cacheReadTokens,
@@ -823,9 +851,18 @@ function buildGenMetadataFromUsageTurns(usageTurns, steps, latestModel) {
     createdAt: last.createdAt || new Date().toISOString(),
     prefixBustDetected,
     prefixBustDeltaSec,
-    recentTurns: usageTurns.slice(-10),
+    recentTurns,
     prefixBustCause: null
   };
+}
+
+/** @param {any[]} usageTurns @param {any[]} steps @param {string | null} latestModel */
+function buildGenMetadataFromUsageTurns(usageTurns, steps, latestModel) {
+  if (usageTurns.length === 0) return null;
+  const last = usageTurns[usageTurns.length - 1];
+  const prev = usageTurns.length > 1 ? usageTurns[usageTurns.length - 2] : null;
+  const userTurnCount = steps.filter((s) => s.type === 'USER_INPUT').length || usageTurns.length;
+  return assembleGenMetadata(last, prev, userTurnCount, latestModel, usageTurns.slice(-10));
 }
 
 /** @param {any} node @param {string} role @param {string} content @param {boolean} isUser @param {boolean} isCompactionMarker @param {any} state */
@@ -990,7 +1027,7 @@ function parseSingleClaudeBranchStep(node, state, steps, usageTurns) {
 }
 
 /** @param {any} dag */
-function parseClaudeCodeFromDag(dag) {
+function parseClaudeCodeDagResult(dag) {
   /** @type {any[]} */
   const steps = [];
   /** @type {any[]} */
@@ -1026,15 +1063,22 @@ function parseClaudeCodeFromDag(dag) {
   }
 
   return {
-    steps,
-    claudeDag: dag,
-    rewindDetected: dag.rewindBranches.length > 0,
-    genMetadata: buildGenMetadataFromUsageTurns(usageTurns, steps, state.latestModel),
-    sessionTitle: state.sessionTitle,
-    workspacePath: state.workspacePath,
-    entrypoint: state.latestEntrypoint || dag.sessionEntrypoint || null,
-    toolsUsed: state.latestToolsUsed,
-    parseCoverage: dag.parseCoverage || null
+    parsed: {
+      steps,
+      claudeDag: dag,
+      rewindDetected: dag.rewindBranches.length > 0,
+      genMetadata: buildGenMetadataFromUsageTurns(usageTurns, steps, state.latestModel),
+      sessionTitle: state.sessionTitle,
+      workspacePath: state.workspacePath,
+      entrypoint: state.latestEntrypoint || dag.sessionEntrypoint || null,
+      toolsUsed: state.latestToolsUsed,
+      parseCoverage: dag.parseCoverage || null
+    },
+    state,
+    lastUsageTurn: usageTurns.length > 0 ? usageTurns[usageTurns.length - 1] : null,
+    usageTurnCount: usageTurns.length,
+    userStepCount: steps.filter((s) => s.type === 'USER_INPUT').length,
+    hasExplicitCacheCreation
   };
 }
 
@@ -1043,7 +1087,7 @@ function parseClaudeCodeFromDag(dag) {
  * @param {string | any[]} [rawContent]
  */
 export function parseClaudeCodeJsonl(rawContent = '') {
-  return parseClaudeCodeFromDag(stitchClaudeCodeDag(rawContent));
+  return parseClaudeCodeDagResult(stitchClaudeCodeDag(rawContent)).parsed;
 }
 
 function computeFilePrefixSha256(filePath, size) {
@@ -1144,7 +1188,7 @@ function processCarryNewlines(carry, onLine) {
 function forEachJsonlLineFromFd(filePath, startOffset, endOffset, onLine, dropFirstPartial = false) {
   const start = Math.max(0, Number(startOffset || 0));
   const end = Math.max(start, Number(endOffset || 0));
-  if (end <= start) return { droppedPartialBytes: 0 };
+  if (end <= start) return { droppedPartialBytes: 0, endedWithNewline: true };
   const fd = fs.openSync(filePath, 'r');
   const buf = Buffer.allocUnsafe(Math.min(64 * 1024, end - start));
   const decoder = new StringDecoder('utf8');
@@ -1174,10 +1218,11 @@ function forEachJsonlLineFromFd(filePath, startOffset, endOffset, onLine, dropFi
   } finally {
     fs.closeSync(fd);
   }
+  const endedWithNewline = carry.length === 0;
   if (carry.trim().length > 0 && !dropping) {
     onLine(carry.endsWith('\r') ? carry.slice(0, -1) : carry);
   }
-  return { droppedPartialBytes };
+  return { droppedPartialBytes, endedWithNewline };
 }
 
 /** @param {any} fields */
@@ -1202,6 +1247,15 @@ function makeIncrementalTranscriptResult(fields) {
   };
 }
 
+/** @param {string} filePath @param {any} cachedData @param {number} statSize @param {string} currentPrefixSha256 */
+function hasMatchingPrefix(filePath, cachedData, statSize, currentPrefixSha256) {
+  if (cachedData.lastByteOffset > statSize) return false;
+  if (cachedData.lastByteOffset >= PREFIX_HASH_BYTES || statSize <= cachedData.lastByteOffset) {
+    return cachedData.prefixSha256 === currentPrefixSha256;
+  }
+  return cachedData.prefixSha256 === computeFilePrefixSha256(filePath, cachedData.lastByteOffset);
+}
+
 /** @param {string} cacheFile @param {string} filePath @param {number} statSize @param {string} currentPrefixSha256 @param {number} requestedTailBytes */
 function loadIncrementalCacheEntry(cacheFile, filePath, statSize, currentPrefixSha256, requestedTailBytes) {
   /** @type {any} */
@@ -1219,7 +1273,7 @@ function loadIncrementalCacheEntry(cacheFile, filePath, statSize, currentPrefixS
     fs.existsSync(cacheFile);
 
   if (memValid) {
-    if (memCached.lastByteOffset <= statSize && memCached.prefixSha256 === currentPrefixSha256) {
+    if (hasMatchingPrefix(filePath, memCached, statSize, currentPrefixSha256)) {
       return { cached: memCached, cacheHit: true, rewindDetected: false };
     }
     return { cached, cacheHit: false, rewindDetected: true };
@@ -1235,7 +1289,7 @@ function loadIncrementalCacheEntry(cacheFile, filePath, statSize, currentPrefixS
       typeof cachedData.tailBytes === 'number' &&
       cachedData.tailBytes === requestedTailBytes
     ) {
-      if (cachedData.lastByteOffset <= statSize && cachedData.prefixSha256 === currentPrefixSha256) {
+      if (hasMatchingPrefix(filePath, cachedData, statSize, currentPrefixSha256)) {
         incrementalMemCache.set(cacheFile, cachedData);
         cached = cachedData;
         cacheHit = true;
@@ -1261,6 +1315,186 @@ function persistIncrementalCacheEntry(cacheFile, payload, isReadOnly, errTag) {
   }
 }
 
+/** @param {any} obj @param {any} inc @param {string | null} expectedParent @param {number} nextRawIndex @param {Set<string>} seenUuidSet @param {Set<string>} prevSeenMsgKeySet */
+function validateLinearEntry(obj, inc, expectedParent, nextRawIndex, seenUuidSet, prevSeenMsgKeySet) {
+  if (obj.leafUuid || (obj.entrypoint && !inc.parserState.latestEntrypoint)) return null;
+  if (obj.type === 'tools-used' && Array.isArray(obj.tools)) return null;
+  if (
+    !inc.hasExplicitCacheCreation &&
+    (inferEntryCacheCreateTokens(obj) > 0 || Number(obj.cacheCreationInputTokens || 0) > 0)
+  ) {
+    return null;
+  }
+  const uuid = obj.uuid || obj.id || `step-${nextRawIndex}`;
+  if (seenUuidSet.has(uuid)) return null;
+  const parentUuid = obj.parentUuid !== undefined ? obj.parentUuid : expectedParent;
+  if (parentUuid !== expectedParent) return null;
+  const msgKeys = extractMessageRequestKeys(obj);
+  if (msgKeys.some((k) => prevSeenMsgKeySet.has(k))) return null;
+  return { uuid, parentUuid, msgKeys };
+}
+
+/** @param {string} newContent @param {any} inc @param {Set<string>} seenUuidSet @param {Set<string>} prevSeenMsgKeySet */
+function collectLinearAppendNodes(newContent, inc, seenUuidSet, prevSeenMsgKeySet) {
+  const covTracker = createParseCoverageTracker({
+    client: 'claude-code',
+    knownTypes: CLAUDE_KNOWN_TYPES,
+    knownFields: CLAUDE_KNOWN_FIELDS
+  });
+  const metaAcc = {
+    restorePoints: /** @type {any[]} */ ([]),
+    compactRawIndices: /** @type {number[]} */ ([]),
+    toolsUsed: []
+  };
+  const sliceNodes = [];
+  const newMsgKeys = [];
+  let expectedParent = inc.tipUuid;
+  let nextRawIndex = Number(inc.rawEntryCount || 0);
+
+  for (const rawLine of newContent.split(/\r?\n/)) {
+    if (!rawLine.trim()) continue;
+    const obj = parseJsonlItemForCov(rawLine, covTracker);
+    if (!obj) continue;
+    const valid = validateLinearEntry(obj, inc, expectedParent, nextRawIndex, seenUuidSet, prevSeenMsgKeySet);
+    if (!valid) return null;
+    recordDagGraphMetadata(obj, nextRawIndex, metaAcc);
+    sliceNodes.push({ ...obj, uuid: valid.uuid, parentUuid: valid.parentUuid, rawIndex: nextRawIndex });
+    expectedParent = valid.uuid;
+    seenUuidSet.add(valid.uuid);
+    for (const k of valid.msgKeys) newMsgKeys.push(k);
+    nextRawIndex += 1;
+  }
+  return {
+    sliceNodes,
+    newRestorePoints: metaAcc.restorePoints,
+    newCompactIndices: metaAcc.compactRawIndices,
+    newMsgKeys,
+    expectedParent,
+    nextRawIndex,
+    sliceCoverage: finalizeParseCoverage(covTracker)
+  };
+}
+
+/** @param {any} cached */
+function isEligibleForIncrementalAppend(cached) {
+  const inc = cached.incrementalState;
+  return Boolean(
+    inc &&
+    !cached.truncated &&
+    !inc.hasExplicitLeafUuid &&
+    inc.tipUuid &&
+    inc.tipUuid === inc.lastEntryUuid &&
+    inc.endedWithNewline &&
+    Array.isArray(cached.steps) &&
+    cached.steps.length > 0
+  );
+}
+
+/** @param {string} cacheFile @param {any} fields @param {number} tailBytes @param {any} incrementalState @param {number} mtimeMs @param {boolean} isReadOnly @param {string} errTag */
+function commitIncrementalResult(cacheFile, fields, tailBytes, incrementalState, mtimeMs, isReadOnly, errTag) {
+  persistIncrementalCacheEntry(
+    cacheFile,
+    { ...makeIncrementalTranscriptResult(fields), tailBytes, incrementalState, mtimeMs },
+    isReadOnly,
+    errTag
+  );
+  return makeIncrementalTranscriptResult(fields);
+}
+
+/** @param {any} cached @param {any} collected @param {any[]} consolidatedSlice @param {number} baseIdx */
+function buildAppendedDagAndCoverage(cached, collected, consolidatedSlice, baseIdx) {
+  const parseCoverage = {
+    client: 'claude-code',
+    clientVersion: cached.parseCoverage?.clientVersion || collected.sliceCoverage?.clientVersion || null,
+    ...mergeParseCoverage([cached.parseCoverage, collected.sliceCoverage].filter(Boolean))
+  };
+  const prevDag = cached.claudeDag || {};
+  return {
+    parseCoverage,
+    prevDag,
+    claudeDag: {
+      ...prevDag,
+      leafUuid: collected.expectedParent,
+      activeBranchSteps: [
+        ...(prevDag.activeBranchSteps || []),
+        ...consolidatedSlice.map((n, i) => ({ ...n, stepIndex: baseIdx + i }))
+      ],
+      restorePoints: [...(prevDag.restorePoints || []), ...collected.newRestorePoints],
+      compactRawIndices: [...(prevDag.compactRawIndices || []), ...collected.newCompactIndices],
+      parseCoverage
+    }
+  };
+}
+
+/** @param {any} params */
+function assembleAppendedState({
+  cached,
+  collected,
+  consolidatedSlice,
+  appendedSteps,
+  newUsageTurns,
+  state,
+  inc,
+  seenUuidSet,
+  prevSeenMsgKeySet,
+  filePath,
+  byteSize,
+  prefixSha,
+  rewindDetected
+}) {
+  const baseIdx = cached.steps.length;
+  const shiftedSteps = appendedSteps.map((s) => ({ ...s, stepIndex: baseIdx + Number(s.stepIndex || 0) }));
+  const shiftedTurns = newUsageTurns.map((t) => ({ ...t, stepIndex: baseIdx + Number(t.stepIndex || 0) }));
+  const nextUserStepCount = Number(inc.userStepCount || 0) + shiftedSteps.filter((s) => s.type === 'USER_INPUT').length;
+  const nextUsageTurnCount = Number(inc.usageTurnCount || 0) + shiftedTurns.length;
+  const recentTurns = [...(cached.genMetadata?.recentTurns || []), ...shiftedTurns].slice(-10);
+  const lastTurn = shiftedTurns[shiftedTurns.length - 1] || inc.lastUsageTurn || null;
+  const { parseCoverage, prevDag, claudeDag } = buildAppendedDagAndCoverage(
+    cached,
+    collected,
+    consolidatedSlice,
+    baseIdx
+  );
+  const fields = {
+    steps: [...cached.steps, ...shiftedSteps],
+    filePath,
+    lastByteOffset: byteSize,
+    prefixSha256: prefixSha,
+    rewindDetected: Boolean(rewindDetected || prevDag.rewindBranches?.length),
+    truncated: false,
+    truncatedBytes: 0,
+    claudeDag,
+    genMetadata: assembleGenMetadata(
+      lastTurn,
+      recentTurns[recentTurns.length - 2] || null,
+      nextUserStepCount || nextUsageTurnCount,
+      state.latestModel,
+      recentTurns
+    ),
+    sessionTitle: state.sessionTitle || cached.sessionTitle || '',
+    workspacePath: state.workspacePath || cached.workspacePath || '',
+    entrypoint: state.latestEntrypoint || cached.entrypoint || null,
+    toolsUsed: cached.toolsUsed,
+    parseCoverage
+  };
+  const incrementalState = {
+    tipUuid: collected.expectedParent,
+    lastEntryUuid: collected.expectedParent,
+    hasExplicitLeafUuid: false,
+    rawEntryCount: collected.nextRawIndex,
+    endedWithNewline: true,
+    hasExplicitCacheCreation: Boolean(inc.hasExplicitCacheCreation),
+    inferredSystemPromptTokens: inc.inferredSystemPromptTokens || 0,
+    seenUuids: Array.from(seenUuidSet),
+    seenMessageKeys: [...prevSeenMsgKeySet, ...collected.newMsgKeys],
+    parserState: state,
+    lastUsageTurn: lastTurn,
+    usageTurnCount: nextUsageTurnCount,
+    userStepCount: nextUserStepCount
+  };
+  return { fields, incrementalState };
+}
+
 /** @param {any} ctx */
 function tryAppendIncrementalSlice({
   filePath,
@@ -1271,58 +1505,50 @@ function tryAppendIncrementalSlice({
   cacheFile,
   isReadOnly
 }) {
+  if (!isEligibleForIncrementalAppend(cached)) return null;
+  const inc = cached.incrementalState;
   const rawNewContent = readSliceUtf8FromFd(filePath, cached.lastByteOffset, stat.size);
   const lastNewlineIdx = rawNewContent.lastIndexOf('\n');
-  const newContent = lastNewlineIdx === -1 ? '' : rawNewContent.slice(0, lastNewlineIdx + 1);
-  const nextByteOffset =
-    newContent.length > 0 ? cached.lastByteOffset + Buffer.byteLength(newContent, 'utf8') : cached.lastByteOffset;
-  if (!newContent) {
-    return makeIncrementalTranscriptResult({
-      ...cached,
-      filePath,
-      lastByteOffset: cached.lastByteOffset,
-      prefixSha256: currentPrefixSha256,
-      rewindDetected: false
-    });
-  }
-  if (/"leafUuid"/.test(newContent)) return null;
+  if (lastNewlineIdx === -1 || lastNewlineIdx !== rawNewContent.length - 1) return null;
 
-  const parsedAppend = parseClaudeCodeJsonl(newContent);
-  const baseIdx = Array.isArray(cached.steps) ? cached.steps.length : 0;
-  const appendedSteps = parsedAppend.steps.map((s, idx) => ({ ...s, stepIndex: baseIdx + idx }));
-  let mergedGenMetadata = cached.genMetadata || null;
-  if (parsedAppend.genMetadata) {
-    const prevTurns = Array.isArray(mergedGenMetadata?.recentTurns) ? mergedGenMetadata.recentTurns : [];
-    const newTurns = (parsedAppend.genMetadata.recentTurns || []).map((/** @type {any} */ t) => ({
-      ...t,
-      stepIndex: baseIdx + Number(t.stepIndex || 0)
-    }));
-    mergedGenMetadata = {
-      ...parsedAppend.genMetadata,
-      turnCount: Number(mergedGenMetadata?.turnCount || 0) + Number(parsedAppend.genMetadata.turnCount || 0),
-      recentTurns: [...prevTurns, ...newTurns].slice(-10)
-    };
-  }
-  const fields = {
-    steps: [...(cached.steps || []), ...appendedSteps],
+  const seenUuidSet = new Set(inc.seenUuids || []);
+  const prevSeenMsgKeySet = new Set(inc.seenMessageKeys || []);
+  const collected = collectLinearAppendNodes(rawNewContent, inc, seenUuidSet, prevSeenMsgKeySet);
+  if (!collected) return null;
+
+  const consolidatedSlice = consolidateStreamingAssistantChunks(collected.sliceNodes);
+  const state = { ...inc.parserState, latestToolsUsed: [...(inc.parserState.latestToolsUsed || [])] };
+  /** @type {any[]} */
+  const appendedSteps = [];
+  /** @type {any[]} */
+  const newUsageTurns = [];
+  for (const node of consolidatedSlice) parseSingleClaudeBranchStep(node, state, appendedSteps, newUsageTurns);
+  if (!inc.hasExplicitCacheCreation && appendedSteps.some((st) => Number(st.cacheCreationTokens || 0) > 0)) return null;
+
+  const assembled = assembleAppendedState({
+    cached,
+    collected,
+    consolidatedSlice,
+    appendedSteps,
+    newUsageTurns,
+    state,
+    inc,
+    seenUuidSet,
+    prevSeenMsgKeySet,
     filePath,
-    lastByteOffset: nextByteOffset,
-    prefixSha256: currentPrefixSha256,
-    rewindDetected,
-    claudeDag: cached.claudeDag || null,
-    genMetadata: mergedGenMetadata,
-    sessionTitle: cached.sessionTitle || parsedAppend.sessionTitle || '',
-    workspacePath: cached.workspacePath || parsedAppend.workspacePath || '',
-    entrypoint: cached.entrypoint || parsedAppend.entrypoint || null,
-    toolsUsed:
-      Array.isArray(parsedAppend.toolsUsed) && parsedAppend.toolsUsed.length > 0
-        ? parsedAppend.toolsUsed
-        : cached.toolsUsed,
-    parseCoverage: mergeParseCoverage([cached.parseCoverage, parsedAppend.parseCoverage].filter(Boolean))
-  };
-  const updatedCachePayload = { ...makeIncrementalTranscriptResult(fields), tailBytes: 0, mtimeMs: stat.mtimeMs };
-  persistIncrementalCacheEntry(cacheFile, updatedCachePayload, isReadOnly, 'jsonl-parser:writeAppendedCache');
-  return makeIncrementalTranscriptResult(fields);
+    byteSize: stat.size,
+    prefixSha: currentPrefixSha256,
+    rewindDetected
+  });
+  return commitIncrementalResult(
+    cacheFile,
+    assembled.fields,
+    0,
+    assembled.incrementalState,
+    stat.mtimeMs,
+    isReadOnly,
+    'jsonl-parser:writeAppendedCache'
+  );
 }
 
 /** @param {any} rawTail */
@@ -1333,7 +1559,7 @@ function resolveTailBytes(rawTail) {
 }
 
 /** @param {string} filePath @param {fs.Stats} stat @param {any} actualOpts @param {string} currentPrefixSha256 @param {boolean} rewindDetected @param {string} cacheFile @param {boolean} isReadOnly */
-function parseFullClaudeTailContent(
+function parseFullClaudeContent(
   filePath,
   stat,
   actualOpts,
@@ -1353,46 +1579,61 @@ function parseFullClaudeTailContent(
     (line) => ingestDagStreamItem(acc, line),
     tailStart > 0
   );
-  const parsedClaude = parseClaudeCodeFromDag(finalizeDagStream(acc));
+  const { dag, meta } = finalizeDagStreamWithMeta(acc);
+  const { parsed, state, lastUsageTurn, usageTurnCount, userStepCount, hasExplicitCacheCreation } =
+    parseClaudeCodeDagResult(dag);
+
   if (tailStart > 0) {
     try {
       const headMeta = parseClaudeCodeJsonl(readSliceUtf8FromFd(filePath, 0, Math.min(16_384, tailStart)));
-      parsedClaude.workspacePath ||= headMeta.workspacePath;
-      parsedClaude.entrypoint ||= headMeta.entrypoint;
-      parsedClaude.sessionTitle ||= headMeta.sessionTitle;
+      parsed.workspacePath ||= headMeta.workspacePath;
+      parsed.entrypoint ||= headMeta.entrypoint;
+      parsed.sessionTitle ||= headMeta.sessionTitle;
     } catch (err) {
       noteSuppressed('jsonl-parser:peekHeadMeta', err);
     }
   }
   const truncated = tailStart > 0;
   const fields = {
-    steps: parsedClaude.steps,
+    ...parsed,
     filePath,
     lastByteOffset: stat.size,
     prefixSha256: currentPrefixSha256,
-    rewindDetected: rewindDetected || Boolean(parsedClaude.rewindDetected),
+    rewindDetected: rewindDetected || Boolean(parsed.rewindDetected),
     truncated,
-    truncatedBytes: truncated ? tailStart + streamRes.droppedPartialBytes : 0,
-    claudeDag: parsedClaude.claudeDag,
-    genMetadata: parsedClaude.genMetadata,
-    sessionTitle: parsedClaude.sessionTitle,
-    workspacePath: parsedClaude.workspacePath,
-    entrypoint: parsedClaude.entrypoint,
-    toolsUsed: parsedClaude.toolsUsed,
-    parseCoverage: parsedClaude.parseCoverage
+    truncatedBytes: truncated ? tailStart + streamRes.droppedPartialBytes : 0
   };
-  persistIncrementalCacheEntry(
+  const incrementalState = truncated
+    ? null
+    : {
+        tipUuid: dag.leafUuid,
+        lastEntryUuid: meta.lastEntryUuid,
+        hasExplicitLeafUuid: meta.hasExplicitLeafUuid,
+        rawEntryCount: meta.rawEntryCount,
+        endedWithNewline: streamRes.endedWithNewline,
+        hasExplicitCacheCreation,
+        inferredSystemPromptTokens: dag.inferredSystemPromptTokens,
+        seenUuids: meta.seenUuids,
+        seenMessageKeys: meta.seenMessageKeys,
+        parserState: state,
+        lastUsageTurn,
+        usageTurnCount,
+        userStepCount
+      };
+  return commitIncrementalResult(
     cacheFile,
-    { ...makeIncrementalTranscriptResult(fields), tailBytes: requestedTailBytes, mtimeMs: stat.mtimeMs },
+    fields,
+    requestedTailBytes,
+    incrementalState,
+    stat.mtimeMs,
     isReadOnly,
     'jsonl-parser:writeFullCache'
   );
-  return makeIncrementalTranscriptResult(fields);
 }
 
 /**
  * Incrementally parses a Claude Code JSONL transcript using byte offsets,
- * a 4 KB prefix SHA-256 guard (`schemaRev: 4`), bounded-chunk full streaming, and opt-in tail seek.
+ * tip UUID + message/request dedupe, 4 KB prefix SHA-256 guard (`schemaRev: 5`), and bounded-chunk streaming.
  * @param {string} transcriptPathOrDir
  * @param {any} [cacheDir]
  * @param {any} [options]
@@ -1424,15 +1665,10 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
       filePath,
       lastByteOffset: stat.size,
       prefixSha256: currentPrefixSha256,
-      rewindDetected: false
+      rewindDetected: Boolean(cached.claudeDag?.rewindBranches?.length)
     });
   }
-  if (
-    cacheHit &&
-    cached.lastByteOffset < stat.size &&
-    !cached.truncated &&
-    !(requestedTailBytes > 0 && stat.size > requestedTailBytes)
-  ) {
+  if (cacheHit && cached.lastByteOffset < stat.size && !(requestedTailBytes > 0 && stat.size > requestedTailBytes)) {
     const appendedRes = tryAppendIncrementalSlice({
       filePath,
       stat,
@@ -1445,15 +1681,7 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
     if (appendedRes) return appendedRes;
   }
 
-  return parseFullClaudeTailContent(
-    filePath,
-    stat,
-    actualOpts,
-    currentPrefixSha256,
-    rewindDetected,
-    cacheFile,
-    isReadOnly
-  );
+  return parseFullClaudeContent(filePath, stat, actualOpts, currentPrefixSha256, rewindDetected, cacheFile, isReadOnly);
 }
 
 /** @param {any} parsed */

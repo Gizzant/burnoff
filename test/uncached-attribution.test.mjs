@@ -87,7 +87,7 @@ test('parseClaudeCodeJsonl preserves compaction markers, sidechain, shapeHash, t
   ].join('\n');
 
   const parsed = parseClaudeCodeJsonl(lines);
-  assert.equal(SCHEMA_REV, 4);
+  assert.equal(SCHEMA_REV, 5);
   assert.ok(ATTRIBUTION_SCHEMA_REV >= 1);
   assert.equal(parsed.entrypoint, 'cli');
   assert.deepEqual(parsed.toolsUsed, ['Bash', 'Read']);
