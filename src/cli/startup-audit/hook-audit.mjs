@@ -356,21 +356,27 @@ function appendPromptCache1hOpportunities(isApiOrCloudAuth, ttlInfo, telemetry, 
         `${idleGapsOver5m} idle gap(s) >5m and ~${maxPrefix.toLocaleString('en-US')} max cached prefix tokens, ` +
         'while promptCacheTtl is not set to "1h".',
       remediation:
-        'Set "promptCacheTtl": "1h" in settings.json (or ENABLE_PROMPT_CACHING_1H=1) to keep prefixes warm across 5m-60m pauses.'
+        'Set "promptCacheTtl": "1h" in settings.json (or ENABLE_PROMPT_CACHING_1H=1) only if sessions regularly pause 5m-60m (1h cache writes are billed at a higher rate than 5m writes).'
     });
   }
   // Subagents sit in the "everything else" bucket: main-conversation controls do not reach them.
-  if (Number(telemetry?.subagentSpawns7d || 0) >= 3 && ttlInfo.effectiveSubagentTtl !== '1h' && !ttlInfo.subEnvTtl) {
+  // Only recommend 1h when >5m idle gaps were actually observed, because 1h cache writes cost more than 5m writes.
+  if (
+    idleGapsOver5m > 0 &&
+    Number(telemetry?.subagentSpawns7d || 0) >= 3 &&
+    ttlInfo.effectiveSubagentTtl !== '1h' &&
+    !ttlInfo.subEnvTtl
+  ) {
     lints.push({
       ruleId: 'BO-CFG-23',
       severity: 'info',
       harness: 'claude-code',
       file: ttlSource,
       message:
-        `Subagent 1h Cache TTL Opportunity (BO-CFG-23): ${telemetry.subagentSpawns7d} subagent spawns in 7d ` +
-        'without "subagentPromptCacheTtl": "1h".',
+        `Subagent 1h Cache TTL Opportunity (BO-CFG-23): ${telemetry.subagentSpawns7d} subagent spawns and ` +
+        `${idleGapsOver5m} idle gap(s) >5m in 7d without "subagentPromptCacheTtl": "1h".`,
       remediation:
-        'Set "subagentPromptCacheTtl": "1h" in settings.json if long-lived subagents experience >5m idle pauses.'
+        'Set "subagentPromptCacheTtl": "1h" in settings.json only if long-lived subagents actually experience >5m idle pauses (1h cache writes cost more than 5m writes).'
     });
   }
 }

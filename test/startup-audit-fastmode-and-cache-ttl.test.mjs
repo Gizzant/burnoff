@@ -106,6 +106,8 @@ test('BO-CFG-09 flags retired claude-sonnet-4-5 and deprecated claude-opus-4-5 p
 // ============================================================================
 
 import { auditPromptCachingEnvAndTtl } from '../src/cli/startup-audit/hook-audit.mjs';
+import { formatClaudeStartupAuditReport } from '../src/cli/startup-audit/formatter.mjs';
+import { runClaudeStartupAudit } from '../src/cli/startup-audit.mjs';
 
 const TEL = { idleGapsOver5m7d: 4, maxCachedPrefixTokens: 40_000, subagentSpawns7d: 5 };
 const audit = ({ settings = {}, env = {} } = {}) =>
@@ -160,4 +162,42 @@ test('BO-CFG-23 warns when a bucket env var of 5m silently overrides a 1h settin
 test('BO-CFG-23: promptCacheTtl=5m outranks ENABLE_PROMPT_CACHING_1H for the main bucket', () => {
   const res = audit({ settings: { promptCacheTtl: '5m' }, env: { ENABLE_PROMPT_CACHING_1H: '1' } });
   assert.ok(messages(res).some((m) => /^1h Prompt-Cache TTL Opportunity/.test(m)));
+});
+
+test('BO-CFG-23 suppresses subagent 1h TTL advice when no >5m idle gaps were observed', () => {
+  const res = auditPromptCachingEnvAndTtl({
+    settingsLayers: layers({}),
+    env: { ANTHROPIC_API_KEY: 'test-key' },
+    telemetry: { idleGapsOver5m7d: 0, maxCachedPrefixTokens: 40_000, subagentSpawns7d: 8 }
+  });
+  assert.ok(!messages(res).some((m) => /^Subagent 1h Cache TTL Opportunity/.test(m)));
+});
+
+test('Startup audit formatter deduplicates BO-CFG-10 and counts excess rules bloat in reclaimable tokens', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-polish-'));
+  try {
+    const note = 'Idle Compaction ROI Risk (v2.1.290+ & #99624): test note';
+    const rendered = formatClaudeStartupAuditReport({
+      ok: true,
+      summary: { issueCount: 1, estimatedTurn0ReclaimableTokens: 0, estimatedWeeklySavingsUsd: 0 },
+      claudeCode: {
+        checks: {
+          mcpStartupTax: { summaryLine: 'MCP startup tax: 0 tok/turn' },
+          chromeDefaultEnabled: { status: 'pass' },
+          artifactTool: { status: 'pass', entrypoint: 'cli' },
+          bundledSkillsAndWorkflows: { status: 'pass' },
+          idleCompactionRoi: { status: 'warn', coachingNote: note }
+        }
+      },
+      lints: [{ ruleId: 'BO-CFG-10', severity: 'warn', message: note }]
+    });
+    assert.equal(rendered.split(note).length - 1, 1);
+
+    const bloatedRules = '# Rules\n' + '- Always follow strict convention item.\n'.repeat(1200);
+    fs.writeFileSync(path.join(tmp, 'AGENTS.md'), bloatedRules, 'utf8');
+    const rep = runClaudeStartupAudit({ cwd: tmp, homeDir: tmp, repoOnly: true });
+    assert.ok(rep.summary.estimatedTurn0ReclaimableTokens > 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

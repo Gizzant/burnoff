@@ -5,6 +5,10 @@
 
 import path from 'node:path';
 
+function hasMatchingIdleCompactionLint(lints, note) {
+  return Array.isArray(lints) && lints.some((l) => l?.ruleId === 'BO-CFG-10' && l?.message === note);
+}
+
 /**
  * Formats `runClaudeStartupAudit()` for terminal output with zero em dashes.
  */
@@ -60,7 +64,11 @@ export function formatClaudeStartupAuditReport(report) {
         `  - [warn] Subagent mcp_instructions_delta tax (#104791): ~${c.subagentMcpInstructionsTax.perSubagentTokensEst.toLocaleString('en-US')} tok/subagent across ${c.subagentMcpInstructionsTax.subagentCount} subagents (${c.subagentMcpInstructionsTax.connectedServerCount} servers)`
       );
     }
-    if (c.idleCompactionRoi?.status === 'warn' && c.idleCompactionRoi.coachingNote) {
+    if (
+      c.idleCompactionRoi?.status === 'warn' &&
+      c.idleCompactionRoi.coachingNote &&
+      !hasMatchingIdleCompactionLint(report.lints, c.idleCompactionRoi.coachingNote)
+    ) {
       lines.push(`  - [warn] ${c.idleCompactionRoi.coachingNote}`);
     } else if (c.idleCompactionRoi?.coachingMode === 'surgical_idle_disabled_overflow_protected') {
       lines.push(`  - [pass] ${c.idleCompactionRoi.coachingNote}`);

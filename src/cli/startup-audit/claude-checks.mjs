@@ -509,6 +509,10 @@ export function summarizeClaudeStartupIssues({
   }
   if (rulesBucket.status === 'warn' || rulesBucket.status === 'caution') {
     issueCount += 1;
+    estimatedTurn0ReclaimableTokens += Math.max(
+      0,
+      Number(rulesBucket.totalTokensEst || 0) - RULES_THRESHOLDS.tokenWarning
+    );
   }
   for (const l of lints) {
     if (l.severity === 'info') continue;

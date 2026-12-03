@@ -487,6 +487,10 @@ export function buildAntigravityStartupAuditResult({
   }
   if (rulesBucket.status === 'warn' || rulesBucket.status === 'caution') {
     issueCount += 1;
+    estimatedTurn0ReclaimableTokens += Math.max(
+      0,
+      Number(rulesBucket.totalTokensEst || 0) - RULES_THRESHOLDS.tokenWarning
+    );
   }
 
   return {
