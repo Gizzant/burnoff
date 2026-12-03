@@ -18,7 +18,28 @@ burnoff evidence export --days 30 --out burnoff-evidence.json
 | Cache forensics (`uncached-attribution`) | Verified per session | `0` tok error | `0%`–`0%` | 6 buckets sum strictly to provider uncached tokens |
 | Startup-config lint (`BO-CFG-*`, `BO-MCP-*`) | `n = 0` (collecting partner corpus) | Pending | Pending | Zero speculative global findings (`BUG-14`) |
 
-> **Corpus Status:** Real-session partner collection is open via [`docs/DESIGN_PARTNER_INTAKE.md`](DESIGN_PARTNER_INTAKE.md). Submit anonymized counts (zero paths, commands, or prompts) with `burnoff evidence export`.
+> **Corpus Status:** Real-session partner collection is open via [`docs/DESIGN_PARTNER_INTAKE.md`](DESIGN_PARTNER_INTAKE.md). Submit anonymized counts (zero paths, commands, or prompts) with `burnoff evidence export` or `burnoff replay --corpus-export <external-dir>`.
+
+### Net Billed-Token Savings Methodology (Milestone 2)
+
+Each session evaluated by [`burnoff replay`](../src/cli/replay.mjs) computes net billed-token savings (`netTokensSaved`) rather than gross trigger counts, subtracting both hook-injected hint tokens and any extra turn round-trips caused by clamping or `ask` prompts:
+
+```text
+grossAvoidedTokens    = readClampTokens + postToolCompressionTokens + loopBreakTokens
+extraRoundTripTokens  = inducedExtraRoundTrips * avgTurnFreshAndOut + askPenaltyTokens
+                        (avgTurnFreshAndOut = round((freshInputTokens + outputTokens) / roundTrips), default 1500)
+penaltyTokens         = advisoryInjectionTokens + extraRoundTripTokens
+netTokensSaved        = grossAvoidedTokens - penaltyTokens
+netRoiPctOfBilled     = (netTokensSaved / totalBilledTokens) * 100
+```
+
+- **Prompt-cache & write accounting:** `totalBilledTokens` sums provider-reported `freshInputTokens + cacheCreationTokens (5m + 1h) + cacheReadTokens + outputTokens` from the recorded session steps; USD estimates are reported at both uncached input rates and `0.27x` cache-amortized input weight so cache-warm turns are never overstated.
+- **Reproducible offline aggregation:** Combine exported partner bundles (`burnoff-corpus-metrics/v2`, per-session `.metrics.json`, and `burnoff-evidence/v1`) offline with fail-closed sanitization (rejects raw `filePath`, `command`, `prompt`, filesystem paths, secret tokens, or non-finite values):
+
+```bash
+node scripts/aggregate-corpus.mjs <exported-bundles-dir> --markdown
+node scripts/aggregate-corpus.mjs <exported-bundles-dir> --json
+```
 
 ## 2. Hook Latency (`scripts/bench-hooks.mjs`)
 
