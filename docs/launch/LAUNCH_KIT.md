@@ -1,8 +1,8 @@
-# Burnoff `v2.3.0` Launch Kit (Drafts — Not Yet Posted)
+# Burnoff `v2.4.0` Launch Kit (Drafts — Not Yet Posted)
 
-> **HOLD POSTING** until real-session replay corpus numbers (`n >= 1`) are populated in [`docs/BENCHMARKS.md`](../BENCHMARKS.md).
+> `burnoff@2.4.0` is published on npm with the initial single-dev `n = 22` replay baseline in [`docs/BENCHMARKS.md`](../BENCHMARKS.md).
 >
-> All items below are pre-staged drafts for user review and manual publishing after real-session evidence lands and `npm publish` / `git push` completes.
+> All items below remain staged drafts for user review and manual publishing; Milestone 2 multi-user real-session proof is tracked in [`ROADMAP.md`](../../ROADMAP.md).
 
 ---
 
@@ -19,7 +19,7 @@ Most tools in this space sit behind a proxy or only count spend after the fact. 
 1. **Preview in 3s without installing anything:** `npx burnoff` scans local session transcripts strictly read-only and prints token waste and prompt-cache invalidation causes over the last 7 days, or `burnoff replay <transcript>` tests rules offline on existing logs.
 2. **Loop & thrash breakers + bounded `Read` clamps (`DET-04/06/09/10/20`):** Stops 3x identical failing retries (`DET-04`), edit-thrash cycles (`DET-09`), clamps oversized file reads to `<=250 lines / 16 KB` via `updatedInput`, and offloads verbose test output into local SQLite FTS5.
 3. **Sub-15 ms warm local IPC daemon:** `SessionStart` spawns a workspace-scoped local pipe/socket daemon (`p50 ~8.87 ms` RPC on Windows 11) with a 15-minute idle timeout, falling back to cold hooks cleanly.
-4. **Honest measurement & accident backstop:** Leads with tokens everywhere (with dated estimates and OpenTelemetry `gen_ai.cost` support when present) and auto-defers its accident backstop (`DET-01`/`DET-02`) whenever `dcg` or `cc-safety-net` is already installed.
+4. **Honest measurement & accident backstop:** Leads with tokens everywhere (with dated estimates and OpenTelemetry `gen_ai.cost` support when present) and keeps its optional accident backstop (`DET-01`/`DET-02`) off by default (`guards.safety: "off"`, opt-in via `burnoff init --safety` or `guards.safety: "on"`) so dedicated tools like `dcg` or `cc-safety-net` stay in charge.
 
 Repo: https://github.com/Gizzant/burnoff. Happy to answer questions about Claude Code hook contracts, prompt-cache math, or cross-OS named pipes in zero-dep Node!
 
@@ -28,7 +28,7 @@ Repo: https://github.com/Gizzant/burnoff. Happy to answer questions about Claude
 ## 2. `r/ClaudeCode` Post Draft
 
 **Title:**
-`Burnoff (v2.3.0): 0-dep local tool that breaks 3x retry loops, clamps giant Read calls, and explains prompt-cache misses`
+`Burnoff (v2.4.0): 0-dep local tool that breaks 3x retry loops, clamps giant Read calls, and explains prompt-cache misses`
 
 **Body:**
 Burnoff stops coding agents from wasting tokens: it breaks retry and edit-thrash loops, clamps oversized file reads, and shows what invalidated your prompt cache—all locally with `0` runtime npm deps and `0` telemetry.
@@ -44,7 +44,7 @@ npx burnoff init
 ```
 
 - Keeps `git status` completely clean (`.claude/settings.local.json` excluded via `.git/info/exclude`)
-- Auto-defers accidental-destruction/secret patterns (`DET-01`/`DET-02`) when `dcg` or `cc-safety-net` is installed, and warns via `BO-CFG-28` if OS sandboxing is disabled
+- Keeps optional accidental-destruction/secret guards (`DET-01`/`DET-02`) off by default (`guards.safety: "off"`) so `dcg` or `cc-safety-net` stay in charge (opt in with `burnoff init --safety`), and warns via `BO-CFG-28` if OS sandboxing is disabled
 - Cleanly removes itself with `npx burnoff uninstall`
 
 Feedback on noise levels or default rules is super welcome (`preset: core` ships the 8 highest-signal rules with documented `<10%` false-positive override targets).
