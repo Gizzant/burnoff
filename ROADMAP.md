@@ -51,4 +51,4 @@ All exit criteria below passed across 3-OS CI and cleared `docs/REVIEW_RUBRIC.md
 
 ## Task Tracking
 
-Milestone 1 (`Stable 2.4`) items are tracked in GitHub Issues (`Gizzant/burnoff`, milestone `Stable 2.4`), with `v2.4.0` release preparation open against `main`.
+Milestone 1 (`Stable 2.4`) is complete (`v2.4.0` released; GitHub Milestone #1 closed). Milestone 2 (`Real-Session Proof & Adoption`) items are tracked in GitHub Issues (`Gizzant/burnoff`).
