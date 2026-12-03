@@ -23,7 +23,7 @@ function readPackageVersionSafe() {
   } catch (err) {
     noteSuppressed('cli:preview_read_package_version', err);
   }
-  return '2.3.0';
+  return '2.4.0';
 }
 
 function readJsonSafeReadOnly(filePath) {
