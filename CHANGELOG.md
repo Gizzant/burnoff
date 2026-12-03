@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.4.1] - 2026-12-03
+
+### Added
+- **Milestone 2 Corpus Aggregator & Net Savings Formula (`scripts/aggregate-corpus.mjs`, `docs/BENCHMARKS.md`, `test/corpus-aggregator.test.mjs`, #22):** Documented the net billed-token savings methodology (`grossAvoidedTokens - penaltyTokens` across cache-warm/cold accounting and `inducedExtraRoundTrips`) and added a fail-closed offline aggregator for anonymized `burnoff replay --corpus-export` and `burnoff evidence export` bundles that deduplicates by `sessionHash`, preserves negative net-ROI sessions, and rejects raw keys, paths, secret tokens, or non-finite values.
+- **Structured GitHub Issue Templates (`.github/ISSUE_TEMPLATE/`, #23):** Added `bug-report.yml`, `rule-false-positive.yml`, `evidence-submission.yml`, and `config.yml` alongside `format-drift.yml` to streamline sanitized external bug reports, rule feedback, and Milestone 2 anonymized session submissions.
+
+### Fixed & Changed
+- **Quiet Expected Shim-Probe Misses in `burnoff doctor` (`src/cli/doctor.mjs`, `test/diagnostics.test.mjs`, #24):** Stopped recording normal `MODULE_NOT_FOUND` / `ERR_PACKAGE_PATH_NOT_EXPORTED` candidate misses as `cli:doctor_resolve_pkg_shim_target` suppressed diagnostics under ephemeral `npx` installs while keeping genuine errors (`ERR_INVALID_PACKAGE_CONFIG`, etc.) observable and isolated to the active `homeDir`.
+- **Post-Release Launch Kit & Roadmap Alignment (`docs/launch/LAUNCH_KIT.md`, `ROADMAP.md`):** Updated version pins, opt-in `guards.safety: "off"` wording, and Milestone 2 tracking notes.
+
 ## [2.4.0] - 2026-12-02
 
 ### Added
