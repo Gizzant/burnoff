@@ -69,3 +69,17 @@ Feedback on noise levels or default rules is super welcome (`preset: core` ships
 ### RFC #2: Signed `.burnoff.org.yaml` Policy Packs & Team Dashboard (Phase-2 Commercial / OSS Split)
 - **Labels:** `rfc`, `enterprise`, `roadmap`
 - **Summary:** Keep 100% of hooks, `DET-01`..`20`, `audit`, `replay`, `evidence`, `pr-cost`, and `ci-gate` MIT forever; gather design-partner feedback via `docs/DESIGN_PARTNER_INTAKE.md` on multi-repo signed policy distribution and org spend digests.
+
+---
+
+## 5. Direct Outreach & Milestone 2 Corpus Call-to-Action (Drafts — Not Yet Posted)
+
+### 1. Direct Outreach / Community DM Template (Target: First 5 Outside Users — Issue #26)
+Hey — I just shipped `burnoff@2.4.1` (MIT, `0` runtime npm deps, `0` telemetry), a local hook tool for Claude Code & Google Antigravity that breaks 3x retry loops, clamps oversized file reads, and pinpoints prompt-cache invalidation. You can preview the last 7 days strictly read-only in ~3 seconds with `npx -y burnoff@2.4.1` (it leaves `guards.safety: "off"` by default so your existing workflow stays intact). If you try it on a real repo, honest noise/bug feedback via GitHub Issues (`https://github.com/Gizzant/burnoff/issues`) would help a ton.
+
+### 2. Milestone 2 Anonymized Corpus Call-to-Action (Target: `>= 20` Real Sessions — Issue #25)
+Want to help benchmark real multi-user net token ROI in `docs/BENCHMARKS.md`? Run the sanitized offline exporters (`--corpus-export` refuses git directories and strips paths, commands, and prompts) and paste `burnoff-evidence.json` or `corpus-summary.json` via [Anonymized Session Evidence Submission](https://github.com/Gizzant/burnoff/issues/new?template=evidence-submission.yml):
+```bash
+npx -y burnoff@2.4.1 evidence export --days 30 --out burnoff-evidence.json
+npx -y burnoff@2.4.1 replay --corpus-export ~/burnoff-metrics --preset core
+```
