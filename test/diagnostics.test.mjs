@@ -132,7 +132,7 @@ test('burnoff doctor suppresses zero diagnostics on clean ephemeral npx shim ins
       skipHookHealth: true,
       skipFormatCoverage: true
     });
-    assert.equal(report.status, 'OK');
+    assert.equal(report.status, report.sqlite.nativeFts5 ? 'OK' : 'WARN');
     assert.equal(report.hooks.targetHealth.ok, true);
     assert.equal(report.diagnostics.inMemory.total, 0);
     assert.equal(report.diagnostics.persisted.total, 0);
