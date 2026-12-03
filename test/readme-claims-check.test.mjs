@@ -10,6 +10,10 @@ import { RULE_LIST } from '../src/config/rule-registry.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const realReadme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+const realSecurity = fs.readFileSync(path.join(REPO_ROOT, 'SECURITY.md'), 'utf8');
+const realManifest = JSON.parse(
+  fs.readFileSync(path.join(REPO_ROOT, 'test/fixtures/transcripts/manifest.json'), 'utf8')
+);
 const realPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
 
 test('checkReadmeClaims passes on the repository README.md', () => {
@@ -71,4 +75,14 @@ test('checkReadmeClaims rejects drifted safety defaults, missing Known limitatio
     'Offline fixture run without command'
   );
   assert.equal(checkReadmeClaims({ readme: missingCmdRow, packageJson: realPkg, repoRoot: REPO_ROOT }).ok, false);
+
+  const staleAutoProse = realReadme.replace(/guards\.safety:\s*"on"/, 'guards.safety: "on"|"auto"');
+  assert.notEqual(staleAutoProse, realReadme);
+  assert.equal(checkReadmeClaims({ readme: staleAutoProse, packageJson: realPkg, repoRoot: REPO_ROOT }).ok, false);
+
+  const staleSecurity = realSecurity.replace(/opt-in accident backstop/i, 'cooperative default-on backstop');
+  assert.equal(checkReadmeClaims({ security: staleSecurity, packageJson: realPkg, repoRoot: REPO_ROOT }).ok, false);
+
+  const staleManifest = { ...realManifest, fixtures: [{ ...realManifest.fixtures[0], schemaRev: 4 }] };
+  assert.equal(checkReadmeClaims({ manifest: staleManifest, packageJson: realPkg, repoRoot: REPO_ROOT }).ok, false);
 });
