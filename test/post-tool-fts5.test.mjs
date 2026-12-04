@@ -85,6 +85,7 @@ test('PostToolUse FTS5 compression preserves 100% critical errors and indexes se
     return;
   }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-fts5-'));
+  fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   const prevMode = process.env.BURNOFF_POST_OUTPUT_MODE;
   delete process.env.BURNOFF_POST_OUTPUT_MODE;
   try {
@@ -279,7 +280,7 @@ test('unknown tool_response shape falls back cleanly without recording phantom l
         tool_name: 'Grep',
         tool_response: { content: mixedContent }
       },
-      { persistState: false, recordLedger: true, ledgerPath }
+      { persistState: false, recordLedger: true, ledgerPath, effectiveMode: 'auto' }
     );
     assert.equal(replaceModeRes.exitCode, 0);
     assert.equal(replaceModeRes.stdout, '');
@@ -296,7 +297,7 @@ test('unknown tool_response shape falls back cleanly without recording phantom l
         persistState: false,
         recordLedger: true,
         ledgerPath,
-        policy: { postTool: { outputMode: 'context', fts5Enabled: false } }
+        policy: { exists: true, mode: 'auto', postTool: { outputMode: 'context', fts5Enabled: false } }
       }
     );
     assert.equal(contextModeRes.exitCode, 0);
@@ -530,7 +531,7 @@ test('BUG-16 & BUG-17: FTS5 skips SQLite insert when minTokensSaved is unmet and
         tool_input: { url: 'https://example.com' },
         tool_response: bigHtml
       },
-      { persistState: false, recordLedger: false, webFetchMaxTokens: 500 }
+      { persistState: false, recordLedger: false, webFetchMaxTokens: 500, effectiveMode: 'auto' }
     );
     assert.equal(wfRes.exitCode, 0);
     assert.ok(fs.readdirSync(artifactsDir).length <= 200, 'WebFetch digest must enforce 200-file artifact LRU cap');

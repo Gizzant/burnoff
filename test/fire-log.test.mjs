@@ -58,6 +58,7 @@ test('appendFireLogEntry and readFireLogEntries preserve fields and redact secre
   const homeDir = path.join(dir, 'home');
   const wsDir = path.join(dir, 'ws');
   fs.mkdirSync(wsDir, { recursive: true });
+  fs.writeFileSync(path.join(wsDir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
 
   const target = sanitizeFireTarget({
     command: `curl -H "Authorization: Bearer sk_live_1234567890abcdefghijklmnop" https://example.com/${'a'.repeat(160)}`,
@@ -106,6 +107,7 @@ test('appendFireLogEntry rotates fires.jsonl at 512 KB to fires.1.jsonl and repl
   const homeDir = path.join(dir, 'home');
   const wsDir = path.join(dir, 'ws');
   fs.mkdirSync(wsDir, { recursive: true });
+  fs.writeFileSync(path.join(wsDir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
 
   const logPath = getFireLogPath(wsDir, { homeDir });
   const rotatedPath = path.join(path.dirname(logPath), 'fires.1.jsonl');
@@ -170,6 +172,7 @@ test('pruneFireLog and runOpportunisticPostToolGc drop entries older than 30 day
   const homeDir = path.join(dir, 'home');
   const wsDir = path.join(dir, 'ws');
   fs.mkdirSync(wsDir, { recursive: true });
+  fs.writeFileSync(path.join(wsDir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
 
   const nowMs = Date.UTC(2026, 11, 1, 12, 0, 0);
   const thirtyOneDaysAgo = nowMs - 31 * 86_400_000;
@@ -233,6 +236,7 @@ test('fireLog fails open on unwritable paths and respects fireLog: "off"', async
   const homeDir = path.join(dir, 'home');
   const wsDir = path.join(dir, 'ws');
   fs.mkdirSync(wsDir, { recursive: true });
+  fs.writeFileSync(path.join(wsDir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
 
   // 1. Unwritable target (parent is a regular file).
   const blockerFile = path.join(dir, 'not-a-directory');
@@ -292,6 +296,7 @@ test('PreToolUse, PostToolUse, and PermissionDenied hooks record fires and ignor
   const homeDir = path.join(dir, 'home');
   const wsDir = path.join(dir, 'ws');
   fs.mkdirSync(wsDir, { recursive: true });
+  fs.writeFileSync(path.join(wsDir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
 
   // Pass-through Read should NOT write to fires.jsonl.
   const targetFile = path.join(wsDir, 'small.txt');
@@ -464,6 +469,7 @@ test('auditClaudeSessions and formatAuditReport render Guardrail Pressure and om
   const homeDir = path.join(dir, 'home');
   const wsDir = path.join(dir, 'ws');
   fs.mkdirSync(wsDir, { recursive: true });
+  fs.writeFileSync(path.join(wsDir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   const projDir = path.join(homeDir, '.claude', 'projects', 'demo-proj');
   fs.mkdirSync(projDir, { recursive: true });
 

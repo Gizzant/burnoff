@@ -93,6 +93,7 @@ test('runPostToolUseHook scrubs live secrets before writing artifacts and FTS5 r
   const wsDir = path.join(tmpDir, 'ws');
   fs.mkdirSync(homeDir, { recursive: true });
   fs.mkdirSync(wsDir, { recursive: true });
+  fs.writeFileSync(path.join(wsDir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
 
   const secretGh = 'ghp_BurnoffTestSecretToken1234567890abcd';
   const secretAws = 'AKIA9988776655443322';

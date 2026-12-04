@@ -46,6 +46,7 @@ test('BUG-01: core Read hook executes without 1.5s lock self-deadlock (<100ms)',
   const wsDir = path.join(tmpDir, 'ws');
   fs.mkdirSync(homeDir, { recursive: true });
   fs.mkdirSync(wsDir, { recursive: true });
+  fs.writeFileSync(path.join(wsDir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   const prevHome = process.env.BURNOFF_HOME;
   process.env.BURNOFF_HOME = path.join(homeDir, '.burnoff');
   try {
@@ -63,7 +64,7 @@ test('BUG-01: core Read hook executes without 1.5s lock self-deadlock (<100ms)',
         tool_name: 'Read',
         tool_input: { file_path: target }
       },
-      { cwd: wsDir, homeDir, recordLedger: true }
+      { cwd: wsDir, homeDir, recordLedger: true, effectiveMode: 'auto' }
     );
     const elapsedMs = performance.now() - t0;
 
@@ -87,6 +88,7 @@ test('BUG-01: core Read hook executes without 1.5s lock self-deadlock (<100ms)',
 
 test('BUG-02: DET-04 tracks identical tool failures, exempts Read/git stash, and resets on stash', () => {
   const tmpDir = makeTmp('burnoff-bug02-');
+  fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   try {
     const sid = 'bug02-sess';
     const opts = { cwd: tmpDir, sessionId: sid };
@@ -165,6 +167,7 @@ test('BUG-03 / BUG-07: PostToolUse defaults to replace (updatedToolOutput) and h
   const wsDir = path.join(tmpDir, 'ws');
   fs.mkdirSync(homeDir, { recursive: true });
   fs.mkdirSync(wsDir, { recursive: true });
+  fs.writeFileSync(path.join(wsDir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   const prevMode = process.env.BURNOFF_POST_OUTPUT_MODE;
   const prevHome = process.env.BURNOFF_HOME;
   process.env.BURNOFF_HOME = path.join(homeDir, '.burnoff');
@@ -269,7 +272,7 @@ test('BUG-05 & BUG-06: hook ledger & FTS5 writes go to homeDir, appear in doctor
 
     runPreToolUseHook(
       { session_id: 's-clean', tool_name: 'Read', tool_input: { file_path: docFile } },
-      { cwd: repoDir, homeDir, recordLedger: true }
+      { cwd: repoDir, homeDir, recordLedger: true, effectiveMode: 'auto' }
     );
     const noisy = Array.from({ length: 400 }, (_, i) => `test case ${i}: ok (verified execution output)`).join('\n');
     runPostToolUseHook(
@@ -280,7 +283,7 @@ test('BUG-05 & BUG-06: hook ledger & FTS5 writes go to homeDir, appear in doctor
         tool_input: { command: 'npm test' },
         tool_response: { stdout: noisy, exit_code: 0 }
       },
-      { cwd: repoDir, homeDir }
+      { cwd: repoDir, homeDir, effectiveMode: 'auto' }
     );
 
     const statusOut = execFileSync('git', ['status', '--short'], { cwd: repoDir, encoding: 'utf8' });
@@ -535,6 +538,7 @@ test('BUG-23: tab-indented or malformed .burnoff.yaml sets parseError and makes 
   const wsDir = path.join(tmpDir, 'ws');
   fs.mkdirSync(homeDir, { recursive: true });
   fs.mkdirSync(wsDir, { recursive: true });
+  fs.writeFileSync(path.join(wsDir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   try {
     initBurnoff({ cwd: wsDir });
     fs.writeFileSync(path.join(wsDir, '.burnoff.yaml'), 'guards:\n\tmode: guard\n', 'utf8');

@@ -11,6 +11,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { getClientAdapter, normalizeHookEvent } from '../clients/detect.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
+import { resolveEffectiveMode } from '../config/mode.mjs';
 import { getBurnoffCacheDir, getHomeDir } from '../config/paths.mjs';
 import { computeTotalPromptTokens } from '../config/loader.mjs';
 import { resolveModelRateCard } from '../config/pricing.mjs';
@@ -33,6 +34,7 @@ import { resolveObservedTtlTier } from './prefix-guard.mjs';
 import { redactSecretsPure } from './credential-scrubber.mjs';
 import { compareSemver } from '../config/semver.mjs';
 import { applyDeterministicCliFilter, DEFAULT_INLINE_FILTER_MAX_TOKENS } from './cli-output-filters.mjs';
+import { readWorkspaceControlState } from './snooze.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
 
 const STATIC_READ_CMD_RE = /^(?:cat|type|Get-Content|gc|head|tail|less|more|bat|nl)\b/i;
@@ -1520,12 +1522,84 @@ function runPostToolCompressionPipeline({
   return { sanitized, finalOutput, wasModified, ftsSavedTokens };
 }
 
+function resolvePostToolEffectiveMode({ policy, options, shouldPersistState, cwdOptions }) {
+  if (options.effectiveMode) return options.effectiveMode;
+  let snoozeDoc = options.snoozeDoc;
+  if (snoozeDoc === undefined && shouldPersistState) {
+    snoozeDoc = readWorkspaceControlState({ nowMs: options.nowMs ?? Date.now() }, cwdOptions).doc;
+  }
+  return resolveEffectiveMode({ policy, snoozeDoc: snoozeDoc ?? null, env: options.env }).mode;
+}
+
+function buildCoachPostToolResponse({
+  envCtx,
+  event,
+  options,
+  isMcpTool,
+  postOutputMode,
+  boTtl04Notice,
+  subagentParentCacheCold
+}) {
+  const { toolName, rawOutput, postCfg, cmdStr, hasExplicitCwd } = envCtx;
+  const coachOpts = { ...options, recordLedger: false, enableFts5CliCompression: false, disableOffload: true };
+  const probe = runPostToolCompressionPipeline({
+    ...envCtx,
+    event,
+    options: coachOpts,
+    isMcpTool,
+    postOutputMode
+  });
+  const isShellTool = SHELL_TOOL_NAME_RE.test(toolName);
+  const { ftsEnabled, minFtsBytes } = resolveCompressionSettings(postCfg, options, hasExplicitCwd, rawOutput);
+  const offloadThresh = Number(
+    options.offloadThresholdTokens ?? postCfg.offloadThresholdTokens ?? OFFLOAD_TOKEN_THRESHOLD
+  );
+  const wouldFtsOrOffload =
+    (ftsEnabled && hasExplicitCwd && isShellTool && cmdStr && Buffer.byteLength(rawOutput, 'utf8') >= minFtsBytes) ||
+    probe.sanitized.originalTokens > offloadThresh;
+  const wouldReplace = (probe.wasModified || wouldFtsOrOffload) && (isMcpTool || postOutputMode !== 'context');
+
+  const safeSanitized = {
+    ...probe.sanitized,
+    sanitized: false,
+    offloaded: false,
+    savedTokens: 0,
+    updatedToolOutput: rawOutput
+  };
+  if (!wouldReplace) {
+    return buildNonModifiedPostToolResponse(safeSanitized, boTtl04Notice, subagentParentCacheCold);
+  }
+  const coachMsg = `[Burnoff Coach] ${toolName} output (~${safeSanitized.originalTokens} est. tok) would be compressed/replaced in auto mode.`;
+  const additionalContext = boTtl04Notice ? `${coachMsg}\n${boTtl04Notice}` : coachMsg;
+  const hookSpecificOutput = { hookEventName: 'PostToolUse', additionalContext };
+  return {
+    exitCode: 0,
+    stdout: JSON.stringify({ hookSpecificOutput }),
+    stderr: '',
+    detectorId: 'POST_TOOL_COMPRESS',
+    wouldHave: 'replace',
+    verdict: {
+      triggered: true,
+      detectorId: 'POST_TOOL_COMPRESS',
+      decision: 'allow',
+      action: 'advisory',
+      wouldHave: 'replace',
+      reason: additionalContext,
+      additionalContext
+    },
+    sanitized: safeSanitized,
+    ...(subagentParentCacheCold ? { subagentParentCacheCold } : {}),
+    hookSpecificOutput
+  };
+}
+
 /**
  * Evaluates a `PostToolUse` hook event and returns the host-formatted output contract.
  */
 export function runPostToolUseHook(event = {}, options = {}) {
   const envCtx = resolvePostToolExecutionEnv(event, options);
-  const { client, finalize, rawEvent, toolName, rawOutput, failed, postCfg, shouldPersistState } = envCtx;
+  const { client, finalize, rawEvent, toolName, rawOutput, failed, postCfg, shouldPersistState, policy, cwdOptions } =
+    envCtx;
   const tier1Active = Boolean(
     options.tier1Active || rawEvent.tier1Active || globalThis.process?.env?.BURNOFF_TIER1_ACTIVE === '1'
   );
@@ -1546,8 +1620,9 @@ export function runPostToolUseHook(event = {}, options = {}) {
   }
 
   if (shouldPersistState) persistPostToolOutcomeAndGc({ ...envCtx, options });
+  const effectiveMode = resolvePostToolEffectiveMode({ policy, options, shouldPersistState, cwdOptions });
   const { boTtl04Notice, subagentParentCacheCold } =
-    client !== 'antigravity' && SUBAGENT_TOOL_REGEX.test(toolName)
+    effectiveMode !== 'off' && client !== 'antigravity' && SUBAGENT_TOOL_REGEX.test(toolName)
       ? evaluateSubagentWaitCacheExpiry({ ...envCtx, options })
       : { boTtl04Notice: '', subagentParentCacheCold: null };
 
@@ -1561,11 +1636,35 @@ export function runPostToolUseHook(event = {}, options = {}) {
   }
 
   const unprefixed = toolName.replace(/^mcp__[a-zA-Z0-9_-]+__/i, '');
+  if (effectiveMode === 'off') {
+    if (!failed) {
+      const scrubbedRead = tryScrubJsonlReadSecrets(rawEvent, toolName, unprefixed, envCtx.filePath, rawOutput);
+      if (scrubbedRead) return scrubbedRead;
+    }
+    return {
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+      sanitized: { eligible: false, sanitized: false, offloaded: false, savedTokens: 0 }
+    };
+  }
+
   const earlyExit = tryPreCompressionEarlyExit({ ...envCtx, options, unprefixed });
   if (earlyExit) return earlyExit;
 
   const isMcpTool = /^mcp__/i.test(toolName);
   const postOutputMode = resolvePostOutputMode(postCfg);
+  if (effectiveMode === 'coach') {
+    return buildCoachPostToolResponse({
+      envCtx,
+      event,
+      options,
+      isMcpTool,
+      postOutputMode,
+      boTtl04Notice,
+      subagentParentCacheCold
+    });
+  }
   const compressed = runPostToolCompressionPipeline({ ...envCtx, event, options, isMcpTool, postOutputMode });
   return buildPostToolResponse({
     ...envCtx,

@@ -383,6 +383,28 @@ export function extractActionFromResult(res = {}, ruleId = null) {
   return null;
 }
 
+const VALID_WOULD_HAVE = new Set(['deny', 'ask', 'clamp', 'replace']);
+
+function normalizeWouldHave(val) {
+  const s = typeof val === 'string' ? val.trim().toLowerCase() : '';
+  return VALID_WOULD_HAVE.has(s) ? s : null;
+}
+
+function buildFireLogRecord(entry) {
+  const wouldHave = normalizeWouldHave(entry.wouldHave);
+  return {
+    ts: Number.isFinite(Number(entry.ts)) ? Number(entry.ts) : Date.now(),
+    sessionId: String(entry.sessionId || 'default'),
+    ...(entry.agentId ? { agentId: String(entry.agentId) } : {}),
+    ruleId: String(entry.ruleId),
+    action: String(entry.action),
+    ...(wouldHave ? { wouldHave } : {}),
+    tool: String(entry.tool || ''),
+    target: redactAndCap(entry.target || '', FIRE_LOG_MAX_TARGET_CHARS),
+    opClass: String(entry.opClass || 'unknown')
+  };
+}
+
 /**
  * Appends a single rule-fire record to `fires.jsonl`, rotating at 512 KB to `fires.1.jsonl`.
  * Strictly fail-open: never throws.
@@ -423,16 +445,7 @@ export function appendFireLogEntry(entry = {}, options = {}) {
       }
     }
 
-    const record = {
-      ts: Number.isFinite(Number(entry.ts)) ? Number(entry.ts) : Date.now(),
-      sessionId: String(entry.sessionId || 'default'),
-      ...(entry.agentId ? { agentId: String(entry.agentId) } : {}),
-      ruleId: String(entry.ruleId),
-      action: String(entry.action),
-      tool: String(entry.tool || ''),
-      target: redactAndCap(entry.target || '', FIRE_LOG_MAX_TARGET_CHARS),
-      opClass: String(entry.opClass || 'unknown')
-    };
+    const record = buildFireLogRecord(entry);
 
     const fd = fs.openSync(logPath, 'a', 0o600);
     try {
@@ -487,6 +500,7 @@ export function recordHookFire(hookEvent, res = {}, payload = {}, options = {}) 
     const target = sanitizeFireTarget({ toolInput: tIn, command, filePath, cwd });
     const opClass = classifyOpClass({ ruleId, subType, tool, command, filePath });
 
+    const wouldHave = normalizeWouldHave(res?.wouldHave || res?.verdict?.wouldHave);
     return appendFireLogEntry(
       {
         ts: options.nowMs ?? Date.now(),
@@ -494,6 +508,7 @@ export function recordHookFire(hookEvent, res = {}, payload = {}, options = {}) 
         ...(agentId ? { agentId } : {}),
         ruleId,
         action,
+        ...(wouldHave ? { wouldHave } : {}),
         tool,
         target,
         opClass

@@ -114,9 +114,45 @@ function handleDenyVerdict(ctx, rule, verdict, meta) {
   });
 }
 
+function isRing0Deny(verdict, meta, rule) {
+  const id = String(verdict?.detectorId || meta?.detectorId || rule?.id || '').toUpperCase();
+  if (id === 'DET-01' || id === 'DET-02') return true;
+  if (id === 'DET-20') {
+    return !String(verdict?.subType || '').startsWith('SPEND_CAP_');
+  }
+  return false;
+}
+
+function downgradeToCoachAdvisory(ctx, verdict, wouldHave) {
+  const msg = verdict?.additionalContext || verdict?.reason || '';
+  ctx.state.advisoryNotice = ctx.appendAdvisory(ctx.state.advisoryNotice, {
+    ...verdict,
+    decision: 'allow',
+    action: 'advisory',
+    wouldHave,
+    ...(msg ? { additionalContext: msg, reason: msg } : {})
+  });
+  return null;
+}
+
 function dispatchEvaluatedRule(ctx, rule, evalResult) {
   const { verdict, meta, action } = evalResult;
+  const mode = ctx.effectiveMode || 'auto';
+  if (mode === 'off') {
+    if (action === 'deny' && isRing0Deny(verdict, meta, rule)) {
+      return handleDenyVerdict(ctx, rule, verdict, meta);
+    }
+    return null;
+  }
   if (meta.rawResponse) return meta.rawResponse;
+  if (mode === 'coach') {
+    if (action === 'deny' && !isRing0Deny(verdict, meta, rule)) {
+      return downgradeToCoachAdvisory(ctx, verdict, 'deny');
+    }
+    if (action === 'ask') {
+      return downgradeToCoachAdvisory(ctx, verdict, 'ask');
+    }
+  }
   if (action === 'advisory') {
     ctx.state.advisoryNotice = ctx.appendAdvisory(ctx.state.advisoryNotice, verdict);
     return null;
@@ -198,24 +234,28 @@ export function runPreToolRules(ctx, options = {}) {
   const rules = options.rules || PRE_TOOL_RULES;
   const hookName = options.hook || 'PreToolUse';
   const stageSet = Array.isArray(options.stages) ? new Set(options.stages) : null;
+  const isOff = ctx.effectiveMode === 'off';
 
   for (const stage of PRE_TOOL_STAGE_ORDER) {
     if (stageSet && !stageSet.has(stage)) continue;
+    if (isOff && (stage === 'loop_and_edit' || stage === 'bounded_read')) continue;
     if (stage === 'hard_safety') {
       const hardRes = runHardSafetyStage(ctx, rules, hookName);
       if (hardRes) return hardRes;
       continue;
     }
     if (stage === 'telemetry_and_habits') prepareTelemetryState(ctx);
-    for (const rule of rules) {
-      if (!rule || rule.hook !== hookName || rule.stage !== stage) continue;
-      if (!shouldEvaluateRuleForPreset(rule, ctx)) continue;
-      if (!matchesRuleTools(rule.tools, ctx.toolName)) continue;
+    if (!isOff) {
+      for (const rule of rules) {
+        if (!rule || rule.hook !== hookName || rule.stage !== stage) continue;
+        if (!shouldEvaluateRuleForPreset(rule, ctx)) continue;
+        if (!matchesRuleTools(rule.tools, ctx.toolName)) continue;
 
-      const evalResult = unwrapRuleEvaluation(rule.evaluate(ctx), rule);
-      if (!evalResult) continue;
-      const terminal = dispatchEvaluatedRule(ctx, rule, evalResult);
-      if (terminal) return terminal;
+        const evalResult = unwrapRuleEvaluation(rule.evaluate(ctx), rule);
+        if (!evalResult) continue;
+        const terminal = dispatchEvaluatedRule(ctx, rule, evalResult);
+        if (terminal) return terminal;
+      }
     }
     if (stage === 'telemetry_and_habits') persistTelemetryState(ctx);
   }

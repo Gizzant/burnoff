@@ -85,7 +85,7 @@ test('PostToolUse emits inline filtered output directly without FTS5 second-turn
         tool_input: { command: 'pytest' },
         tool_response: { stdout: pytestOut, exit_code: 1 }
       },
-      { persistState: false, recordLedger: false, dbPath }
+      { persistState: false, recordLedger: false, dbPath, effectiveMode: 'auto' }
     );
     assert.equal(hookRes.exitCode, 0);
     assert.equal(hookRes.sanitized?.inlineFiltered, true);

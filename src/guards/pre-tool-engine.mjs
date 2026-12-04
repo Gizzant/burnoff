@@ -37,6 +37,7 @@ function finalizePreToolScopeLockAndAllow(ctx) {
     shouldPersistState &&
     guardsCfg.scopeLockEnabled !== false &&
     !softPause?.active &&
+    ctx.effectiveMode !== 'off' &&
     !state.det20SnoozedOrPaused
   ) {
     const scopeLockRes = acquireScopeLock(
@@ -69,9 +70,19 @@ function finalizePreToolScopeLockAndAllow(ctx) {
           verdict: conflictVerdict
         });
       }
-      const evaluated = evaluateAskWithSnooze(conflictVerdict, rawPath);
-      if (!evaluated.snoozed) {
-        return evaluated.response;
+      if (ctx.effectiveMode === 'coach') {
+        state.advisoryNotice = ctx.appendAdvisory(state.advisoryNotice, {
+          ...conflictVerdict,
+          decision: 'allow',
+          action: 'advisory',
+          wouldHave: 'ask',
+          additionalContext: conflictVerdict.reason
+        });
+      } else {
+        const evaluated = evaluateAskWithSnooze(conflictVerdict, rawPath);
+        if (!evaluated.snoozed) {
+          return evaluated.response;
+        }
       }
     }
   }
@@ -87,6 +98,7 @@ function finalizePreToolScopeLockAndAllow(ctx) {
       exitCode: 0,
       stdout: JSON.stringify(advOut),
       stderr: '',
+      ...(state.advisoryNotice.wouldHave ? { wouldHave: state.advisoryNotice.wouldHave } : {}),
       verdict: state.advisoryNotice
     });
   }

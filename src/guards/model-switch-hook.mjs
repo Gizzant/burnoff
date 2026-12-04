@@ -13,8 +13,10 @@
 
 import path from 'node:path';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
+import { resolveEffectiveMode } from '../config/mode.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { readBreakerStateSnapshot, updateBreakerStateAtomicSync } from './loop-breaker.mjs';
+import { readWorkspaceControlState } from './snooze.mjs';
 import { evaluateModelSwitch } from './prefix-guard.mjs';
 
 const DEFAULT_CACHE_TTL_5M_MS = 5 * 60 * 1000;
@@ -82,11 +84,49 @@ export function runModelSwitchHook(event = {}, options = {}) {
     }
   }
 
+  const snoozeDoc =
+    options.snoozeDoc !== undefined
+      ? options.snoozeDoc
+      : shouldPersistState
+        ? readWorkspaceControlState({ nowMs }, cwdOptions).doc
+        : null;
+  const effectiveMode = options.effectiveMode || resolveEffectiveMode({ policy, snoozeDoc, env: options.env }).mode;
+
+  if (effectiveMode === 'off') {
+    return {
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+      detectorIds: [],
+      verdict: { triggered: false, decision: 'allow', detectorIds: [], reason: null }
+    };
+  }
+
   const detectorIds = [...new Set(evalResult.findings.map((f) => f.detectorId))];
   const subTypes = [...new Set(evalResult.findings.map((f) => f.subType).filter(Boolean))];
   const reason = evalResult.findings.map((f) => f.reason).join('\n');
 
   if (evalResult.decision === 'deny') {
+    if (effectiveMode === 'coach') {
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({ systemMessage: reason }),
+        stderr: '',
+        detectorIds,
+        wouldHave: 'deny',
+        verdict: {
+          triggered: true,
+          detectorId: detectorIds[0],
+          detectorIds,
+          ...(subTypes[0] ? { subType: subTypes[0], subTypes } : {}),
+          decision: 'allow',
+          action: 'advisory',
+          wouldHave: 'deny',
+          reason,
+          additionalContext: reason
+        }
+      };
+    }
     return {
       exitCode: 2,
       stdout: '',

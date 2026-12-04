@@ -119,6 +119,7 @@ test('W3.2: summarizeGuardrailPressure computes per-rule override rate, 10% budg
 
 test('W3.2: snoozed ask verdict records action=override entry in local fire log', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-w3-override-'));
+  fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   const homeDir = path.join(tmpDir, 'home');
   try {
     fs.mkdirSync(homeDir, { recursive: true });

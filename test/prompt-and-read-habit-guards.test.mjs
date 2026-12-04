@@ -61,6 +61,7 @@ test('Phase 6: UserPromptSubmit emits BO-TTL-01 and BO-MOD-02 on cold idle switc
 
 test('Phase 6: Read firewall clamps lockfiles, denies minified bundles, and dedups unchanged re-reads', () => {
   const dir = makeTmpDir('burnoff-p6-read-');
+  fs.writeFileSync(path.join(dir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   try {
     const pkgLock = path.join(dir, 'package-lock.json');
     fs.writeFileSync(
@@ -238,6 +239,7 @@ test('Phase 6: PreToolUse DET-05 swarm scope, DET-20 dup cold read, and BO-MOD-0
 
 test('Phase 6: PostToolUse WebFetch <=4000 tok budget, BO-CFG-12 contradictions, statusline & attribution', () => {
   const dir = makeTmpDir('burnoff-p6-phase2-');
+  fs.writeFileSync(path.join(dir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   try {
     // 1. WebFetch <= 4,000 tok budget even on prose containing Error keywords
     let docs = '';

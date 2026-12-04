@@ -8,7 +8,9 @@
 
 import path from 'node:path';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
+import { resolveEffectiveMode } from '../config/mode.mjs';
 import { readBreakerStateSnapshot, updateBreakerStateAtomicSync } from './loop-breaker.mjs';
+import { readWorkspaceControlState } from './snooze.mjs';
 import { evaluatePrefixIntegrity, resolveObservedTtlTier } from './prefix-guard.mjs';
 import { resolveEffortLevel } from '../config/effort.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
@@ -166,6 +168,16 @@ export function evaluateUserPromptSubmit(event = {}, options = {}) {
     }
   }
 
+  const snoozeDoc =
+    options.snoozeDoc !== undefined
+      ? options.snoozeDoc
+      : shouldPersistState
+        ? readWorkspaceControlState({ nowMs }, cwdOptions).doc
+        : null;
+  const effectiveMode = options.effectiveMode || resolveEffectiveMode({ policy, snoozeDoc, env: options.env }).mode;
+  if (effectiveMode === 'off') {
+    return formatPromptSubmitResponse([], []);
+  }
   return formatPromptSubmitResponse(warnings, detectorIds);
 }
 

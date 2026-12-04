@@ -143,6 +143,7 @@ test('BUG-19: planAntigravityShim & initBurnoff emit absolute space-free command
 
 test('BUG-20: DET-20 scope-lock conflict asks by default, respects strict-deny, pause, allow-once, and releases on PermissionDenied/Stop/SubagentStop', (t) => {
   const dir = makeTmpDir(t, 'burnoff-b20-');
+  fs.writeFileSync(path.join(dir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   const targetFile = path.join(dir, 'src', 'index.mjs');
   fs.mkdirSync(path.dirname(targetFile), { recursive: true });
   fs.writeFileSync(targetFile, 'export const x = 1;\n', 'utf8');
@@ -505,6 +506,7 @@ test('BUG-26: pr-summary honors --expected-head-sha & GITHUB_EVENT_PATH, excuses
 
 test('BUG-27: antigravity skips read-interval overlap trimming while preserving DET-06 first-read line clamping', (t) => {
   const dir = makeTmpDir(t, 'burnoff-b27-');
+  fs.writeFileSync(path.join(dir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   const bigDoc = path.join(dir, 'notes.md');
   const lines = Array.from({ length: 650 }, (_, i) => `Line ${i + 1}: ${'x'.repeat(180)}`);
   fs.writeFileSync(bigDoc, lines.join('\n') + '\n', 'utf8');

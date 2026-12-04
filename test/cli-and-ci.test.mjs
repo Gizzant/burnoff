@@ -492,6 +492,7 @@ test('Phase 4: CLI allow-once and snooze subcommands manage grants cleanly', asy
 test('Rank 4: burnoff pause & bypass suppress soft ask/clamp gates while Ring-0 deny stays active', async () => {
   const { runPreToolUseHook } = await import('../src/guards/pre-tool-engine.mjs');
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-cli-pause-'));
+  fs.writeFileSync(path.join(ws, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   try {
     const bigLog = path.join(ws, 'huge.log');
     fs.writeFileSync(bigLog, Array.from({ length: 500 }, (_, i) => `line ${i + 1}`).join('\n'), 'utf8');

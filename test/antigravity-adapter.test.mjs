@@ -171,7 +171,7 @@ test('Antigravity PreToolUse renders deny, ask, allow, and overwrite read-clamp 
         cwd: tmpDir,
         toolCall: { id: 't4', name: 'run_command', args: { CommandLine: `cat ${askLog}` } }
       },
-      { homeDir: tmpHome, persistState: false, recordLedger: false }
+      { homeDir: tmpHome, persistState: false, recordLedger: false, effectiveMode: 'auto' }
     );
     assert.equal(askRes.exitCode, 0);
     const askJson = JSON.parse(askRes.stdout);
@@ -192,7 +192,7 @@ test('Antigravity PreToolUse renders deny, ask, allow, and overwrite read-clamp 
         modelName: 'gemini-4-carbon-medium',
         toolCall: { id: 't5', name: 'read_file', args: { Path: bigMd } }
       },
-      { homeDir: tmpHome, persistState: false, recordLedger: false }
+      { homeDir: tmpHome, persistState: false, recordLedger: false, effectiveMode: 'auto' }
     );
     assert.equal(clampRes.exitCode, 0);
     const clampJson = JSON.parse(clampRes.stdout);
@@ -278,7 +278,7 @@ test('Antigravity PostToolUse drives DET-04 breaker via error field, writes stat
           workspacePaths: [tmpDir],
           toolCall: { id: 'fail-4', name: 'run_command', args: { CommandLine: 'npm test' } }
         },
-        options: { homeDir: tmpHome }
+        options: { homeDir: tmpHome, effectiveMode: 'auto' }
       },
       { ipcPath }
     );
@@ -295,7 +295,7 @@ test('Antigravity PostToolUse drives DET-04 breaker via error field, writes stat
           workspacePaths: [tmpDir],
           toolCall: { id: 'fail-4-strict', name: 'run_command', args: { CommandLine: 'npm test' } }
         },
-        options: { homeDir: tmpHome, mode: 'strict' }
+        options: { homeDir: tmpHome, mode: 'strict', effectiveMode: 'auto' }
       },
       { ipcPath }
     );

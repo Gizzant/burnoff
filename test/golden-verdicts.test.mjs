@@ -104,6 +104,7 @@ function createFixtureWorkspace() {
   fs.writeFileSync(pdfFile, '%PDF-1.4\n1 0 obj\n<<>>\nendobj\n', 'utf8');
   fs.writeFileSync(path.join(cwd, 'src', 'auth', 'login.mjs'), 'export const auth = 1;\n', 'utf8');
   fs.writeFileSync(path.join(cwd, 'src', 'billing', 'invoice.mjs'), 'export const inv = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(cwd, '.burnoff.yaml'), 'preset: all\n', 'utf8');
 
   const placeholders = {
     __CWD__: cwd,
@@ -155,6 +156,7 @@ function mergePolicy(override = null) {
   if (!override || typeof override !== 'object') return undefined;
   return {
     ...DEFAULT_POLICY,
+    exists: true,
     ...override,
     guards: { ...DEFAULT_POLICY.guards, ...(override.guards || {}) },
     readClamp: { ...DEFAULT_POLICY.readClamp, ...(override.readClamp || {}) },

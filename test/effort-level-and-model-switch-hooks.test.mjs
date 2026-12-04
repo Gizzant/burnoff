@@ -193,6 +193,7 @@ test('WS4: mcp__fetch__get_page is budgeted with heading outline and archive poi
   assert.equal(isFetchLikeTool('mcp__github__create_issue'), false);
 
   const dir = makeTmpDir();
+  fs.writeFileSync(path.join(dir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   try {
     let docs = '';
     for (let i = 0; docs.length < 120_000; i += 1) {
@@ -223,6 +224,7 @@ test('WS5: DET-17 asks only for vague refactor prompts; read-dedup entries expir
   assert.equal(policy.guards.blindMultiFileEditAction, 'ask');
 
   const dir = makeTmpDir();
+  fs.writeFileSync(path.join(dir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   try {
     runUserPromptSubmitHook(
       { session_id: 'p8-d17', cwd: dir, prompt: 'Fix the typo in the greeting string' },
@@ -267,6 +269,7 @@ test('WS5: DET-17 asks only for vague refactor prompts; read-dedup entries expir
 
 test('WS6: model-switch hooks warn, deny on policy, update state, keep read snapshots, and are wired', () => {
   const dir = makeTmpDir();
+  fs.writeFileSync(path.join(dir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   try {
     runUserPromptSubmitHook(
       {

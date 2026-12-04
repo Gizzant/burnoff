@@ -86,7 +86,7 @@ test('neverClampCodeOffCliff allows active source code while clamping oversized 
         tool_input: { file_path: docFile },
         usage: { input_tokens: 20_000 }
       },
-      { persistState: false, recordLedger: false }
+      { persistState: false, recordLedger: false, effectiveMode: 'auto' }
     );
     assert.equal(docRes.exitCode, 0);
     const parsed = JSON.parse(docRes.stdout);

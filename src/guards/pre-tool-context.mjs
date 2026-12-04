@@ -5,13 +5,14 @@
 
 import path from 'node:path';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
+import { resolveEffectiveMode } from '../config/mode.mjs';
 import { computeTotalPromptTokens } from '../config/loader.mjs';
 import { resolveEffortLevel } from '../config/effort.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { appendFireLogEntry, classifyOpClass, sanitizeFireTarget } from '../storage/fire-log.mjs';
 import { readBreakerStateSnapshot, updateBreakerStateAtomicSync } from './loop-breaker.mjs';
 import { normalizeShellCommandInput, walkCommands } from './shell-walker.mjs';
-import { consumeMatchingAskSnoozeAtomicSync, getWorkspacePauseStatus, matchesSnoozeEntry } from './snooze.mjs';
+import { consumeMatchingAskSnoozeAtomicSync, matchesSnoozeEntry, readWorkspaceControlState } from './snooze.mjs';
 
 const SINGLE_EDIT_RE = /^(?:Edit|edit_file|replace_file_content)$/i;
 const MULTI_EDIT_RE = /^(?:MultiEdit|multi_replace_file_content)$/i;
@@ -100,6 +101,7 @@ function findSnoozeMatch({ options, verdict, targetText, evalNowMs, shouldPersis
 function createEvaluateAskWithSnooze({
   options,
   softPause,
+  effectiveMode = 'auto',
   finalize,
   shouldPersistState,
   sessionId,
@@ -132,6 +134,18 @@ function createEvaluateAskWithSnooze({
   };
   return (verdict, targetText = '') => {
     const evalNowMs = options.nowMs ?? Date.now();
+    if (effectiveMode === 'off') {
+      return {
+        snoozed: true,
+        paused: false,
+        response: finalize({
+          exitCode: 0,
+          stdout: '',
+          stderr: '',
+          verdict: { ...verdict, decision: 'allow' }
+        })
+      };
+    }
     if (softPause?.active) {
       recordOverride(verdict, evalNowMs);
       const remMins = Math.max(1, Math.ceil((softPause.remainingMs || 0) / 60_000));
@@ -203,13 +217,15 @@ function createEvaluateAskWithSnooze({
   };
 }
 
-function createAppendAdvisory(softPause) {
+function createAppendAdvisory(softPause, effectiveMode = 'auto') {
   return (existing, nextVerdict) => {
     if (!nextVerdict) return existing;
-    if (softPause?.active && !nextVerdict.ring0) return existing;
+    if ((softPause?.active || effectiveMode === 'off') && !nextVerdict.ring0) return existing;
     if (!existing) return nextVerdict;
+    const wouldHave = existing.wouldHave || nextVerdict.wouldHave || null;
     return {
       ...existing,
+      ...(wouldHave ? { wouldHave } : {}),
       additionalContext: [
         existing.additionalContext || existing.reason,
         nextVerdict.additionalContext || nextVerdict.reason
@@ -295,9 +311,12 @@ export function buildPreToolContext(event, options, client, adapter, canonical, 
   const { shouldPersistState, canRecordLedger } = resolvePersistenceFlags(options, canonical, rawCwd);
 
   const priorSnap = shouldPersistState ? readBreakerStateSnapshot(sessionId, cwdOptions) : null;
-  const softPause = shouldPersistState
-    ? getWorkspacePauseStatus({ nowMs: options.nowMs ?? Date.now() }, cwdOptions)
-    : { active: false };
+  const controlState = shouldPersistState
+    ? readWorkspaceControlState({ nowMs: options.nowMs ?? Date.now() }, cwdOptions)
+    : { softPause: { active: false }, doc: null };
+  const softPause = controlState.softPause;
+  const snoozeDoc = options.snoozeDoc !== undefined ? options.snoozeDoc : controlState.doc;
+  const effectiveMode = options.effectiveMode || resolveEffectiveMode({ policy, snoozeDoc, env: options.env }).mode;
   warnOnPolicyParseError({ policy, priorSnap, shouldPersistState, sessionId, cwdOptions, options });
 
   const tIn = canonical.toolInput || {};
@@ -335,6 +354,7 @@ export function buildPreToolContext(event, options, client, adapter, canonical, 
     policy,
     guardsCfg,
     safetyGuardMode,
+    effectiveMode,
     externalSafetyGuards,
     shouldPersistState,
     canRecordLedger,
@@ -353,6 +373,7 @@ export function buildPreToolContext(event, options, client, adapter, canonical, 
     evaluateAskWithSnooze: createEvaluateAskWithSnooze({
       options,
       softPause,
+      effectiveMode,
       finalize,
       shouldPersistState,
       sessionId,
@@ -362,6 +383,6 @@ export function buildPreToolContext(event, options, client, adapter, canonical, 
       command,
       rawPath
     }),
-    appendAdvisory: createAppendAdvisory(softPause)
+    appendAdvisory: createAppendAdvisory(softPause, effectiveMode)
   };
 }

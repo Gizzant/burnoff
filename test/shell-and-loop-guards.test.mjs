@@ -119,6 +119,7 @@ test('DET-02 blocks credential paths while allowlisting .env.example and .env.sa
 
 test('DET-04 trips on 4th attempt after 3 failures and resets on success or stash', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-det04-'));
+  fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   const sessionId = 'det04-seq';
   try {
     for (let i = 0; i < 3; i += 1) {
@@ -178,6 +179,7 @@ test('DET-04 trips on 4th attempt after 3 failures and resets on success or stas
 
 test('DET-20 scope lock asks on conflicting writes by default, matches dotfiles, and honors strict deny', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-det20-'));
+  fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   try {
     assert.equal(globToDotfileRegex('.github/**').test('.github/workflows/ci.yml'), true);
 
@@ -239,6 +241,7 @@ test('DET-20 scope lock asks on conflicting writes by default, matches dotfiles,
 
 test('BUG-08: PreToolUse Edit acquires DET-20 scope lock and PostToolUse Edit releases it', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-bug08-'));
+  fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   try {
     const targetFile = path.join(tmpDir, 'src', 'feature.mjs');
     const preA = runPreToolUseHook(
@@ -341,6 +344,7 @@ test('BUG-20: sanitizeBreakerSessionId rejects non-string and blank session IDs'
 
 test('Phase 4: allow-once and timed snooze allow matching ask gates without ever bypassing deny blocks', () => {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-snooze-'));
+  fs.writeFileSync(path.join(ws, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   try {
     assert.equal(normalizeSnoozeDetectorId('DET-20'), 'DET-20');
     assert.equal(normalizeSnoozeDetectorId('DET-05'), null);
@@ -494,6 +498,7 @@ test('Phase 4: allow-once and timed snooze allow matching ask gates without ever
 
 test('Task 4 (BUG-03, BUG-05, BUG-09): Stage-1 false-positive battery, TDD edit reset, and Ring-0 ledger isolation', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-task4-'));
+  fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   try {
     // 1. Secret boundary decisions across Stage-1 battery
     assert.equal(evaluateDet02SecretBoundary({ toolName: 'Bash', command: 'cat .env' }).decision, 'deny');

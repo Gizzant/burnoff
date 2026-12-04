@@ -82,6 +82,7 @@ test('DET-07: detects oversized log Read-clamp bypasses and allows bounded or ac
 
 test('DET-07: catches unbounded git/container/search commands and supports snooze, advisory, deny, and Antigravity', () => {
   const tmpDir = makeTmpDir();
+  fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   try {
     // Git log / diff: bare git log asks; routine git log --oneline and git diff default to non-blocking advisory in guard mode (ask in strict)
     const bareGitLog = evaluateDet07CommandOutputGuard({ toolName: 'Bash', command: 'git log', cwd: tmpDir });
@@ -202,6 +203,7 @@ test('DET-07: catches unbounded git/container/search commands and supports snooz
 
 test('DET-09: enforces same-file edit thrash limit, avoids scope-lock leak on ask, and resets on passing verification', () => {
   const tmpDir = makeTmpDir();
+  fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'mode: auto\n', 'utf8');
   try {
     const sid = 's-det09';
     const targetFile = path.join(tmpDir, 'src', 'foo.mjs');

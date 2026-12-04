@@ -100,6 +100,7 @@
  * @property {number} promptTok
  * @property {boolean} strictScopeLockDeny
  * @property {string} [safetyGuardMode]
+ * @property {'off' | 'coach' | 'auto'} [effectiveMode]
  * @property {Record<string, any> | null} [externalSafetyGuards]
  * @property {(prior: any, next: any) => any} [appendAdvisory]
  * @property {(verdict: Record<string, any>, targetText: string, extra?: Record<string, any>) => any} [evaluateAskWithSnooze]

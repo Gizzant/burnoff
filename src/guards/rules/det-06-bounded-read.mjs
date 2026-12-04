@@ -418,6 +418,20 @@ function recordCleanReadInterval(ctx, sliceSpec, offset, limit, intervalCfg) {
   }
 }
 
+function appendCoachReadAdvisory(ctx, reason, wouldHave, extra = {}) {
+  ctx.state.advisoryNotice = ctx.appendAdvisory(ctx.state.advisoryNotice, {
+    triggered: true,
+    detectorId: 'DET-06',
+    decision: 'allow',
+    action: 'advisory',
+    wouldHave,
+    reason,
+    additionalContext: reason,
+    ...extra
+  });
+  return null;
+}
+
 /** @type {import('../../types.mjs').Rule} */
 export default {
   id: 'DET-06',
@@ -431,13 +445,21 @@ export default {
   summary: 'Bounded Read firewall, unchanged re-read dedup, and overlap interval trim',
 
   evaluate(ctx) {
-    if (!ctx.rawPath || /\.(?:ipynb|pdf)$/i.test(ctx.rawPath)) return null;
+    if (ctx.effectiveMode === 'off' || !ctx.rawPath || /\.(?:ipynb|pdf)$/i.test(ctx.rawPath)) return null;
 
+    const isCoach = ctx.effectiveMode === 'coach';
     const intervalCfg = resolveIntervalConfig(ctx);
     const sliceSpec = buildSliceSpec(ctx.tIn);
     const overlap = lookupReadIntervalOverlap(ctx, sliceSpec, intervalCfg);
 
     if (overlap.fullCoverByInterval) {
+      if (isCoach) {
+        const fc = overlap.fullCoverByInterval;
+        const msg = `[Burnoff DET-06 Coach] ${path.basename(fc.absPath)} L${fc.reqStart}..L${fc.reqEnd} (~${fc.savedTokens} est. tok) is already loaded unchanged (would clamp in auto mode).`;
+        appendCoachReadAdvisory(ctx, msg, 'clamp', { subType: 'UNCHANGED_REREAD_DEDUP' });
+        recordCleanReadInterval(ctx, sliceSpec, overlap.offset, overlap.limit, intervalCfg);
+        return null;
+      }
       return handleFullCoverReread(ctx, overlap.fullCoverByInterval);
     }
 
@@ -455,10 +477,18 @@ export default {
       shieldConfig: ctx.options.shieldConfig,
       sightseeingMode: ctx.state.sightseeingMode,
       forceActive: Boolean(ctx.options.shieldForceActive),
-      recordLedger: ctx.canRecordLedger,
+      recordLedger: ctx.canRecordLedger && !isCoach,
       ledgerPath: ctx.options.ledgerPath
     });
 
+    if (isCoach && (shieldVerdict.action === 'clamp' || shieldVerdict.action === 'deny')) {
+      appendCoachReadAdvisory(ctx, shieldVerdict.reason, shieldVerdict.action, {
+        triggerReason: shieldVerdict.triggerReason,
+        fileBytes: shieldVerdict.fileBytes
+      });
+      recordCleanReadInterval(ctx, sliceSpec, overlap.offset, overlap.limit, intervalCfg);
+      return null;
+    }
     if (!ctx.softPause?.active && shieldVerdict.action === 'clamp') {
       return handleShieldClampResponse(ctx, shieldVerdict, intervalCfg);
     }
@@ -466,6 +496,13 @@ export default {
       return handleShieldDenyResponse(ctx, shieldVerdict);
     }
     if (overlap.trimmedByInterval) {
+      if (isCoach) {
+        const tr = overlap.trimmedByInterval;
+        const msg = `[Burnoff DET-06 Coach] ${path.basename(tr.absPath)} L${tr.reqStart}..L${tr.reqEnd} (~${tr.savedTokens} est. tok overlap) would be trimmed in auto mode.`;
+        appendCoachReadAdvisory(ctx, msg, 'clamp', { subType: 'READ_INTERVAL_TRIM' });
+        recordCleanReadInterval(ctx, sliceSpec, overlap.offset, overlap.limit, intervalCfg);
+        return null;
+      }
       return handleIntervalTrimResponse(ctx, overlap.trimmedByInterval, intervalCfg);
     }
 
