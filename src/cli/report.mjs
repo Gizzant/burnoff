@@ -1,0 +1,197 @@
+/**
+ * @file src/cli/report.mjs
+ * CLI handler for `burnoff report [<transcript> | --session <id> | --latest] [--out <file>] [--open] [--json] [--anonymize]`.
+ */
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { redactSecretsPure } from '../config/credential-scrubber.mjs';
+import { resolveEffectiveMode } from '../config/mode.mjs';
+import { getHomeDir, getWorkspaceStateDir } from '../config/paths.mjs';
+import { loadBurnoffPolicy } from '../config/policy.mjs';
+import { readWorkspaceControlState } from '../guards/snooze.mjs';
+import {
+  discoverAntigravityTranscripts,
+  isAntigravityTranscriptContent,
+  parseAntigravityTranscript
+} from '../storage/antigravity-parser.mjs';
+import { atomicWriteFileSync } from '../storage/atomic-io.mjs';
+import { noteSuppressed } from '../storage/diagnostics.mjs';
+import { readFireLogEntries } from '../storage/fire-log.mjs';
+import { discoverClaudeCodeSessions, parseClaudeCodeJsonl, readBoundedTailUtf8 } from '../storage/jsonl-parser.mjs';
+import { buildCarryModel } from './report/carry-model.mjs';
+import { renderCarryReportHtml } from './report/render-html.mjs';
+
+function shortHash(value) {
+  return crypto
+    .createHash('sha256')
+    .update(String(value || ''))
+    .digest('hex')
+    .slice(0, 8);
+}
+
+function makeLabelSanitizer({ cwd, homeDir, anonymize }) {
+  const cwdNorm = path.resolve(cwd).replace(/\\/g, '/');
+  const homeNorm = path.resolve(homeDir).replace(/\\/g, '/');
+  return (rawText, kind = 'cmd') => {
+    const scrubbed = redactSecretsPure(String(rawText || '')).sanitized;
+    if (kind === 'path') {
+      const resolvedNorm = path.resolve(cwd, scrubbed).replace(/\\/g, '/');
+      let rel = scrubbed.replace(/\\/g, '/');
+      if (resolvedNorm === cwdNorm || resolvedNorm.startsWith(`${cwdNorm}/`)) {
+        rel = resolvedNorm.slice(cwdNorm.length + 1) || '.';
+      } else if (homeNorm && resolvedNorm.startsWith(`${homeNorm}/`)) {
+        rel = `~/${resolvedNorm.slice(homeNorm.length + 1)}`;
+      }
+      return anonymize ? `file_${shortHash(rel)}${path.extname(rel)}` : rel;
+    }
+    if (anonymize) return kind === 'title' ? `session_${shortHash(scrubbed)}` : 'redacted';
+    return kind === 'cmd' && scrubbed.length > 80 ? `${scrubbed.slice(0, 77)}...` : scrubbed;
+  };
+}
+
+function discoverAllSessions({ cwd, homeDir, allWorkspaces = false }) {
+  const cc = discoverClaudeCodeSessions(homeDir, { cwd, allWorkspaces }).map((s) => ({ ...s, harness: 'claude' }));
+  const ag = discoverAntigravityTranscripts({ homeDir, cwd, allWorkspaces }).map((s) => ({
+    ...s,
+    harness: 'antigravity'
+  }));
+  return [...cc, ...ag].sort((a, b) => Number(b.mtimeMs || 0) - Number(a.mtimeMs || 0));
+}
+
+function resolveTranscriptTarget({ targetPath, sessionId, cwd, homeDir }) {
+  if (targetPath) {
+    const abs = path.resolve(cwd, targetPath);
+    if (!fs.existsSync(abs)) return { ok: false, error: `Transcript not found: ${abs}` };
+    return { ok: true, filePath: abs, sessionId: path.basename(abs, path.extname(abs)) || 'session', harness: null };
+  }
+  const scoped = discoverAllSessions({ cwd, homeDir, allWorkspaces: false });
+  if (sessionId) {
+    const pool = scoped.length > 0 ? scoped : discoverAllSessions({ cwd, homeDir, allWorkspaces: true });
+    const hit = pool.find((s) => s.sessionId === sessionId || String(s.sessionId || '').startsWith(sessionId));
+    return hit
+      ? { ok: true, filePath: hit.filePath, sessionId: hit.sessionId, harness: hit.harness }
+      : { ok: false, error: `No session matching "${sessionId}" found.` };
+  }
+  if (scoped.length > 0) {
+    const latest = scoped[0];
+    return { ok: true, filePath: latest.filePath, sessionId: latest.sessionId, harness: latest.harness };
+  }
+  return { ok: false, error: `No workspace transcript found for ${cwd}. Pass a path or --session <id>.` };
+}
+
+function collectSessionWouldHaveCounts(cwd, homeDir, sessionId) {
+  const counts = { deny: 0, ask: 0, clamp: 0, replace: 0 };
+  if (!sessionId) return counts;
+  try {
+    const entries = readFireLogEntries(cwd, { homeDir });
+    for (const e of entries) {
+      if (!e || !e.wouldHave) continue;
+      if (e.sessionId !== sessionId && !String(sessionId).startsWith(String(e.sessionId || ''))) continue;
+      if (Object.prototype.hasOwnProperty.call(counts, e.wouldHave)) counts[e.wouldHave] += 1;
+    }
+  } catch (err) {
+    noteSuppressed('cli:report_read_fires', err);
+  }
+  return counts;
+}
+
+function openFileSafely(filePath, customOpener) {
+  if (typeof customOpener === 'function') {
+    customOpener(filePath);
+    return;
+  }
+  const cmd = process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
+  const child = spawn(cmd, [filePath], { stdio: 'ignore', detached: true, shell: false });
+  child.unref();
+}
+
+function readPackageVersionSafe() {
+  try {
+    const pkgPath = new URL('../../package.json', import.meta.url);
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    if (pkg?.version) return String(pkg.version);
+  } catch {
+    return '2.4.3';
+  }
+  return '2.4.3';
+}
+
+/**
+ * Executes `burnoff report` cleanly and returns a CLI exit code.
+ * @param {string[]} [positionals]
+ * @param {Record<string, any>} [flags]
+ * @param {{ stdout: { write: (s: string) => any }, stderr: { write: (s: string) => any } }} [io]
+ * @param {{ openFile?: (p: string) => void, env?: Record<string, string | undefined> }} [options]
+ */
+export function runReportCommand(
+  positionals = [],
+  flags = {},
+  io = { stdout: process.stdout, stderr: process.stderr },
+  options = {}
+) {
+  const cwd = path.resolve(flags.cwd || process.cwd());
+  const homeDir = flags.home ? path.resolve(flags.home) : getHomeDir();
+  const rawPos = String(positionals[1] || '').trim();
+  const target = resolveTranscriptTarget({
+    targetPath: rawPos.startsWith('-') ? '' : rawPos,
+    sessionId: typeof flags.session === 'string' ? flags.session.trim() : '',
+    cwd,
+    homeDir
+  });
+  if (!target.ok) {
+    io.stderr.write(`${target.error}\n`);
+    return 1;
+  }
+
+  const rawContent = readBoundedTailUtf8(target.filePath, 0);
+  const detectedAg =
+    target.harness === 'antigravity' || (!target.harness && isAntigravityTranscriptContent(rawContent));
+  const harness = detectedAg ? 'antigravity' : 'claude';
+  const parsed = detectedAg
+    ? parseAntigravityTranscript(target.filePath, { tailBytes: 0 })
+    : parseClaudeCodeJsonl(rawContent);
+  const policy = loadBurnoffPolicy(cwd);
+  const control = readWorkspaceControlState(
+    {},
+    { cwd, homeDir, client: harness === 'antigravity' ? 'antigravity' : 'claude-code' }
+  );
+  const effectiveMode = resolveEffectiveMode({ policy, snoozeDoc: control.doc, env: options.env || process.env }).mode;
+  const anonymize = Boolean(flags.anonymize);
+  const outSessionId = anonymize ? shortHash(target.sessionId) : target.sessionId;
+  const sanitize = makeLabelSanitizer({ cwd, homeDir, anonymize });
+  const model = buildCarryModel({
+    parsed,
+    harness,
+    sessionId: outSessionId,
+    sessionTitle: parsed.sessionTitle || '',
+    burnoffVersion: readPackageVersionSafe(),
+    modeInfo: { effective: effectiveMode },
+    wouldHaveCounts: collectSessionWouldHaveCounts(cwd, homeDir, target.sessionId),
+    formatLabel: sanitize
+  });
+
+  if (flags.json) {
+    io.stdout.write(`${JSON.stringify(model, null, 2)}\n`);
+    return 0;
+  }
+
+  const safeSlug = String(outSessionId || 'session').replace(/[^a-zA-Z0-9._-]+/g, '_');
+  const outPath =
+    typeof flags.out === 'string' && flags.out.trim()
+      ? path.resolve(cwd, flags.out.trim())
+      : path.join(getWorkspaceStateDir(cwd, homeDir), 'reports', `report-${safeSlug}.html`);
+  fs.mkdirSync(path.dirname(outPath), { recursive: true, mode: 0o700 });
+  const html = renderCarryReportHtml(model);
+  atomicWriteFileSync(outPath, html, { encoding: 'utf8', mode: 0o600 });
+  if (process.platform !== 'win32') {
+    fs.chmodSync(outPath, 0o600);
+  }
+  io.stdout.write(`Wrote Burnoff context report (${Buffer.byteLength(html, 'utf8')} bytes) to ${outPath}\n`);
+  if (flags.open) openFileSafely(outPath, options.openFile);
+  return 0;
+}
+
+export default { runReportCommand };
