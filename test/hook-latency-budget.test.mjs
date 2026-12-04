@@ -156,3 +156,21 @@ test('Gate C: warm IPC daemon RPC stays under p95 < 50ms across PreToolUse mixed
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
+
+test('Gate D: off / coach / auto mode resolution with burnoff_snoozes.json stays under p95 < 25ms / max < 100ms', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-lat-mode-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, '.burnoff.yaml'), 'preset: all\nmode: auto\n', 'utf8');
+    const ev = { session_id: 'lat-mode', cwd: tmpDir, tool_name: 'Bash', tool_input: { command: 'git status' } };
+    for (const mode of ['off', 'coach', 'auto']) {
+      fs.writeFileSync(
+        path.join(tmpDir, 'burnoff_snoozes.json'),
+        JSON.stringify({ schemaVersion: '1.0.0', allows: [], modeOverride: { mode, setAt: Date.now() } }),
+        'utf8'
+      );
+      measureLatency(`PreToolUse(mode:${mode}, snooze_file)`, () => runPreToolUseHook(ev, { cwd: tmpDir }));
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
