@@ -614,6 +614,9 @@ function collectPolicyIssues(loadedPolicy, rawOverrides) {
     issues.push(`Unknown ciBudgetGate key(s): ${loadedPolicy.unknownGateKeys.join(', ')}`);
   }
   if (loadedPolicy.exists && !loadedPolicy.parseError) {
+    if (loadedPolicy.invalidModeValue) {
+      issues.push(`mode must be one of off/coach/auto (got ${JSON.stringify(loadedPolicy.invalidModeValue)}).`);
+    }
     if (loadedPolicy.budget && typeof loadedPolicy.budget === 'object') {
       issues.push(
         ...collectPolicyValueIssues(

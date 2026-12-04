@@ -23,6 +23,8 @@ import {
   resolveGitDir
 } from '../config/paths.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
+import { resolveEffectiveMode } from '../config/mode.mjs';
+import { readWorkspaceControlState } from '../guards/snooze.mjs';
 import { getAtomicIoMetrics } from '../storage/atomic-io.mjs';
 import {
   getDefaultToolLogsDbPath,
@@ -880,7 +882,8 @@ function buildDoctorReportPayload({
   atomicIo,
   gcResult,
   safetyBackstop,
-  parseCoverage
+  parseCoverage,
+  effectiveMode
 }) {
   const legacyFallback = detectLegacyFallbackDb(fts5DbPath);
   return {
@@ -901,6 +904,11 @@ function buildDoctorReportPayload({
     policy: {
       sourcePath: policy.sourcePath,
       exists: policy.exists,
+      mode: effectiveMode?.mode || 'coach',
+      modeSource: effectiveMode?.source || 'default',
+      modeInvalid: Array.isArray(effectiveMode?.invalid) ? effectiveMode.invalid : [],
+      modeMigrationNote: policy.modeMigrationNote || null,
+      guardsModeDeprecated: Boolean(policy.guardsModeDeprecated),
       preset: policy.preset || 'all',
       presetExplicit: Boolean(policy.presetExplicit),
       safetyAutoDeprecated: Boolean(policy.safetyAutoDeprecated),
@@ -945,6 +953,15 @@ function buildDoctorReportPayload({
     parseCoverage,
     gc: gcResult
   };
+}
+
+function resolveDoctorEffectiveMode({ cwd, homeDir, nowMs, policy, hooks, antigravityHooks, env }) {
+  const primaryClient =
+    !hooks.installed && (antigravityHooks.project?.installed || antigravityHooks.global?.installed)
+      ? 'antigravity'
+      : 'claude-code';
+  const ctrl = readWorkspaceControlState({ nowMs }, { cwd, homeDir, client: primaryClient });
+  return resolveEffectiveMode({ policy, snoozeDoc: ctrl.doc, env });
 }
 
 /**
@@ -1024,6 +1041,15 @@ export async function runDoctor(options = {}) {
   const parseCoverageReport = options.skipFormatCoverage
     ? null
     : buildDoctorFormatReport({ cwd, homeDir: explicitHomeDir || homeDir, limit: 5 });
+  const effectiveMode = resolveDoctorEffectiveMode({
+    cwd,
+    homeDir: explicitHomeDir || homeDir,
+    nowMs,
+    policy,
+    hooks,
+    antigravityHooks,
+    env: options.env
+  });
 
   return buildDoctorReportPayload({
     nodeSupported,
@@ -1045,7 +1071,8 @@ export async function runDoctor(options = {}) {
     atomicIo,
     gcResult,
     safetyBackstop,
-    parseCoverage: parseCoverageReport
+    parseCoverage: parseCoverageReport,
+    effectiveMode
   });
 }
 
@@ -1108,7 +1135,7 @@ function formatDoctorRuntimeLines(report, claudeLine, agLine) {
     `  Node.js       : v${node.version || 'unknown'} (${nodeLabel})`,
     `  SQLite FTS5   : ${sq.mode || 'unknown'}`,
     `  Burnoff Home  : ${report.burnoffHome || ''}`,
-    `  Policy        : ${polLabel} [preset=${pol.preset || 'all'}, mode=${pol.guardMode || 'guard'}, postOutputMode=${pol.postOutputMode || 'replace'}]`,
+    `  Policy        : ${polLabel} [preset=${pol.preset || 'all'}, mode=${pol.mode || 'coach'} (${pol.modeSource || 'default'}), postOutputMode=${pol.postOutputMode || 'replace'}]`,
     `  Claude Hooks  : ${claudeLine} | git exclude=${excludeLabel}`,
     `  Antigravity   : ${agLine}`,
     `  Warm Daemon   : ${daemonLine}`,
@@ -1128,6 +1155,13 @@ function formatDoctorPolicyAndSafetyLines(report) {
   if (safety.advisoryNudge) lines.push(`  Safety Advice : ${safety.advisoryNudge}`);
   if (Array.isArray(pol.unknownPolicyKeys) && pol.unknownPolicyKeys.length > 0) {
     lines.push(`  Policy WARN   : Unknown .burnoff.yaml key(s): ${pol.unknownPolicyKeys.join(', ')}`);
+  }
+  if (pol.guardsModeDeprecated) {
+    lines.push('  Policy WARN   : `guards.mode` is deprecated; use top-level `mode: off|coach|auto` instead.');
+  }
+  if (Array.isArray(pol.modeInvalid) && pol.modeInvalid.length > 0) {
+    const desc = pol.modeInvalid.map((e) => `${e.source}=${JSON.stringify(e.value)}`).join(', ');
+    lines.push(`  Policy WARN   : Invalid mode value(s) (${desc}); expected off, coach, or auto.`);
   }
   if (pol.safetyAutoDeprecated) {
     lines.push(
@@ -1184,6 +1218,7 @@ function formatDoctorFooterWarnings(report = {}) {
     );
   }
   if (pol.presetMigrationNote) lines.push(`  Preset Note   : ${pol.presetMigrationNote}`);
+  if (pol.modeMigrationNote) lines.push(`  Mode Note     : ${pol.modeMigrationNote}`);
   const pc = report.parseCoverage;
   if (pc && pc.totalLines > 0) {
     const warnSuffix = pc.unreliableCost ? ' [WARN: >1% unrecognized — run `burnoff doctor --format-report`]' : '';

@@ -20,6 +20,7 @@ import {
   resolveGitDir
 } from '../config/paths.mjs';
 import { clearBurnoffPolicyCache, loadBurnoffPolicy, parseSimpleYaml } from '../config/policy.mjs';
+import { normalizeModeValue } from '../config/mode.mjs';
 import { compareSemver } from '../config/semver.mjs';
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../storage/atomic-io.mjs';
 import { detectExternalSafetyGuards } from '../guards/external-guard-detect.mjs';
@@ -1022,8 +1023,13 @@ function persistInitPolicySettings({ cwd, isGlobal, dryRun, refusedFiles, warnin
     ['maxDailyUsd', options?.maxDailyUsd ?? options?.perUserDailyUsd],
     ['maxDailyTokens', options?.maxDailyTokens ?? options?.perUserDailyTokens]
   ].filter(([, val]) => val !== undefined && Number.isFinite(Number(val)) && Number(val) > 0);
+  const modeNorm = normalizeModeValue(options?.mode);
+  const modeOpt = modeNorm.valid ? modeNorm.value : null;
+  if (options?.mode !== undefined && !modeNorm.empty && !modeNorm.valid) {
+    warnings.push(`Ignored invalid --mode "${options.mode}" (expected off, coach, or auto).`);
+  }
   const hasExplicitPolicyOpts =
-    options?.preset !== undefined || options?.safety !== undefined || budgetEntries.length > 0;
+    options?.preset !== undefined || options?.safety !== undefined || modeOpt !== null || budgetEntries.length > 0;
   if (!hasExplicitPolicyOpts || refusedFiles.length > 0) return null;
 
   const rawPreset = String(options?.preset || 'core')
@@ -1038,6 +1044,9 @@ function persistInitPolicySettings({ cwd, isGlobal, dryRun, refusedFiles, warnin
         : 'off';
 
   if (isGlobal) {
+    if (modeOpt !== null) {
+      warnings.push('`--mode` is project-scoped (.burnoff.yaml) and was not written during `--global` init.');
+    }
     if (options?.preset !== undefined) {
       warnings.push('`--preset` is project-scoped (.burnoff.yaml) and was not written during `--global` init.');
     }
@@ -1070,6 +1079,7 @@ function persistInitPolicySettings({ cwd, isGlobal, dryRun, refusedFiles, warnin
     const nextBudget = { ...(data.budget || {}), ...Object.fromEntries(budgetEntries.map(([k, v]) => [k, Number(v)])) };
     const next = {
       ...data,
+      ...(modeOpt !== null ? { mode: modeOpt } : {}),
       ...(options?.preset !== undefined ? { preset } : {}),
       ...(safetyOpt !== null ? { guards: { ...(data.guards || {}), safety: safetyOpt } } : {}),
       ...(budgetEntries.length > 0 ? { budget: nextBudget } : {})
@@ -1094,7 +1104,10 @@ function persistInitPolicySettings({ cwd, isGlobal, dryRun, refusedFiles, warnin
       return null;
     }
   }
-  let nextRaw = options?.preset !== undefined ? upsertYamlTopLevelKey(prevRaw, 'preset', preset) : prevRaw;
+  let nextRaw = modeOpt !== null ? upsertYamlTopLevelKey(prevRaw, 'mode', modeOpt) : prevRaw;
+  if (options?.preset !== undefined) {
+    nextRaw = upsertYamlTopLevelKey(nextRaw, 'preset', preset);
+  }
   if (safetyOpt !== null) {
     nextRaw = upsertYamlSectionKey(nextRaw, 'guards', 'safety', safetyOpt);
   }
@@ -1132,12 +1145,15 @@ function formatInitBurnoffResponse({
     .trim()
     .toLowerCase();
   const preset = rawPreset === 'all' ? 'all' : 'core';
+  const modeNorm = normalizeModeValue(options?.mode);
+  const mode = modeNorm.valid ? modeNorm.value : 'coach';
   const transport = httpConfig?.transport === 'http' ? 'http' : 'command';
   const baseResult = {
     dryRun,
     cwd,
     clients,
     global: isGlobal,
+    mode,
     preset,
     transport,
     ...(transport === 'http' ? { httpPort: httpConfig.httpPort, httpTokenPath: httpConfig.httpTokenPath } : {}),

@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { debugConfigSuppressed } from './paths.mjs';
+import { normalizeModeValue } from './mode.mjs';
 
 export const DEFAULT_POLICY = Object.freeze({
+  mode: /** @type {'off' | 'coach' | 'auto' | null} */ (null),
   preset: /** @type {'core' | 'all'} */ ('all'),
   guards: Object.freeze({
     mode: 'guard',
@@ -111,7 +113,7 @@ export const KNOWN_CI_BUDGET_GATE_KEYS = Object.freeze(
 );
 
 export const KNOWN_POLICY_TOP_KEYS = Object.freeze(
-  new Set(['preset', 'guards', 'readClamp', 'postTool', 'ciBudgetGate', 'pricing', 'budget'])
+  new Set(['mode', 'preset', 'guards', 'readClamp', 'postTool', 'ciBudgetGate', 'pricing', 'budget'])
 );
 
 const KNOWN_SECTION_KEYS = Object.freeze({
@@ -158,6 +160,7 @@ export function collectUnknownPolicyKeys(parsed) {
 
 function cloneDefaultPolicy() {
   return {
+    mode: DEFAULT_POLICY.mode,
     preset: DEFAULT_POLICY.preset,
     guards: {
       ...DEFAULT_POLICY.guards,
@@ -506,7 +509,23 @@ function mergePolicy(base, override) {
     .trim()
     .toLowerCase();
   result.preset = rawPreset === 'core' ? 'core' : 'all';
+  const modeNorm = normalizeModeValue(override.mode);
+  result.mode = modeNorm.valid ? modeNorm.value : null;
   return result;
+}
+
+function resolvePolicyModeMeta(parsed, exists) {
+  const modeNorm = normalizeModeValue(parsed?.mode);
+  const modeExplicit = modeNorm.valid;
+  const invalidModeValue = !modeNorm.empty && !modeNorm.valid ? String(parsed.mode) : null;
+  const modeMigrationNote =
+    exists && !modeExplicit && !invalidModeValue
+      ? 'No top-level `mode` set in .burnoff.yaml; keeping `auto` enforcement for existing install compatibility. Set `mode: coach`, `mode: auto`, or `mode: off`.'
+      : null;
+  const guardsObj = parsed?.guards;
+  const hasGuardsObj = Boolean(guardsObj && typeof guardsObj === 'object' && !Array.isArray(guardsObj));
+  const guardsModeDeprecated = Boolean(hasGuardsObj && String(guardsObj.mode ?? '').trim() !== '');
+  return { modeExplicit, invalidModeValue, modeMigrationNote, guardsModeDeprecated };
 }
 
 function resolvePolicyPresetMeta(parsed, exists) {
@@ -524,7 +543,13 @@ function resolvePolicyPresetMeta(parsed, exists) {
     exists && !presetExplicit
       ? 'No preset set in .burnoff.yaml; keeping `all` rules for existing install compatibility. Set `preset: core` to run the leaner 4-feature core.'
       : null;
-  return { presetExplicit, safetyAutoDeprecated, explicitGuardKeys, presetMigrationNote };
+  return {
+    presetExplicit,
+    safetyAutoDeprecated,
+    explicitGuardKeys,
+    presetMigrationNote,
+    ...resolvePolicyModeMeta(parsed, exists)
+  };
 }
 
 const POLICY_CACHE = new Map();
@@ -592,6 +617,10 @@ export function loadBurnoffPolicy(cwd = process.cwd()) {
     } catch (err) {
       const value = {
         ...cloneDefaultPolicy(),
+        modeExplicit: false,
+        invalidModeValue: /** @type {string | null} */ (null),
+        modeMigrationNote: /** @type {string | null} */ (null),
+        guardsModeDeprecated: false,
         rawCiBudgetGate: {},
         unknownPolicyKeys: /** @type {string[]} */ ([]),
         sourcePath: candidate,
@@ -614,6 +643,10 @@ export function loadBurnoffPolicy(cwd = process.cwd()) {
     presetExplicit: envPreset === 'core' || envPreset === 'all',
     explicitGuardKeys: /** @type {string[]} */ ([]),
     presetMigrationNote: /** @type {string | null} */ (null),
+    modeExplicit: false,
+    invalidModeValue: /** @type {string | null} */ (null),
+    modeMigrationNote: /** @type {string | null} */ (null),
+    guardsModeDeprecated: false,
     unknownPolicyKeys: /** @type {string[]} */ ([]),
     sourcePath: null,
     exists: false

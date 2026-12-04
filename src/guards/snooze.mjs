@@ -16,6 +16,7 @@ import {
 import { atomicWriteJsonSync } from '../storage/atomic-io.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { withFileLockSync } from '../storage/file-lock.mjs';
+import { normalizeModeValue } from '../config/mode.mjs';
 import { getBreakerStateFilePath, sanitizeBreakerSessionId } from './loop-breaker.mjs';
 
 export const ALLOWED_SNOOZE_DETECTORS = Object.freeze([
@@ -474,26 +475,97 @@ export function setWorkspacePauseAtomicSync(
 }
 
 /**
- * Returns the active workspace soft-pause status (`{ active: false }` if absent or expired).
+ * Reads the workspace snooze document once and returns both `softPause` and `modeOverride`.
+ * Avoids extra disk reads on hot hook paths.
  */
-export function getWorkspacePauseStatus({ nowMs = Date.now() } = {}, options = {}) {
+export function readWorkspaceControlState({ nowMs = Date.now() } = {}, options = {}) {
   const targetPath = getWorkspaceSnoozeFilePath(options);
   const doc = readJsonSafe(targetPath, null);
   const p = doc?.softPause;
-  if (!p || typeof p !== 'object') {
-    return { active: false, path: targetPath, expiresAtMs: null, remainingMs: 0 };
+  const expiresAtMs = p && typeof p === 'object' ? Number(p.expiresAtMs || 0) : 0;
+  const softPause =
+    p && typeof p === 'object' && Number.isFinite(expiresAtMs) && expiresAtMs > nowMs
+      ? {
+          active: true,
+          path: targetPath,
+          expiresAtMs,
+          remainingMs: expiresAtMs - nowMs,
+          reason: p.reason || ''
+        }
+      : { active: false, path: targetPath, expiresAtMs: null, remainingMs: 0 };
+  const modeOverride = doc && typeof doc === 'object' ? (doc.modeOverride ?? null) : null;
+  return { path: targetPath, softPause, modeOverride, doc };
+}
+
+/**
+ * Returns the active workspace soft-pause status (`{ active: false }` if absent or expired).
+ */
+export function getWorkspacePauseStatus({ nowMs = Date.now() } = {}, options = {}) {
+  return readWorkspaceControlState({ nowMs }, options).softPause;
+}
+
+/**
+ * Atomically sets the workspace mode override (`off` | `coach` | `auto`) inside `burnoff_snoozes.json`.
+ * @param {{ mode?: unknown, nowMs?: number }} [input]
+ * @param {Record<string, any>} [options]
+ */
+export function setWorkspaceModeOverrideAtomicSync({ mode = undefined, nowMs = Date.now() } = {}, options = {}) {
+  const norm = normalizeModeValue(mode);
+  if (!norm.valid || !norm.value) {
+    throw new Error(`Invalid Burnoff mode "${mode}". Expected off, coach, or auto.`);
   }
-  const expiresAtMs = Number(p.expiresAtMs || 0);
-  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= nowMs) {
-    return { active: false, path: targetPath, expiresAtMs: null, remainingMs: 0 };
+  const targetPath = getWorkspaceSnoozeFilePath(options);
+  const overrideRecord = { mode: norm.value, updatedAtMs: nowMs };
+
+  withFileLockSync(
+    targetPath,
+    () => {
+      const prior = readJsonSafe(targetPath, null);
+      const base = prior && typeof prior === 'object' ? { ...prior } : {};
+      atomicWriteJsonSync(
+        targetPath,
+        {
+          schemaVersion: '1.0.0',
+          ...base,
+          modeOverride: overrideRecord,
+          updatedAt: nowMs
+        },
+        { mode: 0o600, dirMode: 0o700, ...options, maxRetries: Math.max(10, Number(options?.maxRetries || 10)) }
+      );
+    },
+    { onTimeout: 'throw', ...options }
+  );
+
+  return { ok: true, path: targetPath, mode: norm.value };
+}
+
+/**
+ * Atomically clears any workspace mode override from `burnoff_snoozes.json`.
+ */
+export function clearWorkspaceModeOverrideAtomicSync(options = {}) {
+  const targetPath = getWorkspaceSnoozeFilePath(options);
+  if (!fs.existsSync(targetPath)) {
+    return { ok: true, cleared: false, path: targetPath };
   }
-  return {
-    active: true,
-    path: targetPath,
-    expiresAtMs,
-    remainingMs: expiresAtMs - nowMs,
-    reason: p.reason || ''
-  };
+  let cleared = false;
+  withFileLockSync(
+    targetPath,
+    () => {
+      const prior = readJsonSafe(targetPath, null);
+      if (!prior || prior.modeOverride === undefined) return;
+      cleared = true;
+      const next = { ...prior, updatedAt: Date.now() };
+      delete next.modeOverride;
+      atomicWriteJsonSync(targetPath, next, {
+        mode: 0o600,
+        dirMode: 0o700,
+        ...options,
+        maxRetries: Math.max(10, Number(options?.maxRetries || 10))
+      });
+    },
+    { onTimeout: 'throw', ...options }
+  );
+  return { ok: true, cleared, path: targetPath };
 }
 
 /**
@@ -539,6 +611,9 @@ export default {
   consumeMatchingAskSnoozeAtomicSync,
   parseDurationMs,
   setWorkspacePauseAtomicSync,
+  readWorkspaceControlState,
   getWorkspacePauseStatus,
-  clearWorkspacePauseAtomicSync
+  clearWorkspacePauseAtomicSync,
+  setWorkspaceModeOverrideAtomicSync,
+  clearWorkspaceModeOverrideAtomicSync
 };
