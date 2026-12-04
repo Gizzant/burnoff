@@ -90,7 +90,7 @@ Hooks run locally with a **warm workspace IPC daemon enabled by default** (`BURN
 
 ## How Burnoff Compares
 
-| Capability | **Burnoff (`v2.4.3`)** | Native Defaults (`/cost`, `/compact`, `/usage`) | Dedicated Guards (`dcg`, `cc-safety-net`) | CLI Output Compressors (`RTK`, `Context Mode`) | Usage Viewers (`ccusage`) |
+| Capability | **Burnoff (`v2.5.0`)** | Native Defaults (`/cost`, `/compact`, `/usage`) | Dedicated Guards (`dcg`, `cc-safety-net`) | CLI Output Compressors (`RTK`, `Context Mode`) | Usage Viewers (`ccusage`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Deterministic Loop / Thrash / Rewrite Breakers** | **Yes (`DET-04/09/10/20`)** | No | No | No | No |
 | **Bounded File-Read Clamp & Overlap Trim (`DET-06`)** | **Yes (250-line cap)** | No | No | No | No |

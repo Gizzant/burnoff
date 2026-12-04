@@ -273,7 +273,7 @@ function assembleCarryReport(params, parsed, turns, acc) {
 
   return {
     schemaVersion: '1.0.0',
-    burnoffVersion: String(params.burnoffVersion || '2.4.3'),
+    burnoffVersion: String(params.burnoffVersion || '2.5.0'),
     session: {
       idShort: String(params.sessionId || parsed.sessionId || 'session').slice(0, 12),
       client: String(params.harness || 'claude'),

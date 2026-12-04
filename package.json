@@ -1,6 +1,6 @@
 {
   "name": "burnoff",
-  "version": "2.4.3",
+  "version": "2.5.0",
   "description": "Stop coding agents from wasting tokens: loop & edit-thrash breakers, bounded file-read clamps, prompt-cache forensics, and startup-config lint for Claude Code and Google Antigravity.",
   "type": "module",
   "license": "MIT",

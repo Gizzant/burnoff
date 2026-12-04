@@ -1,9 +1,10 @@
 # Changelog
 
-## [Unreleased]
+## [2.5.0] - 2026-12-04
 
 ### Added
 - **Off / Coach / Auto Mode Dial (`src/config/mode.mjs`, `src/cli/mode.mjs`, `src/guards/`, `scripts/burnoff-statusline.mjs`):** Added top-level `mode` (`off`, `coach`, `auto`) with `BURNOFF_MODE` and workspace `burnoff mode` override precedence (defaulting new workspaces without `.burnoff.yaml` to `coach`, while preserving `auto` pass-through for legacy policies without `mode`), `wouldHave` logging in `fires.jsonl`, Ring-0 invariance across all modes, and status line `[MODE]` badge + 10-cell context bar (`NO_COLOR`-aware).
+- **Session Context Carry-Cost HTML Report (`burnoff report`, `src/cli/report.mjs`, `src/cli/report/carry-model.mjs`, `src/cli/report/render-html.mjs`):** Added pure token carry-cost attribution calibrated to billed usage, self-contained strict-CSP HTML context well with interactive step scrubber and Option C grouped Top-5 table, secret/path redaction, `--json`, `--anonymize`, and `0600` local output.
 
 ## [2.4.3] - 2026-12-03
 

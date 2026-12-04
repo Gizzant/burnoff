@@ -114,9 +114,9 @@ function readPackageVersionSafe() {
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
     if (pkg?.version) return String(pkg.version);
   } catch {
-    return '2.4.3';
+    return '2.5.0';
   }
-  return '2.4.3';
+  return '2.5.0';
 }
 
 /**

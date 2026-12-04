@@ -258,7 +258,7 @@ export function renderCarryReportHtml(model) {
   </table>
 </section>
 ${buildCoachSummaryLine(model)}
-<footer>Sizes are estimates calibrated to billed usage. Generated locally by Burnoff ${escapeHtml(model.burnoffVersion || '2.4.3')}. Nothing was uploaded.</footer>
+<footer>Sizes are estimates calibrated to billed usage. Generated locally by Burnoff ${escapeHtml(model.burnoffVersion || '2.5.0')}. Nothing was uploaded.</footer>
 </main>
 <script id="burnoff-report-data" type="application/json">${escapeJsonForHtmlScript(model)}</script>
 <script>${buildScrubberScript()}</script>
