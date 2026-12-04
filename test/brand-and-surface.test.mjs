@@ -193,7 +193,7 @@ test('Turn-0 CI lint workflow, Claude plugin manifest, statusline, and intake do
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-statusline-'));
   try {
     const emptyLine = renderBurnoffStatusLine({}, { cwd: tmpDir, homeDir: tmpDir });
-    assert.match(emptyLine, /^burnoff \| 7d saved: 0 tok \| guards: 0$/);
+    assert.match(emptyLine, /^\[COACH\] burnoff \| 7d saved: 0 tok \| guards: 0$/);
 
     recordSavingsReceipt(
       {

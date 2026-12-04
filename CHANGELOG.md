@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Off / Coach / Auto Mode Dial (`src/config/mode.mjs`, `src/cli/mode.mjs`, `src/guards/`, `scripts/burnoff-statusline.mjs`):** Added top-level `mode` (`off`, `coach`, `auto`) with `BURNOFF_MODE` and workspace `burnoff mode` override precedence (defaulting new workspaces without `.burnoff.yaml` to `coach`, while preserving `auto` pass-through for legacy policies without `mode`), `wouldHave` logging in `fires.jsonl`, Ring-0 invariance across all modes, and status line `[MODE]` badge + 10-cell context bar (`NO_COLOR`-aware).
+
 ## [2.4.3] - 2026-12-03
 
 ### Fixed

@@ -14,6 +14,7 @@ import {
 } from '../src/guards/snooze.mjs';
 import { formatDoctorReport, runDoctor } from '../src/cli/doctor.mjs';
 import { initBurnoff } from '../src/cli/init.mjs';
+import { renderBurnoffStatusLine } from '../scripts/burnoff-statusline.mjs';
 import { runCli } from '../bin/burnoff.mjs';
 
 function makeIo() {
@@ -172,5 +173,39 @@ test('initBurnoff defaults to coach without writing .burnoff.yaml and writes mod
     const resWrite = initBurnoff({ cwd, homeDir, client: 'claude', mode: 'coach' });
     assert.equal(resWrite.ok, true);
     assert.equal(loadBurnoffPolicy(cwd).mode, 'coach');
+  });
+});
+
+test('statusline prefixes mode badge, renders 10-cell context bar, and honors NO_COLOR', () => {
+  withTempWorkspace('burnoff-mode-sl-', ({ cwd, homeDir }) => {
+    const offLine = renderBurnoffStatusLine({}, { cwd, homeDir, env: { BURNOFF_MODE: 'off' } });
+    assert.match(offLine, /^\[OFF\] burnoff \|/);
+
+    setWorkspaceModeOverrideAtomicSync({ mode: 'auto', nowMs: 1_000 }, { cwd, homeDir });
+    const autoLine = renderBurnoffStatusLine({}, { cwd, homeDir, nowMs: 1_500 });
+    assert.match(autoLine, /^\[AUTO\] burnoff \|/);
+
+    clearWorkspaceModeOverrideAtomicSync({ cwd, homeDir });
+    const ctxLine = renderBurnoffStatusLine(
+      {
+        model: 'claude-sonnet-4-5',
+        context_window: { current_usage: { cache_read_input_tokens: 120_000, input_tokens: 32_000 } }
+      },
+      { cwd, homeDir }
+    );
+    assert.match(ctxLine, /^\[COACH\] ▓▓▓▓▓▓▒▒░░ 152k \| burnoff \|/);
+
+    const pctLine = renderBurnoffStatusLine(
+      { model: 'claude-sonnet-4-5', context_window: { used_percentage: 40 } },
+      { cwd, homeDir }
+    );
+    assert.match(pctLine, /^\[COACH\] ▓▓▓▓░░░░░░ 40% \| burnoff \|/);
+
+    const colored = renderBurnoffStatusLine({}, { cwd, homeDir, color: true, env: {} });
+    assert.equal(colored.includes('\x1b['), true);
+
+    const noColor = renderBurnoffStatusLine({}, { cwd, homeDir, color: true, env: { NO_COLOR: '1' } });
+    assert.equal(noColor.includes('\x1b['), false);
+    assert.match(noColor, /^\[COACH\] burnoff \|/);
   });
 });

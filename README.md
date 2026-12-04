@@ -36,6 +36,7 @@ burnoff doctor                               # Verify Node, SQLite FTS5, hook ta
 Escape hatches using either human-readable slugs or `DET-*` IDs (legacy aliases `allow-once`, `snooze`, and `bypass` remain supported):
 
 ```bash
+burnoff mode coach                           # Switch mode: off (telemetry), coach (advisories), auto (enforce)
 burnoff pause 15m                            # Soft-pause ask gates & read clamps (when guards.safety is enabled, denies stay active)
 burnoff pause off                            # Resume normal guardrails immediately
 burnoff allow edit-lock                      # Single-use scoped override via human slug (or DET-20)
@@ -161,7 +162,8 @@ Every single file path read or written by Burnoff in production (`src/config/loc
 | Command | Description |
 | :--- | :--- |
 | `burnoff` / `burnoff preview [--days 7]` | Run the 3-second zero-mutation read-only transcript preview receipt. |
-| `burnoff init [--client auto\|claude\|antigravity\|both] [--preset core\|all] [--safety] [--no-statusline] [--global]` | Install hooks (space-safe 8.3 short paths on Windows), keep `guards.safety: "off"` unless `--safety` is passed, and keep `git status` clean. |
+| `burnoff init [--client auto\|claude\|antigravity\|both] [--preset core\|all] [--safety] [--mode off\|coach\|auto] [--no-statusline] [--global]` | Install hooks (space-safe 8.3 short paths on Windows), keep `guards.safety: "off"` unless `--safety` is passed, and keep `git status` clean. |
+| `burnoff mode [off\|coach\|auto\|status] [--clear]` | Switch or inspect the enforcement mode (`off` passive telemetry, `coach` advisories + `wouldHave` logging, `auto` full enforcement). New workspaces default to `coach`; existing `.burnoff.yaml` files without top-level `mode:` keep `auto` pass-through. |
 | `burnoff pause [15m\|1h\|status\|off]` | Temporarily silence ask gates & read clamps while accident-backstop denies stay active. |
 | `burnoff allow <DET-ID\|slug> [--scope <substr>] [--ttl 15m] \| -- <cmd...>` | Scoped `ask` override (`--ttl` for timed) or direct command execution outside clamps (aliases: `allow-once`, `snooze`, `bypass`). |
 | `burnoff doctor [--gc] [--format-report] [--json]` | Run Node, SQLite FTS5, hook, warm daemon, `guards.safety` posture, parse-coverage, or `--format-report` drift diagnostics. |

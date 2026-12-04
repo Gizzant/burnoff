@@ -39,6 +39,7 @@ All exit criteria below passed across 3-OS CI and cleared `docs/REVIEW_RUBRIC.md
 
 - Publish reproducible net-positive billed-token savings across `>= 20` real sessions (beyond the single-dev `n = 30` baseline).
 - Reach 5 outside users and 10 GitHub issues filed by outside users.
+- Launch assets approved `2026-12-03`: add `burnoff mode [off|coach|auto|status]` and the self-contained HTML context-carry `burnoff report`.
 
 ## Not Doing
 

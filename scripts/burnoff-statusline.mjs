@@ -10,13 +10,15 @@ import { readLedgerSummary } from '../src/storage/ledger.mjs';
 import { readBreakerStateSnapshot } from '../src/guards/loop-breaker.mjs';
 import { normalizeCacheTokenAccounting } from '../src/config/uncached-attribution.mjs';
 import { resolveModelRateCard } from '../src/config/pricing.mjs';
+import { loadBurnoffPolicy } from '../src/config/policy.mjs';
+import { resolveEffectiveMode } from '../src/config/mode.mjs';
+import { isOpenAiModel } from '../src/guards/prefix-guard.mjs';
+import { readWorkspaceControlState } from '../src/guards/snooze.mjs';
+import { isCliEntrypoint } from '../hooks/hook-io.mjs';
+import { noteSuppressed } from '../src/storage/diagnostics.mjs';
 
 const ANTIGRAVITY_BINARY_CLAMP_TOKENS = 256_000;
 const ANTIGRAVITY_CLAMP_WARN_PCT = 0.8;
-import { isOpenAiModel } from '../src/guards/prefix-guard.mjs';
-import { getWorkspacePauseStatus } from '../src/guards/snooze.mjs';
-import { isCliEntrypoint } from '../hooks/hook-io.mjs';
-import { noteSuppressed } from '../src/storage/diagnostics.mjs';
 
 function formatCompactTokens(tokens = 0) {
   const n = Math.max(0, Number(tokens || 0));
@@ -196,17 +198,70 @@ function appendThinkingAndPauseSegments(parts, usageObj, telemetryOpt, snap, ctx
   if (Number.isFinite(thinkTok) && thinkTok >= 4000) {
     parts.push(`think: ${formatCompactTokens(thinkTok)}`);
   }
-  try {
-    const pause = getWorkspacePauseStatus(
-      { nowMs: ctxMeta.nowMs },
-      { cwd: ctxMeta.cwd, homeDir: ctxMeta.homeDir, client: ctxMeta.client }
-    );
-    if (pause?.active && pause.remainingMs > 0) {
-      parts.push(`PAUSED ${Math.max(1, Math.ceil(pause.remainingMs / 60000))}m`);
-    }
-  } catch (err) {
-    noteSuppressed('scripts:statusline_pause_status', err);
+  const pause = ctxMeta.softPause;
+  if (pause?.active && pause.remainingMs > 0) {
+    parts.push(`PAUSED ${Math.max(1, Math.ceil(pause.remainingMs / 60000))}m`);
   }
+}
+
+function readControlAndMode(cwd, homeDir, client, nowMs, options) {
+  let controlState = null;
+  try {
+    controlState = readWorkspaceControlState({ nowMs }, { cwd, homeDir, client });
+  } catch (err) {
+    noteSuppressed('scripts:statusline_control_state', err);
+  }
+  let mode = options.effectiveMode || '';
+  if (!mode) {
+    try {
+      const policy = loadBurnoffPolicy(cwd);
+      mode = resolveEffectiveMode({ policy, snoozeDoc: controlState?.doc ?? null, env: options.env }).mode;
+    } catch (err) {
+      noteSuppressed('scripts:statusline_mode', err);
+      mode = 'coach';
+    }
+  }
+  return { controlState, mode: mode || 'coach' };
+}
+
+function resolveStatusColorSupport(options = {}) {
+  const env = options.env ?? process.env;
+  if (env && env.NO_COLOR !== undefined && String(env.NO_COLOR) !== '') return false;
+  return options.color !== undefined ? Boolean(options.color) : Boolean(process.stdout?.isTTY);
+}
+
+function buildContextBarSegment(ctx) {
+  const hasCtx = ctx.contextTokens > 0 || (Number.isFinite(ctx.usedPct) && ctx.usedPct >= 0);
+  if (!hasCtx) return '';
+  const card = resolveModelRateCard({ model: ctx.modelId || '', promptTokens: ctx.contextTokens || 0 });
+  const ceiling = Number(card?.contextCeiling) > 0 ? Number(card.contextCeiling) : 200_000;
+  const softCeiling =
+    Number(card?.operationalSoftCeiling) > 0 ? Number(card.operationalSoftCeiling) : Math.round(ceiling * 0.8);
+  const fillRatio = ctx.contextTokens > 0 ? Math.min(1, ctx.contextTokens / ceiling) : Math.min(1, ctx.usedPct / 100);
+  const filled = Math.max(0, Math.min(10, Math.round(fillRatio * 10)));
+  const cachedTok = Number(ctx.acct?.cacheRead || 0);
+  const solidCap =
+    ctx.contextTokens > 0 && cachedTok > 0
+      ? Math.round((Math.min(cachedTok, ctx.contextTokens) / ceiling) * 10)
+      : Math.max(1, Math.min(10, Math.round((softCeiling / ceiling) * 10)));
+  const solid = Math.min(filled, Math.max(0, solidCap));
+  const bar = '▓'.repeat(solid) + '▒'.repeat(Math.max(0, filled - solid)) + '░'.repeat(10 - filled);
+  const sizeLabel =
+    ctx.contextTokens > 0
+      ? ctx.contextTokens >= 1000
+        ? `${Math.round(ctx.contextTokens / 1000)}k`
+        : String(Math.round(ctx.contextTokens))
+      : `${Math.round(ctx.usedPct)}%`;
+  return `${bar} ${sizeLabel}`;
+}
+
+function formatModeAndContextPrefix({ mode, ctx, options }) {
+  const rawBadge = `[${String(mode || 'coach').toUpperCase()}]`;
+  const useColor = resolveStatusColorSupport(options);
+  const colorCode = mode === 'off' ? '2' : mode === 'auto' ? '32' : '36';
+  const badge = useColor ? `\x1b[${colorCode}m${rawBadge}\x1b[0m` : rawBadge;
+  const barSeg = buildContextBarSegment(ctx);
+  return { badge, barSeg };
 }
 
 /**
@@ -217,15 +272,19 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
   const payload = inputJson && typeof inputJson === 'object' ? inputJson : {};
   const cwd = options.cwd || payload.workspace?.current_dir || payload.cwd || process.cwd();
   const homeDir = options.homeDir;
+  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
   const { savedSeg, guardCount } = readLedgerSegment(cwd, homeDir, options);
-  const parts = [`burnoff`, savedSeg, `guards: ${guardCount}`];
-
   const telemetryOpt = options.telemetry || payload.telemetry || payload.metrics || {};
   const ctx = extractUsageAndContext(payload, telemetryOpt, options);
+  const { controlState, mode } = readControlAndMode(cwd, homeDir, options.client, nowMs, options);
+  const { badge, barSeg } = formatModeAndContextPrefix({ mode, ctx, options });
+  const parts = barSeg
+    ? [`${badge} ${barSeg}`, 'burnoff', savedSeg, `guards: ${guardCount}`]
+    : [`${badge} burnoff`, savedSeg, `guards: ${guardCount}`];
+
   appendCacheAndCliffSegments(parts, payload, telemetryOpt, ctx);
   appendPerfSegments(parts, telemetryOpt, payload);
 
-  const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
   let snap = null;
   const sessionId = String(payload.session_id || payload.sessionId || options.sessionId || '').trim();
   if (sessionId) {
@@ -238,10 +297,7 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
   }
 
   appendThinkingAndPauseSegments(parts, ctx.usageObj, telemetryOpt, snap, {
-    nowMs,
-    cwd,
-    homeDir,
-    client: options.client
+    softPause: controlState?.softPause ?? null
   });
   return parts.join(' | ');
 }

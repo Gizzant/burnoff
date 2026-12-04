@@ -235,7 +235,7 @@ test('Rank 6 zero fabrication: omits Performance metrics when step timestamps ar
 test('Rank 6 statusline: preserves exact baseline format and renders live TTFT and tok/s when supplied', () => {
   const tmpDir = makeTmpDir('burnoff-rank6-status-');
   const baseline = renderBurnoffStatusLine({}, { cwd: tmpDir, homeDir: tmpDir });
-  assert.equal(baseline, 'burnoff | 7d saved: 0 tok | guards: 0');
+  assert.equal(baseline, '[COACH] burnoff | 7d saved: 0 tok | guards: 0');
 
   const withMetrics = renderBurnoffStatusLine(
     {
@@ -243,7 +243,7 @@ test('Rank 6 statusline: preserves exact baseline format and renders live TTFT a
     },
     { cwd: tmpDir, homeDir: tmpDir }
   );
-  assert.equal(withMetrics, 'burnoff | 7d saved: 0 tok | guards: 0 | ttft: 420ms | 68.4 tok/s');
+  assert.equal(withMetrics, '[COACH] burnoff | 7d saved: 0 tok | guards: 0 | ttft: 420ms | 68.4 tok/s');
 
   const withNullMetrics = renderBurnoffStatusLine(
     {
