@@ -173,11 +173,54 @@ export default [
                 '**/ipc/**',
                 '../ipc/*',
                 '../../ipc/*',
+                '**/hooks/**',
+                '../hooks/*',
+                '../../hooks/*',
+                '../../../hooks/*',
                 '**/bin/**',
                 '../bin/*',
                 '../../bin/*'
               ],
-              message: 'Layer violation: src/guards cannot import from cli, ci, ipc, or bin.'
+              message: 'Layer violation: src/guards cannot import from cli, ci, ipc, hooks, or bin.'
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    files: ['src/clients/**/*.mjs'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '**/storage/**',
+                '../storage/*',
+                '../../storage/*',
+                '**/guards/**',
+                '../guards/*',
+                '../../guards/*',
+                '**/ipc/**',
+                '../ipc/*',
+                '../../ipc/*',
+                '**/cli/**',
+                '../cli/*',
+                '../../cli/*',
+                '**/ci/**',
+                '../ci/*',
+                '../../ci/*',
+                '**/hooks/**',
+                '../hooks/*',
+                '../../hooks/*',
+                '**/bin/**',
+                '../bin/*',
+                '../../bin/*'
+              ],
+              message:
+                'Layer violation: src/clients may only import within src/clients, src/config, src/types.mjs, or Node built-ins.'
             }
           ]
         }

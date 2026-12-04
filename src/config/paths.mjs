@@ -97,6 +97,16 @@ export function canonicalizePath(input) {
 }
 
 /**
+ * Case-folds a POSIX-style path key only on Windows (case-insensitive FS); preserves case elsewhere
+ * so `Config.js` and `config.js` never collide on Linux/macOS.
+ * @param {string} [filePath]
+ */
+export function normalizePlatformPathKey(filePath = '') {
+  const posix = String(filePath || '').replace(/\\/g, '/');
+  return globalThis.process?.platform === 'win32' ? posix.toLowerCase() : posix;
+}
+
+/**
  * Resolves user home directory dynamically so isolated tests overriding HOME/USERPROFILE work without reload.
  */
 export function getHomeDir() {
@@ -373,6 +383,7 @@ export default {
   isSupportedNodeVersion,
   hasNativeNodeSqlite,
   canonicalizePath,
+  normalizePlatformPathKey,
   getHomeDir,
   getBurnoffHomeDir,
   getBurnoffCacheDir,

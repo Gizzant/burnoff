@@ -34,17 +34,11 @@ export const DEFAULT_POLICY = Object.freeze({
     det10Enabled: true,
     fullFileRewriteAction: 'ask',
     promptCoachEnabled: false,
-    det13Enabled: null,
-    det14Enabled: null,
-    det17Enabled: null,
-    explorationBudgetCalls: 10,
     blindMultiFileEditAction: 'ask',
     modelSwitchAction: 'allow',
     modelSwitchWarmMinTokens: 10000,
     cacheTtlTier: '5m',
     inspectReadOnlyTools: false,
-    compactionBatonEnabled: true,
-    compactionBatonMaxBytes: 3584,
     det08CheckAssertionDrop: true,
     det08AssertionDropAction: 'advisory',
     preCliffEnabled: true,
@@ -115,6 +109,52 @@ export const DEFAULT_POLICY = Object.freeze({
 export const KNOWN_CI_BUDGET_GATE_KEYS = Object.freeze(
   new Set([...Object.keys(DEFAULT_POLICY.ciBudgetGate), 'minCacheHitPct', 'maxWasteRatioPct', 'strict'])
 );
+
+export const KNOWN_POLICY_TOP_KEYS = Object.freeze(
+  new Set(['preset', 'guards', 'readClamp', 'postTool', 'ciBudgetGate', 'pricing', 'budget'])
+);
+
+const KNOWN_SECTION_KEYS = Object.freeze({
+  guards: new Set([
+    ...Object.keys(DEFAULT_POLICY.guards),
+    'preset',
+    'scopeLockStrictDeny',
+    'scopeLockTtlMs',
+    'promptGuardPersist',
+    'truncationLoopMinStreak',
+    'sightseeingClampEnabled'
+  ]),
+  readClamp: new Set(Object.keys(DEFAULT_POLICY.readClamp)),
+  postTool: new Set(Object.keys(DEFAULT_POLICY.postTool)),
+  ciBudgetGate: KNOWN_CI_BUDGET_GATE_KEYS,
+  pricing: new Set(Object.keys(DEFAULT_POLICY.pricing)),
+  budget: new Set(Object.keys(DEFAULT_POLICY.budget))
+});
+
+/**
+ * Collects unknown top-level and section keys from a parsed policy object for non-CI diagnostics.
+ * @param {any} parsed
+ * @returns {string[]}
+ */
+export function collectUnknownPolicyKeys(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+  const unknown = [];
+  for (const [topKey, topVal] of Object.entries(parsed)) {
+    if (!KNOWN_POLICY_TOP_KEYS.has(topKey)) {
+      unknown.push(topKey);
+      continue;
+    }
+    const allowedSubKeys = KNOWN_SECTION_KEYS[topKey];
+    if (allowedSubKeys && topVal && typeof topVal === 'object' && !Array.isArray(topVal)) {
+      for (const subKey of Object.keys(topVal)) {
+        if (!allowedSubKeys.has(subKey)) {
+          unknown.push(`${topKey}.${subKey}`);
+        }
+      }
+    }
+  }
+  return unknown;
+}
 
 function cloneDefaultPolicy() {
   return {
@@ -376,22 +416,27 @@ export function parseSimpleYaml(text = '') {
     }
 
     if (rest === '') {
-      // Peek next non-empty line to determine object vs array
-      let nextIsArray = false;
+      // Peek next non-empty, non-document-marker line to determine null scalar vs array vs nested map
+      let nextFound = false;
+      let peekIndent = -1;
+      let peekIsListItem = false;
       for (let j = idx + 1; j < lines.length; j++) {
         const peek = stripInlineComment(lines[j]);
-        if (!peek.trim()) continue;
-        const peekIndent = peek.match(/^ */)[0].length;
         const peekTrim = peek.trim();
-        if (peekIndent >= indent && (peekTrim === '-' || peekTrim.startsWith('- '))) {
-          nextIsArray = true;
-        }
+        if (!peekTrim || peekTrim === '---' || peekTrim === '...') continue;
+        nextFound = true;
+        peekIndent = peek.match(/^ */)[0].length;
+        peekIsListItem = peekTrim === '-' || peekTrim.startsWith('- ');
         break;
       }
-      const child = nextIsArray ? [] : {};
       if (top.container && typeof top.container === 'object' && !Array.isArray(top.container)) {
-        top.container[key] = child;
-        stack.push({ indent, container: child, isArray: nextIsArray });
+        if (!nextFound || peekIndent < indent || (peekIndent === indent && !peekIsListItem)) {
+          top.container[key] = null;
+        } else {
+          const child = peekIsListItem ? [] : {};
+          top.container[key] = child;
+          stack.push({ indent, container: child, isArray: peekIsListItem });
+        }
       }
     } else if (top.container && typeof top.container === 'object' && !Array.isArray(top.container)) {
       top.container[key] = parseScalar(rest);
@@ -530,12 +575,14 @@ export function loadBurnoffPolicy(cwd = process.cwd()) {
           ? { ...parsed.ciBudgetGate }
           : {};
       const unknownGateKeys = Object.keys(rawCiBudgetGate).filter((k) => !KNOWN_CI_BUDGET_GATE_KEYS.has(k));
+      const unknownPolicyKeys = collectUnknownPolicyKeys(parsed);
       const presetMeta = resolvePolicyPresetMeta(parsed, true);
       const value = {
         ...mergePolicy(DEFAULT_POLICY, parsed),
         ...presetMeta,
         rawCiBudgetGate,
         unknownGateKeys,
+        unknownPolicyKeys,
         sourcePath: candidate,
         exists: true
       };
@@ -546,6 +593,7 @@ export function loadBurnoffPolicy(cwd = process.cwd()) {
       const value = {
         ...cloneDefaultPolicy(),
         rawCiBudgetGate: {},
+        unknownPolicyKeys: /** @type {string[]} */ ([]),
         sourcePath: candidate,
         exists: true,
         parseError: true,
@@ -566,6 +614,7 @@ export function loadBurnoffPolicy(cwd = process.cwd()) {
     presetExplicit: envPreset === 'core' || envPreset === 'all',
     explicitGuardKeys: /** @type {string[]} */ ([]),
     presetMigrationNote: /** @type {string | null} */ (null),
+    unknownPolicyKeys: /** @type {string[]} */ ([]),
     sourcePath: null,
     exists: false
   };
@@ -576,6 +625,8 @@ export function loadBurnoffPolicy(cwd = process.cwd()) {
 
 export default {
   DEFAULT_POLICY,
+  KNOWN_POLICY_TOP_KEYS,
+  collectUnknownPolicyKeys,
   parseSimpleYaml,
   loadBurnoffPolicy,
   clearBurnoffPolicyCache

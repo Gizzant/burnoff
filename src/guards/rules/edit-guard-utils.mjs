@@ -6,7 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { normalizePlatformPathKey } from '../../../hooks/hook-io.mjs';
+import { normalizePlatformPathKey } from '../../config/paths.mjs';
 
 export const GUARD_DETECTOR_DEFAULTS = Object.freeze({
   det07Enabled: true,

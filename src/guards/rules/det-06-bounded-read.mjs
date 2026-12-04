@@ -6,7 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { normalizePlatformPathKey } from '../../../hooks/hook-io.mjs';
+import { normalizePlatformPathKey } from '../../config/paths.mjs';
 import { countFileLinesCached } from '../../config/mtime-cache.mjs';
 import { noteSuppressed } from '../../storage/diagnostics.mjs';
 import { recordInterventionSavings } from '../../storage/ledger.mjs';

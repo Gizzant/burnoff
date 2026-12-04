@@ -905,6 +905,7 @@ function buildDoctorReportPayload({
       presetExplicit: Boolean(policy.presetExplicit),
       safetyAutoDeprecated: Boolean(policy.safetyAutoDeprecated),
       presetMigrationNote: policy.presetMigrationNote || null,
+      unknownPolicyKeys: Array.isArray(policy.unknownPolicyKeys) ? policy.unknownPolicyKeys : [],
       parseError: Boolean(policy.parseError),
       parseErrorMessage: policy.parseErrorMessage || null,
       guardMode: policy.guards?.mode || 'guard',
@@ -1066,60 +1067,89 @@ function formatDiagnosticsLine(diagnostics = {}) {
   return `  Diagnostics   : ${total} suppressed error(s) (${top})`;
 }
 
-/**
- * Formats a `runDoctor()` report for terminal output.
- */
-export function formatDoctorReport(report = {}) {
-  const claudeLine = report.hooks?.installed
-    ? `installed (${report.hooks.scope === 'global' ? '~/.claude/settings.json' : '.claude/settings.local.json'}) [PostToolUseFailure=${report.hooks.postToolFailureHook ? 'ok' : 'missing'}]`
+function formatDoctorClientStatus(report = {}) {
+  const h = report.hooks || {};
+  const claudeLine = h.installed
+    ? `installed (${h.scope === 'global' ? '~/.claude/settings.json' : '.claude/settings.local.json'}) [PostToolUseFailure=${h.postToolFailureHook ? 'ok' : 'missing'}]`
     : 'not installed';
-  const agBase = report.antigravityHooks?.project?.installed
+  const ag = report.antigravityHooks || {};
+  const agBase = ag.project?.installed
     ? 'installed (.agents/hooks.json)'
-    : report.antigravityHooks?.global?.installed
+    : ag.global?.installed
       ? 'installed (~/.gemini/config/hooks.json)'
       : 'not installed';
-  const agProbe = report.antigravityHooks?.healthCheck?.checked
-    ? report.antigravityHooks.healthCheck.ok
+  const agHealth = ag.healthCheck || {};
+  const agProbe = agHealth.checked
+    ? agHealth.ok
       ? ' [probe=ok]'
-      : ` [probe=failed: ${report.antigravityHooks.healthCheck.error || 'error'}]`
+      : ` [probe=failed: ${agHealth.error || 'error'}]`
     : '';
-  const agTrackedWarn = report.antigravityHooks?.project?.gitTracked
+  const agTrackedWarn = ag.project?.gitTracked
     ? ' [WARN: git-tracked — .git/info/exclude cannot hide machine-local paths]'
     : '';
-  const lines = [
+  return { claudeLine, agLine: `${agBase}${agProbe}${agTrackedWarn}` };
+}
+
+function formatDoctorRuntimeLines(report, claudeLine, agLine) {
+  const node = report.node || {};
+  const pol = report.policy || {};
+  const fts = report.fts5 || {};
+  const led = report.ledger || {};
+  const aio = report.atomicIo || {};
+  const sq = report.sqlite || {};
+  const dm = report.daemon || {};
+  const hk = report.hooks || {};
+  const nodeLabel = node.supported ? 'supported' : `requires >=${node.minVersion}`;
+  const polLabel = pol.exists ? pol.sourcePath : 'defaults (no .burnoff.yaml)';
+  const daemonLine = dm.running ? `running (pid=${dm.pid})` : 'stopped (cold fallback active)';
+  const excludeLabel = hk.gitExcludeProtected ? 'yes' : 'no';
+  return [
     `Burnoff Doctor: ${report.status || 'UNKNOWN'}`,
-    `  Node.js       : v${report.node?.version || 'unknown'} (${report.node?.supported ? 'supported' : `requires >=${report.node?.minVersion}`})`,
-    `  SQLite FTS5   : ${report.sqlite?.mode || 'unknown'}`,
+    `  Node.js       : v${node.version || 'unknown'} (${nodeLabel})`,
+    `  SQLite FTS5   : ${sq.mode || 'unknown'}`,
     `  Burnoff Home  : ${report.burnoffHome || ''}`,
-    `  Policy        : ${report.policy?.exists ? report.policy.sourcePath : 'defaults (no .burnoff.yaml)'} [preset=${report.policy?.preset || 'all'}, mode=${report.policy?.guardMode || 'guard'}, postOutputMode=${report.policy?.postOutputMode || 'replace'}]`,
-    `  Claude Hooks  : ${claudeLine} | git exclude=${report.hooks?.gitExcludeProtected ? 'yes' : 'no'}`,
-    `  Antigravity   : ${agBase}${agProbe}${agTrackedWarn}`,
-    `  Warm Daemon   : ${report.daemon?.running ? `running (pid=${report.daemon.pid})` : 'stopped (cold fallback active)'}`,
-    `  FTS5 Archive  : ${report.fts5?.logCount ?? 0} logs (~${report.fts5?.formattedSavedK || '0.0k'} tok compressed)`,
-    `  Ledger        : $${Number(report.ledger?.avoidedWriteUSD || 0).toFixed(4)} avoided | $${Number(report.ledger?.platformCacheUSD || 0).toFixed(4)} cache discount (${report.ledger?.entryCount ?? 0} receipts)`,
-    `  Atomic I/O    : ${report.atomicIo?.renameRetries ?? 0} rename retries, ${report.atomicIo?.renameExhausted ?? 0} exhausted, ${report.atomicIo?.lockTimeoutSkips ?? 0} writes skipped on lock timeout`,
-    `  Safety Backstop: mode=${report.safetyBackstop?.mode || 'off'}${Array.isArray(report.safetyBackstop?.externalGuards) && report.safetyBackstop.externalGuards.length ? ` (external: ${report.safetyBackstop.externalGuards.join(', ')})` : ''} -- ${report.safetyBackstop?.summary || 'Opt-in backstop, is not a sandbox -- pair it with one.'}`,
-    ...(report.safetyBackstop?.advisoryNudge ? [`  Safety Advice : ${report.safetyBackstop.advisoryNudge}`] : []),
-    ...(report.policy?.safetyAutoDeprecated
-      ? [
-          '  Safety WARN   : `guards.safety: auto` is deprecated and treated as `off`. Set `guards.safety: on` (or run `burnoff init --safety`) to enable.'
-        ]
-      : []),
-    formatDiagnosticsLine(report.diagnostics)
+    `  Policy        : ${polLabel} [preset=${pol.preset || 'all'}, mode=${pol.guardMode || 'guard'}, postOutputMode=${pol.postOutputMode || 'replace'}]`,
+    `  Claude Hooks  : ${claudeLine} | git exclude=${excludeLabel}`,
+    `  Antigravity   : ${agLine}`,
+    `  Warm Daemon   : ${daemonLine}`,
+    `  FTS5 Archive  : ${fts.logCount ?? 0} logs (~${fts.formattedSavedK || '0.0k'} tok compressed)`,
+    `  Ledger        : $${Number(led.avoidedWriteUSD || 0).toFixed(4)} avoided | $${Number(led.platformCacheUSD || 0).toFixed(4)} cache discount (${led.entryCount ?? 0} receipts)`,
+    `  Atomic I/O    : ${aio.renameRetries ?? 0} rename retries, ${aio.renameExhausted ?? 0} exhausted, ${aio.lockTimeoutSkips ?? 0} writes skipped on lock timeout`
   ];
-  if (report.fts5?.legacyFallbackPath) {
+}
+
+function formatDoctorPolicyAndSafetyLines(report) {
+  const pol = report.policy || {};
+  const safety = report.safetyBackstop || {};
+  const ext = Array.isArray(safety.externalGuards) ? safety.externalGuards : [];
+  const extGuards = ext.length > 0 ? ` (external: ${ext.join(', ')})` : '';
+  const safetySummary = safety.summary || 'Opt-in backstop, is not a sandbox -- pair it with one.';
+  const lines = [`  Safety Backstop: mode=${safety.mode || 'off'}${extGuards} -- ${safetySummary}`];
+  if (safety.advisoryNudge) lines.push(`  Safety Advice : ${safety.advisoryNudge}`);
+  if (Array.isArray(pol.unknownPolicyKeys) && pol.unknownPolicyKeys.length > 0) {
+    lines.push(`  Policy WARN   : Unknown .burnoff.yaml key(s): ${pol.unknownPolicyKeys.join(', ')}`);
+  }
+  if (pol.safetyAutoDeprecated) {
     lines.push(
-      `  Legacy DB     : ${report.fts5.legacyFallbackPath} (legacy json-v1 file retained on disk; FTS5 now requires Node >=22.13)`
+      '  Safety WARN   : `guards.safety: auto` is deprecated and treated as `off`. Set `guards.safety: on` (or run `burnoff init --safety`) to enable.'
     );
   }
-  if (report.hooks?.targetHealth?.checked && !report.hooks.targetHealth.ok) {
-    lines.push(`  Claude Target : FAIL (${report.hooks.targetHealth.error || 'missing hook target'})`);
+  lines.push(formatDiagnosticsLine(report.diagnostics));
+  return lines;
+}
+
+function formatDoctorHookWarnings(report = {}) {
+  const lines = [];
+  const hooks = report.hooks || {};
+  const targetHealth = hooks.targetHealth;
+  if (targetHealth?.checked && !targetHealth.ok) {
+    lines.push(`  Claude Target : FAIL (${targetHealth.error || 'missing hook target'})`);
   }
-  if (report.hooks?.preSkillShellVersionWarning) {
-    lines.push(`  Claude Compat : WARN (${report.hooks.preSkillShellVersionWarning})`);
+  if (hooks.preSkillShellVersionWarning) {
+    lines.push(`  Claude Compat : WARN (${hooks.preSkillShellVersionWarning})`);
   }
-  if (report.hooks?.httpTransport?.configured) {
-    const ht = report.hooks.httpTransport;
+  const ht = hooks.httpTransport;
+  if (ht?.configured) {
     const healthLabel =
       ht.daemonHealthy === true ? 'healthy' : ht.daemonHealthy === false ? 'unreachable' : 'unchecked';
     const failSafeLabel = ht.onFailureBlockConfigured ? 'onFailure=block' : 'WARN: missing onFailure=block';
@@ -1128,29 +1158,54 @@ export function formatDoctorReport(report = {}) {
       `  HTTP Transport: port=${ht.port || 'unknown'}, ${failSafeLabel}, daemon=${healthLabel}${compatSuffix}`
     );
   }
-  if (report.policy?.parseError) {
+  return lines;
+}
+
+function formatDoctorFooterWarnings(report = {}) {
+  const lines = [];
+  const fts = report.fts5 || {};
+  const pol = report.policy || {};
+  if (fts.legacyFallbackPath) {
     lines.push(
-      `  Policy parse error: ${report.policy.parseErrorMessage || 'malformed .burnoff.yaml'} (policy defaults are in effect)`
+      `  Legacy DB     : ${fts.legacyFallbackPath} (legacy json-v1 file retained on disk; FTS5 now requires Node >=22.13)`
     );
   }
-  if (report.gc?.performed) {
+  if (pol.parseError) {
     lines.push(
-      `  GC            : pruned=${report.gc.fts5Pruned?.deletedRows ?? 0} FTS5 rows, reaped=${report.gc.reapedCacheFiles} cache files (${report.gc.reclaimedBytes} bytes), rotated=${report.gc.ledgerRotation?.rotatedCount ?? 0} ledger entries`
+      `  Policy parse error: ${pol.parseErrorMessage || 'malformed .burnoff.yaml'} (policy defaults are in effect)`
     );
   }
-  if (report.policy?.presetMigrationNote) {
-    lines.push(`  Preset Note   : ${report.policy.presetMigrationNote}`);
+  const gc = report.gc;
+  if (gc?.performed) {
+    const pruned = gc.fts5Pruned?.deletedRows ?? 0;
+    const rotated = gc.ledgerRotation?.rotatedCount ?? 0;
+    lines.push(
+      `  GC            : pruned=${pruned} FTS5 rows, reaped=${gc.reapedCacheFiles} cache files (${gc.reclaimedBytes} bytes), rotated=${rotated} ledger entries`
+    );
   }
-  if (report.parseCoverage && report.parseCoverage.totalLines > 0) {
-    const pc = report.parseCoverage;
+  if (pol.presetMigrationNote) lines.push(`  Preset Note   : ${pol.presetMigrationNote}`);
+  const pc = report.parseCoverage;
+  if (pc && pc.totalLines > 0) {
     const warnSuffix = pc.unreliableCost ? ' [WARN: >1% unrecognized — run `burnoff doctor --format-report`]' : '';
     lines.push(
       `  Parse Coverage: ${pc.unrecognizedPct}% unrecognized (${pc.unrecognizedLines}/${pc.totalLines} lines)${warnSuffix}`
     );
   }
-  if (report.hookHealth) {
-    lines.push(...formatHookHealthLines(report.hookHealth));
-  }
+  if (report.hookHealth) lines.push(...formatHookHealthLines(report.hookHealth));
+  return lines;
+}
+
+/**
+ * Formats a `runDoctor()` report for terminal output.
+ */
+export function formatDoctorReport(report = {}) {
+  const { claudeLine, agLine } = formatDoctorClientStatus(report);
+  const lines = [
+    ...formatDoctorRuntimeLines(report, claudeLine, agLine),
+    ...formatDoctorPolicyAndSafetyLines(report),
+    ...formatDoctorHookWarnings(report),
+    ...formatDoctorFooterWarnings(report)
+  ];
   return lines.join('\n') + '\n';
 }
 

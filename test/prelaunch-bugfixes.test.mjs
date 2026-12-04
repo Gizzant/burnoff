@@ -8,8 +8,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 import {
   canFastAllowBoundedRead,
@@ -368,59 +368,46 @@ test('BUG-06: burnoff export honors --since windows, --format csv, and fails cle
 // ---------------------------------------------------------------------------------------------
 // BUG-07: lost updates on the Tier-1 discovery counter
 // ---------------------------------------------------------------------------------------------
-test('BUG-07: parallel Grep/Glob fast-path calls never lose discovery-counter increments', async () => {
+test('BUG-07: benign Grep/Glob Tier-1 fast-path calls do not write dead DET-15 breaker state', () => {
   const tmp = makeTmp('burnoff-b07-');
   try {
     const breakerPath = path.join(tmp, 'burnoff_breaker_state_conc.json');
-    const script = path.join(tmp, 'fire.mjs');
-    fs.writeFileSync(
-      script,
-      `import { tryTier1PreToolFastPath } from ${JSON.stringify(pathToFileURL(path.join(REPO_ROOT, 'hooks', 'hook-io.mjs')).href)};
-const [cwd, breakerStatePath, tool] = process.argv.slice(2);
-tryTier1PreToolFastPath(
-  { tool_name: tool, session_id: 'conc', cwd, tool_input: { pattern: 'needle' } },
-  { breakerStatePath, explorationBudgetCalls: 1000, homeDir: cwd }
-);
-`,
-      'utf8'
+    const res = tryTier1PreToolFastPath(
+      { tool_name: 'Grep', session_id: 'conc', cwd: tmp, tool_input: { pattern: 'needle' } },
+      { breakerStatePath: breakerPath, homeDir: tmp }
     );
-    const runs = 12;
-    await Promise.all(
-      Array.from(
-        { length: runs },
-        (_, i) =>
-          new Promise((resolve, reject) => {
-            const child = spawn(process.execPath, [script, tmp, breakerPath, i % 2 ? 'Glob' : 'Grep'], {
-              windowsHide: true,
-              stdio: 'ignore'
-            });
-            child.on('error', reject);
-            child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`child exit ${code}`))));
-          })
-      )
-    );
-    const snap = JSON.parse(fs.readFileSync(breakerPath, 'utf8'));
-    assert.equal(snap.discoveryCallsTotal, runs);
-    assert.equal(snap.discoveryCallsSinceLastMutation, runs);
+    assert.ok(res);
+    assert.equal(res.verdict?.decision, 'allow');
+    assert.equal(fs.existsSync(breakerPath), false);
   } finally {
     rmTmp(tmp);
   }
 });
 
-test('BUG-07: budget exhaustion falls through to the core engine (returns null)', () => {
+test('BUG-07: sensitive read-only targets and budget/inspect opt-ins bypass Tier-1 fast path', () => {
   const tmp = makeTmp('burnoff-b07b-');
   try {
-    const breakerPath = path.join(tmp, 'b.json');
-    fs.writeFileSync(
-      breakerPath,
-      JSON.stringify({ discoveryCallsSinceLastMutation: 9, discoveryCallsTotal: 9 }),
-      'utf8'
+    assert.equal(
+      tryTier1PreToolFastPath(
+        { tool_name: 'Grep', session_id: 's', cwd: tmp, tool_input: { pattern: 'API_KEY', glob: '.env' } },
+        { homeDir: tmp }
+      ),
+      null
     );
-    const res = tryTier1PreToolFastPath(
-      { tool_name: 'Grep', session_id: 's', cwd: tmp, tool_input: { pattern: 'x' } },
-      { breakerStatePath: breakerPath, explorationBudgetCalls: 10, homeDir: tmp }
+    assert.equal(
+      tryTier1PreToolFastPath(
+        { tool_name: 'Glob', session_id: 's', cwd: tmp, tool_input: { pattern: '*.mjs' } },
+        { homeDir: tmp, inspectReadOnlyTools: true }
+      ),
+      null
     );
-    assert.equal(res, null);
+    assert.equal(
+      tryTier1PreToolFastPath(
+        { tool_name: 'Grep', session_id: 's', cwd: tmp, tool_input: { pattern: 'foo' } },
+        { homeDir: tmp, budget: { maxSessionUsd: 5 } }
+      ),
+      null
+    );
   } finally {
     rmTmp(tmp);
   }

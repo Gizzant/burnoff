@@ -7,10 +7,27 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getWorkspaceStateDir } from '../src/config/paths.mjs';
+import { getWorkspaceStateDir, normalizePlatformPathKey } from '../src/config/paths.mjs';
+import {
+  resolveFastToolInput,
+  hasInlineBudgetOpt,
+  shouldInspectReadOnlyTools,
+  hasSensitiveReadOnlyTarget,
+  tryTier1PreToolFastPath,
+  tryTier1PostToolFastPath
+} from '../src/guards/tier1-fast-path.mjs';
 import { withFileLockSync } from '../src/storage/file-lock.mjs';
 import { atomicWriteJsonSync } from '../src/storage/atomic-io.mjs';
 import { noteSuppressed } from '../src/storage/diagnostics.mjs';
+
+export {
+  normalizePlatformPathKey,
+  hasInlineBudgetOpt,
+  shouldInspectReadOnlyTools,
+  hasSensitiveReadOnlyTarget,
+  tryTier1PreToolFastPath,
+  tryTier1PostToolFastPath
+};
 
 const BOUNDED_READ_TOOL_RE = /^(?:Read|read_file|view_file)$/i;
 const SENSITIVE_SEGMENT_RE =
@@ -54,15 +71,6 @@ export function isCliEntrypoint(importMetaUrl, argv1 = globalThis.process?.argv?
     noteSuppressed('hook-io:isCliEntrypoint', err);
     return false;
   }
-}
-
-/**
- * Case-folds a POSIX-style path key only on Windows (case-insensitive FS); preserves case elsewhere
- * so `Config.js` and `config.js` never collide on Linux/macOS.
- */
-export function normalizePlatformPathKey(filePath = '') {
-  const posix = String(filePath || '').replace(/\\/g, '/');
-  return globalThis.process?.platform === 'win32' ? posix.toLowerCase() : posix;
 }
 
 export function readStdinJson(options = {}) {
@@ -418,114 +426,77 @@ function resolveBoundedReadRange(tIn = {}) {
   return { reqStart, reqEnd };
 }
 
-/**
- * Conservative fast-path check for explicitly bounded workspace source file reads.
- * Returns `false` whenever any active guard, lock, breaker failure state, policy file,
- * or read-interval overlap could require full evaluation.
- * @param {Record<string, any>} [payload]
- * @param {{ cwd?: string, homeDir?: string | null, stateDir?: string | null }} [opts]
- */
-export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null, stateDir = null } = {}) {
-  if (!payload || typeof payload !== 'object') return false;
-  if (stateDir) return false;
-  if (payload.shieldForceActive || payload.shieldConfig || payload.consecutiveFailures) {
-    return false;
+function hasValidFastReadLimits(tIn) {
+  const hasLimit = tIn.limit !== undefined && tIn.limit !== null;
+  const hasLineRange =
+    (tIn.StartLine !== undefined || tIn.start_line !== undefined) &&
+    (tIn.EndLine !== undefined || tIn.end_line !== undefined);
+  if (!hasLimit && !hasLineRange) return false;
+  if (hasLimit) {
+    const limitNum = Number(tIn.limit);
+    if (!Number.isFinite(limitNum) || limitNum <= 0 || limitNum > 150) return false;
   }
-
-  const toolName = String(payload.tool_name || payload.toolName || payload.toolCall?.name || '');
-  if (!BOUNDED_READ_TOOL_RE.test(toolName)) return false;
-
-  const tIn =
-    payload.tool_input || payload.toolInput || payload.args || payload.toolArgs || payload.toolCall?.args || {};
-  if (!tIn || typeof tIn !== 'object') return false;
-
-  const hasUpperLimit =
-    (tIn.limit !== undefined && tIn.limit !== null) ||
-    ((tIn.StartLine !== undefined || tIn.start_line !== undefined) &&
-      (tIn.EndLine !== undefined || tIn.end_line !== undefined));
-  if (!hasUpperLimit) return false;
-
-  const limitNum = Number(tIn.limit);
-  const startNum = Number(tIn.StartLine ?? tIn.start_line);
-  const endNum = Number(tIn.EndLine ?? tIn.end_line);
-  if (
-    (tIn.limit !== undefined &&
-      tIn.limit !== null &&
-      (!Number.isFinite(limitNum) || limitNum <= 0 || limitNum > 150)) ||
-    (Number.isFinite(startNum) && Number.isFinite(endNum) && (endNum < startNum || endNum - startNum + 1 > 150))
-  ) {
-    return false;
+  if (hasLineRange) {
+    const startNum = Number(tIn.StartLine ?? tIn.start_line);
+    const endNum = Number(tIn.EndLine ?? tIn.end_line);
+    if (Number.isFinite(startNum) && Number.isFinite(endNum) && (endNum < startNum || endNum - startNum + 1 > 150)) {
+      return false;
+    }
   }
+  return true;
+}
 
+function isSensitiveOrBinaryPath(p) {
+  return SENSITIVE_SEGMENT_RE.test(p) || BINARY_OR_MULTIMODAL_EXT_RE.test(p);
+}
+
+function resolveSafeFastReadTarget(tIn, baseCwd) {
   const rawPath = String(tIn.file_path || tIn.Path || tIn.AbsolutePath || tIn.path || tIn.TargetFile || '').trim();
-  if (!rawPath || rawPath.includes('\0') || TRAVERSAL_SEGMENT_RE.test(rawPath)) {
-    return false;
+  if (!rawPath || rawPath.includes('\0') || TRAVERSAL_SEGMENT_RE.test(rawPath) || isSensitiveOrBinaryPath(rawPath)) {
+    return null;
   }
-  if (SENSITIVE_SEGMENT_RE.test(rawPath) || BINARY_OR_MULTIMODAL_EXT_RE.test(rawPath)) {
-    return false;
-  }
-
-  const rawCwd =
-    cwd ||
-    payload.cwd ||
-    (Array.isArray(payload.workspacePaths) && payload.workspacePaths[0]) ||
-    payload.workspacePath ||
-    process.cwd();
-  const baseCwd = path.resolve(String(rawCwd || process.cwd()));
-
+  const absTarget = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseCwd, rawPath);
   if (path.isAbsolute(rawPath)) {
-    const resolvedTarget = path.resolve(rawPath);
-    const rel = path.relative(baseCwd, resolvedTarget);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
-      return false;
-    }
-    if (SENSITIVE_SEGMENT_RE.test(rel) || BINARY_OR_MULTIMODAL_EXT_RE.test(rel)) {
-      return false;
+    const rel = path.relative(baseCwd, absTarget);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || isSensitiveOrBinaryPath(rel)) {
+      return null;
     }
   }
-
   // Missing, non-file, or symlink-to-sensitive targets must be handled by the core engine.
   try {
-    const absExisting = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseCwd, rawPath);
-    if (!fs.statSync(absExisting).isFile()) return false;
-    const realTarget = fs.realpathSync(absExisting);
-    if (SENSITIVE_SEGMENT_RE.test(realTarget) || BINARY_OR_MULTIMODAL_EXT_RE.test(realTarget)) {
-      return false;
-    }
+    if (!fs.statSync(absTarget).isFile()) return null;
+    if (isSensitiveOrBinaryPath(fs.realpathSync(absTarget))) return null;
   } catch (err) {
     noteSuppressed('hook-io:fastReadStatTarget', err);
-    return false;
+    return null;
   }
+  return absTarget;
+}
 
+function hasBlockingFastReadPolicy(baseCwd) {
+  const policyRe =
+    /^\s*(?:mode\s*:\s*(?:strict|auto)|readClamp\s*:|secretAllow\s*:|sightseeingClampEnabled\s*:\s*true|budget\s*:)/im;
   for (const policyName of ['.burnoff.yaml', '.burnoff.yml', '.burnoff.json']) {
     const policyPath = path.join(baseCwd, policyName);
     if (!fs.existsSync(policyPath)) continue;
     try {
       const policyText = fs.readFileSync(policyPath, 'utf8');
-      if (
-        /^\s*(?:mode\s*:\s*(?:strict|auto)|readClamp\s*:|secretAllow\s*:|sightseeingClampEnabled\s*:\s*true|budget\s*:)/im.test(
-          policyText
-        ) ||
-        /"budget"\s*:/i.test(policyText)
-      ) {
-        return false;
-      }
+      if (policyRe.test(policyText) || /"budget"\s*:/i.test(policyText)) return true;
     } catch (err) {
       noteSuppressed('hook-io:fastReadPolicy', err);
-      return false;
+      return true;
     }
   }
+  return false;
+}
 
-  const wsStateDir = getWorkspaceStateDir(baseCwd, homeDir);
+function hasBlockingFastReadBreaker(baseCwd, wsStateDir, safeSid) {
   if (
     fs.existsSync(path.join(baseCwd, '.claude', 'locks', 'active_scopes.json')) ||
     fs.existsSync(path.join(wsStateDir, 'active_scopes.json'))
   ) {
-    return false;
+    return true;
   }
-
-  const sessionId = String(payload.session_id || payload.sessionId || payload.conversationId || 'default');
-  const safeSid = sessionId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'default';
   const breakerCandidates = [
     path.join(baseCwd, '.claude', 'cache', `burnoff_breaker_state_${safeSid}.json`),
     path.join(wsStateDir, `burnoff_breaker_state_${safeSid}.json`)
@@ -534,7 +505,7 @@ export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null
     if (!fs.existsSync(breakerPath)) continue;
     try {
       const state = JSON.parse(fs.readFileSync(breakerPath, 'utf8'));
-      const pendingSubagents =
+      const pendingCount =
         state?.pendingSubagents && typeof state.pendingSubagents === 'object'
           ? Object.keys(state.pendingSubagents).length
           : 0;
@@ -543,43 +514,72 @@ export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null
         typeof state !== 'object' ||
         Number(state.consecutiveFailures || 0) > 0 ||
         state.tripped === true ||
-        pendingSubagents > 0
+        pendingCount > 0
       ) {
-        return false;
+        return true;
       }
     } catch (err) {
       noteSuppressed('hook-io:fastReadBreakerState', err);
-      return false;
+      return true;
     }
   }
+  return false;
+}
 
-  const snapCandidates = [
-    path.join(baseCwd, '.claude', 'cache', `read_snapshots_${safeSid.slice(0, 64)}.json`),
-    path.join(wsStateDir, `read_snapshots_${safeSid.slice(0, 64)}.json`)
-  ];
-  for (const snapPath of snapCandidates) {
+function hasOverlappingFastReadSnapshot(baseCwd, wsStateDir, safeSid, absTarget, tIn) {
+  const normKey = normalizePlatformPathKey(absTarget);
+  const { reqStart, reqEnd } = resolveBoundedReadRange(tIn);
+  const snapName = `read_snapshots_${safeSid.slice(0, 64)}.json`;
+  for (const snapPath of [path.join(baseCwd, '.claude', 'cache', snapName), path.join(wsStateDir, snapName)]) {
     if (!fs.existsSync(snapPath)) continue;
     try {
       const snap = JSON.parse(fs.readFileSync(snapPath, 'utf8'));
-      const absTarget = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseCwd, rawPath);
-      const normKey = normalizePlatformPathKey(absTarget);
-      const entry = snap?.__readIntervals?.[normKey];
-      if (entry && Array.isArray(entry.intervals) && entry.intervals.length > 0) {
-        const { reqStart, reqEnd } = resolveBoundedReadRange(tIn);
-        const hasOverlap = entry.intervals.some(
-          (iv) => Array.isArray(iv) && iv.length >= 2 && reqStart <= iv[1] && reqEnd >= iv[0]
-        );
-        if (hasOverlap) {
-          return false;
-        }
+      const intervals = snap?.__readIntervals?.[normKey]?.intervals;
+      if (
+        Array.isArray(intervals) &&
+        intervals.some((iv) => Array.isArray(iv) && iv.length >= 2 && reqStart <= iv[1] && reqEnd >= iv[0])
+      ) {
+        return true;
       }
     } catch (err) {
       noteSuppressed('hook-io:fastReadSnapshot', err);
-      return false;
+      return true;
     }
   }
+  return false;
+}
 
-  return true;
+function resolveFastReadSessionContext(payload = {}, cwd = '') {
+  const ws = Array.isArray(payload.workspacePaths) ? payload.workspacePaths[0] : '';
+  const baseCwd = path.resolve(String(cwd || payload.cwd || ws || payload.workspacePath || process.cwd()));
+  const rawSid = String(payload.session_id || payload.sessionId || payload.conversationId || 'default');
+  const safeSid = rawSid.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'default';
+  return { baseCwd, safeSid };
+}
+
+/**
+ * Conservative fast-path check for explicitly bounded workspace source file reads.
+ * Returns `false` whenever any active guard, lock, breaker failure state, policy file,
+ * or read-interval overlap could require full evaluation.
+ * @param {Record<string, any>} [payload]
+ * @param {{ cwd?: string, homeDir?: string | null, stateDir?: string | null }} [opts]
+ */
+export function canFastAllowBoundedRead(payload = {}, { cwd = '', homeDir = null, stateDir = null } = {}) {
+  if (!payload || typeof payload !== 'object' || stateDir) return false;
+  if (payload.shieldForceActive || payload.shieldConfig || payload.consecutiveFailures) return false;
+  const toolName = String(payload.tool_name || payload.toolName || payload.toolCall?.name || '');
+  if (!BOUNDED_READ_TOOL_RE.test(toolName)) return false;
+
+  const tIn = resolveFastToolInput(payload);
+  if (!hasValidFastReadLimits(tIn)) return false;
+
+  const { baseCwd, safeSid } = resolveFastReadSessionContext(payload, cwd);
+  const absTarget = resolveSafeFastReadTarget(tIn, baseCwd);
+  if (!absTarget || hasBlockingFastReadPolicy(baseCwd)) return false;
+
+  const wsStateDir = getWorkspaceStateDir(baseCwd, homeDir);
+  if (hasBlockingFastReadBreaker(baseCwd, wsStateDir, safeSid)) return false;
+  return !hasOverlappingFastReadSnapshot(baseCwd, wsStateDir, safeSid, absTarget, tIn);
 }
 
 function mergeFastIntervals(intervals = []) {
@@ -662,260 +662,14 @@ export function recordFastBoundedReadSnapshot(
           .slice(0, keys.length - 200)
           .forEach((k) => delete store.__readIntervals[k]);
       }
-      fs.mkdirSync(path.dirname(snapPath), { recursive: true });
-      atomicWriteJsonSync(snapPath, store, { skipFsync: true });
+      fs.mkdirSync(path.dirname(snapPath), { recursive: true, mode: 0o700 });
+      atomicWriteJsonSync(snapPath, store, { skipFsync: true, mode: 0o600, dirMode: 0o700 });
     });
     return true;
   } catch (err) {
     noteSuppressed('hook-io:recordFastSnapshot', err);
     return false;
   }
-}
-
-const READ_ONLY_FAST_ALLOW_TOOL_RE = /^(?:Grep|Glob|WebFetch)$/i;
-const READ_ONLY_TOOL_ALIASES = Object.freeze({
-  grep_search: 'Grep',
-  find_by_name: 'Glob',
-  list_dir: 'Glob',
-  read_url_content: 'WebFetch'
-});
-const READ_ONLY_SENSITIVE_TARGET_RE =
-  /(?:\.env(?:\b|\.(?!example\b|sample\b|template\b|dist\b))|\.en(?:[?*[\]]|[a-z]*[?*])|id_rsa|id_ed25519|id_ecdsa|id_dsa|\.pem\b|\.key\b|credentials|\.aws|\.ssh|\.npmrc|\.pypirc|\.netrc|secret|private|\.claude[\\/]projects)/i;
-const READ_ONLY_TARGET_FIELDS = [
-  'file_path',
-  'path',
-  'glob',
-  'pattern',
-  'SearchPath',
-  'SearchDirectory',
-  'DirectoryPath',
-  'Query',
-  'Pattern',
-  'target_directory',
-  'directory'
-];
-
-function resolveFastToolName(event = {}) {
-  const raw = String(event?.tool_name || event?.toolName || event?.toolCall?.name || '').trim();
-  if (!raw) return '';
-  return READ_ONLY_TOOL_ALIASES[raw.toLowerCase()] || raw;
-}
-
-function resolveFastToolInput(event = {}) {
-  if (event?.tool_input && typeof event.tool_input === 'object') return event.tool_input;
-  if (event?.toolInput && typeof event.toolInput === 'object') return event.toolInput;
-  if (event?.toolCall?.args && typeof event.toolCall.args === 'object') return event.toolCall.args;
-  if (event?.args && typeof event.args === 'object') return event.args;
-  return {};
-}
-
-/** @param {Record<string, any>} [budget] */
-export function hasInlineBudgetOpt(budget = {}) {
-  if (!budget || typeof budget !== 'object') return false;
-  return [
-    budget.maxSessionUsd,
-    budget.maxSessionTokens,
-    budget.maxDailyUsd ?? budget.perUserDailyUsd,
-    budget.maxDailyTokens ?? budget.perUserDailyTokens
-  ].some((v) => Number.isFinite(Number(v)) && Number(v) > 0);
-}
-
-function shouldInspectReadOnlyTools(event = {}, options = {}) {
-  if (options?.inspectReadOnlyTools === true) return true;
-  if (options?.policy?.guards?.inspectReadOnlyTools === true) return true;
-  if (hasInlineBudgetOpt(options?.budget) || hasInlineBudgetOpt(options?.policy?.budget)) return true;
-  if (globalThis.process?.env?.BURNOFF_INSPECT_READONLY_TOOLS === '1') return true;
-
-  const firstWs =
-    Array.isArray(event?.workspacePaths) && event.workspacePaths[0] ? String(event.workspacePaths[0]) : '';
-  const rawCwd = String(event?.cwd || options?.cwd || event?.toolCall?.args?.Cwd || firstWs || '').trim();
-  if (!rawCwd) return false;
-
-  for (const name of ['.burnoff.yaml', '.burnoff.yml', '.burnoff.json']) {
-    const candidate = path.join(rawCwd, name);
-    try {
-      if (!fs.existsSync(candidate)) continue;
-      const content = fs.readFileSync(candidate, 'utf8');
-      if (/^\s*(?:inspectReadOnlyTools\s*:\s*true\b|budget\s*:)/m.test(content) || /"budget"\s*:/i.test(content)) {
-        return true;
-      }
-      return false;
-    } catch (err) {
-      noteSuppressed('hook-io:shouldInspectReadOnlyPolicy', err);
-    }
-  }
-  return false;
-}
-
-export function hasSensitiveReadOnlyTarget(toolName = '', toolInput = {}) {
-  if (!/^(?:Grep|Glob)$/i.test(String(toolName || ''))) return false;
-  if (!toolInput || typeof toolInput !== 'object') return false;
-  for (const field of READ_ONLY_TARGET_FIELDS) {
-    const val = toolInput[field];
-    if (typeof val === 'string' && val.trim() && READ_ONLY_SENSITIVE_TARGET_RE.test(val)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function tryTier1PreToolFastPath(event = {}, options = {}) {
-  if (options?.noFastPath === true || options?.disableFastPath === true || options?.stateDir) {
-    return null;
-  }
-  const toolName = resolveFastToolName(event);
-  if (!READ_ONLY_FAST_ALLOW_TOOL_RE.test(toolName)) {
-    return null;
-  }
-  if (shouldInspectReadOnlyTools(event, options)) {
-    return null;
-  }
-  const toolInput = resolveFastToolInput(event);
-  if (hasSensitiveReadOnlyTarget(toolName, toolInput)) {
-    return null;
-  }
-
-  // Track Grep/Glob discovery calls toward DET-15 exploration budget only when
-  // an explicit session ID and cwd are present and persistence is enabled.
-  if (/^(?:Grep|Glob)$/i.test(toolName) && options?.persistState !== false) {
-    const rawSid = String(event?.session_id || event?.sessionId || event?.conversationId || '').trim();
-    const firstWs =
-      Array.isArray(event?.workspacePaths) && event.workspacePaths[0] ? String(event.workspacePaths[0]) : '';
-    const rawCwd = String(event?.cwd || options?.cwd || event?.toolCall?.args?.Cwd || firstWs || '').trim();
-    if (rawSid && rawCwd) {
-      const budgetThreshold = Math.max(
-        1,
-        Number(options?.explorationBudgetCalls ?? options?.policy?.guards?.explorationBudgetCalls ?? 10)
-      );
-      const safeSid = rawSid.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'default';
-      const baseCwd = path.resolve(rawCwd);
-      const isAgClient = Boolean(
-        event?.conversationId ||
-        Array.isArray(event?.workspacePaths) ||
-        options?.client === 'antigravity' ||
-        globalThis.process?.env?.BURNOFF_CLIENT === 'antigravity'
-      );
-      const breakerPath = options?.breakerStatePath
-        ? path.resolve(String(options.breakerStatePath))
-        : isAgClient
-          ? path.join(getWorkspaceStateDir(baseCwd, options?.homeDir), `burnoff_breaker_state_${safeSid}.json`)
-          : path.join(baseCwd, '.claude', 'cache', `burnoff_breaker_state_${safeSid}.json`);
-      let fallThroughToEngine = false;
-      try {
-        // Serialize the read-modify-write so parallel Grep/Glob hooks never lose increments.
-        withFileLockSync(breakerPath, () => {
-          let cur = {};
-          if (fs.existsSync(breakerPath)) {
-            const parsed = JSON.parse(fs.readFileSync(breakerPath, 'utf8'));
-            if (parsed && typeof parsed === 'object') cur = parsed;
-          }
-          const prevSince = Math.max(0, Number(cur.discoveryCallsSinceLastMutation || 0));
-          if (prevSince + 1 >= budgetThreshold) {
-            fallThroughToEngine = true; // DET-15 budget enforcement belongs to the core engine
-            return;
-          }
-          const prevTotal = Math.max(0, Number(cur.discoveryCallsTotal || 0));
-          const nextSnap = {
-            ...cur,
-            schemaVersion: cur.schemaVersion || '1.0.0',
-            sessionId: rawSid,
-            discoveryCallsTotal: prevTotal + 1,
-            discoveryCallsSinceLastMutation: prevSince + 1,
-            updatedAt: Date.now()
-          };
-          fs.mkdirSync(path.dirname(breakerPath), { recursive: true });
-          atomicWriteJsonSync(breakerPath, nextSnap, { skipFsync: true });
-        });
-      } catch (err) {
-        noteSuppressed('hook-io:tier1DiscoveryIncrement', err);
-      }
-      if (fallThroughToEngine) return null;
-    }
-  }
-
-  const tier1Active = Boolean(
-    options?.tier1Active || event?.tier1Active || globalThis.process?.env?.BURNOFF_TIER1_ACTIVE === '1'
-  );
-  return {
-    exitCode: 0,
-    stdout: '',
-    stderr: '',
-    fastPath: tier1Active ? 'tier1_active' : 'readonly_fast_allow',
-    verdict: {
-      triggered: false,
-      decision: 'allow',
-      reason: tier1Active
-        ? 'Handled via Tier-1 fast path'
-        : 'Read-only tool fast-allowed by PreToolUse Tier-1 fast path'
-    }
-  };
-}
-
-function extractFastPostToolText(event = {}) {
-  const resp = event.tool_response ?? event.tool_output ?? event.toolOutput ?? event.output;
-  if (typeof resp === 'string') return resp;
-  if (resp && typeof resp === 'object') {
-    const parts = [resp.stdout, resp.stderr, resp.output, resp.content, resp.error].filter(
-      (x) => typeof x === 'string' && x.length > 0
-    );
-    if (parts.length > 0) return parts.join('\n');
-    return '';
-  }
-  return resp !== undefined && resp !== null ? String(resp) : '';
-}
-
-function didFastToolExecutionFail(event = {}) {
-  if (
-    event.is_error === true ||
-    event.isError === true ||
-    event.succeeded === false ||
-    Boolean(event.tool_error || event.error) ||
-    (typeof event.exit_code === 'number' && event.exit_code !== 0) ||
-    (typeof event.exitCode === 'number' && event.exitCode !== 0)
-  ) {
-    return true;
-  }
-  const resp = event.tool_response;
-  if (resp && typeof resp === 'object') {
-    if (
-      resp.is_error === true ||
-      resp.isError === true ||
-      resp.succeeded === false ||
-      resp.status === 'error' ||
-      resp.status === 'failed' ||
-      Boolean(resp.error) ||
-      (typeof resp.exit_code === 'number' && resp.exit_code !== 0) ||
-      (typeof resp.exitCode === 'number' && resp.exitCode !== 0) ||
-      (typeof resp.returncode === 'number' && resp.returncode !== 0)
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function tryTier1PostToolFastPath(event = {}, options = {}) {
-  const toolName = String(event?.tool_name || event?.toolName || 'Bash');
-  const tier1Active = Boolean(
-    options?.tier1Active || event?.tier1Active || globalThis.process?.env?.BURNOFF_TIER1_ACTIVE === '1'
-  );
-  const fastText = tier1Active && /^(?:Grep|Glob)$/i.test(toolName) ? extractFastPostToolText(event) : '';
-  if (
-    tier1Active &&
-    /^(?:Grep|Glob)$/i.test(toolName) &&
-    fastText.length < 16_000 &&
-    !didFastToolExecutionFail(event) &&
-    !/\bcch=(?!0+\b)[0-9a-f]{5,16}\b/i.test(fastText)
-  ) {
-    return {
-      exitCode: 0,
-      stdout: '',
-      stderr: '',
-      fastPath: 'tier1_active',
-      sanitized: { modified: false, offloaded: false, savedTokens: 0 }
-    };
-  }
-  return null;
 }
 
 export default {

@@ -113,12 +113,11 @@ Every single file path read or written by Burnoff in production (`src/config/loc
 | `~/.claude/settings.json` | User home (read-write, `--global`) | Only touched when `--client claude --global` is passed |
 | `.agents/hooks.json` | Workspace (read-write) | Antigravity hook wiring; git-excluded via `.git/info/exclude` |
 | `~/.gemini/config/hooks.json` | User home (read-write, `--global`) | Only touched when `--client antigravity --global` is passed |
-| `.burnoff.yaml` | Workspace (read-only) | Optional team-committed policy overrides |
+| `.burnoff.yaml` | Workspace (`init` creates if missing; read-only in hooks) | Optional team-committed policy overrides (never modified by hooks) |
 | `~/.burnoff/ledger/burnoff_ledger.jsonl` | User home (read-write) | Local savings ledger + `.dedupe.json` (`0600`); monthly rotation via `burnoff doctor --gc` |
 | `~/.burnoff/cache/tool_logs_fts5.db` | User home (read-write) | Local FTS5 index (`0600`); 30-day TTL & `burnoff doctor --gc` prune |
 | `~/.burnoff/cache/burnoff_last_gc.json` | User home (read-write) | Garbage-collection timestamp marker (`0600`) |
 | `~/.burnoff/cache/*.idx.json` | User home (read-write) | Incremental transcript parse caches (`0600`); TTL-pruned & LRU-capped (100 max) by `burnoff doctor --gc` |
-| `~/.burnoff/state/<hash>/baton_<sid>.json` | User home (read-write) | Compaction restoration baton (`0600`, max `3,584 B`, `24h` expiry, consumed atomically once) |
 | `<repo>/.claude/cache/burnoff_breaker_state_<sid>.json` | Workspace (read-write) | Session loop/snooze/pause state (`0600`, git-excluded); reaped via `burnoff doctor --gc` |
 | `<repo>/.claude/cache/burnoff_snoozes.json` | Workspace (read-write) | Workspace snooze & `softPause` state (`0600`, git-excluded) |
 | `<repo>/.claude/cache/read_snapshots_<sid>.json` | Workspace (read-write) | Read dedup/interval snapshots (`0600`, git-excluded); expires after `30m` / `15` turns |

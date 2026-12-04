@@ -5,7 +5,7 @@
  */
 
 import { getClientAdapter, normalizeHookEvent } from '../clients/detect.mjs';
-import { tryTier1PreToolFastPath } from '../../hooks/hook-io.mjs';
+import { tryTier1PreToolFastPath } from './tier1-fast-path.mjs';
 import { acquireScopeLock } from './loop-breaker.mjs';
 import { buildPreToolContext, countChangedLinesForEdit } from './pre-tool-context.mjs';
 import { runPreToolRules } from './rules/index.mjs';

@@ -111,12 +111,12 @@ function safeReaddir(dirPath) {
 
 function safeAppendJsonl(filePath, entry, options = {}) {
   try {
-    ensureDirSync(path.dirname(filePath));
+    ensureDirSync(path.dirname(filePath), 0o700);
     const line = `${JSON.stringify(entry)}\n`;
     const locked = withFileLockSync(
       filePath,
       () => {
-        fs.appendFileSync(filePath, line, 'utf8');
+        fs.appendFileSync(filePath, line, { encoding: 'utf8', mode: 0o600 });
         return true;
       },
       options
@@ -323,7 +323,7 @@ export function rotateMonthlyLedger(options = {}) {
         atomicWriteFileSync(
           shardPath,
           combined.map((e) => JSON.stringify(e)).join('\n') + (combined.length > 0 ? '\n' : ''),
-          { encoding: 'utf8' }
+          { encoding: 'utf8', mode: 0o600, dirMode: 0o700 }
         );
 
         const monthSummary = {
@@ -355,11 +355,11 @@ export function rotateMonthlyLedger(options = {}) {
       }
 
       rollup.lastRotatedAt = new Date(nowMs).toISOString();
-      atomicWriteJsonSync(shards.rollupPath, rollup);
+      atomicWriteJsonSync(shards.rollupPath, rollup, { mode: 0o600, dirMode: 0o700 });
       atomicWriteFileSync(
         filePath,
         currentEntries.map((e) => JSON.stringify(e)).join('\n') + (currentEntries.length > 0 ? '\n' : ''),
-        { encoding: 'utf8' }
+        { encoding: 'utf8', mode: 0o600, dirMode: 0o700 }
       );
 
       result = {
@@ -615,7 +615,11 @@ export function recordInterventionSavings(params = {}, options = {}) {
     );
 
     if (res.ok && dedupeShortKey && prunedEntries) {
-      atomicWriteJsonSync(dedupeIndexPath, { schemaRev: 1, keys: Object.fromEntries(prunedEntries) });
+      atomicWriteJsonSync(
+        dedupeIndexPath,
+        { schemaRev: 1, keys: Object.fromEntries(prunedEntries) },
+        { mode: 0o600, dirMode: 0o700 }
+      );
       recordedInterventionKeys.add(dedupeMemKey);
     }
 

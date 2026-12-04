@@ -1,9 +1,9 @@
 {
   "version": 1,
-  "total": 219,
+  "total": 213,
   "rules": {
-    "complexity": 156,
-    "max-lines": 18,
+    "complexity": 151,
+    "max-lines": 17,
     "max-lines-per-function": 32,
     "no-unused-vars": 13
   }

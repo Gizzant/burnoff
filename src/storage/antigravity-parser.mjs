@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getHomeDir, resolveAntigravityConfigPaths } from '../config/paths.mjs';
 import { computeTotalPromptTokens, extractNormalizedTokenBreakdown } from '../config/loader.mjs';
-import { readBoundedTailUtf8 } from './jsonl-parser.mjs';
+import { forEachJsonlLineFromFd, resolveTailBytes } from './jsonl-parser.mjs';
 import { noteSuppressed } from './diagnostics.mjs';
 import {
   ANTIGRAVITY_KNOWN_FIELDS,
@@ -221,20 +221,77 @@ function buildAntigravityStepFromEntry(entry, state) {
   });
 }
 
-/**
- * Parses an Antigravity `transcript.jsonl` string or file path into Burnoff's normalized `steps[]` contract.
- */
-export function parseAntigravityTranscript(filePathOrContent = '', options = {}) {
-  let rawContent;
-  let resolvedPath = null;
-  if (typeof filePathOrContent === 'string' && !filePathOrContent.includes('\n') && fs.existsSync(filePathOrContent)) {
-    resolvedPath = path.resolve(filePathOrContent);
-    rawContent = readBoundedTailUtf8(resolvedPath, options.tailBytes);
-  } else {
-    rawContent = String(filePathOrContent || '');
+function processAntigravityLine(rawLine, lineIdx, state, covTracker) {
+  let entry;
+  try {
+    entry = JSON.parse(rawLine);
+  } catch (err) {
+    noteSuppressed('antigravity-parser:parseTranscriptLine', err);
+    recordUnrecognizedLine(covTracker, 'invalid_json');
+    return;
+  }
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    recordUnrecognizedLine(covTracker, 'non_object');
+    return;
+  }
+  recordParsedEntryCoverage(covTracker, entry, { recognized: isRecognizedAntigravityEntry(entry) });
+
+  if (entry.type === 'USER_INPUT' && !state.sessionTitle && entry.content) {
+    state.sessionTitle = extractSessionTitleFromUserInput(entry.content);
   }
 
-  const lines = rawContent.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (
+    entry.type === 'USER_INPUT' ||
+    entry.type === 'GENERIC' ||
+    entry.type === 'ERROR_MESSAGE' ||
+    entry.type === 'TOOL_RESULT' ||
+    entry.type === 'ERROR'
+  ) {
+    state.timelineEvents.push({
+      stepIndex: Number.isFinite(Number(entry.step_index)) ? Number(entry.step_index) : lineIdx,
+      type: entry.type,
+      source: entry.source || null,
+      status: entry.status || null,
+      createdAt: entry.created_at || entry.createdAt || null,
+      content: typeof entry.content === 'string' ? entry.content : '',
+      error: entry.error ?? null,
+      isError:
+        entry.status === 'ERROR' || entry.type === 'ERROR_MESSAGE' || entry.type === 'ERROR' || Boolean(entry.error),
+      toolCalls: normalizeToolCalls(entry.tool_calls || entry.toolCalls || [])
+    });
+  }
+
+  if (entry.type === 'CHECKPOINT') {
+    const kind = classifyAntigravityCheckpoint(entry);
+    if (kind === 'compaction') {
+      state.pendingCompaction = true;
+      state.compactionCheckpoints += 1;
+    } else if (kind === 'browser') {
+      state.browserCheckpoints += 1;
+    }
+    state.timelineEvents.push({
+      stepIndex: Number.isFinite(Number(entry.step_index)) ? Number(entry.step_index) : lineIdx,
+      type: 'CHECKPOINT',
+      checkpointKind: kind,
+      createdAt: entry.created_at || entry.createdAt || null
+    });
+    return;
+  }
+
+  if (entry.type === 'PLANNER_RESPONSE') {
+    buildAntigravityStepFromEntry(entry, state);
+  }
+}
+
+/**
+ * Parses an Antigravity `transcript.jsonl` string or file path into Burnoff's normalized `steps[]` contract.
+ * Streams files without a hidden 8 MiB ceiling unless `options.tailBytes` is explicitly set.
+ */
+export function parseAntigravityTranscript(filePathOrContent = '', options = {}) {
+  const isExistingFile =
+    typeof filePathOrContent === 'string' && !filePathOrContent.includes('\n') && fs.existsSync(filePathOrContent);
+  const resolvedPath = isExistingFile ? path.resolve(filePathOrContent) : null;
+
   const covTracker = createParseCoverageTracker({
     client: 'antigravity',
     knownTypes: ANTIGRAVITY_KNOWN_TYPES,
@@ -251,65 +308,33 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
     browserCheckpoints: 0
   };
 
-  for (let i = 0; i < lines.length; i += 1) {
-    let entry;
-    try {
-      entry = JSON.parse(lines[i]);
-    } catch (err) {
-      noteSuppressed('antigravity-parser:parseTranscriptLine', err);
-      recordUnrecognizedLine(covTracker, 'invalid_json');
-      continue;
-    }
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-      recordUnrecognizedLine(covTracker, 'non_object');
-      continue;
-    }
-    recordParsedEntryCoverage(covTracker, entry, { recognized: isRecognizedAntigravityEntry(entry) });
+  let truncated = false;
+  let truncatedBytes = 0;
 
-    if (entry.type === 'USER_INPUT' && !state.sessionTitle && entry.content) {
-      state.sessionTitle = extractSessionTitleFromUserInput(entry.content);
-    }
-
-    if (
-      entry.type === 'USER_INPUT' ||
-      entry.type === 'GENERIC' ||
-      entry.type === 'ERROR_MESSAGE' ||
-      entry.type === 'TOOL_RESULT' ||
-      entry.type === 'ERROR'
-    ) {
-      state.timelineEvents.push({
-        stepIndex: Number.isFinite(Number(entry.step_index)) ? Number(entry.step_index) : i,
-        type: entry.type,
-        source: entry.source || null,
-        status: entry.status || null,
-        createdAt: entry.created_at || entry.createdAt || null,
-        content: typeof entry.content === 'string' ? entry.content : '',
-        error: entry.error ?? null,
-        isError:
-          entry.status === 'ERROR' || entry.type === 'ERROR_MESSAGE' || entry.type === 'ERROR' || Boolean(entry.error),
-        toolCalls: normalizeToolCalls(entry.tool_calls || entry.toolCalls || [])
-      });
-    }
-
-    if (entry.type === 'CHECKPOINT') {
-      const kind = classifyAntigravityCheckpoint(entry);
-      if (kind === 'compaction') {
-        state.pendingCompaction = true;
-        state.compactionCheckpoints += 1;
-      } else if (kind === 'browser') {
-        state.browserCheckpoints += 1;
-      }
-      state.timelineEvents.push({
-        stepIndex: Number.isFinite(Number(entry.step_index)) ? Number(entry.step_index) : i,
-        type: 'CHECKPOINT',
-        checkpointKind: kind,
-        createdAt: entry.created_at || entry.createdAt || null
-      });
-      continue;
-    }
-
-    if (entry.type === 'PLANNER_RESPONSE') {
-      buildAntigravityStepFromEntry(entry, state);
+  if (resolvedPath) {
+    const stat = fs.statSync(resolvedPath);
+    const requestedTailBytes = resolveTailBytes(options.tailBytes);
+    const tailStart =
+      requestedTailBytes > 0 && stat.size > requestedTailBytes ? Math.max(0, stat.size - requestedTailBytes) : 0;
+    let lineIdx = 0;
+    const streamRes = forEachJsonlLineFromFd(
+      resolvedPath,
+      tailStart,
+      stat.size,
+      (line) => {
+        processAntigravityLine(line, lineIdx, state, covTracker);
+        lineIdx += 1;
+      },
+      tailStart > 0
+    );
+    truncated = tailStart > 0;
+    truncatedBytes = truncated ? tailStart + streamRes.droppedPartialBytes : 0;
+  } else {
+    const lines = String(filePathOrContent || '')
+      .split(/\r?\n/)
+      .filter((l) => l.trim().length > 0);
+    for (let i = 0; i < lines.length; i += 1) {
+      processAntigravityLine(lines[i], i, state, covTracker);
     }
   }
 
@@ -317,6 +342,8 @@ export function parseAntigravityTranscript(filePathOrContent = '', options = {})
     schemaRev: 1,
     client: 'antigravity',
     filePath: resolvedPath,
+    truncated,
+    truncatedBytes,
     sessionId:
       options.sessionId ||
       (resolvedPath ? path.basename(path.dirname(path.dirname(path.dirname(resolvedPath)))) : 'antigravity-session'),

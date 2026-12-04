@@ -1232,7 +1232,7 @@ function writeReadSnapStoreUnlocked(snapFilePath, store, { clearIntervalKeys = [
     const oldestSnapshot = snapshotKeys.shift();
     delete mergedStore[oldestSnapshot];
   }
-  atomicWriteFileSync(snapFilePath, JSON.stringify(mergedStore), { encoding: 'utf8' });
+  atomicWriteFileSync(snapFilePath, JSON.stringify(mergedStore), { encoding: 'utf8', mode: 0o600, dirMode: 0o700 });
   return mergedStore;
 }
 

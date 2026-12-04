@@ -18,11 +18,10 @@ Burnoff only reads or writes local workspace and user-home files inside explicit
 | Global hook wiring (Claude `--global`) | `~/.claude/settings.json` | Read-write (`--global` only); only modified when `--global` is passed |
 | Workspace hook wiring (Antigravity) | `.agents/hooks.json` | Read-write; git-excluded via `.git/info/exclude` |
 | Global hook wiring (Antigravity `--global`) | `~/.gemini/config/hooks.json` | Read-write (`--global` only); only modified when `--global` is passed |
-| Repo policy (optional) | `.burnoff.yaml` | Read-only team policy overrides |
+| Repo policy (optional) | `.burnoff.yaml` | Read-write (`init` creates if missing; read-only in hooks) team policy overrides |
 | Local savings ledger | `~/.burnoff/ledger/burnoff_ledger.jsonl` | Read-write (`0600`, plus `.dedupe.json`); rotated via `burnoff doctor --gc` |
 | SQLite FTS5 tool log index | `~/.burnoff/cache/tool_logs_fts5.db` | Read-write (`0600`); 30-day TTL & `burnoff doctor --gc` prune |
 | GC watermark | `~/.burnoff/cache/burnoff_last_gc.json` | Read-write (`0600`); last garbage-collection timestamp |
-| Compaction restoration baton | `~/.burnoff/state/<hash>/baton_<sid>.json` | Read-write (`0600`, max 3,584 B, 24h expiry, consumed on SessionStart) |
 | Breaker & pause/snooze state | `<repo>/.claude/cache/burnoff_breaker_state_<sid>.json` | Read-write (`0600`, git-excluded); reaped via `burnoff doctor --gc` |
 | Bounded-read interval snapshots | `<repo>/.claude/cache/read_snapshots_<sid>.json` | Read-write (`0600`, git-excluded); 30m / 15-turn expiry |
 | Scrubbed tool-output copies | `<repo>/.claude/cache/artifacts/` | Read-write; full credential-scrubbed copies (200 files / 50 MB cap, LRU-pruned, git-excluded) |

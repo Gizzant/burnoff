@@ -1185,7 +1185,7 @@ function processCarryNewlines(carry, onLine) {
 }
 
 /** @param {string} filePath @param {number} startOffset @param {number} endOffset @param {(line: string) => void} onLine @param {boolean} [dropFirstPartial] */
-function forEachJsonlLineFromFd(filePath, startOffset, endOffset, onLine, dropFirstPartial = false) {
+export function forEachJsonlLineFromFd(filePath, startOffset, endOffset, onLine, dropFirstPartial = false) {
   const start = Math.max(0, Number(startOffset || 0));
   const end = Math.max(start, Number(endOffset || 0));
   if (end <= start) return { droppedPartialBytes: 0, endedWithNewline: true };
@@ -1256,8 +1256,15 @@ function hasMatchingPrefix(filePath, cachedData, statSize, currentPrefixSha256) 
   return cachedData.prefixSha256 === computeFilePrefixSha256(filePath, cachedData.lastByteOffset);
 }
 
-/** @param {string} cacheFile @param {string} filePath @param {number} statSize @param {string} currentPrefixSha256 @param {number} requestedTailBytes */
-function loadIncrementalCacheEntry(cacheFile, filePath, statSize, currentPrefixSha256, requestedTailBytes) {
+/** @param {string} cacheFile @param {string} filePath @param {number} statSize @param {string} currentPrefixSha256 @param {number} requestedTailBytes @param {boolean} [isReadOnly] */
+function loadIncrementalCacheEntry(
+  cacheFile,
+  filePath,
+  statSize,
+  currentPrefixSha256,
+  requestedTailBytes,
+  isReadOnly = false
+) {
   /** @type {any} */
   let cached = { schemaRev: 0, attributionSchemaRev: 0, lastByteOffset: 0, prefixSha256: '', filePath, steps: [] };
   let rewindDetected = false;
@@ -1270,7 +1277,7 @@ function loadIncrementalCacheEntry(cacheFile, filePath, statSize, currentPrefixS
     memCached.filePath === filePath &&
     typeof memCached.tailBytes === 'number' &&
     memCached.tailBytes === requestedTailBytes &&
-    fs.existsSync(cacheFile);
+    (isReadOnly || fs.existsSync(cacheFile));
 
   if (memValid) {
     if (hasMatchingPrefix(filePath, memCached, statSize, currentPrefixSha256)) {
@@ -1309,7 +1316,7 @@ function persistIncrementalCacheEntry(cacheFile, payload, isReadOnly, errTag) {
   incrementalMemCache.set(cacheFile, payload);
   if (isReadOnly) return;
   try {
-    atomicWriteFileSync(cacheFile, JSON.stringify(payload), { encoding: 'utf8' });
+    atomicWriteFileSync(cacheFile, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600, dirMode: 0o700 });
   } catch (err) {
     noteSuppressed(errTag, err);
   }
@@ -1543,7 +1550,7 @@ function tryAppendIncrementalSlice({
   return commitIncrementalResult(
     cacheFile,
     assembled.fields,
-    0,
+    Number(cached.tailBytes ?? 0),
     assembled.incrementalState,
     stat.mtimeMs,
     isReadOnly,
@@ -1552,7 +1559,7 @@ function tryAppendIncrementalSlice({
 }
 
 /** @param {any} rawTail */
-function resolveTailBytes(rawTail) {
+export function resolveTailBytes(rawTail) {
   if (rawTail === undefined || rawTail === null || rawTail === 0 || rawTail === Infinity) return 0;
   const num = Number(rawTail);
   return Number.isFinite(num) && num > 0 ? Math.floor(num) : 0;
@@ -1657,9 +1664,14 @@ export function parseTranscriptIncremental(transcriptPathOrDir, cacheDir = null,
     filePath,
     stat.size,
     currentPrefixSha256,
-    requestedTailBytes
+    requestedTailBytes,
+    isReadOnly
   );
-  if (cacheHit && cached.lastByteOffset === stat.size) {
+  if (
+    cacheHit &&
+    cached.lastByteOffset === stat.size &&
+    (cached.mtimeMs === undefined || Number(cached.mtimeMs) === Number(stat.mtimeMs))
+  ) {
     return makeIncrementalTranscriptResult({
       ...cached,
       filePath,

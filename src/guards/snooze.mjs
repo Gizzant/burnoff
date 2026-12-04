@@ -256,6 +256,8 @@ export function grantAskSnoozeAtomicSync(
             updatedAt: nowMs
           };
       atomicWriteJsonSync(targetPath, next, {
+        mode: 0o600,
+        dirMode: 0o700,
         ...options,
         maxRetries: Math.max(10, Number(options?.maxRetries || 10))
       });
@@ -322,7 +324,7 @@ export function clearAskSnoozesAtomicSync({ sessionId = null, detectorId = null 
           atomicWriteJsonSync(
             targetPath,
             { ...prior, snoozes: kept, updatedAt: Date.now() },
-            { ...options, maxRetries: Math.max(10, Number(options?.maxRetries || 10)) }
+            { mode: 0o600, dirMode: 0o700, ...options, maxRetries: Math.max(10, Number(options?.maxRetries || 10)) }
           );
         }
       },
@@ -370,7 +372,7 @@ function tryConsumeFromFileSync(filePath, sourceLabel, { detectorId, target = ''
           snoozes: nextList,
           updatedAt: nowMs
         },
-        { ...options, maxRetries: Math.max(10, Number(options?.maxRetries || 10)) }
+        { mode: 0o600, dirMode: 0o700, ...options, maxRetries: Math.max(10, Number(options?.maxRetries || 10)) }
       );
       consumed = matchedEntry;
     },
@@ -462,7 +464,7 @@ export function setWorkspacePauseAtomicSync(
           softPause: pauseRecord,
           updatedAt: nowMs
         },
-        { ...options, maxRetries: Math.max(10, Number(options?.maxRetries || 10)) }
+        { mode: 0o600, dirMode: 0o700, ...options, maxRetries: Math.max(10, Number(options?.maxRetries || 10)) }
       );
     },
     { onTimeout: 'throw', ...options }
@@ -512,6 +514,8 @@ export function clearWorkspacePauseAtomicSync(options = {}) {
       const next = { ...prior, updatedAt: Date.now() };
       delete next.softPause;
       atomicWriteJsonSync(targetPath, next, {
+        mode: 0o600,
+        dirMode: 0o700,
         ...options,
         maxRetries: Math.max(10, Number(options?.maxRetries || 10))
       });

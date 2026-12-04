@@ -32,8 +32,8 @@ export const BURNOFF_LOCAL_PATHS_MANIFEST = Object.freeze([
   {
     path: '.burnoff.yaml',
     scope: 'workspace',
-    access: 'read-only',
-    retention: 'Team-committed optional policy file (never modified by hooks)'
+    access: 'read-write (`init` creates if missing; read-only in hooks)',
+    retention: 'Team-committed optional policy file (created by `burnoff init` if absent; never modified by hooks)'
   },
   {
     path: '~/.burnoff/ledger/burnoff_ledger.jsonl',
@@ -52,12 +52,6 @@ export const BURNOFF_LOCAL_PATHS_MANIFEST = Object.freeze([
     scope: 'user-home',
     access: 'read-write',
     retention: 'Last garbage-collection timestamp marker (`0600`)'
-  },
-  {
-    path: '~/.burnoff/state/<hash>/baton_<sid>.json',
-    scope: 'user-home',
-    access: 'read-write',
-    retention: 'PreCompact -> SessionStart state baton (`0600`, max 3,584 B, 24h expiry, consumed on restore)'
   },
   {
     path: '<repo>/.claude/cache/burnoff_breaker_state_<sid>.json',

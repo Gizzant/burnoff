@@ -37,6 +37,14 @@ function isPidAlive(pid) {
 }
 
 function inspectLockFile(lockPath, staleMs, fsMod, hardStaleMs = HARD_STALE_MS) {
+  let st;
+  try {
+    st = fsMod.statSync(lockPath);
+  } catch {
+    return { stale: false, pid: null, nonce: null, ageMs: 0, mtimeMs: null, ino: null };
+  }
+  const statMtimeMs = Number.isFinite(Number(st.mtimeMs)) ? Number(st.mtimeMs) : null;
+  const statIno = Number(st.ino) > 0 ? Number(st.ino) : null;
   try {
     const raw = fsMod.readFileSync(lockPath, 'utf8');
     const parsed = JSON.parse(raw);
@@ -50,34 +58,58 @@ function inspectLockFile(lockPath, staleMs, fsMod, hardStaleMs = HARD_STALE_MS) 
         stale: staleByPid || staleByHardCeiling,
         pid,
         nonce: parsed?.nonce || null,
-        ageMs
+        ageMs,
+        mtimeMs: statMtimeMs,
+        ino: statIno
       };
     }
     return {
       stale: ageMs > staleMs,
       pid: null,
       nonce: parsed?.nonce || null,
-      ageMs
+      ageMs,
+      mtimeMs: statMtimeMs,
+      ino: statIno
     };
   } catch {
-    try {
-      const st = fsMod.statSync(lockPath);
-      const ageMs = Date.now() - Number(st.mtimeMs || 0);
-      return { stale: ageMs > staleMs, pid: null, nonce: null, ageMs };
-    } catch {
-      // ignore: lock vanished between EEXIST and stat
-      return { stale: false, pid: null, nonce: null, ageMs: 0 };
-    }
+    const ageMs = statMtimeMs !== null ? Date.now() - statMtimeMs : 0;
+    return { stale: ageMs > staleMs, pid: null, nonce: null, ageMs, mtimeMs: statMtimeMs, ino: statIno };
   }
 }
 
-function tryReapStaleLock(lockPath, fsMod, expectedNonce = null) {
-  if (expectedNonce) {
+function tryReapStaleLock(lockPath, fsMod, expected = null, staleMs = DEFAULT_STALE_MS) {
+  const expectedObj =
+    expected && typeof expected === 'object'
+      ? expected
+      : { nonce: typeof expected === 'string' ? expected : null, mtimeMs: null, ino: null };
+  if (expectedObj.nonce) {
     try {
       const current = JSON.parse(fsMod.readFileSync(lockPath, 'utf8'));
-      if (current?.nonce !== expectedNonce) return false; // lock changed hands since inspection
+      if (current?.nonce !== expectedObj.nonce) return false; // lock changed hands since inspection
     } catch (err) {
       noteSuppressed('file-lock:verifyReapNonce', err);
+      return false;
+    }
+  } else {
+    // Nonce-less or corrupt/empty lock: verify it is still nonce-less, still stale, and unchanged in place.
+    try {
+      const st = fsMod.statSync(lockPath);
+      const curRaw = fsMod.readFileSync(lockPath, 'utf8');
+      try {
+        const curParsed = JSON.parse(curRaw);
+        if (curParsed && typeof curParsed === 'object' && curParsed.nonce) {
+          return false; // live holder wrote/replaced the lock with a valid nonce
+        }
+      } catch (parseErr) {
+        noteSuppressed('file-lock:verifyReapParseNoNonce', parseErr);
+      }
+      const curMtimeMs = Number(st.mtimeMs || 0);
+      if (Date.now() - curMtimeMs <= staleMs) return false;
+      if (expectedObj.mtimeMs != null && curMtimeMs !== expectedObj.mtimeMs) return false;
+      const curIno = Number(st.ino || 0);
+      if (Number(expectedObj.ino) > 0 && curIno > 0 && curIno !== Number(expectedObj.ino)) return false;
+    } catch (err) {
+      noteSuppressed('file-lock:verifyReapNoNonce', err);
       return false;
     }
   }
@@ -105,7 +137,7 @@ function isWindowsRetryableLockErr(err) {
 function tryCreateExclusiveLockFile(fsMod, lockPath, payload) {
   let fd = null;
   try {
-    fd = fsMod.openSync(lockPath, 'wx');
+    fd = fsMod.openSync(lockPath, 'wx', 0o600);
     fsMod.writeSync(fd, payload, 0, 'utf8');
     fsMod.closeSync(fd);
     return null;
@@ -143,7 +175,12 @@ function acquireExclusiveLockLoop(
     }
 
     const info = inspectLockFile(lockPath, staleMs, fsMod, hardStaleMs);
-    if (info.stale && tryReapStaleLock(lockPath, fsMod, info.nonce)) continue;
+    if (
+      info.stale &&
+      tryReapStaleLock(lockPath, fsMod, { nonce: info.nonce, mtimeMs: info.mtimeMs, ino: info.ino }, staleMs)
+    ) {
+      continue;
+    }
 
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
@@ -165,7 +202,7 @@ function createLockRefresher(lockPath, nonce, fsMod, hardStaleMs) {
       if (current?.nonce !== nonce) return false;
       const nextPayload = JSON.stringify({ pid: process.pid, createdAtMs: now, nonce });
       const tmpRefresh = `${lockPath}.ref.${process.pid}.${now}.${Math.random().toString(36).slice(2, 6)}`;
-      const rfd = fsMod.openSync(tmpRefresh, 'w');
+      const rfd = fsMod.openSync(tmpRefresh, 'w', 0o600);
       try {
         fsMod.writeSync(rfd, nextPayload, 0, 'utf8');
       } finally {
@@ -300,6 +337,16 @@ export function withFileLockSync(targetPath, fn, options = {}) {
   }
 }
 
+function getLockOrderRank(resolvedPath) {
+  const base = path.basename(String(resolvedPath || '')).toLowerCase();
+  if (base.includes('breaker_state')) return 0;
+  if (base.includes('read_snapshots')) return 1;
+  if (base.endsWith('.sidecar.json')) return 2;
+  if (base.endsWith('.dedupe.json')) return 3;
+  if (base.includes('ledger.jsonl')) return 4;
+  return 5;
+}
+
 /**
  * Acquires locks sequentially in canonical sorted order so nested multi-file locks cannot deadlock.
  */
@@ -307,7 +354,9 @@ export function withOrderedFileLocksSync(targetPaths, fn, options = {}) {
   if (typeof fn !== 'function') {
     throw new TypeError('withOrderedFileLocksSync requires a callback function');
   }
-  const uniquePaths = [...new Set((targetPaths || []).filter(Boolean).map((p) => path.resolve(p)))].sort();
+  const uniquePaths = [...new Set((targetPaths || []).filter(Boolean).map((p) => path.resolve(p)))].sort(
+    (a, b) => getLockOrderRank(a) - getLockOrderRank(b) || (a < b ? -1 : a > b ? 1 : 0)
+  );
   if (uniquePaths.length === 0) return fn();
 
   const runNext = (idx) => {

@@ -6,7 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { normalizePlatformPathKey } from '../../../hooks/hook-io.mjs';
+import { normalizePlatformPathKey } from '../../config/paths.mjs';
 import { noteSuppressed } from '../../storage/diagnostics.mjs';
 import { SUBAGENT_TOOL_REGEX, normalizeScopePath, updateBreakerStateAtomicSync } from '../loop-breaker.mjs';
 import { countChangedLinesForEdit } from '../pre-tool-context.mjs';
@@ -104,7 +104,6 @@ function createInitialTelemetryCounters(priorSnap, tIn, toolName) {
     mcpCallsTotal: Number(s.mcpCallsTotal || 0),
     mcpDelta: 0,
     lastMcpIdleWarnTurn: Number(s.lastMcpIdleWarnTurn || 0),
-    lastDet15WarnCount: Number(s.lastDet15WarnCount || 0),
     serialSingleReadStreak: Number(s.serialSingleReadStreak || 0),
     serialDelta: 0,
     resetSerial: false,
@@ -216,7 +215,6 @@ function buildUpdatedCountersPatch(base, tel) {
     nonMcpTurnCount: reset(tel.resetNonMcp, Number(base.nonMcpTurnCount || 0) + tel.nonMcpDelta),
     mcpCallsTotal: Number(base.mcpCallsTotal || 0) + tel.mcpDelta,
     lastMcpIdleWarnTurn: Math.max(Number(base.lastMcpIdleWarnTurn || 0), tel.lastMcpIdleWarnTurn),
-    lastDet15WarnCount: Math.max(Number(base.lastDet15WarnCount || 0), tel.lastDet15WarnCount),
     serialSingleReadStreak: reset(
       tel.resetSerial,
       Math.max(0, Number(base.serialSingleReadStreak || 0) + tel.serialDelta)
