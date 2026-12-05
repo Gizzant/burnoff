@@ -32,22 +32,41 @@ function shortHash(value) {
     .slice(0, 8);
 }
 
+function cleanTitleText(raw) {
+  return String(raw || '')
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*$/i, '')
+    .replace(/<\/?(?:USER_REQUEST|CONTEXT_SUMMARY|SYSTEM_MESSAGE|ADDITIONAL_METADATA)[^>]*>/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 72);
+}
+
+function stripPathPrefix(resolvedNorm, prefixNorm, isWin) {
+  const resCmp = isWin ? resolvedNorm.toLowerCase() : resolvedNorm;
+  const pfxCmp = isWin ? prefixNorm.toLowerCase() : prefixNorm;
+  if (resCmp === pfxCmp) return '.';
+  if (resCmp.startsWith(`${pfxCmp}/`)) return resolvedNorm.slice(prefixNorm.length + 1) || '.';
+  return null;
+}
+
 function makeLabelSanitizer({ cwd, homeDir, anonymize }) {
   const cwdNorm = path.resolve(cwd).replace(/\\/g, '/');
   const homeNorm = path.resolve(homeDir).replace(/\\/g, '/');
+  const isWin = process.platform === 'win32';
   return (rawText, kind = 'cmd') => {
     const scrubbed = redactSecretsPure(String(rawText || '')).sanitized;
     if (kind === 'path') {
-      const resolvedNorm = path.resolve(cwd, scrubbed).replace(/\\/g, '/');
-      let rel = scrubbed.replace(/\\/g, '/');
-      if (resolvedNorm === cwdNorm || resolvedNorm.startsWith(`${cwdNorm}/`)) {
-        rel = resolvedNorm.slice(cwdNorm.length + 1) || '.';
-      } else if (homeNorm && resolvedNorm.startsWith(`${homeNorm}/`)) {
-        rel = `~/${resolvedNorm.slice(homeNorm.length + 1)}`;
-      }
+      const normalized = scrubbed.replace(/\\/g, '/');
+      const resolvedNorm = path.resolve(cwd, normalized).replace(/\\/g, '/');
+      let rel = normalized;
+      const cwdRel = stripPathPrefix(resolvedNorm, cwdNorm, isWin);
+      const homeRel = homeNorm ? stripPathPrefix(resolvedNorm, homeNorm, isWin) : null;
+      if (cwdRel !== null) rel = cwdRel;
+      else if (homeRel !== null) rel = homeRel === '.' ? '~' : `~/${homeRel}`;
       return anonymize ? `file_${shortHash(rel)}${path.extname(rel)}` : rel;
     }
     if (anonymize) return kind === 'title' ? `session_${shortHash(scrubbed)}` : 'redacted';
+    if (kind === 'title') return cleanTitleText(scrubbed);
     return kind === 'cmd' && scrubbed.length > 80 ? `${scrubbed.slice(0, 77)}...` : scrubbed;
   };
 }

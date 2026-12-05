@@ -182,11 +182,45 @@ test('groupTopCarryItems merges repeated items across compactions (Option C)', (
   assert.match(html, /Read src\/core\.mjs ×2/);
 });
 
-test('renderCarryReportHtml peak-step grid renders 10-column well matching static structure', () => {
+test('renderCarryReportHtml peak-step grid renders 10-column well matching static structure and proportional fill', () => {
   const html = renderCarryReportHtml(makeSampleModel()).replace(/\s+/g, ' ');
   assert.match(html, /<div id="context-well" class="well" aria-label="Context window usage grid">.*?<\/div>/);
   const cellMatches = html.match(/class="cell /g) || [];
   assert.equal(cellMatches.length, 100);
   const readMatches = html.match(/class="cell cat-read/g) || [];
   assert.equal(readMatches.length, 8);
+  assert.match(html, /Context Window Utilization/);
+  assert.match(html, /Top 5 Heaviest Context Items/);
+
+  // 80 small items totaling 500k in a 1M window should occupy ~50/100 cells, NOT 100/100
+  const manyItems = Array.from({ length: 80 }, (_, i) => ({
+    id: `m_${i}`,
+    category: 'tool_output',
+    label: `Bash: cmd_${i}`,
+    estTokens: 6_250,
+    enteredStep: 0,
+    leftStep: 0,
+    carriedSteps: 1,
+    carryTokenSteps: 6_250,
+    estCarryUsd: 0.01,
+    sharePct: 1.25
+  }));
+  const manyHtml = renderCarryReportHtml(
+    makeSampleModel({
+      window: { capacityTokens: 1_000_000, compactionThresholdTokens: 200_000, peakTokens: 500_000, peakStep: 0 },
+      items: manyItems,
+      perStep: [
+        {
+          step: 0,
+          promptTokens: 500_000,
+          outputTokens: 100,
+          estInputUsd: 0.8,
+          hadCompactionBefore: false,
+          itemIds: manyItems.map((x) => x.id)
+        }
+      ]
+    })
+  );
+  const filledMany = (manyHtml.match(/class="cell cat-/g) || []).length;
+  assert.equal(filledMany, 50);
 });

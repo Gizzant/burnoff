@@ -92,7 +92,12 @@ test('burnoff report scrubs secrets from commands/paths, writes 0600 HTML to spa
     fs.mkdirSync(home, { recursive: true });
 
     const trPath = path.join(ws, 'session-abc.jsonl');
-    fs.writeFileSync(trPath, makeClaudeTranscript(ws, fakeSecret), 'utf8');
+    const titlePayload = `Debug token ${fakeSecret} <ADDITIONAL_METADATA> The current local time is: 2026`;
+    fs.writeFileSync(
+      trPath,
+      makeClaudeTranscript(ws, fakeSecret).replace(`Debug token ${fakeSecret}`, titlePayload),
+      'utf8'
+    );
 
     recordHookFire(
       'PreToolUse',
@@ -109,6 +114,7 @@ test('burnoff report scrubs secrets from commands/paths, writes 0600 HTML to spa
 
     const html = fs.readFileSync(outHtml, 'utf8');
     assert.equal(html.includes(fakeSecret), false);
+    assert.equal(html.includes('ADDITIONAL_METADATA'), false);
     assert.match(html, /Auto mode would have clamped 1 read\(s\)/);
     if (process.platform !== 'win32') {
       assert.equal(fs.statSync(outHtml).mode & 0o777, 0o600);
