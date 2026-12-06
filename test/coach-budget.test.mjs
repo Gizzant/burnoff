@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runCli } from '../bin/burnoff.mjs';
+import { resolveEffectiveMode } from '../src/config/mode.mjs';
 import { clearBurnoffPolicyCache, loadBurnoffPolicy } from '../src/config/policy.mjs';
 import { runSessionLifecycleHook } from '../src/guards/session-hook.mjs';
 import { readFireLogEntries } from '../src/storage/fire-log.mjs';
@@ -41,7 +42,9 @@ test('burnoff init --daily-tokens creates .burnoff.yaml when absent and prints s
     const yamlNew = fs.readFileSync(path.join(wsNew, '.burnoff.yaml'), 'utf8');
     assert.match(yamlNew, /maxDailyTokens:\s*2000000/);
     clearBurnoffPolicyCache();
-    assert.equal(loadBurnoffPolicy(wsNew).budget.maxDailyTokens, 2_000_000);
+    const policyNew = loadBurnoffPolicy(wsNew);
+    assert.equal(policyNew.budget.maxDailyTokens, 2_000_000);
+    assert.equal(resolveEffectiveMode({ policy: policyNew }).mode, 'coach');
 
     const existingYaml = 'mode: coach\npreset: core\n';
     fs.writeFileSync(path.join(wsExisting, '.burnoff.yaml'), existingYaml, 'utf8');

@@ -1034,7 +1034,7 @@ function applyDailyTokensOption({ cwd, isGlobal, dryRun, refusedFiles, warnings,
     return { policyPath: null, budgetSnippet: `budget:\n  maxDailyTokens: ${n}` };
   }
   if (!dryRun) {
-    atomicWriteFileSync(yamlPath, `budget:\n  maxDailyTokens: ${n}\n`, { encoding: 'utf8' });
+    atomicWriteFileSync(yamlPath, `mode: coach\nbudget:\n  maxDailyTokens: ${n}\n`, { encoding: 'utf8' });
     clearBurnoffPolicyCache();
   }
   return { policyPath: yamlPath, budgetSnippet: null };
