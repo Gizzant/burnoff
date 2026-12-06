@@ -40,7 +40,14 @@ test('Phase 7 Workstream B: cautionTokenWarning=4500 & .cursorrules SessionStart
       { hook_event_name: 'SessionStart', source: 'startup', session_id: 'p7-rules', cwd: dir },
       { cwd: dir, homeDir: dir }
     );
-    assert.ok((startRes.stdout || '').includes('BO-CFG-12'));
+    assert.match(startRes.stdout || '', /rules file is about/i);
+    assert.equal((startRes.stdout || '').includes('BO-CFG-12'), false);
+
+    const autoStartRes = runSessionLifecycleHook(
+      { hook_event_name: 'SessionStart', source: 'startup', session_id: 'p7-rules-auto', cwd: dir },
+      { cwd: dir, homeDir: dir, effectiveMode: 'auto' }
+    );
+    assert.ok((autoStartRes.stdout || '').includes('BO-CFG-12'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -272,6 +272,13 @@ test('Phase 6: PostToolUse WebFetch <=4000 tok budget, BO-CFG-12 contradictions,
     );
     assert.ok((startRes.stdout || '').includes('BO-CFG-12'));
 
+    const coachStartRes = runSessionLifecycleHook(
+      { hook_event_name: 'SessionStart', session_id: 'p6-sess-coach', cwd: dir, source: 'startup' },
+      { cwd: dir, homeDir: dir, effectiveMode: 'coach' }
+    );
+    assert.match(coachStartRes.stdout || '', /conflicting rule/i);
+    assert.equal((coachStartRes.stdout || '').includes('BO-CFG-12'), false);
+
     // 3. Statusline baseline stays clean without session_id and shows ttl/hint when snapshot exists
     const baseLine = renderBurnoffStatusLine({}, { cwd: dir, homeDir: dir });
     assert.equal(baseLine.includes('ttl:'), false);

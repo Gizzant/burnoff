@@ -1161,7 +1161,25 @@ export function trimRequestedRangeAgainstIntervals(reqStart, reqEnd, rawInterval
   return { status: 'none' };
 }
 
-export function recordReadIntervalEntry(store, normKey, statObj, startLine, endLine, nowMs = Date.now(), turn = null) {
+function buildFullReadMeta(prev, opts) {
+  const fullReadCount = Math.max(0, Number(prev?.fullReadCount || 0)) + (opts?.isFullRead ? 1 : 0);
+  const displayPath = String(opts?.displayPath || prev?.displayPath || '');
+  return {
+    ...(fullReadCount > 0 ? { fullReadCount } : {}),
+    ...(displayPath ? { displayPath } : {})
+  };
+}
+
+export function recordReadIntervalEntry(
+  store,
+  normKey,
+  statObj,
+  startLine,
+  endLine,
+  nowMs = Date.now(),
+  turn = null,
+  opts = {}
+) {
   if (!store || !normKey || !statObj || endLine < startLine) return;
   if (!store.__readIntervals || typeof store.__readIntervals !== 'object') {
     store.__readIntervals = {};
@@ -1176,6 +1194,7 @@ export function recordReadIntervalEntry(store, normKey, statObj, startLine, endL
     mtimeMs: Number(statObj.mtimeMs),
     size: Number(statObj.size),
     recordedAt,
+    ...buildFullReadMeta(prev, opts),
     ...(hasTurn ? { recordedTurn: Number(turn) } : {}),
     intervals: mergeLineIntervals([...existing, [startLine, endLine]])
   };
@@ -1203,10 +1222,14 @@ function writeReadSnapStoreUnlocked(snapFilePath, store, { clearIntervalKeys = [
         const turns = [prev.recordedTurn, v.recordedTurn]
           .filter((t) => t !== undefined && t !== null && Number.isFinite(Number(t)))
           .map(Number);
+        const fullReadCount = Math.max(Number(prev.fullReadCount || 0), Number(v.fullReadCount || 0));
+        const displayPath = String(v.displayPath || prev.displayPath || '');
         nextIntervals[k] = {
           mtimeMs: Number(v.mtimeMs),
           size: Number(v.size),
           recordedAt,
+          ...(fullReadCount > 0 ? { fullReadCount } : {}),
+          ...(displayPath ? { displayPath } : {}),
           ...(turns.length > 0 ? { recordedTurn: Math.max(...turns) } : {}),
           intervals: mergeLineIntervals([...(prev.intervals || []), ...(v.intervals || [])])
         };
@@ -1255,6 +1278,28 @@ export function updateReadSnapStoreAtomicSync(baseCwd, sessionId, mutatorFn, opt
   });
 }
 
+/**
+ * Returns the most-reread unsliced file (>=3 full reads) in this session's read snapshot, or `null`.
+ */
+export function findRepeatedFullRead(baseCwd, sessionId = 'default', options = {}) {
+  try {
+    const { store } = loadReadSnapStore(baseCwd, sessionId, options);
+    const intervals = store?.__readIntervals;
+    if (!intervals || typeof intervals !== 'object') return null;
+    let best = null;
+    for (const [key, entry] of Object.entries(intervals)) {
+      const count = Number(entry?.fullReadCount || 0);
+      if (count >= 3 && (!best || count > best.count)) {
+        best = { filePath: String(entry?.displayPath || key), count };
+      }
+    }
+    return best;
+  } catch (err) {
+    noteSuppressed('guards:find_repeated_full_read', err);
+    return null;
+  }
+}
+
 export default {
   DEFAULT_MAX_UNSLICED_LINES,
   DEFAULT_MAX_UNSLICED_BYTES,
@@ -1288,6 +1333,7 @@ export default {
   trimRequestedRangeAgainstIntervals,
   recordReadIntervalEntry,
   isReadIntervalEntryFresh,
+  findRepeatedFullRead,
   DEFAULT_READ_INTERVAL_MAX_TURN_GAP,
   saveReadSnapStore,
   updateReadSnapStoreAtomicSync

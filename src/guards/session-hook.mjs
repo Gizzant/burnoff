@@ -10,13 +10,15 @@ import path from 'node:path';
 import { getHomeDir } from '../config/paths.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
 import { resolveEffectiveMode } from '../config/mode.mjs';
+import { resolveModelRateCard } from '../config/pricing.mjs';
 import { getClientAdapter } from '../clients/detect.mjs';
-import { auditRulesFiles } from './rules-hygiene.mjs';
+import { RULES_THRESHOLDS, auditRulesFiles } from './rules-hygiene.mjs';
 import { classifyLedgerBucket, LEDGER_BUCKETS, readLedgerEntries } from '../storage/ledger.mjs';
 import { appendFireLogEntry, classifyOpClass, sanitizeFireTarget } from '../storage/fire-log.mjs';
 import { renderCoachHookOutput, resolveCoachTipDecision } from './coach-delivery.mjs';
+import { formatCoachTipMessage } from './coach-tips.mjs';
 import { readBreakerStateSnapshot, releaseScopeLock, updateBreakerStateAtomicSync } from './loop-breaker.mjs';
-import { getReadSnapFilePath } from './read-clamp.mjs';
+import { findRepeatedFullRead, getReadSnapFilePath } from './read-clamp.mjs';
 import { patchWorkspaceControlStateAtomicSync, readWorkspaceControlState } from './snooze.mjs';
 import { readTrackedSpendSnapshot } from './spend-tracker.mjs';
 import { isModelSwitchEvent, runModelSwitchHook } from './model-switch-hook.mjs';
@@ -231,6 +233,66 @@ function selectDailyBudgetTip(policy, controlState, sessionId, cwd, options, now
   return null;
 }
 
+function selectHabitStopTip({ priorSnap, sessionId, cwd, options }) {
+  const promptTok = Math.max(0, Number(priorSnap?.lastPromptTokens || 0));
+  const ceiling = Number(resolveModelRateCard({ model: priorSnap?.lastModel || '' })?.contextCeiling || 200_000);
+  const steps =
+    Math.max(0, Number(priorSnap?.nonMcpTurnCount || 0)) + Math.max(0, Number(priorSnap?.mcpCallsTotal || 0));
+  if ((ceiling > 0 && promptTok >= Math.round(ceiling / 2)) || steps >= 100) {
+    return {
+      tipId: 'long-session',
+      values: { N: promptTok > 0 ? promptTok : Math.round(ceiling / 2) },
+      ...(promptTok > 0 ? { estTokens: promptTok } : {}),
+      ruleId: 'LONG_SESSION',
+      opClass: 'long-session',
+      target: ''
+    };
+  }
+  const reread = findRepeatedFullRead(cwd, sessionId, options);
+  if (reread && reread.count >= 3) {
+    return {
+      tipId: 'reread',
+      values: { file: reread.filePath, k: reread.count },
+      tipCount: reread.count,
+      ruleId: 'REREAD',
+      opClass: 'reread',
+      target: reread.filePath
+    };
+  }
+  return null;
+}
+
+function recordStopCoachFireAndBudget(candidate, decision, sessionId, nowMs, client, cwdOptions) {
+  appendFireLogEntry(
+    {
+      ts: nowMs,
+      sessionId,
+      ruleId: candidate.ruleId || 'BUDGET_TIP',
+      action: 'advisory',
+      tipId: candidate.tipId,
+      shown: decision.shown,
+      ...(candidate.estTokens ? { estTokens: candidate.estTokens } : {}),
+      ...(candidate.tipCount ? { tipCount: candidate.tipCount } : {}),
+      tool: 'Stop',
+      target: candidate.target ?? candidate.dateKey ?? '',
+      opClass: candidate.opClass || 'budget'
+    },
+    cwdOptions
+  );
+  if (candidate.dateKey && (decision.shown || client === 'antigravity')) {
+    try {
+      patchWorkspaceControlStateAtomicSync((doc) => {
+        const prev = doc.coachBudgetShown && typeof doc.coachBudgetShown === 'object' ? doc.coachBudgetShown : {};
+        const list = Array.isArray(prev[candidate.dateKey]) ? prev[candidate.dateKey] : [];
+        const nextList = list.includes(candidate.tipId) ? list : [...list, candidate.tipId];
+        return { coachBudgetShown: { [candidate.dateKey]: nextList } };
+      }, cwdOptions);
+    } catch (err) {
+      noteSuppressed('guards:coach_budget_shown_write', err);
+    }
+  }
+}
+
 function evaluateStopCoachTips(event, sessionId, cwd, options, baseRes) {
   const rawTimestamp = options.nowMs ?? event.timestamp;
   const nowMs = Number.isFinite(Number(rawTimestamp)) ? Number(rawTimestamp) : Date.now();
@@ -242,11 +304,13 @@ function evaluateStopCoachTips(event, sessionId, cwd, options, baseRes) {
     options.effectiveMode || resolveEffectiveMode({ policy, snoozeDoc: controlState.doc, env: options.env }).mode;
   if (effectiveMode !== 'coach') return baseRes;
 
-  const candidate = selectDailyBudgetTip(policy, controlState, sessionId, cwd, options, nowMs);
+  const shouldPersistState = options.persistState !== false;
+  const priorSnap = options.priorSnap || (shouldPersistState ? readBreakerStateSnapshot(sessionId, cwdOptions) : null);
+  const candidate =
+    selectDailyBudgetTip(policy, controlState, sessionId, cwd, options, nowMs) ||
+    selectHabitStopTip({ priorSnap, sessionId, cwd, options });
   if (!candidate) return baseRes;
 
-  const shouldPersistState = options.persistState !== false;
-  const priorSnap = shouldPersistState ? readBreakerStateSnapshot(sessionId, cwdOptions) : null;
   const decision = resolveCoachTipDecision({
     tipId: candidate.tipId,
     values: candidate.values,
@@ -259,32 +323,7 @@ function evaluateStopCoachTips(event, sessionId, cwd, options, baseRes) {
     cwdOptions
   });
   if (shouldPersistState) {
-    appendFireLogEntry(
-      {
-        ts: nowMs,
-        sessionId,
-        ruleId: 'BUDGET_TIP',
-        action: 'advisory',
-        tipId: candidate.tipId,
-        shown: decision.shown,
-        tool: 'Stop',
-        target: candidate.dateKey || '',
-        opClass: 'budget'
-      },
-      cwdOptions
-    );
-    if (decision.shown || client === 'antigravity') {
-      try {
-        patchWorkspaceControlStateAtomicSync((doc) => {
-          const prev = doc.coachBudgetShown && typeof doc.coachBudgetShown === 'object' ? doc.coachBudgetShown : {};
-          const list = Array.isArray(prev[candidate.dateKey]) ? prev[candidate.dateKey] : [];
-          const nextList = list.includes(candidate.tipId) ? list : [...list, candidate.tipId];
-          return { coachBudgetShown: { [candidate.dateKey]: nextList } };
-        }, cwdOptions);
-      } catch (err) {
-        noteSuppressed('guards:coach_budget_shown_write', err);
-      }
-    }
+    recordStopCoachFireAndBudget(candidate, decision, sessionId, nowMs, client, cwdOptions);
   }
   const rendered = renderCoachHookOutput({ client, message: decision.message, shown: decision.shown });
   return {
@@ -424,7 +463,28 @@ function syncSessionStartBreakerFlags(source, sessionId, cwd, nowMs, options) {
   }
 }
 
-function auditSessionStartRulesNotice(cwd, options) {
+function formatPlainCoachRulesNotice(rulesAudit) {
+  const findings = [];
+  const totalTokens = Math.round(Number(rulesAudit?.totalTokensEst || 0));
+  if (totalTokens >= RULES_THRESHOLDS.cautionTokenWarning) {
+    findings.push(
+      `Your rules file is about ${totalTokens.toLocaleString('en-US')} tokens and is sent on every step. Shorter rules save tokens all session.`
+    );
+  }
+  const contradictions = Array.isArray(rulesAudit?.contradictions) ? rulesAudit.contradictions.length : 0;
+  if (contradictions > 0) {
+    findings.push(
+      `Your rules file has ${contradictions} conflicting rule${contradictions === 1 ? '' : 's'}. Removing duplicates helps the agent follow them.`
+    );
+  }
+  const totalRules = Math.round(Number(rulesAudit?.totalRuleCount || 0));
+  if (findings.length < 2 && totalRules >= RULES_THRESHOLDS.cautionRuleCount) {
+    findings.push(`Your rules file has ${totalRules} rules. Moving rarely used ones to skills saves tokens.`);
+  }
+  return findings.length > 0 ? findings.slice(0, 2).join(' ') : null;
+}
+
+function auditSessionStartRulesNotice(cwd, options, effectiveMode = 'coach') {
   if (options.auditRules === false) return null;
   try {
     const ruleCandidates = [
@@ -440,12 +500,29 @@ function auditSessionStartRulesNotice(cwd, options) {
       Array.isArray(rulesAudit.advisories) &&
       rulesAudit.advisories.length > 0
     ) {
+      if (effectiveMode === 'coach') {
+        return formatPlainCoachRulesNotice(rulesAudit);
+      }
       return `Burnoff Startup Notice (BO-CFG-12): ${rulesAudit.advisories.slice(0, 2).join(' | ')}`;
     }
   } catch (auditErr) {
     noteSuppressed('guards:session_rules_audit', auditErr);
   }
   return null;
+}
+
+function maybeResolveCoachWelcomeTip({ effectiveMode, client, controlState, cwd, options }) {
+  if (effectiveMode !== 'coach' || client === 'antigravity') return null;
+  if (controlState?.doc?.coachWelcomeShown === true) return null;
+  const msg = formatCoachTipMessage('welcome');
+  if (options.persistState !== false && options.readOnly !== true && cwd) {
+    try {
+      patchWorkspaceControlStateAtomicSync({ coachWelcomeShown: true }, { ...options, cwd, client });
+    } catch (err) {
+      noteSuppressed('guards:coach_welcome_shown_write', err);
+    }
+  }
+  return msg;
 }
 
 function buildPolicyParseWarning(policy) {
@@ -510,11 +587,16 @@ export function runSessionLifecycleHook(event = {}, options = {}) {
   }
 
   syncSessionStartBreakerFlags(source, sessionId, cwd, nowMs, options);
+  const client = options.client || getClientAdapter(event)?.CLIENT_ID || 'claude-code';
+  const controlState = readWorkspaceControlState({ nowMs }, { ...options, cwd, client });
+  const effectiveMode =
+    options.effectiveMode || resolveEffectiveMode({ policy, snoozeDoc: controlState.doc, env: options.env }).mode;
   const receipt = buildLastSessionReceipt(cwd, sessionId, options);
-  const rulesNotice = auditSessionStartRulesNotice(cwd, options);
+  const welcomeTip = maybeResolveCoachWelcomeTip({ effectiveMode, client, controlState, cwd, options });
+  const rulesNotice = auditSessionStartRulesNotice(cwd, options, effectiveMode);
   const batonContext = null;
   const policyWarning = buildPolicyParseWarning(policy);
-  const combinedMessage = [policyWarning, receipt, rulesNotice].filter(Boolean).join('\n');
+  const combinedMessage = [policyWarning, welcomeTip, receipt, rulesNotice].filter(Boolean).join('\n');
   return formatSessionStartResponse(combinedMessage, policyWarning, batonContext, invalidated, source);
 }
 

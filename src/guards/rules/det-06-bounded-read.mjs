@@ -407,7 +407,8 @@ function recordCleanReadInterval(ctx, sliceSpec, offset, limit, intervalCfg) {
           recStart,
           recEnd,
           intervalCfg.nowSnapMs,
-          intervalCfg.currentReadTurn
+          intervalCfg.currentReadTurn,
+          { isFullRead: !sliceSpec.hasExplicitLineSlice && !sliceSpec.hasLineBounds, displayPath: ctx.rawPath }
         );
         return store;
       },
