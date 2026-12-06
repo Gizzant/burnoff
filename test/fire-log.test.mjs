@@ -17,6 +17,7 @@ import {
   getFireLogPath,
   pruneFireLog,
   readFireLogEntries,
+  recordHookFire,
   sanitizeFireTarget
 } from '../src/storage/fire-log.mjs';
 import { clearBurnoffPolicyCache } from '../src/config/policy.mjs';
@@ -554,4 +555,59 @@ test('auditClaudeSessions and formatAuditReport render Guardrail Pressure and om
   assert.ok(formatted.includes('Top Targets'));
   assert.ok(formatted.includes('Retries/Block: 1'));
   assert.ok(formatted.includes('Top Sessions'));
+});
+
+test('recordHookFire and appendFireLogEntry record estTokens only when verdict has positive finite size', (t) => {
+  const dir = makeTmpDir(t, 'burnoff-firelog-est-');
+  const homeDir = path.join(dir, 'home');
+  const wsDir = path.join(dir, 'ws');
+  fs.mkdirSync(wsDir, { recursive: true });
+  fs.writeFileSync(path.join(wsDir, '.burnoff.yaml'), 'mode: coach\n', 'utf8');
+
+  const payload = { cwd: wsDir, session_id: 'sess-est-1', tool_name: 'Read', tool_input: { file_path: 'src/a.mjs' } };
+  const opts = { cwd: wsDir, homeDir, nowMs: 1700000001000 };
+  const mkAdv = (detectorId, wouldHave, extra) => ({
+    verdict: { triggered: true, detectorId, decision: 'allow', action: 'advisory', wouldHave, ...extra }
+  });
+
+  recordHookFire(
+    'PreToolUse',
+    mkAdv('DET-06', 'clamp', { rawClampedTokens: 4200.6, savedTokens: 1500 }),
+    payload,
+    opts
+  );
+  recordHookFire('PreToolUse', mkAdv('DET-06', 'clamp', { savedTokens: 980, savings: { tokens: 200 } }), payload, opts);
+  recordHookFire(
+    'PostToolUse',
+    mkAdv('POST_TOOL_COMPRESS', 'replace', { savings: { tokens: 3100 } }),
+    { ...payload, tool_name: 'Bash', tool_input: { command: 'npm test' } },
+    opts
+  );
+  for (const bad of [
+    {},
+    mkAdv('DET-04', 'ask', { savedTokens: 0 }),
+    mkAdv('DET-04', 'ask', { savedTokens: -5 }),
+    mkAdv('DET-04', 'ask', { savedTokens: Number.NaN })
+  ]) {
+    recordHookFire('PreToolUse', bad, payload, opts);
+  }
+  appendFireLogEntry(
+    { ts: 1700000002000, sessionId: 'sess-est-1', ruleId: 'DET-06', action: 'clamp', estTokens: 777.2 },
+    opts
+  );
+  appendFireLogEntry(
+    { ts: 1700000002001, sessionId: 'sess-est-1', ruleId: 'DET-01', action: 'block', estTokens: 0 },
+    opts
+  );
+
+  const entries = readFireLogEntries(wsDir, { homeDir, sessionIds: ['sess-est-1'] });
+  assert.equal(entries.length, 8);
+  assert.equal(entries[0].estTokens, 4201);
+  assert.equal(entries[1].estTokens, 980);
+  assert.equal(entries[2].estTokens, 3100);
+  assert.equal('estTokens' in entries[3], false);
+  assert.equal('estTokens' in entries[4], false);
+  assert.equal('estTokens' in entries[5], false);
+  assert.equal(entries[6].estTokens, 777);
+  assert.equal('estTokens' in entries[7], false);
 });

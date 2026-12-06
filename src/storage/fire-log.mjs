@@ -390,8 +390,31 @@ function normalizeWouldHave(val) {
   return VALID_WOULD_HAVE.has(s) ? s : null;
 }
 
+/** @param {Record<string, any>} [res] */
+function extractEstTokensFromResult(res = {}) {
+  if (!res || typeof res !== 'object') return null;
+  const v = res.verdict && typeof res.verdict === 'object' ? res.verdict : null;
+  const candidates = [
+    v?.rawClampedTokens,
+    v?.savedTokens,
+    v?.savings?.tokens,
+    res.rawClampedTokens,
+    res.savedTokens,
+    res.savings?.tokens
+  ];
+  for (const cand of candidates) {
+    if (cand === null || cand === undefined || cand === '') continue;
+    const n = Number(cand);
+    if (Number.isFinite(n) && n > 0) return Math.round(n);
+  }
+  return null;
+}
+
 function buildFireLogRecord(entry) {
   const wouldHave = normalizeWouldHave(entry.wouldHave);
+  const rawEst =
+    entry.estTokens !== undefined && entry.estTokens !== null && entry.estTokens !== '' ? Number(entry.estTokens) : NaN;
+  const estTokens = Number.isFinite(rawEst) && rawEst > 0 ? Math.round(rawEst) : null;
   return {
     ts: Number.isFinite(Number(entry.ts)) ? Number(entry.ts) : Date.now(),
     sessionId: String(entry.sessionId || 'default'),
@@ -399,6 +422,7 @@ function buildFireLogRecord(entry) {
     ruleId: String(entry.ruleId),
     action: String(entry.action),
     ...(wouldHave ? { wouldHave } : {}),
+    ...(estTokens !== null ? { estTokens } : {}),
     tool: String(entry.tool || ''),
     target: redactAndCap(entry.target || '', FIRE_LOG_MAX_TARGET_CHARS),
     opClass: String(entry.opClass || 'unknown')
@@ -501,6 +525,7 @@ export function recordHookFire(hookEvent, res = {}, payload = {}, options = {}) 
     const opClass = classifyOpClass({ ruleId, subType, tool, command, filePath });
 
     const wouldHave = normalizeWouldHave(res?.wouldHave || res?.verdict?.wouldHave);
+    const estTokens = extractEstTokensFromResult(res);
     return appendFireLogEntry(
       {
         ts: options.nowMs ?? Date.now(),
@@ -509,6 +534,7 @@ export function recordHookFire(hookEvent, res = {}, payload = {}, options = {}) 
         ruleId,
         action,
         ...(wouldHave ? { wouldHave } : {}),
+        ...(estTokens !== null ? { estTokens } : {}),
         tool,
         target,
         opClass
