@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0] - 2026-12-05
+
+### Added
+- **Session Report WebviewPanel (`burnoff.openReport`):** Opens the local Burnoff Session Report directly in an editor tab via `burnoff report --target panel --nonce <32-hex>` with a nonce-locked CSP (`script-src 'nonce-...'`), single-instance reuse, visibility refresh, and 60s active polling.
+- **Interactive Panel Controls:** Supports strict allowlisted mode switching (`burnoff mode off|coach|auto`), manual refresh, and standalone HTML export (`burnoff report --open`) from inside the panel.
+- **Status Bar Wiring:** Clicking the Burnoff status bar item now opens the Session Report panel (`burnoff.refreshQuota` remains available in the Command Palette).
+
 ## [0.1.0] - 2026-11-29
 
 ### Added

@@ -46,7 +46,7 @@ All exit criteria below passed across 3-OS CI and cleared `docs/REVIEW_RUBRIC.md
 - Rust or native hook shim
 - Codex CLI, Cursor, or Gemini CLI harness support
 - HTTP/MCP proxy package (removed)
-- `packages/burnoff-ide` extension features (frozen)
+- `packages/burnoff-ide` extension features (frozen, except the session report panel)
 - `packages/burnoff-usage-fetch` expansion (frozen)
 - New `BO-*` advisory rules
 

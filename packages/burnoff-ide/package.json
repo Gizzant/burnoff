@@ -3,7 +3,7 @@
   "private": true,
   "displayName": "Burnoff — Agent Quota & Guardrail HUD",
   "description": "Live quota runway, prompt-cache health, active DET-* circuit breakers, and one-click Pause/Snooze for Google Antigravity & VS Code. 100% local, MIT, zero telemetry.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "burnoff",
   "license": "MIT",
   "repository": {
@@ -49,6 +49,10 @@
       {
         "command": "burnoff.resume",
         "title": "Burnoff: Resume All Guards"
+      },
+      {
+        "command": "burnoff.openReport",
+        "title": "Burnoff: Open Session Report"
       },
       {
         "command": "burnoff.refreshQuota",

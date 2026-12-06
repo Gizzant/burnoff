@@ -14,13 +14,16 @@ import {
   readWorkspacePauseState,
   runBurnoffCli
 } from '../src/extension.mjs';
+import { createReportPanelController, INSTALL_HINT, UPGRADE_HINT } from '../src/report-panel.mjs';
 
 function makeMockVscode(cwd) {
   const registered = new Map();
   const warnings = [];
   const statusItems = [];
+  const panels = [];
   const vscode = {
     StatusBarAlignment: { Right: 2 },
+    ViewColumn: { One: 1 },
     window: {
       createStatusBarItem: () => {
         const item = {
@@ -39,6 +42,49 @@ function makeMockVscode(cwd) {
         statusItems.push(item);
         return item;
       },
+      createWebviewPanel: (viewType, title, viewColumn, options) => {
+        let onMessage = null;
+        let onViewState = null;
+        let onDispose = null;
+        const panel = {
+          viewType,
+          title,
+          viewColumn,
+          options,
+          visible: true,
+          revealed: 0,
+          disposed: false,
+          webview: {
+            html: '',
+            onDidReceiveMessage: (cb) => {
+              onMessage = cb;
+              return { dispose() { onMessage = null; } };
+            }
+          },
+          onDidChangeViewState: (cb) => {
+            onViewState = cb;
+            return { dispose() { onViewState = null; } };
+          },
+          onDidDispose: (cb) => {
+            onDispose = cb;
+            return { dispose() { onDispose = null; } };
+          },
+          reveal() {
+            this.revealed += 1;
+          },
+          dispose() {
+            this.disposed = true;
+            onDispose?.();
+          },
+          emitMessage: (msg) => onMessage?.(msg),
+          emitViewState: (visible) => {
+            panel.visible = visible;
+            return onViewState?.({ webviewPanel: panel });
+          }
+        };
+        panels.push(panel);
+        return panel;
+      },
       showWarningMessage: (msg) => warnings.push(msg)
     },
     commands: {
@@ -54,7 +100,7 @@ function makeMockVscode(cwd) {
       })
     }
   };
-  return { vscode, registered, warnings, statusItems };
+  return { vscode, registered, warnings, statusItems, panels };
 }
 
 test('fetchLanguageServerQuota handles live LS JSON, invalid JSON, missing port, and unreachable host', async () => {
@@ -237,7 +283,9 @@ test('activate wires commands, displays quota / local fallback / PAUSED HUD, and
     assert.equal(res.activated, true);
     assert.equal(statusItems.length, 1);
     assert.equal(statusItems[0].shown, true);
+    assert.equal(statusItems[0].command, 'burnoff.openReport');
     assert.equal(statusItems[0].text, '$(shield) Burnoff: 64% quota');
+    assert.ok(registered.has('burnoff.openReport'));
     assert.ok(registered.has('burnoff.refreshQuota'));
     assert.ok(registered.has('burnoff.pause15m'));
     assert.ok(registered.has('burnoff.resume'));
@@ -256,6 +304,118 @@ test('activate wires commands, displays quota / local fallback / PAUSED HUD, and
     deactivate();
   } finally {
     if (prevBurnoffHome !== undefined) process.env.BURNOFF_HOME = prevBurnoffHome;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('report panel controller enforces nonce CSP, allowlisted messages, fallbacks, lock, and 60s poll throttle', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-ide-panel-'));
+  try {
+    const htmlPath = path.join(tmpDir, 'report.panel.html');
+    fs.writeFileSync(htmlPath, '<html><body>Panel Report</body></html>', 'utf8');
+    const { vscode, panels } = makeMockVscode(tmpDir);
+    const cliCalls = [];
+    let nowMs = 1_796_000_000_000;
+    let modeChangedCount = 0;
+    let modeOverride = null;
+    let holdDeferred = null;
+
+    const controller = createReportPanelController({
+      vscode,
+      resolveWorkspaceCwd: () => tmpDir,
+      getNowMs: () => nowMs,
+      onModeChanged: () => { modeChangedCount += 1; },
+      runCli: async (args, cwd, opts) => {
+        cliCalls.push({ args, cwd, opts });
+        if (holdDeferred) await holdDeferred.promise;
+        if (modeOverride) return modeOverride(args);
+        if (args[0] === 'report' && args.includes('--panel') === false && args.includes('panel')) {
+          return { ok: true, stdout: JSON.stringify({ ok: true, path: htmlPath, sessionId: 's1', mode: 'coach' }) };
+        }
+        return { ok: true, stdout: '{}' };
+      }
+    });
+
+    await controller.open();
+    assert.equal(panels.length, 1);
+    assert.equal(panels[0].viewType, 'burnoffSessionReport');
+    assert.deepEqual(panels[0].options, { enableScripts: true, localResourceRoots: [] });
+    assert.equal(panels[0].options.retainContextWhenHidden, undefined);
+    assert.equal(cliCalls[0].opts.timeoutMs, 60_000);
+    assert.match(cliCalls[0].args[4], /^[0-9a-f]{32}$/);
+    assert.equal(panels[0].webview.html, '<html><body>Panel Report</body></html>');
+
+    // Reuses single panel on second open
+    await controller.open();
+    assert.equal(panels.length, 1);
+    assert.equal(panels[0].revealed, 1);
+
+    // Rejects injected, wrong-case, or unknown messages cleanly
+    const countBeforeBad = cliCalls.length;
+    for (const bad of [
+      null,
+      'setMode',
+      { type: 'setMode', mode: 'auto & calc' },
+      { type: 'setMode', mode: 'AUTO' },
+      { type: 'setMode', mode: { nested: 'auto' } },
+      { type: 'exec', cmd: 'rm -rf /' }
+    ]) {
+      await panels[0].emitMessage(bad);
+    }
+    assert.equal(cliCalls.length, countBeforeBad);
+
+    // Accepts valid setMode, refresh, and exportFile
+    await panels[0].emitMessage({ type: 'setMode', mode: 'auto' });
+    assert.deepEqual(cliCalls[countBeforeBad].args, ['mode', 'auto']);
+    assert.equal(cliCalls[countBeforeBad + 1].args[0], 'report');
+    assert.equal(modeChangedCount, 1);
+
+    await panels[0].emitMessage({ type: 'refresh' });
+    assert.equal(cliCalls.at(-1).args[0], 'report');
+    assert.notEqual(cliCalls.at(-1).args[4], cliCalls[0].args[4]);
+
+    await panels[0].emitMessage({ type: 'exportFile' });
+    assert.deepEqual(cliCalls.at(-1).args, ['report', '--open']);
+
+    // Poll throttle: 30s skipped, visible=false skipped, 61s runs
+    const pollBase = cliCalls.length;
+    nowMs += 30_000;
+    assert.equal(await controller.maybePollRefresh(), false);
+    nowMs += 31_000;
+    panels[0].visible = false;
+    assert.equal(await controller.maybePollRefresh(), false);
+    panels[0].visible = true;
+    assert.equal(await controller.maybePollRefresh(), true);
+    assert.equal(cliCalls.length, pollBase + 1);
+
+    // Non-JSON stdout on ok=true shows upgrade hint; failure escapes stderr + install hint
+    modeOverride = () => ({ ok: true, stdout: 'plain text from old CLI' });
+    await controller.refresh();
+    assert.ok(panels[0].webview.html.includes(UPGRADE_HINT));
+
+    modeOverride = () => ({ ok: false, stdout: '', stderr: '<script>boom</script>' });
+    await controller.refresh();
+    assert.ok(panels[0].webview.html.includes('&lt;script&gt;boom&lt;/script&gt;'));
+    assert.ok(panels[0].webview.html.includes(INSTALL_HINT));
+    modeOverride = null;
+
+    // Single in-flight guard blocks overlapping CLI spawns
+    let resolveHold;
+    holdDeferred = { promise: new Promise((r) => { resolveHold = r; }) };
+    const beforeLock = cliCalls.length;
+    const p1 = controller.refresh();
+    const p2 = controller.refresh();
+    assert.equal(p1, p2);
+    await Promise.resolve();
+    assert.equal(cliCalls.length, beforeLock + 1);
+    resolveHold();
+    holdDeferred = null;
+    await Promise.all([p1, p2]);
+    assert.equal(cliCalls.length, beforeLock + 1);
+
+    controller.dispose();
+    assert.equal(panels[0].disposed, true);
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

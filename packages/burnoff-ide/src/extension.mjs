@@ -10,16 +10,22 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { fetchLanguageServerQuota } from './language-server-client.mjs';
+import { createReportPanelController } from './report-panel.mjs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_LEDGER_READ_BYTES = 2 * 1024 * 1024;
 
-export function runBurnoffCli(args, cwd, { execFileImpl = execFile, platform = process.platform } = {}) {
+export function runBurnoffCli(
+  args,
+  cwd,
+  { execFileImpl = execFile, platform = process.platform, timeoutMs = 10_000 } = {}
+) {
   return new Promise((resolve) => {
     const isWin = platform === 'win32';
     const bin = isWin ? process.env.ComSpec || 'cmd.exe' : 'burnoff';
     const finalArgs = isWin ? ['/d', '/s', '/c', 'burnoff', ...args] : args;
-    execFileImpl(bin, finalArgs, { cwd, windowsHide: true, timeout: 10_000 }, (err, stdout, stderr) => {
+    const timeout = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : 10_000;
+    execFileImpl(bin, finalArgs, { cwd, windowsHide: true, timeout }, (err, stdout, stderr) => {
       resolve({
         ok: !err,
         stdout: String(stdout || ''),
@@ -150,9 +156,9 @@ export async function activate(context, vscodeApi = null, options = {}) {
   const getNowMs = options.nowMs || (() => Date.now());
 
   const statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
-  statusItem.command = 'burnoff.refreshQuota';
+  statusItem.command = 'burnoff.openReport';
   statusItem.text = '$(shield) Burnoff: Active';
-  statusItem.tooltip = 'Click to refresh Burnoff quota & cache HUD';
+  statusItem.tooltip = 'Click to open Burnoff Session Report';
   statusItem.show();
 
   const resolveWorkspaceCwd = () =>
@@ -209,9 +215,19 @@ export async function activate(context, vscodeApi = null, options = {}) {
     statusItem.tooltip = 'Click to refresh Burnoff quota & cache HUD';
   };
 
+  const reportPanel = createReportPanelController({
+    vscode,
+    resolveWorkspaceCwd,
+    runCli,
+    onModeChanged: refresh,
+    getNowMs
+  });
+
   const subs = Array.isArray(context?.subscriptions) ? context.subscriptions : [];
   subs.push(
     statusItem,
+    reportPanel,
+    vscode.commands.registerCommand('burnoff.openReport', () => reportPanel.open()),
     vscode.commands.registerCommand('burnoff.refreshQuota', refresh),
     vscode.commands.registerCommand('burnoff.pause15m', async () => {
       const cwd = resolveWorkspaceCwd();
@@ -242,6 +258,9 @@ export async function activate(context, vscodeApi = null, options = {}) {
     const timer = setInterval(() => {
       refresh().catch(() => {
         // ignore: periodic refresh errors must not crash the extension host
+      });
+      reportPanel.maybePollRefresh().catch(() => {
+        // ignore: periodic panel refresh errors must not crash the extension host
       });
     }, intervalMs);
     if (typeof timer.unref === 'function') timer.unref();
