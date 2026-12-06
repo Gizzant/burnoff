@@ -6,6 +6,47 @@
  */
 
 export const OVERRIDE_RATE_BUDGET_PCT = 10;
+const VALID_WOULD_HAVE = new Set(['deny', 'ask', 'clamp', 'replace']);
+
+export function extractFireLogCoachFields(res = {}) {
+  const tipIdRaw = res?.tipId || res?.verdict?.tipId;
+  const tipId = typeof tipIdRaw === 'string' && tipIdRaw.trim() ? tipIdRaw.trim() : '';
+  const shown =
+    typeof res?.shown === 'boolean' ? res.shown : typeof res?.verdict?.shown === 'boolean' ? res.verdict.shown : null;
+  const tipCount = res?.tipCount ?? res?.verdict?.tipCount;
+  return {
+    ...(tipId ? { tipId } : {}),
+    ...(shown !== null ? { shown } : {}),
+    ...(tipCount !== undefined ? { tipCount } : {})
+  };
+}
+
+export function buildFireLogRecord(entry, sanitizeTarget) {
+  const whRaw = typeof entry.wouldHave === 'string' ? entry.wouldHave.trim().toLowerCase() : '';
+  const wouldHave = VALID_WOULD_HAVE.has(whRaw) ? whRaw : null;
+  const rawEst =
+    entry.estTokens !== undefined && entry.estTokens !== null && entry.estTokens !== '' ? Number(entry.estTokens) : NaN;
+  const estTokens = Number.isFinite(rawEst) && rawEst > 0 ? Math.round(rawEst) : null;
+  const tipId = typeof entry.tipId === 'string' && entry.tipId.trim() ? entry.tipId.trim() : null;
+  const shown = typeof entry.shown === 'boolean' ? entry.shown : null;
+  const rawCount = Number(entry.tipCount);
+  const tipCount = Number.isFinite(rawCount) && rawCount > 0 ? Math.round(rawCount) : null;
+  return {
+    ts: Number.isFinite(Number(entry.ts)) ? Number(entry.ts) : Date.now(),
+    sessionId: String(entry.sessionId || 'default'),
+    ...(entry.agentId ? { agentId: String(entry.agentId) } : {}),
+    ruleId: String(entry.ruleId),
+    action: String(entry.action),
+    ...(wouldHave ? { wouldHave } : {}),
+    ...(estTokens !== null ? { estTokens } : {}),
+    ...(tipId ? { tipId } : {}),
+    ...(shown !== null ? { shown } : {}),
+    ...(tipCount !== null ? { tipCount } : {}),
+    tool: String(entry.tool || ''),
+    target: sanitizeTarget(entry.target || ''),
+    opClass: String(entry.opClass || 'unknown')
+  };
+}
 const CLAMP_RULE_IDS = new Set(['DET-06', 'DET-11', 'DET-12']);
 const READ_TOOL_RE = /^(?:Read|read_file|view_file)$/i;
 

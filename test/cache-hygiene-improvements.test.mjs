@@ -229,7 +229,7 @@ test('WS4: DET-05 subagent fan-out guard emits advisory on 5th burst spawn / ove
           tool_name: 'Task',
           tool_input: { prompt: `Inspect module ${i}` }
         },
-        { homeDir, nowMs: baseTs + i * 1000 }
+        { homeDir, effectiveMode: 'auto', nowMs: baseTs + i * 1000 }
       );
       assert.equal(res.exitCode, 0);
       assert.equal(res.verdict.triggered, false);
@@ -243,7 +243,7 @@ test('WS4: DET-05 subagent fan-out guard emits advisory on 5th burst spawn / ove
         tool_name: 'Agent',
         tool_input: { prompt: 'Inspect module 4' }
       },
-      { homeDir, nowMs: baseTs + 5000 }
+      { homeDir, effectiveMode: 'auto', nowMs: baseTs + 5000 }
     );
     assert.equal(fifth.exitCode, 0);
     assert.equal(fifth.verdict.triggered, true);
@@ -262,7 +262,7 @@ test('WS4: DET-05 subagent fan-out guard emits advisory on 5th burst spawn / ove
         tool_name: 'Task',
         tool_input: { prompt: 'Fresh slice after cooldown' }
       },
-      { homeDir, nowMs: baseTs + 70_000 }
+      { homeDir, effectiveMode: 'auto', nowMs: baseTs + 70_000 }
     );
     assert.equal(expiredWin.exitCode, 0);
     assert.equal(expiredWin.verdict.triggered, false);
@@ -278,7 +278,7 @@ test('WS4: DET-05 subagent fan-out guard emits advisory on 5th burst spawn / ove
           args: { Prompt: hugePrompt }
         }
       },
-      { client: 'antigravity', homeDir, nowMs: baseTs }
+      { client: 'antigravity', effectiveMode: 'auto', homeDir, nowMs: baseTs }
     );
     assert.equal(agRes.exitCode, 0);
     const agJson = JSON.parse(agRes.stdout);

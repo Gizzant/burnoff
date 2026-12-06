@@ -275,7 +275,8 @@ export function renderPre(engineResult = {}) {
   }
 
   const out = { decision: 'allow' };
-  const advisory = verdict?.additionalContext || verdict?.reason;
+  const isSilentCoach = Boolean(engineResult.coachFire || engineResult.coachSilent || verdict?.coachSilent);
+  const advisory = isSilentCoach ? null : verdict?.additionalContext || verdict?.reason;
   if (advisory) {
     out.reason = String(advisory).trim();
   }

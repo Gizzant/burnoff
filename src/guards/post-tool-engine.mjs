@@ -36,6 +36,7 @@ import { compareSemver } from '../config/semver.mjs';
 import { applyDeterministicCliFilter, DEFAULT_INLINE_FILTER_MAX_TOKENS } from './cli-output-filters.mjs';
 import { readWorkspaceControlState } from './snooze.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
+import { renderCoachHookOutput, resolveCoachTipDecision } from './coach-delivery.mjs';
 
 const STATIC_READ_CMD_RE = /^(?:cat|type|Get-Content|gc|head|tail|less|more|bat|nl)\b/i;
 
@@ -1531,16 +1532,19 @@ function resolvePostToolEffectiveMode({ policy, options, shouldPersistState, cwd
   return resolveEffectiveMode({ policy, snoozeDoc: snoozeDoc ?? null, env: options.env }).mode;
 }
 
-function buildCoachPostToolResponse({
-  envCtx,
-  event,
-  options,
-  isMcpTool,
-  postOutputMode,
-  boTtl04Notice,
-  subagentParentCacheCold
-}) {
-  const { toolName, rawOutput, postCfg, cmdStr, hasExplicitCwd } = envCtx;
+function buildCoachPostToolResponse({ envCtx, event, options, isMcpTool, postOutputMode, subagentParentCacheCold }) {
+  const {
+    client,
+    sessionId,
+    baseCwd,
+    cwdOptions,
+    shouldPersistState,
+    toolName,
+    rawOutput,
+    postCfg,
+    cmdStr,
+    hasExplicitCwd
+  } = envCtx;
   const coachOpts = { ...options, recordLedger: false, enableFts5CliCompression: false, disableOffload: true };
   const probe = runPostToolCompressionPipeline({
     ...envCtx,
@@ -1567,29 +1571,54 @@ function buildCoachPostToolResponse({
     updatedToolOutput: rawOutput
   };
   if (!wouldReplace) {
-    return buildNonModifiedPostToolResponse(safeSanitized, boTtl04Notice, subagentParentCacheCold);
+    return {
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+      sanitized: safeSanitized,
+      ...(subagentParentCacheCold ? { subagentParentCacheCold } : {})
+    };
   }
-  const coachMsg = `[Burnoff Coach] ${toolName} output (~${safeSanitized.originalTokens} est. tok) would be compressed/replaced in auto mode.`;
-  const additionalContext = boTtl04Notice ? `${coachMsg}\n${boTtl04Notice}` : coachMsg;
-  const hookSpecificOutput = { hookEventName: 'PostToolUse', additionalContext };
+  const estTokens = Math.max(0, Math.round(Number(safeSanitized.originalTokens || 0)));
+  const priorSnap = shouldPersistState ? readBreakerStateSnapshot(sessionId, cwdOptions) : null;
+  const coachDecision = resolveCoachTipDecision({
+    tipId: 'output-too-long',
+    values: { N: estTokens > 0 ? estTokens : 4000 },
+    client,
+    sessionId,
+    cwd: baseCwd,
+    priorSnap,
+    shouldPersistState,
+    nowMs: options.nowMs ?? Date.now(),
+    cwdOptions
+  });
+  const rendered = renderCoachHookOutput({
+    client,
+    message: coachDecision.message,
+    shown: coachDecision.shown
+  });
   return {
-    exitCode: 0,
-    stdout: JSON.stringify({ hookSpecificOutput }),
-    stderr: '',
+    ...rendered,
+    coachFire: true,
+    coachSilent: true,
+    tipId: coachDecision.tipId || 'output-too-long',
+    shown: coachDecision.shown,
     detectorId: 'POST_TOOL_COMPRESS',
     wouldHave: 'replace',
+    ...(estTokens > 0 ? { estTokens } : {}),
     verdict: {
       triggered: true,
       detectorId: 'POST_TOOL_COMPRESS',
       decision: 'allow',
       action: 'advisory',
       wouldHave: 'replace',
-      reason: additionalContext,
-      additionalContext
+      coachSilent: true,
+      tipId: coachDecision.tipId || 'output-too-long',
+      shown: coachDecision.shown,
+      ...(estTokens > 0 ? { estTokens } : {})
     },
     sanitized: safeSanitized,
-    ...(subagentParentCacheCold ? { subagentParentCacheCold } : {}),
-    hookSpecificOutput
+    ...(subagentParentCacheCold ? { subagentParentCacheCold } : {})
   };
 }
 
@@ -1661,7 +1690,6 @@ export function runPostToolUseHook(event = {}, options = {}) {
       options,
       isMcpTool,
       postOutputMode,
-      boTtl04Notice,
       subagentParentCacheCold
     });
   }

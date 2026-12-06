@@ -170,6 +170,18 @@ test('Gate D: off / coach / auto mode resolution with burnoff_snoozes.json stays
       );
       measureLatency(`PreToolUse(mode:${mode}, snooze_file)`, () => runPreToolUseHook(ev, { cwd: tmpDir }));
     }
+    const bigFile = path.join(tmpDir, 'large-notes.txt');
+    fs.writeFileSync(
+      bigFile,
+      Array.from({ length: 550 }, (_, i) => `line_${i}: ${'a'.repeat(100)}`).join('\n'),
+      'utf8'
+    );
+    measureLatency('PreToolUse(mode:coach, tip_fired)', () =>
+      runPreToolUseHook(
+        { session_id: 'lat-coach-tip', cwd: tmpDir, tool_name: 'Read', tool_input: { file_path: bigFile } },
+        { cwd: tmpDir, effectiveMode: 'coach', persistState: false }
+      )
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }

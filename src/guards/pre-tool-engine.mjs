@@ -9,10 +9,53 @@ import { tryTier1PreToolFastPath } from './tier1-fast-path.mjs';
 import { acquireScopeLock } from './loop-breaker.mjs';
 import { buildPreToolContext, countChangedLinesForEdit } from './pre-tool-context.mjs';
 import { runPreToolRules } from './rules/index.mjs';
+import { extractCoachTipContext, renderCoachHookOutput, resolveCoachTipDecision } from './coach-delivery.mjs';
 
 const EDIT_WRITE_SCOPE_LOCK_REGEX = /^(?:Edit|Write|MultiEdit|NotebookEdit)$/i;
 
 export { countChangedLinesForEdit };
+
+function finalizeCoachAdvisory(ctx, rawPath, options, cwdOptions, shouldPersistState) {
+  const { finalize, state } = ctx;
+  const tipCtx = extractCoachTipContext({
+    verdict: state.advisoryNotice,
+    rawPath,
+    command: ctx.command
+  });
+  const coachDecision = resolveCoachTipDecision({
+    tipId: tipCtx.tipId,
+    values: tipCtx.values,
+    client: ctx.client,
+    sessionId: ctx.sessionId,
+    cwd: ctx.baseCwd,
+    priorSnap: ctx.priorSnap,
+    shouldPersistState,
+    nowMs: options.nowMs ?? Date.now(),
+    cwdOptions
+  });
+  const rendered = renderCoachHookOutput({
+    client: ctx.client,
+    message: coachDecision.message,
+    shown: coachDecision.shown
+  });
+  return finalize({
+    ...rendered,
+    coachFire: true,
+    coachSilent: true,
+    ...(coachDecision.tipId ? { tipId: coachDecision.tipId } : {}),
+    shown: coachDecision.shown,
+    ...(tipCtx.tipCount > 0 ? { tipCount: tipCtx.tipCount } : {}),
+    ...(tipCtx.estTokens > 0 ? { estTokens: tipCtx.estTokens } : {}),
+    ...(state.advisoryNotice.wouldHave ? { wouldHave: state.advisoryNotice.wouldHave } : {}),
+    verdict: {
+      ...state.advisoryNotice,
+      coachSilent: true,
+      ...(coachDecision.tipId ? { tipId: coachDecision.tipId } : {}),
+      shown: coachDecision.shown,
+      ...(tipCtx.estTokens > 0 ? { estTokens: tipCtx.estTokens } : {})
+    }
+  });
+}
 
 function finalizePreToolScopeLockAndAllow(ctx) {
   const {
@@ -88,6 +131,9 @@ function finalizePreToolScopeLockAndAllow(ctx) {
   }
 
   if (state.advisoryNotice) {
+    if (ctx.effectiveMode === 'coach') {
+      return finalizeCoachAdvisory(ctx, rawPath, options, cwdOptions, shouldPersistState);
+    }
     const advOut = {
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',

@@ -197,12 +197,12 @@ export function mapRuleToCoachTip(ruleId, subType = '') {
   const sub = String(subType || '')
     .trim()
     .toUpperCase();
-  if (id === 'DET-06' || sub === 'READ_CLAMP_BYPASS' || sub === 'ARTIFACT_READ_BYPASS') return 'read-too-large';
+  if (id === 'DET-06') return 'read-too-large';
   if (id === 'DET-07' || id === 'POST_TOOL_COMPRESS') return 'output-too-long';
   if (id === 'DET-04') return 'repeat-failure';
   if (id === 'DET-09') return 'edit-thrash';
   if (id === 'DET-10') return 'full-rewrite';
-  if (id === 'REREAD') return 'reread';
+  if (id === 'REREAD' || sub === 'UNCHANGED_REREAD_DEDUP') return 'reread';
   if (id === 'LONG_SESSION') return 'long-session';
   return null;
 }

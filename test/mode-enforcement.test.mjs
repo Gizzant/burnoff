@@ -59,6 +59,7 @@ function buildLoopMatrixCases(tmpDir, fx) {
     {
       name: 'DET-04 ask (consecutiveFailures=3)',
       expectedWouldHave: 'ask',
+      expectedCoachTipId: 'repeat-failure',
       invoke: (mode) =>
         runPreToolUseHook(
           { session_id: 'm1', cwd: tmpDir, tool_name: 'Bash', tool_input: { command: 'npm test' } },
@@ -69,6 +70,7 @@ function buildLoopMatrixCases(tmpDir, fx) {
     {
       name: 'DET-04 strict deny',
       expectedWouldHave: 'deny',
+      expectedCoachTipId: 'repeat-failure',
       invoke: (mode) =>
         runPreToolUseHook(
           { session_id: 'm2', cwd: tmpDir, tool_name: 'Bash', tool_input: { command: 'npm test' } },
@@ -108,6 +110,7 @@ function buildLoopMatrixCases(tmpDir, fx) {
     {
       name: 'DET-06 read clamp',
       expectedWouldHave: 'clamp',
+      expectedCoachTipId: 'read-too-large',
       invoke: (mode) =>
         runPreToolUseHook(
           { session_id: 'm4', cwd: tmpDir, tool_name: 'Read', tool_input: { file_path: fx.bigRead } },
@@ -125,6 +128,7 @@ function buildEditSpendMatrixCases(tmpDir, fx) {
     {
       name: 'DET-06 minified bundle deny',
       expectedWouldHave: 'deny',
+      expectedCoachTipId: 'read-too-large',
       invoke: (mode) =>
         runPreToolUseHook(
           { session_id: 'm5', cwd: tmpDir, tool_name: 'Read', tool_input: { file_path: fx.minBundle } },
@@ -135,6 +139,7 @@ function buildEditSpendMatrixCases(tmpDir, fx) {
     {
       name: 'DET-07 stdout flood ask',
       expectedWouldHave: 'ask',
+      expectedCoachTipId: 'output-too-long',
       invoke: (mode) =>
         runPreToolUseHook(
           { session_id: 'm6', cwd: tmpDir, tool_name: 'Bash', tool_input: { command: `cat ${fx.bigRead}` } },
@@ -145,6 +150,7 @@ function buildEditSpendMatrixCases(tmpDir, fx) {
     {
       name: 'DET-09 edit thrash ask',
       expectedWouldHave: 'ask',
+      expectedCoachTipId: 'edit-thrash',
       invoke: (mode) =>
         runPreToolUseHook(
           {
@@ -167,6 +173,7 @@ function buildEditSpendMatrixCases(tmpDir, fx) {
     {
       name: 'DET-10 full rewrite ask',
       expectedWouldHave: 'ask',
+      expectedCoachTipId: 'full-rewrite',
       invoke: (mode) =>
         runPreToolUseHook(
           {
@@ -182,6 +189,7 @@ function buildEditSpendMatrixCases(tmpDir, fx) {
     {
       name: 'DET-20 SPEND_CAP_EXCEEDED',
       expectedWouldHave: 'deny',
+      expectedSilentInCoachPreTool: true,
       invoke: (mode) =>
         runPreToolUseHook(
           {
@@ -216,19 +224,34 @@ test('PreToolUse enforcement matrix honors off / coach / auto and logs wouldHave
 
       const coachRes = tc.invoke('coach');
       assert.equal(coachRes.exitCode, 0, `${tc.name} coach exitCode`);
-      assert.equal(coachRes.wouldHave, tc.expectedWouldHave, `${tc.name} coach wouldHave`);
-      const parsed = JSON.parse(coachRes.stdout);
-      assert.equal(parsed.hookSpecificOutput?.permissionDecision, undefined, `${tc.name} coach no gate`);
-      assert.ok(parsed.hookSpecificOutput?.additionalContext, `${tc.name} coach advisory`);
-
-      const fire = recordHookFire('PreToolUse', coachRes, { cwd: tmpDir, session_id: 'coach-fires' }, { cwd: tmpDir });
-      assert.equal(fire.recorded, true, `${tc.name} fire recorded`);
-      assert.equal(fire.entry?.wouldHave, tc.expectedWouldHave, `${tc.name} fire wouldHave`);
+      if (tc.expectedSilentInCoachPreTool) {
+        assert.equal(coachRes.stdout, '', `${tc.name} coach silent in PreToolUse`);
+      } else {
+        assert.equal(coachRes.wouldHave, tc.expectedWouldHave, `${tc.name} coach wouldHave`);
+        const parsed = coachRes.stdout ? JSON.parse(coachRes.stdout) : {};
+        assert.equal(parsed.hookSpecificOutput, undefined, `${tc.name} coach no hookSpecificOutput`);
+        if (tc.expectedCoachTipId) {
+          assert.ok(parsed.systemMessage?.startsWith('Burnoff tip: '), `${tc.name} coach systemMessage`);
+          assert.equal(coachRes.tipId, tc.expectedCoachTipId);
+          assert.equal(coachRes.shown, true);
+        } else {
+          assert.equal(coachRes.stdout, '', `${tc.name} unmapped coach check stays silent`);
+          assert.equal(coachRes.shown, false);
+        }
+        const fire = recordHookFire(
+          'PreToolUse',
+          coachRes,
+          { cwd: tmpDir, session_id: 'coach-fires' },
+          { cwd: tmpDir }
+        );
+        assert.equal(fire.recorded, true, `${tc.name} fire recorded`);
+        assert.equal(fire.entry?.wouldHave, tc.expectedWouldHave, `${tc.name} fire wouldHave`);
+      }
 
       tc.assertAuto(tc.invoke('auto'));
     }
     const logged = readFireLogEntries(tmpDir, { cwd: tmpDir });
-    assert.ok(logged.length >= 9);
+    assert.ok(logged.length >= 8);
   } finally {
     cleanupDir(tmpDir);
   }
@@ -264,9 +287,15 @@ test('PostToolUse, PreModelSwitch, and UserPromptSubmit honor off / coach / auto
     });
     assert.equal(postCoach.exitCode, 0);
     assert.equal(postCoach.wouldHave, 'replace');
-    assert.equal(JSON.parse(postCoach.stdout).hookSpecificOutput?.updatedToolOutput, undefined);
+    assert.equal(postCoach.tipId, 'output-too-long');
+    assert.equal(postCoach.shown, true);
+    const postParsed = JSON.parse(postCoach.stdout);
+    assert.equal(postParsed.hookSpecificOutput, undefined);
+    assert.ok(postParsed.systemMessage?.startsWith('Burnoff tip: '));
     const postFire = recordHookFire('PostToolUse', postCoach, postEv, { cwd: tmpDir });
     assert.equal(postFire.entry?.wouldHave, 'replace');
+    assert.equal(postFire.entry?.tipId, 'output-too-long');
+    assert.equal(postFire.entry?.shown, true);
 
     const postAuto = runPostToolUseHook(postEv, {
       cwd: tmpDir,
@@ -369,7 +398,7 @@ test('Antigravity coach parity and legacy .burnoff.yaml pass-through behave accu
     assert.equal(agCoach.wouldHave, 'ask');
     const agParsed = JSON.parse(agCoach.stdout);
     assert.equal(agParsed.decision, 'allow');
-    assert.match(agParsed.reason, /DET-04/);
+    assert.equal(agParsed.reason, undefined);
 
     writePolicyYaml(tmpDir, 'preset: all\n');
     const ev = { session_id: 'leg1', cwd: tmpDir, tool_name: 'Bash', tool_input: { command: 'npm test' } };

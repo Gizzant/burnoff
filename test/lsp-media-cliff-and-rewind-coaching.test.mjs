@@ -261,7 +261,7 @@ test('#12 BO-TTL-04: fires when Task/Agent PostToolUse duration exceeds parent 5
       tool_use_id: 'toolu_sub_1',
       tool_input: { prompt: 'Investigate module A' }
     },
-    { nowMs: 100_000 }
+    { effectiveMode: 'auto', nowMs: 100_000 }
   );
 
   const post5m = runPostToolUseHook(
@@ -272,7 +272,7 @@ test('#12 BO-TTL-04: fires when Task/Agent PostToolUse duration exceeds parent 5
       tool_use_id: 'toolu_sub_1',
       tool_response: 'Finished investigation'
     },
-    { nowMs: 460_000 }
+    { effectiveMode: 'auto', nowMs: 460_000 }
   );
   assert.equal(post5m.subagentParentCacheCold?.detectorId, 'BO-TTL-04');
   assert.equal(post5m.subagentParentCacheCold?.subType, 'SUBAGENT_WAIT_PARENT_COLD');
@@ -295,7 +295,7 @@ test('#12 BO-TTL-04: fires when Task/Agent PostToolUse duration exceeds parent 5
       tool_use_id: 'toolu_sub_1h_ok',
       tool_input: { prompt: 'Run quick check' }
     },
-    { nowMs: 1_000_000 }
+    { effectiveMode: 'auto', nowMs: 1_000_000 }
   );
   const post1hOk = runPostToolUseHook(
     {
@@ -305,7 +305,7 @@ test('#12 BO-TTL-04: fires when Task/Agent PostToolUse duration exceeds parent 5
       tool_use_id: 'toolu_sub_1h_ok',
       tool_response: 'Done'
     },
-    { nowMs: 1_360_000 }
+    { effectiveMode: 'auto', nowMs: 1_360_000 }
   );
   assert.equal(post1hOk.subagentParentCacheCold, undefined);
   assert.equal(post1hOk.stdout, '');
@@ -318,7 +318,7 @@ test('#12 BO-TTL-04: fires when Task/Agent PostToolUse duration exceeds parent 5
       tool_use_id: 'toolu_sub_1h_long',
       tool_response: { content: 'Done after long run', totalDurationMs: 3_900_000 }
     },
-    { nowMs: 5_000_000 }
+    { effectiveMode: 'auto', nowMs: 5_000_000 }
   );
   assert.equal(post1hCold.subagentParentCacheCold?.detectorId, 'BO-TTL-04');
   assert.equal(post1hCold.subagentParentCacheCold?.ttlTier, '1h');

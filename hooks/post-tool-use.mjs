@@ -44,7 +44,7 @@ export function runPostToolUseHook(event = {}, options = {}) {
 }
 
 async function emitPostToolResult(res, payload, traceBase, pathLabel, ioOverride, hookOptions = {}) {
-  if (res && res.stdout && pathLabel !== 'tier1_fast') {
+  if (res && (res.coachFire === true || (res.stdout && pathLabel !== 'tier1_fast'))) {
     try {
       const { recordHookFire } = await import('../src/storage/fire-log.mjs');
       recordHookFire('PostToolUse', res, payload, hookOptions);

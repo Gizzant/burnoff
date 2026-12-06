@@ -456,7 +456,12 @@ export default {
       if (isCoach) {
         const fc = overlap.fullCoverByInterval;
         const msg = `[Burnoff DET-06 Coach] ${path.basename(fc.absPath)} L${fc.reqStart}..L${fc.reqEnd} (~${fc.savedTokens} est. tok) is already loaded unchanged (would clamp in auto mode).`;
-        appendCoachReadAdvisory(ctx, msg, 'clamp', { subType: 'UNCHANGED_REREAD_DEDUP' });
+        appendCoachReadAdvisory(ctx, msg, 'clamp', {
+          subType: 'UNCHANGED_REREAD_DEDUP',
+          rawClampedTokens: fc.savedTokens,
+          savedTokens: fc.savedTokens,
+          targetFilePath: fc.absPath || ctx.rawPath
+        });
         recordCleanReadInterval(ctx, sliceSpec, overlap.offset, overlap.limit, intervalCfg);
         return null;
       }
@@ -482,9 +487,14 @@ export default {
     });
 
     if (isCoach && (shieldVerdict.action === 'clamp' || shieldVerdict.action === 'deny')) {
+      const estTokens =
+        Number(shieldVerdict.rawClampedTokens || shieldVerdict.savedTokens || 0) ||
+        (shieldVerdict.fileBytes ? Math.ceil(Number(shieldVerdict.fileBytes) / 4) : 0);
       appendCoachReadAdvisory(ctx, shieldVerdict.reason, shieldVerdict.action, {
         triggerReason: shieldVerdict.triggerReason,
-        fileBytes: shieldVerdict.fileBytes
+        fileBytes: shieldVerdict.fileBytes,
+        ...(estTokens > 0 ? { rawClampedTokens: estTokens, savedTokens: estTokens } : {}),
+        targetFilePath: ctx.rawPath
       });
       recordCleanReadInterval(ctx, sliceSpec, overlap.offset, overlap.limit, intervalCfg);
       return null;
@@ -499,7 +509,12 @@ export default {
       if (isCoach) {
         const tr = overlap.trimmedByInterval;
         const msg = `[Burnoff DET-06 Coach] ${path.basename(tr.absPath)} L${tr.reqStart}..L${tr.reqEnd} (~${tr.savedTokens} est. tok overlap) would be trimmed in auto mode.`;
-        appendCoachReadAdvisory(ctx, msg, 'clamp', { subType: 'READ_INTERVAL_TRIM' });
+        appendCoachReadAdvisory(ctx, msg, 'clamp', {
+          subType: 'READ_INTERVAL_TRIM',
+          rawClampedTokens: tr.savedTokens,
+          savedTokens: tr.savedTokens,
+          targetFilePath: tr.absPath || ctx.rawPath
+        });
         recordCleanReadInterval(ctx, sliceSpec, overlap.offset, overlap.limit, intervalCfg);
         return null;
       }

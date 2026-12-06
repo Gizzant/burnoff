@@ -89,7 +89,7 @@ function exitOnInternalFault(err, ioOverride = {}, client = 'claude-code') {
 
 async function emitPreToolResult(res, payload, traceBase, pathLabel, ioOverride, hookOptions = {}) {
   const isFastAllowPath = pathLabel === 'tier1_fast' || pathLabel === 'bounded_read_fast';
-  if (res && (res.exitCode === 2 || (res.stdout && !isFastAllowPath))) {
+  if (res && (res.exitCode === 2 || res.coachFire === true || (res.stdout && !isFastAllowPath))) {
     try {
       const { recordHookFire } = await import('../src/storage/fire-log.mjs');
       recordHookFire('PreToolUse', res, payload, hookOptions);

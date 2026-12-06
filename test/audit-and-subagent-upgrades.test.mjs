@@ -481,7 +481,7 @@ test('Item 4: runtime SUBAGENT_MODEL_INHERIT fires non-blocking advisory for hig
           }
         }
       },
-      { homeDir: tmpHome, cwd: tmpCwd, readOnly: true }
+      { homeDir: tmpHome, cwd: tmpCwd, effectiveMode: 'auto', readOnly: true }
     );
 
     assert.equal(hookRes.exitCode, 0);
@@ -507,7 +507,7 @@ test('Item 4: runtime SUBAGENT_MODEL_INHERIT fires non-blocking advisory for hig
           }
         }
       },
-      { homeDir: tmpHome, cwd: tmpCwd, readOnly: true }
+      { homeDir: tmpHome, cwd: tmpCwd, effectiveMode: 'auto', readOnly: true }
     );
     assert.equal(hookResFlash.exitCode, 0);
     const outFlash = JSON.parse(hookResFlash.stdout);

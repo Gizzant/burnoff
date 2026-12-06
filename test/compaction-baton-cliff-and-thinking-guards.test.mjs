@@ -170,7 +170,7 @@ test('Phase 7 Workstream D: DET-05 detects divergent sibling prefixes and allows
           prompt: `${sharedPrefix}${'Analyze alpha module invariants and edge cases carefully. '.repeat(3)}`
         }
       },
-      { cwd: dir, homeDir: dir, persistState: true, nowMs: 2_000_000 }
+      { cwd: dir, homeDir: dir, effectiveMode: 'auto', persistState: true, nowMs: 2_000_000 }
     );
     const div2 = runPreToolUseHook(
       {
@@ -183,7 +183,7 @@ test('Phase 7 Workstream D: DET-05 detects divergent sibling prefixes and allows
           prompt: `[task_id=job-982 timestamp=2026-11-28T02:00:00Z] Inspect completely different preamble and structure for beta module diagnostics across tests.`
         }
       },
-      { cwd: dir, homeDir: dir, persistState: true, nowMs: 2_004_000 }
+      { cwd: dir, homeDir: dir, effectiveMode: 'auto', persistState: true, nowMs: 2_004_000 }
     );
     assert.equal(div2.verdict?.detectorId, 'DET-05');
     assert.equal(div2.verdict?.subType, 'DIVERGENT_SIBLING_PREFIX');

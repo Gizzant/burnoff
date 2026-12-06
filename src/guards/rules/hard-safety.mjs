@@ -56,7 +56,7 @@ const det20ScopeLock = {
         persistState: shouldPersistState
       }
     );
-    if (spendVerdict?.triggered) {
+    if (spendVerdict?.triggered && ctx.effectiveMode !== 'coach') {
       if (spendVerdict.decision === 'deny') {
         return {
           action: 'deny',
