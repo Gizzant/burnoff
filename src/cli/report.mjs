@@ -24,7 +24,7 @@ import { discoverClaudeCodeSessions, parseClaudeCodeJsonl, readBoundedTailUtf8 }
 import { readLedgerEntries } from '../storage/ledger.mjs';
 import { replayTranscriptSession } from './replay.mjs';
 import { buildCarryModel, classifyRuleActionGroup } from './report/carry-model.mjs';
-import { renderReportFile } from './report/render-html.mjs';
+import { isValidReportNonce, renderReportFile, renderReportPanel } from './report/render-html.mjs';
 
 function shortHash(value) {
   return crypto
@@ -178,50 +178,52 @@ function readPackageVersionSafe() {
   return '2.5.0';
 }
 
-function writeFileReportOutput(model, outSessionId, flags, cwd, homeDir, io, options) {
+function emitPanelError(io, message) {
+  io.stdout.write(`${JSON.stringify({ ok: false, error: String(message || 'Report failed') })}\n`);
+  return 1;
+}
+
+function validateReportTarget(flags) {
+  const rawTarget = flags.target !== undefined ? String(flags.target).trim().toLowerCase() : 'file';
+  if (rawTarget !== 'file' && rawTarget !== 'panel') {
+    return { ok: false, target: 'file', error: `Invalid --target "${flags.target}". Expected "file" or "panel".` };
+  }
+  if (rawTarget === 'panel') {
+    const nonce = typeof flags.nonce === 'string' ? flags.nonce.trim() : '';
+    if (!isValidReportNonce(nonce)) {
+      return { ok: false, target: 'panel', error: 'Panel target requires --nonce <32 hex chars>.' };
+    }
+    return { ok: true, target: 'panel', nonce };
+  }
+  return { ok: true, target: 'file', nonce: '' };
+}
+
+function writeReportOutput(model, outSessionId, flags, cwd, homeDir, io, options, targetSpec) {
   const safeSlug = String(outSessionId || 'session').replace(/[^a-zA-Z0-9._-]+/g, '_');
+  const fileName = targetSpec.target === 'panel' ? `report-${safeSlug}.panel.html` : `report-${safeSlug}.html`;
   const outPath =
     typeof flags.out === 'string' && flags.out.trim()
       ? path.resolve(cwd, flags.out.trim())
-      : path.join(getWorkspaceStateDir(cwd, homeDir), 'reports', `report-${safeSlug}.html`);
+      : path.join(getWorkspaceStateDir(cwd, homeDir), 'reports', fileName);
   fs.mkdirSync(path.dirname(outPath), { recursive: true, mode: 0o700 });
-  const html = renderReportFile(model);
+  const html =
+    targetSpec.target === 'panel' ? renderReportPanel(model, { nonce: targetSpec.nonce }) : renderReportFile(model);
   atomicWriteFileSync(outPath, html, { encoding: 'utf8', mode: 0o600 });
   if (process.platform !== 'win32') {
     fs.chmodSync(outPath, 0o600);
+  }
+  if (targetSpec.target === 'panel') {
+    io.stdout.write(
+      `${JSON.stringify({ ok: true, path: outPath, sessionId: outSessionId, mode: model.mode?.effective || 'coach' })}\n`
+    );
+    return 0;
   }
   io.stdout.write(`Wrote Burnoff context report (${Buffer.byteLength(html, 'utf8')} bytes) to ${outPath}\n`);
   if (flags.open) openFileSafely(outPath, options.openFile);
   return 0;
 }
 
-/**
- * Executes `burnoff report` cleanly and returns a CLI exit code.
- * @param {string[]} [positionals]
- * @param {Record<string, any>} [flags]
- * @param {{ stdout: { write: (s: string) => any }, stderr: { write: (s: string) => any } }} [io]
- * @param {{ openFile?: (p: string) => void, env?: Record<string, string | undefined> }} [options]
- */
-export function runReportCommand(
-  positionals = [],
-  flags = {},
-  io = { stdout: process.stdout, stderr: process.stderr },
-  options = {}
-) {
-  const cwd = path.resolve(flags.cwd || process.cwd());
-  const homeDir = flags.home ? path.resolve(flags.home) : getHomeDir();
-  const rawPos = String(positionals[1] || '').trim();
-  const target = resolveTranscriptTarget({
-    targetPath: rawPos.startsWith('-') ? '' : rawPos,
-    sessionId: typeof flags.session === 'string' ? flags.session.trim() : '',
-    cwd,
-    homeDir
-  });
-  if (!target.ok) {
-    io.stderr.write(`${target.error}\n`);
-    return 1;
-  }
-
+function buildModelForTarget(target, flags, cwd, homeDir, options) {
   const rawContent = readBoundedTailUtf8(target.filePath, 0);
   const detectedAg =
     target.harness === 'antigravity' || (!target.harness && isAntigravityTranscriptContent(rawContent));
@@ -234,7 +236,11 @@ export function runReportCommand(
     {},
     { cwd, homeDir, client: harness === 'antigravity' ? 'antigravity' : 'claude-code' }
   );
-  const effectiveMode = resolveEffectiveMode({ policy, snoozeDoc: control.doc, env: options.env || process.env }).mode;
+  const effectiveMode = resolveEffectiveMode({
+    policy,
+    snoozeDoc: control.doc,
+    env: options.env || process.env
+  }).mode;
   const anonymize = Boolean(flags.anonymize);
   const outSessionId = anonymize ? shortHash(target.sessionId) : target.sessionId;
   const sanitize = makeLabelSanitizer({ cwd, homeDir, anonymize });
@@ -254,12 +260,58 @@ export function runReportCommand(
     replayTips,
     formatLabel: sanitize
   });
+  return { model, outSessionId };
+}
 
-  if (flags.json) {
-    io.stdout.write(`${JSON.stringify(model, null, 2)}\n`);
-    return 0;
+/**
+ * Executes `burnoff report` cleanly and returns a CLI exit code.
+ * @param {string[]} [positionals]
+ * @param {Record<string, any>} [flags]
+ * @param {{ stdout: { write: (s: string) => any }, stderr: { write: (s: string) => any } }} [io]
+ * @param {{ openFile?: (p: string) => void, env?: Record<string, string | undefined> }} [options]
+ */
+export function runReportCommand(
+  positionals = [],
+  flags = {},
+  io = { stdout: process.stdout, stderr: process.stderr },
+  options = {}
+) {
+  const targetSpec = validateReportTarget(flags);
+  if (!targetSpec.ok) {
+    if (
+      String(flags.target || '')
+        .trim()
+        .toLowerCase() === 'panel'
+    )
+      return emitPanelError(io, targetSpec.error);
+    io.stderr.write(`${targetSpec.error}\n`);
+    return 1;
   }
-  return writeFileReportOutput(model, outSessionId, flags, cwd, homeDir, io, options);
+
+  const cwd = path.resolve(flags.cwd || process.cwd());
+  const homeDir = flags.home ? path.resolve(flags.home) : getHomeDir();
+  const rawPos = String(positionals[1] || '').trim();
+  const target = resolveTranscriptTarget({
+    targetPath: rawPos.startsWith('-') ? '' : rawPos,
+    sessionId: typeof flags.session === 'string' ? flags.session.trim() : '',
+    cwd,
+    homeDir
+  });
+  if (!target.ok) {
+    return targetSpec.target === 'panel' ? emitPanelError(io, target.error) : (io.stderr.write(`${target.error}\n`), 1);
+  }
+
+  try {
+    const { model, outSessionId } = buildModelForTarget(target, flags, cwd, homeDir, options);
+    if (flags.json) {
+      io.stdout.write(`${JSON.stringify(model, null, 2)}\n`);
+      return 0;
+    }
+    return writeReportOutput(model, outSessionId, flags, cwd, homeDir, io, options, targetSpec);
+  } catch (err) {
+    const msg = err?.message || String(err);
+    return targetSpec.target === 'panel' ? emitPanelError(io, msg) : (io.stderr.write(`${msg}\n`), 1);
+  }
 }
 
 export default { runReportCommand };

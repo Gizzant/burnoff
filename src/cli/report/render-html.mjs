@@ -299,6 +299,30 @@ document.querySelectorAll('[data-copy-cmd]').forEach(function(btn){
 })();`;
 }
 
+const NONCE_RE = /^[0-9a-f]{32}$/i;
+
+/**
+ * Validates a 32-character hex CSP nonce for `--target panel`.
+ * @param {unknown} nonce
+ * @returns {boolean}
+ */
+export function isValidReportNonce(nonce) {
+  return typeof nonce === 'string' && NONCE_RE.test(nonce.trim());
+}
+
+function buildPanelBridgeScript() {
+  return `(function(){
+var vscode=typeof acquireVsCodeApi==='function'?acquireVsCodeApi():null;
+if(!vscode)return;
+document.querySelectorAll('[data-set-mode]').forEach(function(btn){
+  btn.addEventListener('click',function(){vscode.postMessage({type:'setMode',mode:btn.getAttribute('data-set-mode')});});
+});
+document.querySelectorAll('[data-panel-act]').forEach(function(btn){
+  btn.addEventListener('click',function(){vscode.postMessage({type:btn.getAttribute('data-panel-act')});});
+});
+})();`;
+}
+
 /**
  * Renders the self-contained single-file HTML report with strict CSP.
  * @param {Record<string, any>} model
@@ -322,5 +346,33 @@ ${renderReportBody(model, { target: 'file' })}
 </html>`;
 }
 
+/**
+ * Renders the nonce-locked HTML report for the editor WebviewPanel (`--target panel`).
+ * @param {Record<string, any>} model
+ * @param {{ nonce?: string }} [options]
+ */
+export function renderReportPanel(model, options = {}) {
+  const rawNonce = typeof options?.nonce === 'string' ? options.nonce.trim() : '';
+  if (!isValidReportNonce(rawNonce)) {
+    throw new Error('Invalid or missing report nonce (expected 32 hex characters).');
+  }
+  const mode = normalizeMode(model.mode?.effective);
+  const titleMode = mode[0].toUpperCase() + mode.slice(1);
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${rawNonce}'; img-src data:; connect-src 'none'; font-src 'none';">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Burnoff report, ${escapeHtml(titleMode)} mode</title>
+<style>${buildReportCss(mode)}</style>
+</head>
+<body>
+${renderReportBody(model, { target: 'panel' })}
+<script nonce="${rawNonce}">${buildPanelBridgeScript()}</script>
+</body>
+</html>`;
+}
+
 export { buildReportCss, normalizeMode, plural, renderBarRows, renderContextColumn };
-export default { escapeHtml, fmtTokens, renderReportBody, renderReportFile };
+export default { escapeHtml, fmtTokens, isValidReportNonce, renderReportBody, renderReportFile, renderReportPanel };

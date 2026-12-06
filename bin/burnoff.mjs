@@ -62,7 +62,7 @@ const BOOLEAN_FLAGS = new Set([
   'version'
 ]);
 
-const STRING_FLAGS = new Set(['scope', 'grant']);
+const STRING_FLAGS = new Set(['scope', 'grant', 'target', 'nonce']);
 
 const PARSE_ARGS_OPTIONS = /** @type {import('node:util').ParseArgsOptionsConfig} */ (
   Object.fromEntries([
@@ -151,7 +151,7 @@ function formatHelp() {
     '  probe-usage [--samples 3] [--interval-sec 90] [--json]  Opt-in Antigravity /usage 5h quota sampler for A/B checks',
     '  pause [15m|1h|status|off] [--client claude|antigravity|both|auto] [--json]  Soft-pause ask gates & read clamps (safety backstop stays active)',
     '  mode [off|coach|auto|status] [--clear] [--client claude|antigravity|both|auto] [--json]  Get or set workspace mode dial',
-    '  report [<transcript>|--session <id>|--latest] [--out <file>] [--open] [--json] [--anonymize]  Write local HTML context carry-cost report',
+    '  report [<transcript>|--session <id>|--latest] [--out <file>] [--open] [--json] [--anonymize] [--target file|panel] [--nonce <32hex>]  Write local HTML session report',
     '  allow [DET-ID|slug|*] [--scope <substr>] [--ttl <dur>|--minutes <N>] [--list|--clear] | -- <cmd...>  Scoped ask override or direct command run (aliases: allow-once, snooze, bypass)',
     '  hook <pre|post|session|prompt>            Run a hook handler on stdin JSON (for smoke tests & shims)',
     '  pr-cost [--base main] [--source self-reported|provider-reported|ci-generated] [--provider-usage <file>] [--write-summary [file]] [--summary <file>] [--json|--markdown]  Build PR spend report',
