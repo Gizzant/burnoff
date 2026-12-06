@@ -4,6 +4,7 @@
  */
 
 import { renderContextChartSvg } from './render-chart.mjs';
+import { renderModeView } from './render-modes.mjs';
 
 const CLIENT_LABELS = { antigravity: 'Antigravity', claude: 'Claude Code', 'claude-code': 'Claude Code' };
 
@@ -43,9 +44,9 @@ function normalizeMode(raw) {
 function buildReportCss(mode) {
   const lightAcc = mode === 'auto' ? '#1D5FBF' : mode === 'coach' ? '#B45309' : '#1C1C1C';
   const darkAcc = mode === 'auto' ? '#7FB0F5' : mode === 'coach' ? '#F0A050' : '#EDEDED';
-  return `:root{--bg:#FFFFFF;--text:#1C1C1C;--body:#3A3A3A;--muted:#5F5F5F;--hairline:#E3E3E0;--rule:#1C1C1C;--bar:#8A8A85;--code-bg:#F3F3F0;--btn-bg:#1C1C1C;--btn-fg:#FFFFFF;--accent:${lightAcc}}
-@media(prefers-color-scheme:dark){:root{--bg:#161616;--text:#EDEDED;--body:#D4D4D4;--muted:#A8A8A8;--hairline:#333333;--rule:#EDEDED;--bar:#8A8A85;--code-bg:#242424;--btn-bg:#EDEDED;--btn-fg:#161616;--accent:${darkAcc}}}
-body.vscode-dark,body.vscode-high-contrast{--bg:#161616;--text:#EDEDED;--body:#D4D4D4;--muted:#A8A8A8;--hairline:#333333;--rule:#EDEDED;--bar:#8A8A85;--code-bg:#242424;--btn-bg:#EDEDED;--btn-fg:#161616;--accent:${darkAcc}}
+  return `:root{--bg:#FFFFFF;--text:#1C1C1C;--body:#3A3A3A;--muted:#5F5F5F;--hairline:#E3E3E0;--rule:#1C1C1C;--bar:#8A8A85;--coach-bar:#B45309;--code-bg:#F3F3F0;--btn-bg:#1C1C1C;--btn-fg:#FFFFFF;--accent:${lightAcc}}
+@media(prefers-color-scheme:dark){:root{--bg:#161616;--text:#EDEDED;--body:#D4D4D4;--muted:#A8A8A8;--hairline:#333333;--rule:#EDEDED;--bar:#8A8A85;--coach-bar:#F0A050;--code-bg:#242424;--btn-bg:#EDEDED;--btn-fg:#161616;--accent:${darkAcc}}}
+body.vscode-dark,body.vscode-high-contrast{--bg:#161616;--text:#EDEDED;--body:#D4D4D4;--muted:#A8A8A8;--hairline:#333333;--rule:#EDEDED;--bar:#8A8A85;--coach-bar:#F0A050;--code-bg:#242424;--btn-bg:#EDEDED;--btn-fg:#161616;--accent:${darkAcc}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-variant-numeric:tabular-nums}
 .wrap{max-width:1040px;margin:0 auto;padding:40px 40px 48px;display:flex;flex-direction:column;gap:40px}
 .hdr{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:16px;border-bottom:1px solid var(--rule);padding-bottom:8px}
@@ -62,16 +63,17 @@ h1{margin:0;font-weight:500;font-size:44px;line-height:1.15;letter-spacing:-0.01
 .sec{display:flex;flex-direction:column;gap:12px}h2{margin:0;font-size:20px;font-weight:600}
 .prose{margin:0;font-size:16px;line-height:1.55;color:var(--body);max-width:760px}
 svg{width:100%;height:auto;display:block}
+.peak-lbl{paint-order:stroke;stroke:var(--bg);stroke-width:3px;stroke-linejoin:round}
 .cap{margin:0;font-size:14px;color:var(--muted);display:flex;align-items:center;gap:8px}
 .dot-key{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--accent)}
 .ring-key{display:inline-block;width:8px;height:8px;border-radius:50%;border:2px solid var(--accent)}
 .cols{display:flex;flex-wrap:wrap;gap:40px 56px}.col{flex:1 1 380px;min-width:0;display:flex;flex-direction:column;gap:16px}
 .row{display:flex;flex-direction:column;gap:6px}.row-top{display:flex;justify-content:space-between;gap:16px;font-size:16px}
-.bar{height:8px}.bar-acc{background:var(--accent)}.bar-coach{background:#B45309}.bar-grey{background:var(--bar)}
+.bar{height:8px}.bar-acc{background:var(--accent)}.bar-coach{background:var(--coach-bar)}.bar-grey{background:var(--bar)}
 .sub{font-size:14px;color:var(--muted);line-height:1.45}.sub-dark{font-size:14px;color:var(--body);line-height:1.45}
 code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;background:var(--code-bg);padding:2px 6px}
 .cta{display:flex;flex-direction:column;gap:10px;border:1px solid var(--rule);padding:16px}
-.cta-row{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+.cta-t{font-size:16px;font-weight:600}.cta-row{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
 .cta-btn{font:inherit;font-size:14px;font-weight:600;min-height:44px;padding:0 18px;background:var(--btn-bg);color:var(--btn-fg);border:0;cursor:pointer}
 .next{display:flex;flex-direction:column;gap:12px;border-top:1px solid var(--rule);padding-top:24px}
 ol{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:8px;font-size:16px;line-height:1.55;max-width:760px}
@@ -191,7 +193,9 @@ function renderNextStepHtml(model, mode) {
     mode === 'coach'
       ? 'The tips above trim what goes into the context. They cannot shorten a long conversation.'
       : mode === 'off'
-        ? 'This was one long conversation. No mode can shorten that for you.'
+        ? advice.includes('long_session')
+          ? 'This was one long conversation. No mode can shorten that for you.'
+          : 'Small changes in how you ask for files save many tokens.'
         : 'Burnoff trims what goes into the context. It cannot shorten a long conversation.';
   const peakNote =
     advice.includes('long_session') && roundedPeak > 0
@@ -265,7 +269,9 @@ export function renderReportBody(model, opts = {}) {
   }
 
   const customView =
-    typeof opts.renderModeView === 'function' && mode !== 'auto' ? opts.renderModeView(model, mode, target) : null;
+    mode !== 'auto'
+      ? renderModeView(model, mode, target, { fmtTokens, escapeHtml, renderBarRows, renderContextColumn })
+      : null;
   const topHtml = customView ? customView.top : renderAutoHeadlineAndFacts(model);
   const colsHtml = customView
     ? customView.cols

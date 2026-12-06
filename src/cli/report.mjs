@@ -22,7 +22,8 @@ import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { readFireLogEntries } from '../storage/fire-log.mjs';
 import { discoverClaudeCodeSessions, parseClaudeCodeJsonl, readBoundedTailUtf8 } from '../storage/jsonl-parser.mjs';
 import { readLedgerEntries } from '../storage/ledger.mjs';
-import { buildCarryModel } from './report/carry-model.mjs';
+import { replayTranscriptSession } from './replay.mjs';
+import { buildCarryModel, classifyRuleActionGroup } from './report/carry-model.mjs';
 import { renderReportFile } from './report/render-html.mjs';
 
 function shortHash(value) {
@@ -102,6 +103,36 @@ function resolveTranscriptTarget({ targetPath, sessionId, cwd, homeDir }) {
   return { ok: false, error: `No workspace transcript found for ${cwd}. Pass a path or --session <id>.` };
 }
 
+function buildOffReplayTips(transcriptPath, cwd) {
+  try {
+    const res = /** @type {any} */ (replayTranscriptSession(transcriptPath, { cwd }));
+    if (!res?.ok || !res.firesByRule || typeof res.firesByRule !== 'object') return null;
+    const acc = new Map();
+    let total = 0;
+    for (const [ruleId, stats] of Object.entries(res.firesByRule)) {
+      const count = Number(stats?.fires || 0);
+      if (count <= 0) continue;
+      const group = classifyRuleActionGroup({ ruleId });
+      let tokens = Number(stats?.tokensAffected || 0);
+      if (ruleId === 'DET-04' && tokens <= 0 && Number(res.savings?.loopBreakTokens || 0) > 0) {
+        tokens = Number(res.savings.loopBreakTokens);
+      }
+      const cur = acc.get(group) || { group, count: 0, tokens: 0 };
+      cur.count += count;
+      cur.tokens += Math.max(0, Math.round(tokens));
+      acc.set(group, cur);
+      total += Math.max(0, Math.round(tokens));
+    }
+    const byGroup = [...acc.values()]
+      .filter((g) => g.tokens > 0)
+      .sort((a, b) => b.tokens - a.tokens || b.count - a.count);
+    return byGroup.length > 0 && total > 0 ? { byGroup, total } : null;
+  } catch (err) {
+    noteSuppressed('cli:report_off_replay', err);
+    return null;
+  }
+}
+
 function collectSessionLogs(cwd, homeDir, sessionId) {
   const counts = { deny: 0, ask: 0, clamp: 0, replace: 0 };
   let fireEntries = [];
@@ -145,6 +176,23 @@ function readPackageVersionSafe() {
     return '2.5.0';
   }
   return '2.5.0';
+}
+
+function writeFileReportOutput(model, outSessionId, flags, cwd, homeDir, io, options) {
+  const safeSlug = String(outSessionId || 'session').replace(/[^a-zA-Z0-9._-]+/g, '_');
+  const outPath =
+    typeof flags.out === 'string' && flags.out.trim()
+      ? path.resolve(cwd, flags.out.trim())
+      : path.join(getWorkspaceStateDir(cwd, homeDir), 'reports', `report-${safeSlug}.html`);
+  fs.mkdirSync(path.dirname(outPath), { recursive: true, mode: 0o700 });
+  const html = renderReportFile(model);
+  atomicWriteFileSync(outPath, html, { encoding: 'utf8', mode: 0o600 });
+  if (process.platform !== 'win32') {
+    fs.chmodSync(outPath, 0o600);
+  }
+  io.stdout.write(`Wrote Burnoff context report (${Buffer.byteLength(html, 'utf8')} bytes) to ${outPath}\n`);
+  if (flags.open) openFileSafely(outPath, options.openFile);
+  return 0;
 }
 
 /**
@@ -191,6 +239,7 @@ export function runReportCommand(
   const outSessionId = anonymize ? shortHash(target.sessionId) : target.sessionId;
   const sanitize = makeLabelSanitizer({ cwd, homeDir, anonymize });
   const logs = collectSessionLogs(cwd, homeDir, target.sessionId);
+  const replayTips = effectiveMode === 'off' ? buildOffReplayTips(target.filePath, cwd) : null;
   const model = buildCarryModel({
     parsed,
     harness,
@@ -202,6 +251,7 @@ export function runReportCommand(
     wouldHaveCounts: logs.counts,
     ledgerEntries: logs.ledgerEntries,
     fireEntries: logs.fireEntries,
+    replayTips,
     formatLabel: sanitize
   });
 
@@ -209,21 +259,7 @@ export function runReportCommand(
     io.stdout.write(`${JSON.stringify(model, null, 2)}\n`);
     return 0;
   }
-
-  const safeSlug = String(outSessionId || 'session').replace(/[^a-zA-Z0-9._-]+/g, '_');
-  const outPath =
-    typeof flags.out === 'string' && flags.out.trim()
-      ? path.resolve(cwd, flags.out.trim())
-      : path.join(getWorkspaceStateDir(cwd, homeDir), 'reports', `report-${safeSlug}.html`);
-  fs.mkdirSync(path.dirname(outPath), { recursive: true, mode: 0o700 });
-  const html = renderReportFile(model);
-  atomicWriteFileSync(outPath, html, { encoding: 'utf8', mode: 0o600 });
-  if (process.platform !== 'win32') {
-    fs.chmodSync(outPath, 0o600);
-  }
-  io.stdout.write(`Wrote Burnoff context report (${Buffer.byteLength(html, 'utf8')} bytes) to ${outPath}\n`);
-  if (flags.open) openFileSafely(outPath, options.openFile);
-  return 0;
+  return writeFileReportOutput(model, outSessionId, flags, cwd, homeDir, io, options);
 }
 
 export default { runReportCommand };

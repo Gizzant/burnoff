@@ -55,36 +55,38 @@ function buildPeakLabels(ctx) {
   const { model, mode, peakPt, yMax, totalSteps, cmpStep, postCmpTokens, fmtNum, esc } = ctx;
   const px = toX(peakPt.step, totalSteps);
   const py = toY(peakPt.promptTokens, yMax);
+  const hasAutoPeak = mode === 'auto' && model.saved?.tokensKeptOut > 0 && model.facts?.peakWithoutBurnoff > 0;
+  const topY = hasAutoPeak ? toY(model.facts.peakWithoutBurnoff, yMax) : py;
   const placeLeft = px > 540;
   const lx = placeLeft ? px - 14 : px + 14;
   const anchor = placeLeft ? ' text-anchor="end"' : '';
-  const baseY = Math.max(44, Math.min(185, py - 10));
+  const baseY = Math.max(44, Math.min(175, topY - 10));
   const peakStepNum = peakPt.step + 1;
   const lines = [];
 
-  if (mode === 'auto' && model.saved?.tokensKeptOut > 0 && model.facts?.peakWithoutBurnoff > 0) {
+  if (hasAutoPeak) {
     lines.push(
-      `<text x="${lx.toFixed(1)}" y="${baseY}"${anchor} font-size="13" fill="var(--accent)">Without Burnoff: ${esc(fmtNum(model.facts.peakWithoutBurnoff))}</text>`
+      `<text class="peak-lbl" x="${lx.toFixed(1)}" y="${baseY}"${anchor} font-size="13" fill="var(--accent)">Without Burnoff: ${esc(fmtNum(model.facts.peakWithoutBurnoff))}</text>`
     );
     lines.push(
-      `<text x="${lx.toFixed(1)}" y="${baseY + 19}"${anchor} font-size="13" font-weight="600" fill="var(--text)">With Burnoff: ${esc(fmtNum(peakPt.promptTokens))} at the fullest, step ${peakStepNum}</text>`
+      `<text class="peak-lbl" x="${lx.toFixed(1)}" y="${baseY + 19}"${anchor} font-size="13" font-weight="600" fill="var(--text)">With Burnoff: ${esc(fmtNum(peakPt.promptTokens))} at the fullest, step ${peakStepNum}</text>`
     );
   } else if (mode === 'coach' && model.tips?.tokensKeptOut > 0 && model.facts?.peakIfTipsApplied !== undefined) {
     lines.push(
-      `<text x="${lx.toFixed(1)}" y="${baseY}"${anchor} font-size="13" font-weight="600" fill="var(--text)">This session: ${esc(fmtNum(peakPt.promptTokens))} at the fullest, step ${peakStepNum}</text>`
+      `<text class="peak-lbl" x="${lx.toFixed(1)}" y="${baseY}"${anchor} font-size="13" font-weight="600" fill="var(--text)">This session: ${esc(fmtNum(peakPt.promptTokens))} at the fullest, step ${peakStepNum}</text>`
     );
     lines.push(
-      `<text x="${lx.toFixed(1)}" y="${baseY + 19}"${anchor} font-size="13" fill="var(--accent)">If the tips had been applied: ${esc(fmtNum(model.facts.peakIfTipsApplied))}</text>`
+      `<text class="peak-lbl" x="${lx.toFixed(1)}" y="${baseY + 19}"${anchor} font-size="13" fill="var(--accent)">If the tips had been applied: ${esc(fmtNum(model.facts.peakIfTipsApplied))}</text>`
     );
   } else {
     lines.push(
-      `<text x="${lx.toFixed(1)}" y="${baseY}"${anchor} font-size="13" font-weight="600" fill="var(--text)">Fullest: ${esc(fmtNum(peakPt.promptTokens))} tokens at step ${peakStepNum}</text>`
+      `<text class="peak-lbl" x="${lx.toFixed(1)}" y="${baseY}"${anchor} font-size="13" font-weight="600" fill="var(--text)">Fullest: ${esc(fmtNum(peakPt.promptTokens))} tokens at step ${peakStepNum}</text>`
     );
   }
   if (cmpStep !== null && postCmpTokens > 0) {
     const dropY = baseY + lines.length * 19;
     lines.push(
-      `<text x="${lx.toFixed(1)}" y="${dropY}"${anchor} font-size="13" fill="var(--muted)">Then compaction cut it to about ${esc(fmtNum(postCmpTokens))}.</text>`
+      `<text class="peak-lbl" x="${lx.toFixed(1)}" y="${dropY}"${anchor} font-size="13" fill="var(--muted)">Then compaction cut it to about ${esc(fmtNum(postCmpTokens))}.</text>`
     );
   }
   return lines.join('');
