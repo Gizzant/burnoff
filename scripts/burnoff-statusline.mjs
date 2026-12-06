@@ -14,6 +14,7 @@ import { loadBurnoffPolicy } from '../src/config/policy.mjs';
 import { resolveEffectiveMode } from '../src/config/mode.mjs';
 import { isOpenAiModel } from '../src/guards/prefix-guard.mjs';
 import { readWorkspaceControlState } from '../src/guards/snooze.mjs';
+import { readUnreadCoachTipCount } from '../src/cli/tips.mjs';
 import { isCliEntrypoint } from '../hooks/hook-io.mjs';
 import { noteSuppressed } from '../src/storage/diagnostics.mjs';
 
@@ -255,13 +256,14 @@ function buildContextBarSegment(ctx) {
   return `${bar} ${sizeLabel}`;
 }
 
-function formatModeAndContextPrefix({ mode, ctx, options }) {
+function formatModeAndContextPrefix({ mode, ctx, options, unreadTips }) {
   const rawBadge = `[${String(mode || 'coach').toUpperCase()}]`;
   const useColor = resolveStatusColorSupport(options);
   const colorCode = mode === 'off' ? '2' : mode === 'auto' ? '32' : '36';
   const badge = useColor ? `\x1b[${colorCode}m${rawBadge}\x1b[0m` : rawBadge;
+  const tipSeg = unreadTips > 0 ? `${unreadTips} new ${unreadTips === 1 ? 'tip' : 'tips'}` : '';
   const barSeg = buildContextBarSegment(ctx);
-  return { badge, barSeg };
+  return { badge, tipSeg, barSeg };
 }
 
 /**
@@ -273,20 +275,23 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
   const cwd = options.cwd || payload.workspace?.current_dir || payload.cwd || process.cwd();
   const homeDir = options.homeDir;
   const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+  const sessionId = String(payload.session_id || payload.sessionId || options.sessionId || '').trim();
   const { savedSeg, guardCount } = readLedgerSegment(cwd, homeDir, options);
   const telemetryOpt = options.telemetry || payload.telemetry || payload.metrics || {};
   const ctx = extractUsageAndContext(payload, telemetryOpt, options);
   const { controlState, mode } = readControlAndMode(cwd, homeDir, options.client, nowMs, options);
-  const { badge, barSeg } = formatModeAndContextPrefix({ mode, ctx, options });
-  const parts = barSeg
-    ? [`${badge} ${barSeg}`, 'burnoff', savedSeg, `guards: ${guardCount}`]
-    : [`${badge} burnoff`, savedSeg, `guards: ${guardCount}`];
+  const unreadTips = readUnreadCoachTipCount({ cwd, homeDir, stateDir: options.stateDir, sessionId });
+  const { badge, tipSeg, barSeg } = formatModeAndContextPrefix({ mode, ctx, options, unreadTips });
+  const head = [badge, tipSeg, barSeg].filter(Boolean).join(' ');
+  const parts =
+    barSeg || tipSeg
+      ? [head, 'burnoff', savedSeg, `guards: ${guardCount}`]
+      : [`${badge} burnoff`, savedSeg, `guards: ${guardCount}`];
 
   appendCacheAndCliffSegments(parts, payload, telemetryOpt, ctx);
   appendPerfSegments(parts, telemetryOpt, payload);
 
   let snap = null;
-  const sessionId = String(payload.session_id || payload.sessionId || options.sessionId || '').trim();
   if (sessionId) {
     try {
       snap = readBreakerStateSnapshot(sessionId, { cwd, homeDir, client: options.client });

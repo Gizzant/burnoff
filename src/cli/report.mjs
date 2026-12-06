@@ -23,6 +23,7 @@ import { readFireLogEntries } from '../storage/fire-log.mjs';
 import { discoverClaudeCodeSessions, parseClaudeCodeJsonl, readBoundedTailUtf8 } from '../storage/jsonl-parser.mjs';
 import { readLedgerEntries } from '../storage/ledger.mjs';
 import { replayTranscriptSession } from './replay.mjs';
+import { markCoachTipsSeen } from './tips.mjs';
 import { buildCarryModel, classifyRuleActionGroup } from './report/carry-model.mjs';
 import { isValidReportNonce, renderReportFile, renderReportPanel } from './report/render-html.mjs';
 
@@ -260,7 +261,8 @@ function buildModelForTarget(target, flags, cwd, homeDir, options) {
     replayTips,
     formatLabel: sanitize
   });
-  return { model, outSessionId };
+  const maxFireTs = (logs.fireEntries || []).reduce((m, e) => Math.max(m, Number(e?.ts || 0)), 0);
+  return { model, outSessionId, maxFireTs };
 }
 
 /**
@@ -302,12 +304,16 @@ export function runReportCommand(
   }
 
   try {
-    const { model, outSessionId } = buildModelForTarget(target, flags, cwd, homeDir, options);
+    const { model, outSessionId, maxFireTs } = buildModelForTarget(target, flags, cwd, homeDir, options);
+    const seenNowMs = Math.max(Date.now(), maxFireTs || 0);
     if (flags.json) {
+      markCoachTipsSeen({ cwd, homeDir, nowMs: seenNowMs });
       io.stdout.write(`${JSON.stringify(model, null, 2)}\n`);
       return 0;
     }
-    return writeReportOutput(model, outSessionId, flags, cwd, homeDir, io, options, targetSpec);
+    const exitCode = writeReportOutput(model, outSessionId, flags, cwd, homeDir, io, options, targetSpec);
+    if (exitCode === 0) markCoachTipsSeen({ cwd, homeDir, nowMs: seenNowMs });
+    return exitCode;
   } catch (err) {
     const msg = err?.message || String(err);
     return targetSpec.target === 'panel' ? emitPanelError(io, msg) : (io.stderr.write(`${msg}\n`), 1);

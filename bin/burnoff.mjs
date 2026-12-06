@@ -151,6 +151,7 @@ function formatHelp() {
     '  probe-usage [--samples 3] [--interval-sec 90] [--json]  Opt-in Antigravity /usage 5h quota sampler for A/B checks',
     '  pause [15m|1h|status|off] [--client claude|antigravity|both|auto] [--json]  Soft-pause ask gates & read clamps (safety backstop stays active)',
     '  mode [off|coach|auto|status] [--clear] [--client claude|antigravity|both|auto] [--json]  Get or set workspace mode dial',
+    '  tips [--session <id>] [--json] [--cwd <dir>]  List Coach tips in plain words',
     '  report [<transcript>|--session <id>|--latest] [--out <file>] [--open] [--json] [--anonymize] [--target file|panel] [--nonce <32hex>]  Write local HTML session report',
     '  allow [DET-ID|slug|*] [--scope <substr>] [--ttl <dur>|--minutes <N>] [--list|--clear] | -- <cmd...>  Scoped ask override or direct command run (aliases: allow-once, snooze, bypass)',
     '  hook <pre|post|session|prompt>            Run a hook handler on stdin JSON (for smoke tests & shims)',
@@ -1205,6 +1206,11 @@ async function handleReport(positionals, flags, io) {
   return runReportCommand(positionals, flags, io);
 }
 
+async function handleTips(flags, io) {
+  const { runTipsCommand } = await import('../src/cli/tips.mjs');
+  return runTipsCommand(flags, io);
+}
+
 /**
  * Dispatches Burnoff CLI commands and returns an exit code.
  */
@@ -1249,6 +1255,8 @@ export async function runCli(argv = process.argv.slice(2), io = { stdout: proces
       return handlePause(positionals, flags, io);
     case 'mode':
       return handleMode(positionals, flags, io);
+    case 'tips':
+      return handleTips(flags, io);
     case 'report':
       return handleReport(positionals, flags, io);
     case 'allow':
