@@ -23,7 +23,7 @@ import { readFireLogEntries } from '../storage/fire-log.mjs';
 import { discoverClaudeCodeSessions, parseClaudeCodeJsonl, readBoundedTailUtf8 } from '../storage/jsonl-parser.mjs';
 import { readLedgerEntries } from '../storage/ledger.mjs';
 import { buildCarryModel } from './report/carry-model.mjs';
-import { renderCarryReportHtml } from './report/render-html.mjs';
+import { renderReportFile } from './report/render-html.mjs';
 
 function shortHash(value) {
   return crypto
@@ -216,7 +216,7 @@ export function runReportCommand(
       ? path.resolve(cwd, flags.out.trim())
       : path.join(getWorkspaceStateDir(cwd, homeDir), 'reports', `report-${safeSlug}.html`);
   fs.mkdirSync(path.dirname(outPath), { recursive: true, mode: 0o700 });
-  const html = renderCarryReportHtml(model);
+  const html = renderReportFile(model);
   atomicWriteFileSync(outPath, html, { encoding: 'utf8', mode: 0o600 });
   if (process.platform !== 'win32') {
     fs.chmodSync(outPath, 0o600);

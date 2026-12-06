@@ -115,7 +115,8 @@ test('burnoff report scrubs secrets from commands/paths, writes 0600 HTML to spa
     const html = fs.readFileSync(outHtml, 'utf8');
     assert.equal(html.includes(fakeSecret), false);
     assert.equal(html.includes('ADDITIONAL_METADATA'), false);
-    assert.match(html, /Auto mode would have clamped 1 read\(s\)/);
+    assert.match(html, /Burnoff session report/);
+    assert.match(html, /Nothing was uploaded\./);
     if (process.platform !== 'win32') {
       assert.equal(fs.statSync(outHtml).mode & 0o777, 0o600);
     }
@@ -164,7 +165,7 @@ test('burnoff report discovers Antigravity --latest sessions and handles --open 
     });
     assert.equal(code, 0, io.getErr());
     assert.equal(fs.existsSync(opened), true);
-    assert.equal(fs.readFileSync(opened, 'utf8').includes('antigravity'), true);
+    assert.equal(fs.readFileSync(opened, 'utf8').includes('Antigravity'), true);
 
     const errIo = makeIo();
     assert.equal(runReportCommand(['report', path.join(ws, 'does-not-exist.jsonl')], { cwd: ws, home }, errIo), 1);
