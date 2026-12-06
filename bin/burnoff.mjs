@@ -62,7 +62,7 @@ const BOOLEAN_FLAGS = new Set([
   'version'
 ]);
 
-const STRING_FLAGS = new Set(['scope', 'grant', 'target', 'nonce']);
+const STRING_FLAGS = new Set(['scope', 'grant', 'target', 'nonce', 'daily-tokens']);
 
 const PARSE_ARGS_OPTIONS = /** @type {import('node:util').ParseArgsOptionsConfig} */ (
   Object.fromEntries([
@@ -142,7 +142,7 @@ function formatHelp() {
     '',
     'Commands:',
     '  preview [--days 7] [--client auto|claude|antigravity|both] [--json]  3s read-only preview receipt (default)',
-    '  init [--client claude|antigravity|both|auto] [--preset core|all] [--safety] [--max-session-usd <N>] [--max-session-tokens <N>] [--max-daily-usd <N>] [--max-daily-tokens <N>] [--global] [--force] [--no-statusline] [--dry-run] [--cwd <dir>]  Install Burnoff hooks & statusline',
+    '  init [--client claude|antigravity|both|auto] [--preset core|all] [--safety] [--daily-tokens <N>] [--max-session-usd <N>] [--max-session-tokens <N>] [--max-daily-usd <N>] [--max-daily-tokens <N>] [--global] [--force] [--no-statusline] [--dry-run] [--cwd <dir>]  Install Burnoff hooks & statusline',
     '  uninstall [--client claude|antigravity|both|auto] [--global] [--dry-run] [--cwd <dir>]  Remove Burnoff hooks',
     '  doctor [--gc] [--format-report] [--json]   Run diagnostics or emit value-stripped format-drift report',
     '  audit [--startup [--ci] [--strict] [--github-annotations] [--introspect-mcp] [--fix] [--diff] [--dry-run] [--claude-version <semver>]] [--client auto|claude|antigravity|both] [--session <file>] [--otel <path>] [--json]  Audit transcripts or Turn-0 config',
@@ -187,7 +187,8 @@ async function handleInit(flags, io) {
     ...(flags['max-session-usd'] !== undefined ? { maxSessionUsd: Number(flags['max-session-usd']) } : {}),
     ...(flags['max-session-tokens'] !== undefined ? { maxSessionTokens: Number(flags['max-session-tokens']) } : {}),
     ...(flags['max-daily-usd'] !== undefined ? { maxDailyUsd: Number(flags['max-daily-usd']) } : {}),
-    ...(flags['max-daily-tokens'] !== undefined ? { maxDailyTokens: Number(flags['max-daily-tokens']) } : {})
+    ...(flags['max-daily-tokens'] !== undefined ? { maxDailyTokens: Number(flags['max-daily-tokens']) } : {}),
+    ...(flags['daily-tokens'] !== undefined ? { dailyTokens: Number(flags['daily-tokens']) } : {})
   });
   if (!res.ok) {
     if (flags.json) {
@@ -215,6 +216,9 @@ async function handleInit(flags, io) {
           : '') +
         (res.statusLineWired ? '  statusLine: wired (burnoff-statusline.mjs)\n' : '') +
         `  mode: ${res.mode || 'coach'}${res.policyPath ? '' : ' (default; switch with "burnoff mode off|coach|auto")'}\n` +
+        (res.budgetSnippet
+          ? `  Existing policy file left unchanged. Add these lines to set a daily token budget:\n    ${res.budgetSnippet.replace('\n', '\n    ')}\n`
+          : '') +
         (res.excludePath ? `  git exclude: ${res.excludePath}\n` : '') +
         (Array.isArray(res.warnings) && res.warnings.length > 0
           ? res.warnings.map((w) => `  warning: ${w}\n`).join('')

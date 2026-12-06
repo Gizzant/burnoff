@@ -15,6 +15,7 @@ import { resolveEffectiveMode } from '../src/config/mode.mjs';
 import { isOpenAiModel } from '../src/guards/prefix-guard.mjs';
 import { readWorkspaceControlState } from '../src/guards/snooze.mjs';
 import { readUnreadCoachTipCount } from '../src/cli/tips.mjs';
+import { readTrackedSpendSnapshot } from '../src/guards/spend-tracker.mjs';
 import { isCliEntrypoint } from '../hooks/hook-io.mjs';
 import { noteSuppressed } from '../src/storage/diagnostics.mjs';
 
@@ -212,17 +213,56 @@ function readControlAndMode(cwd, homeDir, client, nowMs, options) {
   } catch (err) {
     noteSuppressed('scripts:statusline_control_state', err);
   }
+  let policy = null;
   let mode = options.effectiveMode || '';
+  try {
+    policy = options.policy || loadBurnoffPolicy(cwd);
+  } catch (err) {
+    noteSuppressed('scripts:statusline_policy', err);
+  }
   if (!mode) {
     try {
-      const policy = loadBurnoffPolicy(cwd);
       mode = resolveEffectiveMode({ policy, snoozeDoc: controlState?.doc ?? null, env: options.env }).mode;
     } catch (err) {
       noteSuppressed('scripts:statusline_mode', err);
       mode = 'coach';
     }
   }
-  return { controlState, mode: mode || 'coach' };
+  return { controlState, policy, mode: mode || 'coach' };
+}
+
+function formatBudgetLimit(tokens) {
+  const n = Math.max(0, Number(tokens || 0));
+  if (n >= 1_000_000) {
+    const m = n / 1_000_000;
+    return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
+  }
+  if (n >= 1_000) {
+    const k = n / 1_000;
+    return `${Number.isInteger(k) ? k : k.toFixed(1)}k`;
+  }
+  return String(Math.round(n));
+}
+
+function buildBudgetShareSegment({ policy, cwd, homeDir, sessionId, nowMs, stateDir, dailySpendPath }) {
+  const budget = policy?.budget || {};
+  const maxDaily = Number(budget.maxDailyTokens ?? budget.perUserDailyTokens ?? 0);
+  const maxSession = Number(budget.maxSessionTokens ?? 0);
+  if (!(maxDaily > 0) && !(maxSession > 0)) return '';
+  const snap = readTrackedSpendSnapshot({
+    sessionId: sessionId || 'default',
+    cwd,
+    homeDir,
+    nowMs,
+    stateDir,
+    dailySpendPath
+  });
+  if (maxDaily > 0) {
+    const pct = Math.max(0, Math.round((snap.dailyTokens / maxDaily) * 100));
+    return `today about ${pct}% of ${formatBudgetLimit(maxDaily)}`;
+  }
+  const pct = Math.max(0, Math.round((snap.sessionTokens / maxSession) * 100));
+  return `session about ${pct}% of ${formatBudgetLimit(maxSession)}`;
 }
 
 function resolveStatusColorSupport(options = {}) {
@@ -266,6 +306,26 @@ function formatModeAndContextPrefix({ mode, ctx, options, unreadTips }) {
   return { badge, tipSeg, barSeg };
 }
 
+function buildStatusPrefixParts({ mode, ctx, options, policy, cwd, homeDir, sessionId, nowMs, savedSeg, guardCount }) {
+  const unreadTips = readUnreadCoachTipCount({ cwd, homeDir, stateDir: options.stateDir, sessionId });
+  const { badge, tipSeg, barSeg } = formatModeAndContextPrefix({ mode, ctx, options, unreadTips });
+  const budgetSeg = buildBudgetShareSegment({
+    policy,
+    cwd,
+    homeDir,
+    sessionId,
+    nowMs,
+    stateDir: options.stateDir,
+    dailySpendPath: options.dailySpendPath
+  });
+  const head = [badge, tipSeg, barSeg].filter(Boolean).join(' ');
+  const parts = barSeg || tipSeg ? [head] : [`${badge} burnoff`];
+  if (budgetSeg) parts.push(budgetSeg);
+  if (barSeg || tipSeg) parts.push('burnoff');
+  parts.push(savedSeg, `guards: ${guardCount}`);
+  return parts;
+}
+
 /**
  * Renders a single compact terminal status line from Claude Code stdin JSON + Burnoff ledger.
  */
@@ -279,14 +339,19 @@ export function renderBurnoffStatusLine(inputJson = {}, options = {}) {
   const { savedSeg, guardCount } = readLedgerSegment(cwd, homeDir, options);
   const telemetryOpt = options.telemetry || payload.telemetry || payload.metrics || {};
   const ctx = extractUsageAndContext(payload, telemetryOpt, options);
-  const { controlState, mode } = readControlAndMode(cwd, homeDir, options.client, nowMs, options);
-  const unreadTips = readUnreadCoachTipCount({ cwd, homeDir, stateDir: options.stateDir, sessionId });
-  const { badge, tipSeg, barSeg } = formatModeAndContextPrefix({ mode, ctx, options, unreadTips });
-  const head = [badge, tipSeg, barSeg].filter(Boolean).join(' ');
-  const parts =
-    barSeg || tipSeg
-      ? [head, 'burnoff', savedSeg, `guards: ${guardCount}`]
-      : [`${badge} burnoff`, savedSeg, `guards: ${guardCount}`];
+  const { controlState, policy, mode } = readControlAndMode(cwd, homeDir, options.client, nowMs, options);
+  const parts = buildStatusPrefixParts({
+    mode,
+    ctx,
+    options,
+    policy,
+    cwd,
+    homeDir,
+    sessionId,
+    nowMs,
+    savedSeg,
+    guardCount
+  });
 
   appendCacheAndCliffSegments(parts, payload, telemetryOpt, ctx);
   appendPerfSegments(parts, telemetryOpt, payload);

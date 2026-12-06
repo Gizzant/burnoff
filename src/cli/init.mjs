@@ -1016,6 +1016,30 @@ function upsertYamlSectionKey(raw, section, key, formattedValue) {
   return out;
 }
 
+function applyDailyTokensOption({ cwd, isGlobal, dryRun, refusedFiles, warnings, options }) {
+  const raw = options?.dailyTokens;
+  if (raw === undefined || !Number.isFinite(Number(raw)) || Number(raw) <= 0 || refusedFiles.length > 0) {
+    return { policyPath: null, budgetSnippet: null };
+  }
+  const n = Math.round(Number(raw));
+  if (isGlobal) {
+    warnings.push('`--daily-tokens` is project-scoped (.burnoff.yaml) and was not written during `--global` init.');
+    return { policyPath: null, budgetSnippet: null };
+  }
+  const yamlPath = path.join(cwd, '.burnoff.yaml');
+  const ymlPath = path.join(cwd, '.burnoff.yml');
+  const jsonPath = path.join(cwd, '.burnoff.json');
+  const existing = [yamlPath, ymlPath, jsonPath].find((p) => fs.existsSync(p));
+  if (existing) {
+    return { policyPath: null, budgetSnippet: `budget:\n  maxDailyTokens: ${n}` };
+  }
+  if (!dryRun) {
+    atomicWriteFileSync(yamlPath, `budget:\n  maxDailyTokens: ${n}\n`, { encoding: 'utf8' });
+    clearBurnoffPolicyCache();
+  }
+  return { policyPath: yamlPath, budgetSnippet: null };
+}
+
 function persistInitPolicySettings({ cwd, isGlobal, dryRun, refusedFiles, warnings, options }) {
   const budgetEntries = [
     ['maxSessionUsd', options?.maxSessionUsd],
@@ -1128,6 +1152,7 @@ function formatInitBurnoffResponse({
   isGlobal,
   settingsPath,
   policyPath,
+  budgetSnippet = null,
   claudeRes,
   agRes,
   shimPath,
@@ -1158,6 +1183,7 @@ function formatInitBurnoffResponse({
     transport,
     ...(transport === 'http' ? { httpPort: httpConfig.httpPort, httpTokenPath: httpConfig.httpTokenPath } : {}),
     ...(policyPath ? { policyPath } : {}),
+    ...(budgetSnippet ? { budgetSnippet } : {}),
     settingsPath,
     statusLineWired: claudeRes.statusLineWired,
     antigravityHooksPath: agRes.antigravityHooksPath,
@@ -1320,7 +1346,7 @@ export function initBurnoff(options = {}) {
     agRes.installed,
     dryRun
   );
-  const policyPath = persistInitPolicySettings({
+  const policyPathFromFlags = persistInitPolicySettings({
     cwd,
     isGlobal,
     dryRun,
@@ -1328,6 +1354,9 @@ export function initBurnoff(options = {}) {
     warnings,
     options
   });
+  const dailyOpt = applyDailyTokensOption({ cwd, isGlobal, dryRun, refusedFiles, warnings, options });
+  const policyPath = policyPathFromFlags || dailyOpt.policyPath;
+  const budgetSnippet = dailyOpt.budgetSnippet;
   const effectivePolicy = !isGlobal && !dryRun ? loadBurnoffPolicy(cwd) : null;
   const effectiveSafety =
     options?.safety === true ||
@@ -1348,6 +1377,7 @@ export function initBurnoff(options = {}) {
   return formatInitBurnoffResponse({
     ...sharedInstall,
     policyPath,
+    budgetSnippet,
     claudeRes,
     agRes,
     agShimPath,

@@ -526,6 +526,46 @@ export function syncDailySpendLedger(
   return { dailyUsd: merged.dailyUsd, dailyTokens: merged.dailyTokens, dailySpendPath: ledgerFile };
 }
 
+/**
+ * Read-only, fail-open snapshot of today's tracked daily and session token spend from
+ * `daily-spend-YYYY-MM-DD.json`. Performs zero transcript parsing.
+ */
+export function readTrackedSpendSnapshot({
+  sessionId = 'default',
+  cwd = process.cwd(),
+  homeDir = null,
+  nowMs = Date.now(),
+  stateDir = null,
+  dailySpendPath = null
+} = {}) {
+  const dateKey = new Date(Number(nowMs || Date.now())).toISOString().slice(0, 10);
+  const ledgerFile =
+    dailySpendPath ||
+    path.join(stateDir || path.join(getBurnoffHomeDir(homeDir), 'state'), `daily-spend-${dateKey}.json`);
+  try {
+    const doc = readJsonSafe(ledgerFile);
+    if (!doc) {
+      return { ok: false, dateKey, dailyTokens: 0, sessionTokens: 0, dailySpendPath: ledgerFile };
+    }
+    const sid = String(sessionId || 'default');
+    const scopedSid =
+      sid === 'default'
+        ? `default:${crypto
+            .createHash('sha256')
+            .update(path.resolve(String(cwd || process.cwd())))
+            .digest('hex')
+            .slice(0, 12)}`
+        : sid;
+    const sess = doc.sessions?.[scopedSid] || doc.sessions?.[sid] || null;
+    const dailyTokens = Math.max(0, Number(doc.totalTokens ?? 0) || 0);
+    const sessionTokens = Math.max(0, Number(sess?.tokens ?? 0) || 0);
+    return { ok: true, dateKey, dailyTokens, sessionTokens, dailySpendPath: ledgerFile };
+  } catch (err) {
+    noteSuppressed('guards:spend_tracker_read_snapshot', err);
+    return { ok: false, dateKey, dailyTokens: 0, sessionTokens: 0, dailySpendPath: ledgerFile };
+  }
+}
+
 function buildSpendBreakerVerdict(caps, summary) {
   const fmtUsd = (n) => `$${n.toFixed(2)}`;
   const fmtTok = (n) => `${Math.round(n).toLocaleString('en-US')} tok`;
@@ -644,5 +684,6 @@ export default {
   hasActiveBudgetCap,
   updateSessionSpendFromTranscript,
   syncDailySpendLedger,
+  readTrackedSpendSnapshot,
   evaluateSpendCircuitBreaker
 };

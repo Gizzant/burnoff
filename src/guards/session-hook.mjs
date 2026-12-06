@@ -9,11 +9,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getHomeDir } from '../config/paths.mjs';
 import { loadBurnoffPolicy } from '../config/policy.mjs';
+import { resolveEffectiveMode } from '../config/mode.mjs';
+import { getClientAdapter } from '../clients/detect.mjs';
 import { auditRulesFiles } from './rules-hygiene.mjs';
 import { classifyLedgerBucket, LEDGER_BUCKETS, readLedgerEntries } from '../storage/ledger.mjs';
 import { appendFireLogEntry, classifyOpClass, sanitizeFireTarget } from '../storage/fire-log.mjs';
+import { renderCoachHookOutput, resolveCoachTipDecision } from './coach-delivery.mjs';
 import { readBreakerStateSnapshot, releaseScopeLock, updateBreakerStateAtomicSync } from './loop-breaker.mjs';
 import { getReadSnapFilePath } from './read-clamp.mjs';
+import { patchWorkspaceControlStateAtomicSync, readWorkspaceControlState } from './snooze.mjs';
+import { readTrackedSpendSnapshot } from './spend-tracker.mjs';
 import { isModelSwitchEvent, runModelSwitchHook } from './model-switch-hook.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
 
@@ -198,6 +203,97 @@ function logPermissionDeniedFireEvent(event, sessionId, cwd, options) {
   }
 }
 
+function selectDailyBudgetTip(policy, controlState, sessionId, cwd, options, nowMs) {
+  const budget = policy?.budget || {};
+  const maxDaily = Number(budget.maxDailyTokens ?? budget.perUserDailyTokens ?? 0);
+  if (!(maxDaily > 0)) return null;
+  const snap = readTrackedSpendSnapshot({
+    sessionId,
+    cwd,
+    homeDir: options.homeDir,
+    nowMs,
+    stateDir: options.stateDir,
+    dailySpendPath: options.dailySpendPath
+  });
+  const ratio = snap.dailyTokens / maxDaily;
+  const shownMap = controlState?.doc?.coachBudgetShown;
+  const shownToday = Array.isArray(shownMap?.[snap.dateKey]) ? shownMap[snap.dateKey] : [];
+  const milestones = [
+    { threshold: 1.0, tipId: 'budget-full' },
+    { threshold: 0.8, tipId: 'budget-80' },
+    { threshold: 0.5, tipId: 'budget-half' }
+  ];
+  for (const { threshold, tipId } of milestones) {
+    if (ratio >= threshold && !shownToday.includes(tipId)) {
+      return { tipId, dateKey: snap.dateKey, values: {} };
+    }
+  }
+  return null;
+}
+
+function evaluateStopCoachTips(event, sessionId, cwd, options, baseRes) {
+  const rawTimestamp = options.nowMs ?? event.timestamp;
+  const nowMs = Number.isFinite(Number(rawTimestamp)) ? Number(rawTimestamp) : Date.now();
+  const client = options.client || getClientAdapter(event)?.CLIENT_ID || 'claude-code';
+  const cwdOptions = { ...options, cwd, client };
+  const policy = options.policy || loadBurnoffPolicy(cwd);
+  const controlState = readWorkspaceControlState({ nowMs }, cwdOptions);
+  const effectiveMode =
+    options.effectiveMode || resolveEffectiveMode({ policy, snoozeDoc: controlState.doc, env: options.env }).mode;
+  if (effectiveMode !== 'coach') return baseRes;
+
+  const candidate = selectDailyBudgetTip(policy, controlState, sessionId, cwd, options, nowMs);
+  if (!candidate) return baseRes;
+
+  const shouldPersistState = options.persistState !== false;
+  const priorSnap = shouldPersistState ? readBreakerStateSnapshot(sessionId, cwdOptions) : null;
+  const decision = resolveCoachTipDecision({
+    tipId: candidate.tipId,
+    values: candidate.values,
+    client,
+    sessionId,
+    cwd,
+    priorSnap,
+    shouldPersistState,
+    nowMs,
+    cwdOptions
+  });
+  if (shouldPersistState) {
+    appendFireLogEntry(
+      {
+        ts: nowMs,
+        sessionId,
+        ruleId: 'BUDGET_TIP',
+        action: 'advisory',
+        tipId: candidate.tipId,
+        shown: decision.shown,
+        tool: 'Stop',
+        target: candidate.dateKey || '',
+        opClass: 'budget'
+      },
+      cwdOptions
+    );
+    if (decision.shown || client === 'antigravity') {
+      try {
+        patchWorkspaceControlStateAtomicSync((doc) => {
+          const prev = doc.coachBudgetShown && typeof doc.coachBudgetShown === 'object' ? doc.coachBudgetShown : {};
+          const list = Array.isArray(prev[candidate.dateKey]) ? prev[candidate.dateKey] : [];
+          const nextList = list.includes(candidate.tipId) ? list : [...list, candidate.tipId];
+          return { coachBudgetShown: { [candidate.dateKey]: nextList } };
+        }, cwdOptions);
+      } catch (err) {
+        noteSuppressed('guards:coach_budget_shown_write', err);
+      }
+    }
+  }
+  const rendered = renderCoachHookOutput({ client, message: decision.message, shown: decision.shown });
+  return {
+    ...baseRes,
+    ...rendered,
+    ...(decision.tipId ? { tipId: decision.tipId, shown: decision.shown } : {})
+  };
+}
+
 function handleScopeLockReleaseEvent(event, hookEventName, sessionId, cwd, options) {
   const isPermissionDenied = /^PermissionDenied$/i.test(hookEventName);
   const ownerId = firstNonEmptyString(
@@ -222,13 +318,17 @@ function handleScopeLockReleaseEvent(event, hookEventName, sessionId, cwd, optio
   if (isPermissionDenied) {
     logPermissionDeniedFireEvent(event, sessionId, cwd, options);
   }
-  return {
+  const baseRes = {
     exitCode: 0,
     stdout: '',
     stderr: '',
     releasedScopeLock: released,
     ownerId
   };
+  if (/^Stop$/i.test(hookEventName)) {
+    return evaluateStopCoachTips(event, sessionId, cwd, options, baseRes);
+  }
+  return baseRes;
 }
 
 function handlePreCompactEvent(event, sessionId, cwd, policy, invalidated, nowMs, options) {

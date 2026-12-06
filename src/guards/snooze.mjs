@@ -504,6 +504,28 @@ export function getWorkspacePauseStatus({ nowMs = Date.now() } = {}, options = {
   return readWorkspaceControlState({ nowMs }, options).softPause;
 }
 
+export function patchWorkspaceControlStateAtomicSync(patcher, options = {}) {
+  const targetPath = getWorkspaceSnoozeFilePath(options);
+  let nextDoc = null;
+  withFileLockSync(
+    targetPath,
+    () => {
+      const prior = readJsonSafe(targetPath, null);
+      const base = prior && typeof prior === 'object' ? { ...prior } : {};
+      const patched = typeof patcher === 'function' ? patcher(base) : { ...base, ...(patcher || {}) };
+      nextDoc = { schemaVersion: '1.0.0', ...base, ...(patched || {}), updatedAt: Date.now() };
+      atomicWriteJsonSync(targetPath, nextDoc, {
+        mode: 0o600,
+        dirMode: 0o700,
+        ...options,
+        maxRetries: Math.max(10, Number(options?.maxRetries || 10))
+      });
+    },
+    { onTimeout: 'throw', ...options }
+  );
+  return { ok: true, path: targetPath, doc: nextDoc };
+}
+
 /**
  * Atomically sets the workspace mode override (`off` | `coach` | `auto`) inside `burnoff_snoozes.json`.
  * @param {{ mode?: unknown, nowMs?: number }} [input]
