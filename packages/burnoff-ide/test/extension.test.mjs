@@ -15,10 +15,13 @@ import {
   runBurnoffCli
 } from '../src/extension.mjs';
 import { createReportPanelController, INSTALL_HINT, UPGRADE_HINT } from '../src/report-panel.mjs';
+import { COOLDOWN_MS, createTipNotifier } from '../src/tip-notifier.mjs';
 
 function makeMockVscode(cwd) {
   const registered = new Map();
   const warnings = [];
+  const infoMessages = [];
+  let nextInfoSelection;
   const statusItems = [];
   const panels = [];
   const vscode = {
@@ -85,7 +88,11 @@ function makeMockVscode(cwd) {
         panels.push(panel);
         return panel;
       },
-      showWarningMessage: (msg) => warnings.push(msg)
+      showWarningMessage: (msg) => warnings.push(msg),
+      showInformationMessage: async (message, ...actions) => {
+        infoMessages.push({ message, actions });
+        return nextInfoSelection;
+      }
     },
     commands: {
       registerCommand: (id, handler) => {
@@ -100,7 +107,17 @@ function makeMockVscode(cwd) {
       })
     }
   };
-  return { vscode, registered, warnings, statusItems, panels };
+  return {
+    vscode,
+    registered,
+    warnings,
+    infoMessages,
+    setNextInfoSelection: (value) => {
+      nextInfoSelection = value;
+    },
+    statusItems,
+    panels
+  };
 }
 
 test('fetchLanguageServerQuota handles live LS JSON, invalid JSON, missing port, and unreachable host', async () => {
@@ -415,6 +432,119 @@ test('report panel controller enforces nonce CSP, allowlisted messages, fallback
 
     controller.dispose();
     assert.equal(panels[0].disposed, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('createTipNotifier shows 1 verbatim tip per cooldown, deduplicates per session, opens report, locks in-flight, and fails silently', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-ide-tips-'));
+  try {
+    const { vscode, infoMessages, setNextInfoSelection, warnings } = makeMockVscode(tmpDir);
+    let nowMs = 1_000_000;
+    let openCalls = 0;
+    let holdDeferred = null;
+    const cliCalls = [];
+    let nextResponse = {
+      ok: true,
+      stdout: JSON.stringify({
+        sessionId: 'sess-1',
+        tips: [
+          {
+            id: 'read-too-big:20:0',
+            tipId: 'read-too-big',
+            ts: 20,
+            message: 'Burnoff tip: `big.txt` is long (~5k tokens). Pick only the needed lines.'
+          },
+          {
+            id: 'reread:10:1',
+            tipId: 'reread',
+            ts: 10,
+            message: 'Burnoff tip: `big.txt` was read 3 times. Keep key lines in a short note.'
+          }
+        ]
+      })
+    };
+
+    const notifier = createTipNotifier({
+      vscode,
+      resolveWorkspaceCwd: () => tmpDir,
+      runCli: async (args, cwd) => {
+        cliCalls.push({ args, cwd });
+        if (holdDeferred) await holdDeferred.promise;
+        return typeof nextResponse === 'function' ? nextResponse() : nextResponse;
+      },
+      onOpenReport: async () => {
+        openCalls += 1;
+      },
+      getNowMs: () => nowMs
+    });
+
+    // 1. Shows newest unseen tip verbatim with "Open report" button and handles click
+    setNextInfoSelection('Open report');
+    assert.equal(await notifier.poll(), true);
+    assert.deepEqual(cliCalls[0], { args: ['tips', '--json'], cwd: tmpDir });
+    assert.equal(infoMessages.length, 1);
+    assert.equal(infoMessages[0].message, 'Burnoff tip: `big.txt` is long (~5k tokens). Pick only the needed lines.');
+    assert.deepEqual(infoMessages[0].actions, ['Open report']);
+    assert.equal(openCalls, 1);
+
+    // 2. Cooldown blocks second distinct tip until COOLDOWN_MS elapses
+    setNextInfoSelection(undefined);
+    nowMs += COOLDOWN_MS - 1;
+    assert.equal(await notifier.poll(), false);
+    assert.equal(infoMessages.length, 1);
+
+    nowMs += 1;
+    assert.equal(await notifier.poll(), true);
+    assert.equal(infoMessages.length, 2);
+    assert.equal(infoMessages[1].message, 'Burnoff tip: `big.txt` was read 3 times. Keep key lines in a short note.');
+    assert.equal(openCalls, 1);
+
+    // 3. Same session tips remain deduplicated even after another cooldown
+    nowMs += COOLDOWN_MS + 1000;
+    assert.equal(await notifier.poll(), false);
+    assert.equal(infoMessages.length, 2);
+
+    // 4. Concurrent polls share one in-flight CLI invocation
+    nextResponse = {
+      ok: true,
+      stdout: JSON.stringify({
+        sessionId: 'sess-2',
+        tips: [
+          {
+            id: 'long-session:30:0',
+            tipId: 'long-session',
+            ts: 30,
+            message: 'Burnoff tip: Long chat uses extra tokens. Start a fresh chat with 3 bullet notes.'
+          }
+        ]
+      })
+    };
+    let resolveHold;
+    holdDeferred = { promise: new Promise((r) => { resolveHold = r; }) };
+    const beforeLock = cliCalls.length;
+    const p1 = notifier.poll();
+    const p2 = notifier.poll();
+    assert.equal(p1, p2);
+    await Promise.resolve();
+    assert.equal(cliCalls.length, beforeLock + 1);
+    resolveHold();
+    holdDeferred = null;
+    assert.deepEqual(await Promise.all([p1, p2]), [true, true]);
+    assert.equal(infoMessages.length, 3);
+
+    // 5. CLI errors, rejections, and bad JSON fail silently
+    nowMs += COOLDOWN_MS + 1000;
+    nextResponse = { ok: false, stdout: '', stderr: 'failed' };
+    assert.equal(await notifier.poll(), false);
+    nextResponse = () => {
+      throw new Error('boom');
+    };
+    assert.equal(await notifier.poll(), false);
+    nextResponse = { ok: true, stdout: 'not-json' };
+    assert.equal(await notifier.poll(), false);
+    assert.equal(warnings.length, 0);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

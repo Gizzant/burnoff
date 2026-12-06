@@ -45,6 +45,16 @@ burnoff allow -- npm test                    # Run one command directly outside 
 burnoff uninstall                            # Cleanly removes hooks, statusLine & git exclude entries
 ```
 
+## Coach Mode (Default for New Workspaces)
+
+New workspaces start in **Coach** mode so developers new to coding agents can build good habits without interruptions:
+
+1. **User-only plain tips, zero context cost:** Burnoff shows at most one short tip every 5 minutes (once per topic per session) without adding text to the agent's prompt or pausing its work. Review any session's tips anytime with `burnoff tips`.
+2. **Optional approximate token budget share:** Set a daily limit with `burnoff init --daily-tokens 2000000` to see `today about X% of 2.0M` in your status line and get gentle 50%, 80%, and 100% notices.
+3. **Just-in-time habits at natural pauses:** At the end of a turn, Burnoff spots long sessions and repeated full-file reads early—see [`docs/where-do-my-tokens-go.md`](docs/where-do-my-tokens-go.md) for how context grows and what each tip means.
+
+Switch to active loop and read protection anytime with `burnoff mode auto`, or switch back with `burnoff mode coach`.
+
 ### Smoke Test (3x Retry Loop Breaker — `DET-04`)
 
 <details>
@@ -162,8 +172,8 @@ Every single file path read or written by Burnoff in production (`src/config/loc
 | Command | Description |
 | :--- | :--- |
 | `burnoff` / `burnoff preview [--days 7]` | Run the 3-second zero-mutation read-only transcript preview receipt. |
-| `burnoff init [--client auto\|claude\|antigravity\|both] [--preset core\|all] [--safety] [--mode off\|coach\|auto] [--no-statusline] [--global]` | Install hooks (space-safe 8.3 short paths on Windows), keep `guards.safety: "off"` unless `--safety` is passed, and keep `git status` clean. |
-| `burnoff mode [off\|coach\|auto\|status] [--clear]` | Switch or inspect the enforcement mode (`off` passive telemetry, `coach` advisories + `wouldHave` logging, `auto` full enforcement). New workspaces default to `coach`; existing `.burnoff.yaml` files without top-level `mode:` keep `auto` pass-through. |
+| `burnoff init [--client auto\|claude\|antigravity\|both] [--preset core\|all] [--safety] [--mode off\|coach\|auto] [--daily-tokens <n>] [--no-statusline] [--global]` | Install hooks (space-safe 8.3 short paths on Windows), keep `guards.safety: "off"` unless `--safety` is passed, optionally set a daily token budget in `.burnoff.yaml`, and keep `git status` clean. |
+| `burnoff mode [off\|coach\|auto\|status] [--clear]` | Switch or inspect the enforcement mode (`off` passive telemetry, `coach` user-only plain tips without touching agent context, `auto` full active guards). New workspaces default to `coach`. |
 | `burnoff tips [--session <id>] [--json]` | List this session's Coach tips in plain words, newest first, and clear the status-line unread tip counter. |
 | `burnoff pause [15m\|1h\|status\|off]` | Temporarily silence ask gates & read clamps while accident-backstop denies stay active. |
 | `burnoff allow <DET-ID\|slug> [--scope <substr>] [--ttl 15m] \| -- <cmd...>` | Scoped `ask` override (`--ttl` for timed) or direct command execution outside clamps (aliases: `allow-once`, `snooze`, `bypass`). |

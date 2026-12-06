@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { fetchLanguageServerQuota } from './language-server-client.mjs';
 import { createReportPanelController } from './report-panel.mjs';
+import { createTipNotifier } from './tip-notifier.mjs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_LEDGER_READ_BYTES = 2 * 1024 * 1024;
@@ -222,6 +223,13 @@ export async function activate(context, vscodeApi = null, options = {}) {
     onModeChanged: refresh,
     getNowMs
   });
+  const tipNotifier = createTipNotifier({
+    vscode,
+    resolveWorkspaceCwd,
+    runCli,
+    onOpenReport: () => reportPanel.open(),
+    getNowMs
+  });
 
   const subs = Array.isArray(context?.subscriptions) ? context.subscriptions : [];
   subs.push(
@@ -262,13 +270,16 @@ export async function activate(context, vscodeApi = null, options = {}) {
       reportPanel.maybePollRefresh().catch(() => {
         // ignore: periodic panel refresh errors must not crash the extension host
       });
+      tipNotifier.poll().catch(() => {
+        // ignore: periodic tip notification errors must not crash the extension host
+      });
     }, intervalMs);
     if (typeof timer.unref === 'function') timer.unref();
     subs.push({ dispose: () => clearInterval(timer) });
   }
 
   await refresh();
-  return { activated: true, refresh };
+  return { activated: true, refresh, tipNotifier };
 }
 
 export function deactivate() {}
