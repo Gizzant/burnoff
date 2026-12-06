@@ -3,54 +3,14 @@
  * Coach and Off mode view builders for `burnoff report`.
  */
 
+import { formatCoachReportRow } from '../../guards/coach-tips.mjs';
+
 function escStr(escapeHtml, s) {
   return escapeHtml(s);
 }
 
 function plural(n, singular, pluralWord) {
   return n === 1 ? singular : pluralWord || `${singular}s`;
-}
-
-function formatCoachTipRow(g) {
-  const n = g.count || 0;
-  if (g.group === 'read_trimmed') {
-    return {
-      title: `${n} ${plural(n, 'file read')} ${n === 1 ? 'was' : 'were'} larger than needed`,
-      desc: 'Try this: ask the agent to read only the function or lines it needs.',
-      descClass: 'sub-dark'
-    };
-  }
-  if (g.group === 'output_shortened') {
-    return {
-      title: `${n} ${plural(n, 'command output')} ${n === 1 ? 'was' : 'were'} very long`,
-      desc: 'Try this: ask for only the errors or the last 50 lines.',
-      descClass: 'sub-dark'
-    };
-  }
-  if (g.group === 'loop_stopped') {
-    const k = g.repeatCount || 3;
-    return {
-      title: `${n} ${plural(n, 'command')} failed the same way ${k} ${plural(k, 'time')}`,
-      desc: 'Try this: after the second failure, tell the agent to stop and try another way.',
-      descClass: 'sub-dark'
-    };
-  }
-  return { title: `Other (${n})`, desc: '', descClass: 'sub-dark' };
-}
-
-function formatOffReplayRow(g) {
-  const n = g.count || 0;
-  if (g.group === 'read_trimmed') {
-    return { title: `${n} ${plural(n, 'file read')} larger than needed`, desc: '' };
-  }
-  if (g.group === 'output_shortened') {
-    return { title: `${n} very long ${plural(n, 'command output')}`, desc: '' };
-  }
-  if (g.group === 'loop_stopped') {
-    const k = g.repeatCount || 3;
-    return { title: `${n} ${plural(n, 'command')} that failed ${k} ${plural(k, 'time')}`, desc: '' };
-  }
-  return { title: `Other (${n})`, desc: '' };
 }
 
 function renderCtaBox({ title, body, cmd, btnLabel, modeTarget, target }) {
@@ -76,7 +36,7 @@ function renderCoachView(model, target, helpers) {
   const accCls = hasTips ? 'fv acc' : 'fv';
   const facts = `<div class="facts"><div class="fact"><div class="${accCls}">${escStr(escapeHtml, fmtTokens(tips.tokensKeptOut || 0))}</div><div class="fl">tokens you could have kept out</div></div><div class="fact"><div class="${accCls}">${escStr(escapeHtml, fmtTokens(tips.estTokensNotSentAgain || 0))} <span class="est">est.</span></div><div class="fl">tokens that were sent again because of them</div></div><div class="fact"><div class="fv">${tipCount}</div><div class="fl">${plural(tipCount, 'tip')} given, 0 changes made</div></div><div class="fact"><div class="fv">${escStr(escapeHtml, fmtTokens(f.totalSentTokens || 0))}</div><div class="fl">tokens sent in total over ${f.steps} ${plural(f.steps, 'step')}</div></div></div>`;
 
-  const rows = (tips.byGroup || []).slice(0, 4).map((g) => ({ ...formatCoachTipRow(g), tokens: g.tokens }));
+  const rows = (tips.byGroup || []).slice(0, 4).map((g) => ({ ...formatCoachReportRow(g), tokens: g.tokens }));
   const listHtml = hasTips
     ? renderBarRows(rows, 'bar-acc')
     : '<p class="sub">Burnoff had no tips for this session.</p>';
@@ -97,6 +57,16 @@ function renderCoachView(model, target, helpers) {
 
 function renderOffView(model, target, helpers) {
   const { fmtTokens, escapeHtml, renderBarRows, renderContextColumn } = helpers;
+  const formatOffReplayRow = (g) => {
+    const n = g.count || 0;
+    if (g.group === 'read_trimmed') return { title: `${n} ${plural(n, 'file read')} larger than needed`, desc: '' };
+    if (g.group === 'output_shortened') return { title: `${n} very long ${plural(n, 'command output')}`, desc: '' };
+    if (g.group === 'loop_stopped') {
+      const k = g.repeatCount || 3;
+      return { title: `${n} ${plural(n, 'command')} that failed ${k} ${plural(k, 'time')}`, desc: '' };
+    }
+    return { title: `Other (${n})`, desc: '' };
+  };
   const f = model.facts || {};
   const headline = '<h1>Burnoff is off. It measured this session and changed nothing.</h1>';
   const lead = `<p class="lead">At its fullest, the context held ${escStr(escapeHtml, fmtTokens(f.peakTokens))} tokens. Over ${f.steps} ${plural(f.steps, 'step')}, the session sent ${escStr(escapeHtml, fmtTokens(f.totalSentTokens))} tokens in total.</p>`;

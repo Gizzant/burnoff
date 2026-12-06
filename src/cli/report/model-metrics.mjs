@@ -6,7 +6,17 @@
 import path from 'node:path';
 import { classifyLedgerBucket, LEDGER_BUCKETS } from '../../storage/ledger.mjs';
 
-export const ACTION_GROUPS = Object.freeze(['read_trimmed', 'output_shortened', 'loop_stopped', 'other']);
+export const ACTION_GROUPS = Object.freeze([
+  'read_trimmed',
+  'output_shortened',
+  'loop_stopped',
+  'edit_thrash',
+  'full_rewrite',
+  'reread',
+  'long_session',
+  'budget',
+  'other'
+]);
 const GROUP_ORDER = new Map(ACTION_GROUPS.map((g, idx) => [g, idx]));
 const EXCLUDED_AVOIDED_CATEGORIES = new Set(['COLD_PREFILL_AVOIDED', 'PREFIX_MUTATION_DEFERRED']);
 const READ_TOOL_RE = /^(?:Read|read_file|view_file|View)$/i;
@@ -47,24 +57,53 @@ export function classifyLedgerActionGroup(entry = {}) {
  * @param {{ ruleId?: string, opClass?: string }} [entry]
  * @returns {'read_trimmed' | 'output_shortened' | 'loop_stopped' | 'other'}
  */
+const TIP_TO_GROUP = Object.freeze({
+  'read-too-large': 'read_trimmed',
+  'output-too-long': 'output_shortened',
+  'repeat-failure': 'loop_stopped',
+  'edit-thrash': 'edit_thrash',
+  'full-rewrite': 'full_rewrite',
+  reread: 'reread',
+  'long-session': 'long_session',
+  'budget-half': 'budget',
+  'budget-80': 'budget',
+  'budget-full': 'budget'
+});
+const RULE_TO_GROUP = Object.freeze({
+  'DET-06': 'read_trimmed',
+  'DET-07': 'output_shortened',
+  POST_TOOL_COMPRESS: 'output_shortened',
+  'DET-04': 'loop_stopped',
+  'DET-09': 'edit_thrash',
+  'DET-10': 'full_rewrite'
+});
+const OPCLASS_TO_GROUP = Object.freeze({
+  'flood-read': 'read_trimmed',
+  'unbounded-shell': 'output_shortened',
+  'command-refilter': 'output_shortened',
+  'loop-repeat': 'loop_stopped',
+  'edit-thrash': 'edit_thrash',
+  'full-rewrite': 'full_rewrite'
+});
+
+/**
+ * Classifies a fire-log or replay rule entry into one of the plain-language action groups.
+ * @param {{ tipId?: string, ruleId?: string, opClass?: string }} [entry]
+ * @returns {string}
+ */
 export function classifyRuleActionGroup(entry = {}) {
+  const tipId = String(entry?.tipId || '')
+    .trim()
+    .toLowerCase();
+  if (tipId && Object.hasOwn(TIP_TO_GROUP, tipId)) return TIP_TO_GROUP[tipId];
   const ruleId = String(entry?.ruleId || '')
     .trim()
     .toUpperCase();
+  if (ruleId && Object.hasOwn(RULE_TO_GROUP, ruleId)) return RULE_TO_GROUP[ruleId];
   const opClass = String(entry?.opClass || '')
     .trim()
     .toLowerCase();
-  if (ruleId === 'DET-06' || opClass === 'flood-read') return 'read_trimmed';
-  if (
-    ruleId === 'DET-07' ||
-    ruleId === 'POST_TOOL_COMPRESS' ||
-    opClass === 'unbounded-shell' ||
-    opClass === 'command-refilter'
-  ) {
-    return 'output_shortened';
-  }
-  if (ruleId === 'DET-04' || opClass === 'loop-repeat') return 'loop_stopped';
-  return 'other';
+  return opClass && Object.hasOwn(OPCLASS_TO_GROUP, opClass) ? OPCLASS_TO_GROUP[opClass] : 'other';
 }
 
 /**
