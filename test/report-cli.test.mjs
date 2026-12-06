@@ -124,7 +124,7 @@ test('burnoff report scrubs secrets from commands/paths, writes 0600 HTML to spa
     const codeJson = await runCli(['report', trPath, '--cwd', ws, '--home', home, '--json', '--anonymize'], ioJson);
     assert.equal(codeJson, 0, ioJson.getErr());
     const parsed = JSON.parse(ioJson.getOut());
-    assert.equal(parsed.schemaVersion, '1.0.0');
+    assert.equal(parsed.schemaVersion, '2.0.0');
     assert.equal(parsed.session.client, 'claude');
     assert.equal(JSON.stringify(parsed).includes(fakeSecret), false);
     assert.equal(

@@ -21,6 +21,7 @@ import { atomicWriteFileSync } from '../storage/atomic-io.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
 import { readFireLogEntries } from '../storage/fire-log.mjs';
 import { discoverClaudeCodeSessions, parseClaudeCodeJsonl, readBoundedTailUtf8 } from '../storage/jsonl-parser.mjs';
+import { readLedgerEntries } from '../storage/ledger.mjs';
 import { buildCarryModel } from './report/carry-model.mjs';
 import { renderCarryReportHtml } from './report/render-html.mjs';
 
@@ -101,20 +102,28 @@ function resolveTranscriptTarget({ targetPath, sessionId, cwd, homeDir }) {
   return { ok: false, error: `No workspace transcript found for ${cwd}. Pass a path or --session <id>.` };
 }
 
-function collectSessionWouldHaveCounts(cwd, homeDir, sessionId) {
+function collectSessionLogs(cwd, homeDir, sessionId) {
   const counts = { deny: 0, ask: 0, clamp: 0, replace: 0 };
-  if (!sessionId) return counts;
-  try {
-    const entries = readFireLogEntries(cwd, { homeDir });
-    for (const e of entries) {
-      if (!e || !e.wouldHave) continue;
-      if (e.sessionId !== sessionId && !String(sessionId).startsWith(String(e.sessionId || ''))) continue;
-      if (Object.prototype.hasOwnProperty.call(counts, e.wouldHave)) counts[e.wouldHave] += 1;
+  let fireEntries = [];
+  let ledgerEntries = [];
+  if (sessionId) {
+    try {
+      fireEntries = readFireLogEntries(cwd, { homeDir });
+      for (const e of fireEntries) {
+        if (!e || !e.wouldHave) continue;
+        if (e.sessionId !== sessionId && !String(sessionId).startsWith(String(e.sessionId || ''))) continue;
+        if (Object.prototype.hasOwnProperty.call(counts, e.wouldHave)) counts[e.wouldHave] += 1;
+      }
+    } catch (err) {
+      noteSuppressed('cli:report_read_fires', err);
     }
-  } catch (err) {
-    noteSuppressed('cli:report_read_fires', err);
+    try {
+      ledgerEntries = readLedgerEntries({ homeDir, includeAllShards: true });
+    } catch (err) {
+      noteSuppressed('cli:report_read_ledger', err);
+    }
   }
-  return counts;
+  return { counts, fireEntries, ledgerEntries };
 }
 
 function openFileSafely(filePath, customOpener) {
@@ -181,14 +190,18 @@ export function runReportCommand(
   const anonymize = Boolean(flags.anonymize);
   const outSessionId = anonymize ? shortHash(target.sessionId) : target.sessionId;
   const sanitize = makeLabelSanitizer({ cwd, homeDir, anonymize });
+  const logs = collectSessionLogs(cwd, homeDir, target.sessionId);
   const model = buildCarryModel({
     parsed,
     harness,
     sessionId: outSessionId,
+    rawSessionId: target.sessionId,
     sessionTitle: parsed.sessionTitle || '',
     burnoffVersion: readPackageVersionSafe(),
     modeInfo: { effective: effectiveMode },
-    wouldHaveCounts: collectSessionWouldHaveCounts(cwd, homeDir, target.sessionId),
+    wouldHaveCounts: logs.counts,
+    ledgerEntries: logs.ledgerEntries,
+    fireEntries: logs.fireEntries,
     formatLabel: sanitize
   });
 

@@ -4,6 +4,24 @@
  */
 
 import { resolveModelRateCard, valuateCall } from '../../config/pricing.mjs';
+import {
+  ACTION_GROUPS,
+  buildComparisonSeries,
+  buildSchemaV2Fields,
+  classifyLedgerActionGroup,
+  classifyRuleActionGroup,
+  downsampleSeries,
+  isIncludedLedgerReceipt
+} from './model-metrics.mjs';
+
+export {
+  ACTION_GROUPS,
+  buildComparisonSeries,
+  classifyLedgerActionGroup,
+  classifyRuleActionGroup,
+  downsampleSeries,
+  isIncludedLedgerReceipt
+};
 
 export const CARRY_CATEGORIES = Object.freeze([
   'baseline',
@@ -250,13 +268,8 @@ function reconcileStepItems(stepIdx, currTurn, prevTurn, promptTokens, live, all
   for (const spec of allocated) live.push(makeItem(state, spec, stepIdx));
 }
 
-function assembleCarryReport(params, parsed, turns, acc) {
-  const card = acc.lastModel ? resolveModelRateCard({ model: acc.lastModel, promptTokens: acc.peakTokens }) : null;
-  const capacityTokens = nonNegInt(card?.contextCeiling) || DEFAULT_CAPACITY_TOKENS;
-  const compactionThresholdTokens = nonNegInt(card?.operationalSoftCeiling) || Math.round(capacityTokens * 0.8);
-  const rawTitle = params.sessionTitle || parsed.sessionTitle || '';
-  const wh = params.wouldHaveCounts || {};
-  const items = acc.allItems
+function formatReportItems(allItems, promptTokenTurns) {
+  return allItems
     .map((it) => ({
       id: it.id,
       category: it.category,
@@ -267,21 +280,60 @@ function assembleCarryReport(params, parsed, turns, acc) {
       carriedSteps: it.carriedSteps,
       carryTokenSteps: it.carryTokenSteps,
       estCarryUsd: it._hasPriced ? it._usdSum : null,
-      sharePct: acc.promptTokenTurns > 0 ? Number(((it.carryTokenSteps / acc.promptTokenTurns) * 100).toFixed(2)) : 0
+      sharePct: promptTokenTurns > 0 ? Number(((it.carryTokenSteps / promptTokenTurns) * 100).toFixed(2)) : 0
     }))
     .sort((a, b) => b.carryTokenSteps - a.carryTokenSteps || a.id.localeCompare(b.id));
+}
+
+function buildModeSummary(params) {
+  const wh = params.wouldHaveCounts || {};
+  return {
+    effective: String(params.modeInfo?.effective || 'coach'),
+    wouldHave: {
+      deny: nonNegInt(wh.deny),
+      ask: nonNegInt(wh.ask),
+      clamp: nonNegInt(wh.clamp),
+      replace: nonNegInt(wh.replace)
+    }
+  };
+}
+
+function buildSessionMeta(params, parsed, turns, acc) {
+  const rawTitle = params.sessionTitle || parsed.sessionTitle || '';
+  return {
+    idShort: String(params.sessionId || parsed.sessionId || 'session').slice(0, 12),
+    client: String(params.harness || 'claude'),
+    model: acc.lastModel || 'unknown',
+    title: rawTitle ? acc.sanitize(rawTitle, 'title') : '',
+    steps: turns.length,
+    startedAt: turns[0]?.step?.createdAt || null
+  };
+}
+
+function assembleCarryReport(params, parsed, turns, acc) {
+  const card = acc.lastModel ? resolveModelRateCard({ model: acc.lastModel, promptTokens: acc.peakTokens }) : null;
+  const capacityTokens = nonNegInt(card?.contextCeiling) || DEFAULT_CAPACITY_TOKENS;
+  const compactionThresholdTokens = nonNegInt(card?.operationalSoftCeiling) || Math.round(capacityTokens * 0.8);
+  const items = formatReportItems(acc.allItems, acc.promptTokenTurns);
+  const matchSessionId = String(params.rawSessionId ?? params.sessionId ?? parsed.sessionId ?? '').trim();
+  const v2 = buildSchemaV2Fields({
+    turns,
+    items,
+    perStep: acc.perStep,
+    peakTokens: acc.peakTokens,
+    peakStep: acc.peakStep,
+    promptTokenTurns: acc.promptTokenTurns,
+    capacityTokens,
+    matchSessionId,
+    ledgerEntries: Array.isArray(params.ledgerEntries) ? params.ledgerEntries : [],
+    fireEntries: Array.isArray(params.fireEntries) ? params.fireEntries : [],
+    sanitize: acc.sanitize
+  });
 
   return {
-    schemaVersion: '1.0.0',
+    schemaVersion: '2.0.0',
     burnoffVersion: String(params.burnoffVersion || '2.5.0'),
-    session: {
-      idShort: String(params.sessionId || parsed.sessionId || 'session').slice(0, 12),
-      client: String(params.harness || 'claude'),
-      model: acc.lastModel || 'unknown',
-      title: rawTitle ? acc.sanitize(rawTitle, 'title') : '',
-      steps: turns.length,
-      startedAt: turns[0]?.step?.createdAt || null
-    },
+    session: buildSessionMeta(params, parsed, turns, acc),
     totals: {
       promptTokenTurns: acc.promptTokenTurns,
       estInputUsd: acc.pricedSteps > 0 ? acc.estInputUsdSum : null,
@@ -291,15 +343,9 @@ function assembleCarryReport(params, parsed, turns, acc) {
     window: { capacityTokens, compactionThresholdTokens, peakTokens: acc.peakTokens, peakStep: acc.peakStep },
     items,
     perStep: acc.perStep,
-    mode: {
-      effective: String(params.modeInfo?.effective || 'coach'),
-      wouldHave: {
-        deny: nonNegInt(wh.deny),
-        ask: nonNegInt(wh.ask),
-        clamp: nonNegInt(wh.clamp),
-        replace: nonNegInt(wh.replace)
-      }
-    },
+    mode: buildModeSummary(params),
+    ...v2,
+    replayTips: params.replayTips ?? null,
     suggestion: null
   };
 }
@@ -310,10 +356,14 @@ function assembleCarryReport(params, parsed, turns, acc) {
  *   parsed?: Record<string, any>,
  *   harness?: string,
  *   sessionId?: string,
+ *   rawSessionId?: string,
  *   sessionTitle?: string,
  *   burnoffVersion?: string,
  *   modeInfo?: { effective?: string },
  *   wouldHaveCounts?: { deny?: number, ask?: number, clamp?: number, replace?: number } | null,
+ *   ledgerEntries?: Array<Record<string, any>>,
+ *   fireEntries?: Array<Record<string, any>>,
+ *   replayTips?: Record<string, any> | null,
  *   formatLabel?: ((text: string, kind: 'path' | 'cmd' | 'title') => string) | null
  * }} [params]
  */

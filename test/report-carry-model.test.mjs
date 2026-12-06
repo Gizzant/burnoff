@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
-import { buildCarryModel } from '../src/cli/report/carry-model.mjs';
+import { buildCarryModel, buildComparisonSeries, downsampleSeries } from '../src/cli/report/carry-model.mjs';
 
 const mkStep = (prompt, model = 'claude-sonnet-4-5', extra = {}) => ({
   type: 'PLANNER_RESPONSE',
@@ -159,4 +159,111 @@ test('fixtures: unpriced model, empty, and 1-step sessions', () => {
   assertModelInvariants(oneStep, true);
   assert.equal(oneStep.totals.promptTokenTurns, 8_000);
   assert.equal(oneStep.suggestion, null);
+});
+
+function assertSavingsSummaryInvariants(summary) {
+  const evSum = summary.events.reduce((s, ev) => s + ev.tokens, 0);
+  const grpSum = summary.byGroup.reduce((s, g) => s + g.tokens, 0);
+  assert.equal(evSum, summary.tokensKeptOut);
+  assert.equal(grpSum, summary.tokensKeptOut);
+}
+
+test('schema v2: saved/tips conservation, bucket filtering, comparison curves, and compaction reset', () => {
+  const t0 = Date.parse('2026-12-05T10:00:00Z');
+  const readCall = (id) => [{ id, name: 'Read', args: { file_path: 'src/a.mjs' } }];
+  const ts = (sec) => new Date(t0 + sec * 1000).toISOString();
+  const steps = [
+    mkStep(10_000, 'claude-sonnet-4-5', { createdAt: ts(0), toolCalls: readCall('r1') }),
+    mkStep(18_000, 'claude-sonnet-4-5', { createdAt: ts(10), toolCalls: readCall('r2') }),
+    mkStep(24_000, 'claude-sonnet-4-5', { createdAt: ts(20), toolCalls: readCall('r3') }),
+    mkStep(6_000, 'claude-sonnet-4-5', { createdAt: ts(30), hadCompactionBefore: true }),
+    mkStep(12_000, 'claude-sonnet-4-5', { createdAt: ts(40) })
+  ];
+  const row = (dt, cat, tok, extra = {}) => ({
+    sessionId: 's2',
+    timestamp: t0 + dt,
+    category: cat,
+    savedTokens: tok,
+    ...extra
+  });
+  const ledgerEntries = [
+    row(5_000, 'BOUNDED_READ_ENFORCED', 1200, { detectorId: 'DET-06' }),
+    row(15_000, 'CLI_FTS5_COMPRESSED', 800),
+    row(15_000, 'LOOP_TURN_PREVENTED', 500, { detectorId: 'DET-04', detail: '4 consecutive failures' }),
+    row(35_000, 'BOUNDED_READ_ENFORCED', 400, { detectorId: 'DET-06' }),
+    row(15_000, 'CACHE_READ_DISCOUNT', 9999, { ledgerBucket: 'platform_cache_discount' }),
+    row(15_000, 'REALIZED_PROMPT_BILL_SAVINGS', 9999, { ledgerBucket: 'realized_prompt_bill' }),
+    row(15_000, 'COLD_PREFILL_AVOIDED', 9999),
+    row(15_000, 'RING0_VIOLATION_BLOCKED', 0, { detectorId: 'DET-01' })
+  ];
+  const fireEntries = [
+    { sessionId: 's2', ts: t0 + 5_000, ruleId: 'DET-06', wouldHave: 'clamp', estTokens: 1200, opClass: 'flood-read' },
+    {
+      sessionId: 's2',
+      ts: t0 + 15_000,
+      ruleId: 'POST_TOOL_COMPRESS',
+      wouldHave: 'replace',
+      estTokens: 30_000,
+      opClass: 'unbounded-shell'
+    }
+  ];
+
+  const m = buildCarryModel({
+    parsed: { steps },
+    sessionId: 's2',
+    modeInfo: { effective: 'auto' },
+    ledgerEntries,
+    fireEntries
+  });
+  assert.equal(m.schemaVersion, '2.0.0');
+  assertSavingsSummaryInvariants(m.saved);
+  assertSavingsSummaryInvariants(m.tips);
+  assert.equal(m.saved.tokensKeptOut, 2900);
+  assert.equal(m.saved.estTokensNotSentAgain, 1200 * 2 + 1300 * 1 + 400 * 1);
+  assert.equal(m.saved.byGroup.find((g) => g.group === 'loop_stopped')?.repeatCount, 4);
+  assert.deepEqual(m.context.mostRereadFile, { label: 'a.mjs', count: 3 });
+  assert.deepEqual(m.advice, ['repeated_reads']);
+
+  const cmp = buildComparisonSeries(m.perStep, m.saved, m.tips);
+  for (const pt of cmp) {
+    assert.ok(pt.withoutBurnoff >= pt.promptTokens);
+    assert.ok(pt.ifTipsApplied <= pt.promptTokens && pt.ifTipsApplied >= 0);
+  }
+  assert.equal(m.facts.peakIfTipsApplied >= 0 && m.facts.peakIfTipsApplied <= m.facts.peakTokens, true);
+  assert.ok(m.facts.peakWithoutBurnoff >= m.facts.peakTokens);
+});
+
+test('schema v2: property test on comparison lines and downsampleSeries preservation', () => {
+  fc.assert(
+    fc.property(
+      fc.array(fc.record({ promptTokens: fc.integer({ min: 0, max: 50_000 }), hadCompactionBefore: fc.boolean() }), {
+        minLength: 1,
+        maxLength: 20
+      }),
+      fc.array(fc.record({ step: fc.integer({ min: 0, max: 19 }), tokens: fc.integer({ min: 0, max: 20_000 }) }), {
+        maxLength: 15
+      }),
+      (perStep, evs) => {
+        const clamped = evs.filter((e) => e.step < perStep.length);
+        const cmp = buildComparisonSeries(perStep, { events: clamped }, { events: clamped });
+        for (const p of cmp) {
+          assert.ok(p.withoutBurnoff >= p.promptTokens);
+          assert.ok(p.ifTipsApplied <= p.promptTokens && p.ifTipsApplied >= 0);
+        }
+      }
+    ),
+    { numRuns: 50 }
+  );
+
+  const big = Array.from({ length: 500 }, (_, i) => ({
+    step: i,
+    promptTokens: i === 211 ? 490_000 : i === 212 ? 32_000 : (i % 100) * 1000 + 5000,
+    hadCompactionBefore: i === 212
+  }));
+  const reduced = downsampleSeries(big, 240);
+  assert.ok(reduced.length <= 240);
+  assert.equal(reduced[0].step, 0);
+  assert.equal(reduced[reduced.length - 1].step, 499);
+  assert.ok(reduced.some((p) => p.step === 211 && p.promptTokens === 490_000));
+  assert.ok(reduced.some((p) => p.step === 212 && p.promptTokens === 32_000));
 });
