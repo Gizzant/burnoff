@@ -486,12 +486,15 @@ test('#10 redactSecretsPure redacts cch= hashes while preserving cch=00000', () 
 });
 
 test('#10 PostToolUse emits updatedToolOutput for short Bash, Grep (tier1Active), and Read(.jsonl), skipping normal Read', () => {
-  const bashOut = runPostToolUseHook({
-    hook_event_name: 'PostToolUse',
-    tool_name: 'Bash',
-    tool_input: { command: 'echo ok' },
-    tool_response: { stdout: 'header cch=a1b2c done', stderr: '' }
-  });
+  const bashOut = runPostToolUseHook(
+    {
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Bash',
+      tool_input: { command: 'echo ok' },
+      tool_response: { stdout: 'header cch=a1b2c done', stderr: '' }
+    },
+    { effectiveMode: 'auto' }
+  );
   assert.ok(bashOut.hookSpecificOutput?.updatedToolOutput);
   assert.match(bashOut.hookSpecificOutput.updatedToolOutput.stdout, /cch=\[REDACTED:BILLING_HASH\]/);
 
@@ -512,27 +515,33 @@ test('#10 PostToolUse emits updatedToolOutput for short Bash, Grep (tier1Active)
       tool_name: 'Grep',
       tool_response: 'line 1: cch=f9e8d'
     },
-    { tier1Active: true }
+    { tier1Active: true, effectiveMode: 'auto' }
   );
   assert.equal(grepOut.hookSpecificOutput?.updatedToolOutput, 'line 1: cch=[REDACTED:BILLING_HASH]');
 
   // Read on .jsonl transcript scrubs cch=, while Read on normal .js file stays untouched
-  const jsonlRead = runPostToolUseHook({
-    hook_event_name: 'PostToolUse',
-    tool_name: 'Read',
-    tool_input: { file_path: '/home/u/.claude/projects/p/sess.jsonl' },
-    tool_response: 'x-anthropic-billing-header: cch=123ab'
-  });
+  const jsonlRead = runPostToolUseHook(
+    {
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Read',
+      tool_input: { file_path: '/home/u/.claude/projects/p/sess.jsonl' },
+      tool_response: 'x-anthropic-billing-header: cch=123ab'
+    },
+    { effectiveMode: 'auto' }
+  );
   assert.equal(
     jsonlRead.hookSpecificOutput?.updatedToolOutput,
     'x-anthropic-billing-header: cch=[REDACTED:BILLING_HASH]'
   );
 
-  const normalRead = runPostToolUseHook({
-    hook_event_name: 'PostToolUse',
-    tool_name: 'Read',
-    tool_input: { file_path: 'src/index.js' },
-    tool_response: 'const x = "cch=123ab";'
-  });
+  const normalRead = runPostToolUseHook(
+    {
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Read',
+      tool_input: { file_path: 'src/index.js' },
+      tool_response: 'const x = "cch=123ab";'
+    },
+    { effectiveMode: 'auto' }
+  );
   assert.equal(normalRead.stdout, '');
 });
