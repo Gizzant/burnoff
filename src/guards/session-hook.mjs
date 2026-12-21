@@ -233,9 +233,22 @@ function selectDailyBudgetTip(policy, controlState, sessionId, cwd, options, now
   return null;
 }
 
-function selectHabitStopTip({ priorSnap, sessionId, cwd, options }) {
+/**
+ * Resolves the context window used for the Stop long-session tip. Claude Code >= 2.1.345 reports the real
+ * window as `context_window.context_window_size` (and `model`) on Stop payloads; older clients omit both, so
+ * this falls back to the catalog ceiling of the last recorded model.
+ */
+function resolveStopContextCeiling(event, priorSnap) {
+  const reported = Number(event?.context_window?.context_window_size);
+  if (Number.isFinite(reported) && reported > 0) return reported;
+  const eventModel = typeof event?.model === 'string' ? event.model : event?.model?.id;
+  const model = priorSnap?.lastModel || (typeof eventModel === 'string' ? eventModel : '') || '';
+  return Number(resolveModelRateCard({ model })?.contextCeiling || 200_000);
+}
+
+function selectHabitStopTip({ event, priorSnap, sessionId, cwd, options }) {
   const promptTok = Math.max(0, Number(priorSnap?.lastPromptTokens || 0));
-  const ceiling = Number(resolveModelRateCard({ model: priorSnap?.lastModel || '' })?.contextCeiling || 200_000);
+  const ceiling = resolveStopContextCeiling(event, priorSnap);
   const steps =
     Math.max(0, Number(priorSnap?.nonMcpTurnCount || 0)) + Math.max(0, Number(priorSnap?.mcpCallsTotal || 0));
   if ((ceiling > 0 && promptTok >= Math.round(ceiling / 2)) || steps >= 100) {
@@ -308,7 +321,7 @@ function evaluateStopCoachTips(event, sessionId, cwd, options, baseRes) {
   const priorSnap = options.priorSnap || (shouldPersistState ? readBreakerStateSnapshot(sessionId, cwdOptions) : null);
   const candidate =
     selectDailyBudgetTip(policy, controlState, sessionId, cwd, options, nowMs) ||
-    selectHabitStopTip({ priorSnap, sessionId, cwd, options });
+    selectHabitStopTip({ event, priorSnap, sessionId, cwd, options });
   if (!candidate) return baseRes;
 
   const decision = resolveCoachTipDecision({

@@ -13,6 +13,7 @@ import { readBreakerStateSnapshot, updateBreakerStateAtomicSync } from './loop-b
 import { readWorkspaceControlState } from './snooze.mjs';
 import { evaluatePrefixIntegrity, resolveObservedTtlTier } from './prefix-guard.mjs';
 import { resolveEffortLevel } from '../config/effort.mjs';
+import { resolveModelRateCard } from '../config/pricing.mjs';
 import { noteSuppressed } from '../storage/diagnostics.mjs';
 
 const DEFAULT_CACHE_TTL_5M_MS = 5 * 60 * 1000;
@@ -35,6 +36,29 @@ function firstDefinedPromptString(...values) {
   return '';
 }
 
+/**
+ * Describes what a cold resume re-writes: the last recorded context size and, when the session model has a
+ * priced rate card, the estimated cost at that model's cache-write rate for the active TTL tier.
+ * Returns an empty string when no context size was recorded, so the warning keeps its plain wording.
+ */
+function describeColdResumeRebuild(event, prior, ttlTier) {
+  const contextTokens = Math.max(0, Math.round(Number(prior?.lastPromptTokens || 0)));
+  if (!(contextTokens > 0)) return '';
+  let costNote = '';
+  try {
+    const model = normalizeModelValue(event) || String(prior?.lastModel || '');
+    const card = model ? resolveModelRateCard({ model }) : null;
+    const writeRate = Number(ttlTier === '1h' ? card?.write1hPer1M : card?.write5mPer1M);
+    if (card && card.unmappedModel !== true && Number.isFinite(writeRate) && writeRate > 0) {
+      const usd = (contextTokens / 1_000_000) * writeRate;
+      costNote = ` (~$${usd.toFixed(2)} est. at the ${ttlTier} cache-write list rate)`;
+    }
+  } catch (err) {
+    noteSuppressed('guards:prompt_ttl_rebuild_cost', err);
+  }
+  return ` This turn will re-write about ${contextTokens.toLocaleString('en-US')} context tokens${costNote}.`;
+}
+
 function evaluatePromptTtlChecks(event, prior, policy, nowMs, addFinding) {
   const observedTtlTier = resolveObservedTtlTier(event, {
     transcriptPath: event.transcript_path || event.transcriptPath || ''
@@ -53,7 +77,7 @@ function evaluatePromptTtlChecks(event, prior, policy, nowMs, addFinding) {
     ttlWarningShownAtTurn = true;
     addFinding(
       'BO-TTL-01',
-      `[Burnoff BO-TTL-01 Cold-Cache Resume Warning] Idle gap (${Math.round(elapsedMs / 1000)}s) exceeded the ${ttlTier} prompt-cache TTL. Cached prefix tokens have expired and will rebuild on this turn; consider /compact or starting a clean task.`
+      `[Burnoff BO-TTL-01 Cold-Cache Resume Warning] Idle gap (${Math.round(elapsedMs / 1000)}s) exceeded the ${ttlTier} prompt-cache TTL. Cached prefix tokens have expired and will rebuild on this turn; consider /compact or starting a clean task.${describeColdResumeRebuild(event, prior, ttlTier)}`
     );
   }
   return { observedTtlTier, ttlTier, effectiveTtlMs, ttlWarningShownAtTurn };
