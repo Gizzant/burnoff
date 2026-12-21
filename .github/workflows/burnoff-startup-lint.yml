@@ -28,10 +28,21 @@ jobs:
         with:
           node-version: '22'
 
+      # Install the pinned published release into $RUNNER_TEMP outside the PR checkout so
+      # PR-head code/.npmrc is never executed and npm does not self-resolve to this repo's package.json.
+      - name: Install Burnoff CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          BURNOFF_CLI_DIR="$RUNNER_TEMP/burnoff-cli"
+          rm -rf "$BURNOFF_CLI_DIR"
+          mkdir -p "$BURNOFF_CLI_DIR"
+          (cd "$BURNOFF_CLI_DIR" && npm install --prefix "$BURNOFF_CLI_DIR" --no-save --no-audit --no-fund --ignore-scripts burnoff@2.5.0)
+          echo "BURNOFF_BIN=$BURNOFF_CLI_DIR/node_modules/.bin/burnoff" >> "$GITHUB_ENV"
+
       - name: Run Repo-Local Turn-0 Startup Audit
         shell: bash
-        # External consumers copying this workflow can use npx -y burnoff@2.5.0 directly.
         run: |
           set -euo pipefail
           trap '[ -f burnoff-startup-lint.txt ] && cat burnoff-startup-lint.txt >> "$GITHUB_STEP_SUMMARY" || true' EXIT
-          npx -y burnoff@2.5.0 audit --startup --ci --github-annotations --client auto | tee burnoff-startup-lint.txt
+          "$BURNOFF_BIN" audit --startup --ci --github-annotations --client auto | tee burnoff-startup-lint.txt

@@ -57,7 +57,7 @@ const PINNED_FILES = Object.freeze([
     relPath: '.github/workflows/burnoff-pr-gate.yml',
     check: (content, ver) => {
       const matches = [...content.matchAll(/burnoff@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g)];
-      return matches.length >= 2 && matches.every((m) => m[1] === ver);
+      return matches.length >= 1 && matches.every((m) => m[1] === ver);
     },
     bump: (content, ver) => content.replace(/burnoff@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g, `burnoff@${ver}`)
   },
