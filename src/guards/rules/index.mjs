@@ -9,6 +9,7 @@ import { HARD_SAFETY_RULES } from './hard-safety.mjs';
 import { LOOP_AND_EDIT_RULES } from './loop-and-edit.mjs';
 import { TELEMETRY_AND_HABITS_RULES } from './telemetry-and-habits.mjs';
 import det06BoundedRead from './det-06-bounded-read.mjs';
+import boRead02ImageHeader from './image-mime-guard.mjs';
 import { persistTelemetryState, prepareTelemetryState } from './telemetry-state.mjs';
 
 export const PRE_TOOL_STAGE_ORDER = Object.freeze([
@@ -30,6 +31,7 @@ export const PRE_TOOL_RULES = Object.freeze([
   ...HARD_SAFETY_RULES,
   ...LOOP_AND_EDIT_RULES,
   ...TELEMETRY_AND_HABITS_RULES,
+  boRead02ImageHeader,
   det06BoundedRead
 ]);
 

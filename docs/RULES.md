@@ -2,7 +2,7 @@
 
 > Auto-generated from `src/config/rule-registry.mjs` (`node scripts/generate-rules-doc.mjs`). Do not edit manually.
 
-Registered rules: **19**
+Registered rules: **20**
 
 | ID | Domain | Category | Severity | Action | Summary |
 | --- | --- | --- | --- | --- | --- |
@@ -22,6 +22,7 @@ Registered rules: **19**
 | BO-CLF-01 | pricing | long_context_cliff | warn | advisory | Approaching model long-context pricing cliff (90% threshold) |
 | BO-MOD-02 | model_effort | model_effort_switch | warn | advisory | Mid-session model, effort, or static prefix file switch invalidating KV cache |
 | BO-READ-01 | efficiency | redundant_reads | warn | advisory | Redundant repeated full-file reads detected in session audit |
+| BO-READ-02 | read_clamp | unsupported_image_header | high | deny | Antigravity read of an ICO/CUR/TGA-style image header that permanently breaks the conversation |
 | BO-RULE-01 | startup_audit | rules_bloat | warn | advisory | Always-on rules markdown token/count bloat warning |
 | BO-SEC-08 | security | git_unexcluded | warn | advisory | Local Burnoff/Claude config unexcluded from git or containing inline secret tokens |
 | BO-TTL-01 | prompt_cache | idle_ttl_expired | warn | advisory | Prompt idle time exceeded 5m/1h cache TTL before user turn |

@@ -21,7 +21,7 @@ If a plan isn't in `ROADMAP.md`, it isn't a plan.
 ## Scope Freeze & Rule Budget
 
 - **Feature freeze** completed for Milestone 1 (`v2.4.0`): keep new additions aligned with the wedge and avoid unnecessary surface bloat.
-- **Rule budget:** Hard cap of `<= 25` registered rules in `RULE_LIST` (currently 19, enforced in CI). After Milestone 1, any new rule must replace or delete an existing one.
+- **Rule budget:** Hard cap of `<= 25` registered rules in `RULE_LIST` (currently 20, enforced in CI). A new registered rule must pass the parking-lot gate; once the cap is reached, it must replace or delete an existing one. Startup-audit lints that only advise don't count toward the cap but must still pass the gate.
 - **Parking-lot gate:** *"Does this make the wedge better for a real user this month?"* If not, log it in `IDEAS.md` with a date.
 
 ## Milestone 1: "Stable 2.4" (Complete — v2.4.0)

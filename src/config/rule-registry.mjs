@@ -1,7 +1,7 @@
 /**
  * @file src/config/rule-registry.mjs
  * Centralized registry of all active `DET-*` runtime detectors and `BO-*` policy,
- * prompt-cache, and startup-audit rules in Burnoff (19 high-signal rules).
+ * prompt-cache, and startup-audit rules in Burnoff (20 high-signal rules).
  */
 
 function def(id, domain, category, defaultSeverity, defaultAction, summary) {
@@ -125,6 +125,14 @@ export const RULE_LIST = Object.freeze([
     'warn',
     'advisory',
     'Redundant repeated full-file reads detected in session audit'
+  ),
+  def(
+    'BO-READ-02',
+    'read_clamp',
+    'unsupported_image_header',
+    'high',
+    'deny',
+    'Antigravity read of an ICO/CUR/TGA-style image header that permanently breaks the conversation'
   ),
   def(
     'BO-RULE-01',
