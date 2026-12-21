@@ -69,6 +69,16 @@ jobs:
             fi
           fi
 
+      # Install the pinned published release into $RUNNER_TEMP outside the PR checkout so
+      # PR-head code/.npmrc is never executed and npm does not self-resolve to this repo's package.json.
+      - name: Install Burnoff CLI
+        run: |
+          BURNOFF_CLI_DIR="$RUNNER_TEMP/burnoff-cli"
+          rm -rf "$BURNOFF_CLI_DIR"
+          mkdir -p "$BURNOFF_CLI_DIR"
+          (cd "$BURNOFF_CLI_DIR" && npm install --prefix "$BURNOFF_CLI_DIR" --no-save --no-audit --no-fund --ignore-scripts burnoff@2.5.0)
+          echo "BURNOFF_BIN=$BURNOFF_CLI_DIR/node_modules/.bin/burnoff" >> "$GITHUB_ENV"
+
       # If .burnoff-ci/pr-summary.json (exported locally via `burnoff pr-cost --write-summary`)
       # is committed in the PR branch, `pr-cost` automatically hydrates and verifies it with zero secrets.
       # Provider billing files committed in the PR checkout are rejected; only $RUNNER_TEMP billing is accepted.
@@ -80,8 +90,8 @@ jobs:
           if [ -n "$SERVER_USAGE" ] && [ -s "$SERVER_USAGE" ]; then
             USAGE_FLAG="--provider-usage $SERVER_USAGE"
           fi
-          npx -y burnoff@2.5.0 pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --json --out .burnoff-ci/pr-cost.json
-          npx -y burnoff@2.5.0 pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --markdown --out .burnoff-ci/pr-cost.md
+          "$BURNOFF_BIN" pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --json --out .burnoff-ci/pr-cost.json
+          "$BURNOFF_BIN" pr-cost --base "origin/${{ github.base_ref }}" --expected-head-sha "${{ github.event.pull_request.head.sha }}" $USAGE_FLAG --markdown --out .burnoff-ci/pr-cost.md
 
       # Advisory PR spend report by default: self-reported summaries (.burnoff-ci/pr-summary.json)
       # inform reviewers but cannot enforce against edits/omissions. Supply --provider-usage
@@ -89,7 +99,7 @@ jobs:
       - name: Run Burnoff PR Spend Report (Advisory)
         id: gate
         run: |
-          npx -y burnoff@2.5.0 ci-gate --input .burnoff-ci/pr-cost.json --github-annotations --out .burnoff-ci/ci-gate.md
+          "$BURNOFF_BIN" ci-gate --input .burnoff-ci/pr-cost.json --github-annotations --out .burnoff-ci/ci-gate.md
           cat .burnoff-ci/pr-cost.md >> "$GITHUB_STEP_SUMMARY"
           cat .burnoff-ci/ci-gate.md >> "$GITHUB_STEP_SUMMARY"
           echo "summary_path=.burnoff-ci/pr-cost.md" >> "$GITHUB_OUTPUT"

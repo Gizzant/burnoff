@@ -158,8 +158,14 @@ test('GitHub workflow uses SHA-pinned actions and least-privilege permissions', 
   assert.match(yml, /\.burnoff-ci\//);
   const { version } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   const escapedVersion = version.replace(/\./g, '\\.');
-  assert.match(yml, new RegExp(`npx -y burnoff@${escapedVersion} pr-cost`));
-  assert.match(yml, new RegExp(`npx -y burnoff@${escapedVersion} ci-gate --input \\.burnoff-ci\\/pr-cost\\.json`));
+  assert.match(
+    yml,
+    new RegExp(
+      `cd "\\$BURNOFF_CLI_DIR" && npm install --prefix "\\$BURNOFF_CLI_DIR" --no-save --no-audit --no-fund --ignore-scripts burnoff@${escapedVersion}`
+    )
+  );
+  assert.match(yml, /"\$BURNOFF_BIN" pr-cost/);
+  assert.match(yml, /"\$BURNOFF_BIN" ci-gate --input \.burnoff-ci\/pr-cost\.json/);
 
   const usesMatches = [...yml.matchAll(/uses:\s*([^\s#]+)/g)].map((m) => m[1]);
   assert.ok(usesMatches.length >= 4, 'Expected SHA-pinned workflow actions');
@@ -253,10 +259,30 @@ test('Release script parity check and PR gate trusted-CLI execution stay enforce
   assert.equal(parity.ok, true, `Release parity failed: ${parity.errors.join('; ')}`);
 
   const prGateYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'burnoff-pr-gate.yml'), 'utf8');
-  assert.doesNotMatch(prGateYml, /if \[ -f bin\/burnoff\.mjs \]; then/);
-  assert.match(prGateYml, /npx -y burnoff@\d+\.\d+\.\d+ pr-cost/);
-  assert.match(prGateYml, /npx -y burnoff@\d+\.\d+\.\d+ ci-gate/);
+  const startupLintYml = fs.readFileSync(
+    path.join(REPO_ROOT, '.github', 'workflows', 'burnoff-startup-lint.yml'),
+    'utf8'
+  );
+  const outsideInstallRe =
+    /cd "\$BURNOFF_CLI_DIR" && npm install --prefix "\$BURNOFF_CLI_DIR" --no-save --no-audit --no-fund --ignore-scripts burnoff@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/;
+  for (const [name, yml] of [
+    ['burnoff-pr-gate.yml', prGateYml],
+    ['burnoff-startup-lint.yml', startupLintYml]
+  ]) {
+    assert.doesNotMatch(yml, /if \[ -f bin\/burnoff\.mjs \]/, `${name} must not run PR-head bin/burnoff.mjs`);
+    assert.doesNotMatch(yml, /npx -y burnoff@/, `${name} must not use npx -y burnoff@ inside repo checkout`);
+    assert.match(yml, /BURNOFF_CLI_DIR="\$RUNNER_TEMP\/burnoff-cli"/, `${name} must install into $RUNNER_TEMP`);
+    assert.match(yml, outsideInstallRe, `${name} must install pinned burnoff from outside the checkout`);
+    assert.match(
+      yml,
+      /echo "BURNOFF_BIN=\$BURNOFF_CLI_DIR\/node_modules\/\.bin\/burnoff" >> "\$GITHUB_ENV"/,
+      `${name} must export BURNOFF_BIN`
+    );
+  }
+  assert.match(prGateYml, /"\$BURNOFF_BIN" pr-cost/);
+  assert.match(prGateYml, /"\$BURNOFF_BIN" ci-gate/);
   assert.match(prGateYml, /git archive "\$BASE_REF" packages\/burnoff-usage-fetch/);
+  assert.match(startupLintYml, /"\$BURNOFF_BIN" audit --startup --ci/);
 
   const relSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'release.mjs'), 'utf8');
   assert.match(relSrc, /verifyReleaseQualityGates/);
