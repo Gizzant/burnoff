@@ -490,7 +490,7 @@
           "id": "carbon-standard-from-2026-12-01",
           "window": "post_introductory",
           "effectiveFrom": "2026-12-01T00:00:00Z",
-          "effectiveUntil": null,
+          "effectiveUntil": "2027-01-11T23:59:59Z",
           "ratesPer1M": {
             "input": 4,
             "output": 20,
@@ -503,6 +503,26 @@
             "output": 36,
             "write5m": 7.2,
             "write1h": 7.2,
+            "read": 0.2
+          }
+        },
+        {
+          "id": "carbon-cache-write-1.25x-from-2027-01-12",
+          "window": "cache_write_1_25x",
+          "effectiveFrom": "2027-01-12T00:00:00Z",
+          "effectiveUntil": null,
+          "ratesPer1M": {
+            "input": 4,
+            "output": 20,
+            "write5m": 5.0,
+            "write1h": 5.0,
+            "read": 0.2
+          },
+          "priorityRatesPer1M": {
+            "input": 7.2,
+            "output": 36,
+            "write5m": 9.0,
+            "write1h": 9.0,
             "read": 0.2
           }
         }
@@ -567,7 +587,7 @@
           "id": "argon-standard-from-2026-12-01",
           "window": "post_introductory",
           "effectiveFrom": "2026-12-01T00:00:00Z",
-          "effectiveUntil": null,
+          "effectiveUntil": "2027-01-11T23:59:59Z",
           "ratesPer1M": {
             "input": 4,
             "output": 20,
@@ -580,6 +600,26 @@
             "output": 36,
             "write5m": 7.2,
             "write1h": 7.2,
+            "read": 0.2
+          }
+        },
+        {
+          "id": "argon-cache-write-1.25x-from-2027-01-12",
+          "window": "cache_write_1_25x",
+          "effectiveFrom": "2027-01-12T00:00:00Z",
+          "effectiveUntil": null,
+          "ratesPer1M": {
+            "input": 4,
+            "output": 20,
+            "write5m": 5.0,
+            "write1h": 5.0,
+            "read": 0.2
+          },
+          "priorityRatesPer1M": {
+            "input": 7.2,
+            "output": 36,
+            "write5m": 9.0,
+            "write1h": 9.0,
             "read": 0.2
           }
         }
@@ -619,6 +659,48 @@
         "write1h": 5.4,
         "read": 0.15
       },
+      "rateSchedules": [
+        {
+          "id": "neon-standard-pre-2027-01-12",
+          "window": "standard",
+          "effectiveFrom": "1970-01-01T00:00:00Z",
+          "effectiveUntil": "2027-01-11T23:59:59Z",
+          "ratesPer1M": {
+            "input": 3,
+            "output": 15,
+            "write5m": 3,
+            "write1h": 3,
+            "read": 0.15
+          },
+          "priorityRatesPer1M": {
+            "input": 5.4,
+            "output": 27,
+            "write5m": 5.4,
+            "write1h": 5.4,
+            "read": 0.15
+          }
+        },
+        {
+          "id": "neon-cache-write-1.25x-from-2027-01-12",
+          "window": "cache_write_1_25x",
+          "effectiveFrom": "2027-01-12T00:00:00Z",
+          "effectiveUntil": null,
+          "ratesPer1M": {
+            "input": 3,
+            "output": 15,
+            "write5m": 3.75,
+            "write1h": 3.75,
+            "read": 0.15
+          },
+          "priorityRatesPer1M": {
+            "input": 5.4,
+            "output": 27,
+            "write5m": 6.75,
+            "write1h": 6.75,
+            "read": 0.15
+          }
+        }
+      ],
       "multipliers": {
         "write5m": 1,
         "write1h": 1,
@@ -660,6 +742,48 @@
         "write1h": 2.7,
         "read": 0.075
       },
+      "rateSchedules": [
+        {
+          "id": "hydrogen-standard-pre-2027-01-12",
+          "window": "standard",
+          "effectiveFrom": "1970-01-01T00:00:00Z",
+          "effectiveUntil": "2027-01-11T23:59:59Z",
+          "ratesPer1M": {
+            "input": 1.5,
+            "output": 7.5,
+            "write5m": 1.5,
+            "write1h": 1.5,
+            "read": 0.075
+          },
+          "priorityRatesPer1M": {
+            "input": 2.7,
+            "output": 13.5,
+            "write5m": 2.7,
+            "write1h": 2.7,
+            "read": 0.075
+          }
+        },
+        {
+          "id": "hydrogen-cache-write-1.25x-from-2027-01-12",
+          "window": "cache_write_1_25x",
+          "effectiveFrom": "2027-01-12T00:00:00Z",
+          "effectiveUntil": null,
+          "ratesPer1M": {
+            "input": 1.5,
+            "output": 7.5,
+            "write5m": 1.875,
+            "write1h": 1.875,
+            "read": 0.075
+          },
+          "priorityRatesPer1M": {
+            "input": 2.7,
+            "output": 13.5,
+            "write5m": 3.375,
+            "write1h": 3.375,
+            "read": 0.075
+          }
+        }
+      ],
       "multipliers": {
         "write5m": 1,
         "write1h": 1,
@@ -670,6 +794,35 @@
       "minCacheableTokens": 4096,
       "minCacheableSourceUrl": "https://ai.google.dev/gemini-api/docs/caching",
       "minCacheableCheckedOn": "2026-11-28",
+      "pricingCliff": null
+    },
+    "gemini-helium": {
+      "id": "gemini-helium",
+      "label": "Gemini Helium",
+      "shortLabel": "Helium",
+      "family": "helium",
+      "generation": "4",
+      "aliases": ["gemini-4-helium"],
+      "contextCeiling": 1048576,
+      "operationalSoftCeiling": 200000,
+      "ratesPer1M": {
+        "input": 1.5,
+        "output": 7.5,
+        "write5m": 1.5,
+        "write1h": 1.5,
+        "read": 0.075
+      },
+      "multipliers": {
+        "write5m": 1,
+        "write1h": 1,
+        "read": 0.05
+      },
+      "source": "src/config/catalog.json",
+      "sourceUrl": "https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-helium/",
+      "dateRead": "2026-12-21",
+      "minCacheableTokens": 4096,
+      "minCacheableSourceUrl": "https://docs.cloud.google.com/gemini/platform/models/gemini/helium",
+      "minCacheableCheckedOn": "2026-12-21",
       "pricingCliff": null
     },
     "gemini-3-8-flash": {

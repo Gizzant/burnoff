@@ -338,16 +338,17 @@ test('#16 catalog.json documents per-model Gemini minCacheableTokens (2.5 = 2048
   const preRerouteMs = Date.parse('2026-11-15T00:00:00Z');
   const catalog = JSON.parse(fs.readFileSync(path.resolve('src/config/catalog.json'), 'utf8'));
   const geminiEntries = Object.entries(catalog.models).filter(([k]) => /^gemini-/i.test(k));
-  assert.equal(geminiEntries.length, 10);
+  assert.equal(geminiEntries.length, 11);
   // Per https://ai.google.dev/gemini-api/docs/caching: Gemini 2.5 Flash/Pro = 2,048; Gemini 3.x / 4 = 4,096.
+  // Gemini Helium's 4,096 floor is documented on its Google Cloud model page instead.
   const expectedFloor = (id) => (/^gemini-2-5-/i.test(id) ? 2048 : 4096);
+  const expectedSourceUrl = (id) =>
+    id === 'gemini-helium'
+      ? 'https://docs.cloud.google.com/gemini/platform/models/gemini/helium'
+      : 'https://ai.google.dev/gemini-api/docs/caching';
   for (const [id, entry] of geminiEntries) {
     assert.equal(entry.minCacheableTokens, expectedFloor(id), `${id} catalog minCacheableTokens`);
-    assert.equal(
-      entry.minCacheableSourceUrl,
-      'https://ai.google.dev/gemini-api/docs/caching',
-      `${id} minCacheableSourceUrl`
-    );
+    assert.equal(entry.minCacheableSourceUrl, expectedSourceUrl(id), `${id} minCacheableSourceUrl`);
     assert.equal(
       resolveModelRateCard({ model: id, timestampMs: preRerouteMs }).minCacheableTokens,
       expectedFloor(id),

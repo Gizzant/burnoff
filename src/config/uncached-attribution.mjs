@@ -67,9 +67,11 @@ function hasAnyField(obj, keys) {
 
 function detectGemini4Family(modelIdOrLabel = '') {
   const s = String(modelIdOrLabel || '').toLowerCase();
-  const isGemini4 = /gemini[-\s]?4\b|gemini-4-|gemini-pro-orchestrator-|orchestrator \(/.test(s);
+  // Gemini Helium (`gemini-helium`, 2026-12-18) drops the "4" but shares the Gemini 4 implicit-caching stack
+  // (4,096-token minimum prefix), so it joins the same provider-quirk attribution. Assumed, not measured.
+  const isGemini4 = /gemini[-\s]?4\b|gemini-4-|gemini[-\s]helium|gemini-pro-orchestrator-|orchestrator \(/.test(s);
   if (!isGemini4) return null;
-  for (const f of ['Neon', 'Carbon', 'Hydrogen', 'Argon']) {
+  for (const f of ['Neon', 'Carbon', 'Hydrogen', 'Helium', 'Argon']) {
     if (s.includes(f.toLowerCase())) return f;
   }
   return null;

@@ -303,6 +303,7 @@ const FAMILY_SUBSTRING_RULES = Object.freeze([
   ['carbon', 'gemini-4-carbon'],
   ['argon', 'gemini-4-argon'],
   ['hydrogen', 'gemini-4-hydrogen'],
+  ['helium', 'gemini-helium'],
   ['3-8-flash', 'gemini-3.8-flash'],
   ['3.8-flash', 'gemini-3.8-flash'],
   ['3-1-pro', 'gemini-3.1-pro'],
