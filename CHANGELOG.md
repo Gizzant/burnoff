@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Turn-0 Footprint: `@import` Files & Auto-Memory Index (`src/cli/startup-audit/context-footprint.mjs`, `src/guards/rules-hygiene.mjs`, `claude-checks.mjs`):** The rules-bloat check (`BO-RULE-01`) now follows `@path` imports in `CLAUDE.md` / rules files (up to four hops, skipping code spans and fences; repo-local only under `--ci`) and counts the imported files, which load in full with the file that imports them. It also reports the part of the project's auto-memory `MEMORY.md` that loads at session start (first 200 lines or 25 KB).
+- **API-Key Billing Precedence Lint (`BO-CFG-29`, `src/cli/startup-audit/api-key-precedence.mjs`):** Warns when `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` is set alongside a saved Claude login, because `claude -p`, Agent SDK and scheduled runs always use the key and bill at API rates. Existence check only (never reads credentials or echoes the key); `info` on macOS; skipped for cloud providers, custom gateways, CI and `--ci`.
+- **Antigravity Unsupported Image Header Guard (`BO-READ-02`, `src/guards/rules/image-mime-guard.mjs`):** In `auto` mode, denies Antigravity `read_file` / `view_file` on files whose first bytes are `00 00 01 00` or `00 00 02 00` (ICO/CUR, also uncompressed TGA). Antigravity attaches these as `image/x-icon`, the API rejects them with HTTP 400, and the attachment then breaks every later turn in the conversation. Everything else fails open; `coach` mode only logs the fire (`19 -> 20` registered rules).
+- **Gemini Helium Rate Card (`src/config/catalog.json`, `src/config/pricing/resolve-model.mjs`, `src/config/uncached-attribution.mjs`):** `gemini-helium` (and `gemini-helium-<effort>`, `gemini-4-helium`) resolves to `$1.50` input / `$7.50` output / `$0.075` cached read per 1M and joins Gemini 4 provider-eviction attribution. Quota weight stays at the neutral `1.0` baseline (none published).
+- **Gemini 4 Cache-Write Schedule (`src/config/catalog.json`):** Carbon, Argon, Neon and Hydrogen cache writes cost `1.25x` the tier's input rate from `2027-01-12`.
+
+### Changed
+- **`BO-TTL-01` Cold-Cache Resume Warning (`src/guards/prompt-guard.mjs`):** Adds the context size that will be re-written and, for priced models, the estimated cost at the `5m` / `1h` cache-write list rate.
+- **Stop Long-Session Tip (`src/guards/session-hook.mjs`):** Uses `context_window.context_window_size` (and `model`) from Claude Code `>= 2.1.345` Stop payloads instead of the catalog ceiling when present.
+
+### Fixed
+- **`BO-CFG-27` on Claude Code `>= 2.1.347` (`src/cli/startup-audit/hook-audit.mjs`):** No longer warns about `~/.claude/CLAUDE.md` leaking into a custom `CLAUDE_CONFIG_DIR` profile, since `2.1.347` stops loading it; emits an `info` note about `@~/.claude/CLAUDE.md` instead (silent when the profile already imports it). Unknown versions keep the warning.
+- **`BO-CFG-09` Enterprise-Only Antigravity Models (`src/cli/startup-audit/telemetry-scan.mjs`):** `gemini-4-argon` and `gemini-3.8-flash` now warn as "removed from Free/Pro/Ultra, still listed for Enterprise" instead of failing as an error-level sunset.
+
 ## [2.5.0] - 2026-12-04
 
 ### Added
