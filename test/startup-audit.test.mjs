@@ -297,7 +297,7 @@ test('Phase 4: audit --startup --ci isolates repo-local lints, emits GH annotati
     assert.equal(claudeActiveOut.read().includes('::error file=.claude/settings.json,title=BO-CFG-09::'), false);
 
     // Error-level retired model in Antigravity config on/after 2026-11-30 fails even without --strict and emits ::error
-    writeJson(path.join(ws, '.agents', 'mcp_config.json'), { model: 'gemini-4-argon', mcpServers: {} });
+    writeJson(path.join(ws, '.agents', 'mcp_config.json'), { model: 'claude-opus-4-6', mcpServers: {} });
     const postNov30Report = runStartupAudit({
       cwd: ws,
       homeDir: home,

@@ -211,7 +211,8 @@ export function runClaudeStartupAudit({
     nowMs,
     maxTelemetryFiles,
     maxTelemetryBytes,
-    isRepoOnly
+    isRepoOnly,
+    env
   });
   const { paths, telemetry, detectedClaudeVersion, claudeJson, userSettings, projectSettings, projectLocalSettings } =
     inputs;
@@ -235,7 +236,7 @@ export function runClaudeStartupAudit({
     schemaTokensByServer: telemetry.schemaTokensByServer,
     introspectedByServer: introspectedMcp?.byServer || {}
   });
-  const rulesBucket = auditRulesFiles(inputs.scopedRulesFiles);
+  const rulesBucket = auditRulesFiles(inputs.scopedRulesFiles, inputs.rulesContextExtras);
   const customAgents = scanClaudeCustomAgentSpecs({ homeDir: paths.homeDir, cwd: paths.cwd, repoOnly: isRepoOnly });
   const secondary = evaluateSecondaryClaudeLintModules({
     ...inputs,

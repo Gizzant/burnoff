@@ -297,7 +297,38 @@ export function parseClaudeRuleCondition(markdown = '') {
   return false;
 }
 
-export function auditRulesFiles(filePaths = []) {
+/**
+ * Describes Turn-0 context that loads with the rules files but is not a rules file itself: files pulled in
+ * by `@path` imports and the auto-memory index. Returns an empty string when there is none.
+ */
+function describeLoadedExtras(importedFiles, importedTokensEst, autoMemory) {
+  const parts = [];
+  if (importedFiles.length > 0) {
+    const largest = importedFiles.reduce((a, b) => (b.tokensEst > a.tokensEst ? b : a));
+    parts.push(
+      `~${importedTokensEst.toLocaleString('en-US')} est. tokens come from ${importedFiles.length} @import file(s) ` +
+        `(largest: ${largest.path}, ~${largest.tokensEst.toLocaleString('en-US')}), which load in full with the file that imports them; ` +
+        'move reference material into on-demand skills or path-scoped rules'
+    );
+  }
+  if (autoMemory && autoMemory.tokensEst > 0) {
+    parts.push(
+      `the auto-memory index adds ~${autoMemory.tokensEst.toLocaleString('en-US')} est. tokens on top (${autoMemory.path})`
+    );
+  }
+  return parts.length > 0 ? ` Of that, ${parts.join('; ')}.` : '';
+}
+
+/**
+ * Audits always-on rules files. `extras.imports` (from `collectClaudeMdImports`) is added to the token total
+ * because imported files load together with their CLAUDE.md; `extras.autoMemory` is reported alongside.
+ * @param {string[]} [filePaths]
+ * @param {{ imports?: { files: any[], totalTokensEst: number } | null, autoMemory?: any }} [extras]
+ */
+export function auditRulesFiles(filePaths = [], extras = {}) {
+  const importedFiles = Array.isArray(extras?.imports?.files) ? extras.imports.files : [];
+  const importedTokensEst = importedFiles.reduce((sum, f) => sum + Number(f.tokensEst || 0), 0);
+  const autoMemory = extras?.autoMemory || null;
   const seen = new Set();
   const files = [];
   const contradictions = [];
@@ -341,6 +372,9 @@ export function auditRulesFiles(filePaths = []) {
     }
   }
 
+  totalTokensEst += importedTokensEst;
+  const extrasNote = describeLoadedExtras(importedFiles, importedTokensEst, autoMemory);
+
   let status = 'pass';
   const advisories = [];
   if (totalRuleCount >= RULES_THRESHOLDS.ifScaleCliffRuleCount) {
@@ -357,12 +391,12 @@ export function auditRulesFiles(filePaths = []) {
   if (totalTokensEst >= RULES_THRESHOLDS.tokenWarning) {
     status = 'warn';
     advisories.push(
-      `Static Turn-0 prefix bloat (${totalTokensEst} >= ${RULES_THRESHOLDS.tokenWarning} est. tokens across active rules files).`
+      `Static Turn-0 prefix bloat (${totalTokensEst} >= ${RULES_THRESHOLDS.tokenWarning} est. tokens across active rules files).${extrasNote}`
     );
   } else if (totalTokensEst >= RULES_THRESHOLDS.cautionTokenWarning) {
     if (status === 'pass') status = 'caution';
     advisories.push(
-      `Static rules approaching saturation (${totalTokensEst} >= ${RULES_THRESHOLDS.cautionTokenWarning} est. tokens); keep hard safety invariants in CLAUDE.md/hooks and split verbose domain guidelines into modular, demand-loaded SKILL.md files.`
+      `Static rules approaching saturation (${totalTokensEst} >= ${RULES_THRESHOLDS.cautionTokenWarning} est. tokens); keep hard safety invariants in CLAUDE.md/hooks and split verbose domain guidelines into modular, demand-loaded SKILL.md files.${extrasNote}`
     );
   }
   if (contradictions.length > 0) {
@@ -372,7 +406,18 @@ export function auditRulesFiles(filePaths = []) {
     );
   }
 
-  return { files, totalTokensEst, totalRuleCount, conditionalCount, contradictions, status, advisories };
+  return {
+    files,
+    totalTokensEst,
+    totalRuleCount,
+    conditionalCount,
+    contradictions,
+    status,
+    advisories,
+    importedFiles,
+    importedTokensEst,
+    autoMemory
+  };
 }
 
 const VOLATILE_NEGATION_RE =

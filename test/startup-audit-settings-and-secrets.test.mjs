@@ -195,7 +195,9 @@ test('burnoff BO-MCP-05, BO-SEC-08 & BO-CFG-09: 64-char MCP tool guard, redacted
     const gwOss = gatewayRes.lints.find((l) => l.ruleId === 'BO-CFG-09' && l.message.includes('gpt-oss-120b'));
     assert.ok(gwOss && gwOss.severity === 'info');
 
-    // Antigravity: all 5 models emit warn on 2026-11-27 and error on 2026-11-30T00:00:00Z
+    // Antigravity: all 5 models emit warn on 2026-11-27; on 2026-11-30T00:00:00Z the three fully removed
+    // models become errors while the Enterprise-only ones (Argon, 3.8 Flash) stay warn.
+    const enterpriseOnlyTokens = new Set(['gemini-3.8-flash-high', 'gemini-4-argon']);
     writeJson(path.join(ws, '.agents', 'settings.json'), {
       model: 'claude-opus-4-6',
       defaultModel: 'claude-sonnet-4-6',
@@ -220,7 +222,7 @@ test('burnoff BO-MCP-05, BO-SEC-08 & BO-CFG-09: 64-char MCP tool guard, redacted
       assert.equal(m.severity, 'warn');
       assert.equal(m.harness, 'antigravity');
       assert.equal(m.sourceUrl, 'https://antigravity.google/docs/models');
-      assert.equal(m.checkedOn, '2026-11-27');
+      assert.equal(m.checkedOn, enterpriseOnlyTokens.has(modelToken) ? '2026-12-21' : '2026-11-27');
     }
 
     const agPost = runAntigravityStartupAudit({
@@ -238,7 +240,8 @@ test('burnoff BO-MCP-05, BO-SEC-08 & BO-CFG-09: 64-char MCP tool guard, redacted
       'gpt-oss-120b'
     ]) {
       const m = agPostCfg09.find((l) => l.message.includes(modelToken));
-      assert.ok(m && m.severity === 'error', `Expected Antigravity error lint on 2026-11-30 for ${modelToken}`);
+      const expected = enterpriseOnlyTokens.has(modelToken) ? 'warn' : 'error';
+      assert.ok(m && m.severity === expected, `Expected Antigravity ${expected} lint on 2026-11-30 for ${modelToken}`);
     }
 
     const jsonText = JSON.stringify(gatewayRes);

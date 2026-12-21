@@ -517,20 +517,23 @@ export const RETIRED_MODELS_SPEC = Object.freeze({
   'gemini-3.8-flash': Object.freeze({
     replacement: 'gemini-4-hydrogen',
     antigravity: Object.freeze({
-      status: 'leaving_soon',
+      // Removed from Free/Pro/Ultra on 2026-11-30; the models page still lists it for Enterprise.
+      status: 'enterprise_only',
       sunsetUtc: '2026-11-30T00:00:00Z',
       sourceUrl: 'https://antigravity.google/docs/models',
-      checkedOn: '2026-11-27'
+      checkedOn: '2026-12-21'
     }),
     anthropicApi: null
   }),
   'gemini-4-argon': Object.freeze({
     replacement: 'gemini-4-hydrogen',
     antigravity: Object.freeze({
-      status: 'leaving_soon',
+      // Removed from Free/Pro/Ultra on 2026-11-30; the models page still lists it for Enterprise.
+      status: 'enterprise_only',
       sunsetUtc: '2026-11-30T00:00:00Z',
       sourceUrl: 'https://antigravity.google/docs/models',
-      checkedOn: '2026-11-27'
+      checkedOn: '2026-12-21',
+      note: 'Gemini API requests to gemini-4-argon route to gemini-4-carbon at Carbon rates from 2026-12-15.'
     }),
     anthropicApi: null
   }),
@@ -631,8 +634,15 @@ function recordAntigravityRetiredModel(rawModel, normalized, spec, source, nowMs
   if (!pSpec) return;
   const sunsetMs = Date.parse(pSpec.sunsetUtc);
   const retired = Number.isFinite(sunsetMs) && nowMs >= sunsetMs;
-  const severity = retired ? 'error' : 'warn';
+  const enterpriseOnly = pSpec.status === 'enterprise_only';
+  const severity = retired && !enterpriseOnly ? 'error' : 'warn';
   const sunsetDate = pSpec.sunsetUtc.slice(0, 10);
+  const message = enterpriseOnly
+    ? `Enterprise-Only Model (Antigravity): ${rawModel} was removed from Free/Pro/Ultra plans on ${sunsetDate} and is still listed for Enterprise only (checked ${pSpec.checkedOn}); replace it with ${spec.replacement} unless you are on Enterprise (found in ${source}).`
+    : `Deprecated / Retired Model (Antigravity): Replace ${rawModel} (Antigravity sunset ${sunsetDate}) with ${spec.replacement} (found in ${source}).`;
+  const remediation = enterpriseOnly
+    ? `Migrate ${rawModel} to ${spec.replacement} on non-Enterprise plans (${pSpec.sourceUrl}).${pSpec.note ? ` ${pSpec.note}` : ''}`
+    : `Migrate ${rawModel} to ${spec.replacement} before ${sunsetDate} (${pSpec.sourceUrl}).`;
   findings.push({
     kind: 'retired_model',
     harness: 'antigravity',
@@ -652,8 +662,8 @@ function recordAntigravityRetiredModel(rawModel, normalized, spec, source, nowMs
     file: source,
     sourceUrl: pSpec.sourceUrl,
     checkedOn: pSpec.checkedOn,
-    message: `Deprecated / Retired Model (Antigravity): Replace ${rawModel} (Antigravity sunset ${sunsetDate}) with ${spec.replacement} (found in ${source}).`,
-    remediation: `Migrate ${rawModel} to ${spec.replacement} before ${sunsetDate} (${pSpec.sourceUrl}).`
+    message,
+    remediation
   });
 }
 

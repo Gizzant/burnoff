@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { noteSuppressed } from '../../storage/diagnostics.mjs';
+import { compareSemver } from '../../config/semver.mjs';
 import { parseJsoncReadOnly } from './jsonc.mjs';
 
 const BURNOFF_HOOK_CMD_RE =
@@ -191,7 +192,7 @@ export function auditConfiguredHooks({ settingsLayers = [], cwd = '', homeDir = 
   };
 }
 
-function isTruthyFlag(val) {
+export function isTruthyFlag(val) {
   return /^(?:1|true|yes)$/i.test(String(val ?? '').trim());
 }
 
@@ -216,7 +217,7 @@ function collectLayerPromptCacheEnv(layer, effectiveEnv, ttlState) {
   }
 }
 
-function collectEffectivePromptCacheEnv(settingsLayers, env) {
+export function collectEffectivePromptCacheEnv(settingsLayers, env) {
   const effectiveEnv = new Map();
   const ttlState = { promptCacheTtl: null, subagentPromptCacheTtl: null, ttlSource: '~/.claude/settings.json' };
   for (const layer of settingsLayers) {
@@ -439,13 +440,30 @@ export function auditPromptCachingEnvAndTtl({
  * `<ancestor>/.claude/CLAUDE.md`, so a project under the home directory picks up `~/.claude/CLAUDE.md`
  * as an ancestor project file (anthropics/claude-code#80580, acknowledged and kept open). Flags that leak
  * unless the file is listed in `claudeMdExcludes`. Read-only; never modifies settings.
+ *
+ * Claude Code >= 2.1.347 (breaking change) stops loading `~/.claude` instructions when `CLAUDE_CONFIG_DIR`
+ * is set, so on a detected version at or above that the leak warning is replaced by an info note that the
+ * file no longer loads (silent when the profile `CLAUDE.md` already imports it). Unknown versions keep the warning.
  */
+export const CLAUDE_CONFIG_DIR_ISOLATION_MIN_VERSION = '2.1.347';
+
+function profileClaudeMdImportsHomeRules(resolvedConfigDir) {
+  try {
+    const text = fs.readFileSync(path.join(resolvedConfigDir, 'CLAUDE.md'), 'utf8');
+    return /^\s*@~[\\/]\.claude[\\/]CLAUDE\.md\s*$/m.test(text);
+  } catch (err) {
+    noteSuppressed('cli:config_dir_profile_claude_md_read', err);
+    return false;
+  }
+}
+
 export function auditClaudeConfigDirAncestorLeak({
   settingsLayers = [],
   env = process.env,
   cwd = '',
   homeDir = '',
-  repoOnly = false
+  repoOnly = false,
+  claudeCodeVersion = null
 } = {}) {
   const result = { status: 'pass', configDir: null, leakedFile: null, estTokens: 0, lints: [] };
   if (repoOnly || !homeDir || !cwd) return result;
@@ -485,6 +503,28 @@ export function auditClaudeConfigDirAncestorLeak({
 
   const leaked = path.join(defaultDir, 'CLAUDE.md');
   if (!fs.existsSync(leaked)) return result;
+  const isolated =
+    Boolean(claudeCodeVersion) &&
+    Number(compareSemver(String(claudeCodeVersion), CLAUDE_CONFIG_DIR_ISOLATION_MIN_VERSION) ?? -1) >= 0;
+  if (isolated) {
+    if (profileClaudeMdImportsHomeRules(resolvedConfigDir)) return result;
+    const homeRulesLabel = leaked.replace(/\\/g, '/');
+    result.status = 'info';
+    result.configDir = resolvedConfigDir.replace(/\\/g, '/');
+    result.lints.push({
+      ruleId: 'BO-CFG-27',
+      severity: 'info',
+      harness: 'claude-code',
+      file: configSource,
+      message:
+        `CLAUDE_CONFIG_DIR Isolation (BO-CFG-27): CLAUDE_CONFIG_DIR=${result.configDir} is set and Claude Code v${claudeCodeVersion} ` +
+        `(>= ${CLAUDE_CONFIG_DIR_ISOLATION_MIN_VERSION}) is in use, so ${homeRulesLabel} and ~/.claude/rules no longer load in this profile.`,
+      remediation:
+        `Nothing to do if that is intended. To keep those instructions, add "@~/.claude/CLAUDE.md" to ${result.configDir}/CLAUDE.md ` +
+        `and link ${result.configDir}/rules to ~/.claude/rules.`
+    });
+    return result;
+  }
   const configDirSettingsRes = parseJsoncReadOnly(path.join(resolvedConfigDir, 'settings.json'));
   const configDirSettings = configDirSettingsRes.parseOk ? configDirSettingsRes.parsed : null;
   if (configDirSettings && Array.isArray(configDirSettings.claudeMdExcludes)) {

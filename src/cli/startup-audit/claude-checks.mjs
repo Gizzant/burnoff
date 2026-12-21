@@ -6,6 +6,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { compareSemver } from '../../config/semver.mjs';
+import { collectClaudeMdImports, resolveAutoMemoryIndex } from './context-footprint.mjs';
+import { auditApiKeyBillingPrecedence } from './api-key-precedence.mjs';
 import { resolveClaudeConfigPaths } from '../../config/paths.mjs';
 import {
   buildClaudeCliCommand,
@@ -53,7 +55,8 @@ export function loadClaudeStartupInputs({
   nowMs,
   maxTelemetryFiles,
   maxTelemetryBytes,
-  isRepoOnly
+  isRepoOnly,
+  env = {}
 }) {
   const paths = resolveClaudeConfigPaths({ homeDir, cwd, platform: hostPlatform });
   const telemetry = isRepoOnly
@@ -97,6 +100,17 @@ export function loadClaudeStartupInputs({
         ...listMarkdownFilesInDir(paths.userRulesDir)
       ];
   const scopedRulesFiles = isRepoOnly ? filterFilesWithinCwd(rawRuleCandidates, paths.cwd) : rawRuleCandidates;
+  // Turn-0 context that loads with the rules files: `@path` imports and the auto-memory index.
+  const rulesContextExtras = {
+    imports: collectClaudeMdImports(scopedRulesFiles, { homeDir: paths.homeDir, cwd: paths.cwd, repoOnly: isRepoOnly }),
+    autoMemory: resolveAutoMemoryIndex({
+      homeDir: paths.homeDir,
+      cwd: paths.cwd,
+      settingsLayers,
+      env,
+      repoOnly: isRepoOnly
+    })
+  };
 
   const strictJsonSyntax = collectStrictJsonLints(
     isRepoOnly
@@ -123,6 +137,7 @@ export function loadClaudeStartupInputs({
     settingsLayers,
     layers,
     scopedRulesFiles,
+    rulesContextExtras,
     strictJsonSyntax
   };
 }
@@ -475,6 +490,7 @@ export function collectClaudeStartupLints(ctx) {
     ...hookInjectionAudit.lints,
     ...promptCachingEnv.lints,
     ...configDirLeak.lints,
+    ...(ctx.apiKeyPrecedence?.lints || []),
     ...codeIntelPlugins.lints,
     ...modelSwitchConfig.lints,
     ...(ctx.safetyPosture?.lints || [])
@@ -609,7 +625,8 @@ function evaluateClaudeHooksAndModelChecks({
   env,
   isRepoOnly,
   hostPlatform,
-  mcpStartupTax
+  mcpStartupTax,
+  detectedClaudeVersion = null
 }) {
   const volatilePrefix = auditVolatilePromptPrefix({
     ruleFilePaths: scopedRulesFiles,
@@ -628,6 +645,14 @@ function evaluateClaudeHooksAndModelChecks({
     env,
     cwd: paths.cwd,
     homeDir: paths.homeDir,
+    repoOnly: isRepoOnly,
+    claudeCodeVersion: detectedClaudeVersion
+  });
+  const apiKeyPrecedence = auditApiKeyBillingPrecedence({
+    settingsLayers,
+    env,
+    homeDir: paths.homeDir,
+    platform: hostPlatform,
     repoOnly: isRepoOnly
   });
   const codeIntelPlugins = auditCodeIntelPluginBinaries({
@@ -665,6 +690,7 @@ function evaluateClaudeHooksAndModelChecks({
     hookInjectionAudit,
     promptCachingEnv,
     configDirLeak,
+    apiKeyPrecedence,
     codeIntelPlugins,
     modelSwitchConfig,
     mcpProxyAndMetaTool,

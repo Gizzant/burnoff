@@ -10,8 +10,9 @@
 - **Google Antigravity:** `.agents/hooks.json`, `.agents/settings.json`, `.mcp.json`, `GEMINI.md`, `.agents/rules/*.md`, `.agents/skills/*/SKILL.md`, `~/.gemini/config/*`.
 
 Checks include:
-- **Context bloat (`BO-CFG-11`, `BO-CFG-16`, `BO-CFG-18`, `BO-CFG-25`, `BO-MCP-07..10`):** Oversized always-on rules files, eager MCP server schemas, bloated `SKILL.md` frontmatter, missing `omitClaudeMd: true` / `excludeDefaultComponents: true` on narrow subagents.
+- **Context bloat (`BO-CFG-11`, `BO-CFG-16`, `BO-CFG-18`, `BO-CFG-25`, `BO-MCP-07..10`):** Oversized always-on rules files (including files pulled in by `@path` imports, plus the auto-memory `MEMORY.md` index), eager MCP server schemas, bloated `SKILL.md` frontmatter, missing `omitClaudeMd: true` / `excludeDefaultComponents: true` on narrow subagents.
 - **Cache-busting & silent failures (`BO-CFG-01..04`, `BO-CFG-09..10`, `BO-CFG-17`, `BO-CFG-20..23`, `BO-MCP-05..06`):** Non-strict JSONC trailing commas/comments, retired model pins, volatile `SessionStart` / `listChanged` prefixes, custom gateway header stripping, >64-char MCP tool names.
+- **Billing precedence (`BO-CFG-29`):** Warns when `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` is set alongside a saved Claude login, because `claude -p`, Agent SDK and scheduled runs always use the key and bill at API rates (existence check only; never reads credentials; `info` on macOS, where the login is in the Keychain; skipped for cloud providers, custom gateways, CI and `--ci`).
 - **Sandbox posture (`BO-CFG-28`, non-blocking `info`):** Reports native Windows Claude Code unsandboxed state, sandbox off on macOS/Linux/Antigravity, and missing `.env` / credential `permissions.deny` rules.
 
 ## 2. Thresholds & Defaults
