@@ -90,12 +90,13 @@ test('doctor --gc prunes expired FTS5 rows, reaps stale cache files, and rotates
     fs.mkdirSync(homeCacheDir, { recursive: true });
     fs.mkdirSync(wsDir, { recursive: true });
 
+    // Date the stale file from the same fixed clock doctor --gc receives, so the test does not expire with the calendar.
+    const nowMs = Date.parse('2026-11-26T18:00:00Z');
     const staleCacheFile = path.join(homeCacheDir, 'stale.idx.json');
     fs.writeFileSync(staleCacheFile, '{"stale":true}', 'utf8');
-    const oldDate = new Date(Date.now() - 25 * 86_400_000);
+    const oldDate = new Date(nowMs - 25 * 86_400_000);
     fs.utimesSync(staleCacheFile, oldDate, oldDate);
 
-    const nowMs = Date.parse('2026-11-26T18:00:00Z');
     const oldIso = new Date(nowMs - 45 * 86_400_000).toISOString();
     const ftsDbPath = path.join(homeCacheDir, 'tool_logs_fts5.db');
     if (getDatabaseSyncClass()) {
