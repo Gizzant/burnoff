@@ -280,7 +280,7 @@ test('Antigravity PostToolUse drives DET-04 breaker via error field, writes stat
         },
         options: { homeDir: tmpHome, effectiveMode: 'auto' }
       },
-      { ipcPath }
+      { ipcPath, connectTimeoutMs: 250 }
     );
     assert.equal(tripped?.fullVerdict, true);
     assert.equal(tripped?.exitCode, 0);
@@ -297,7 +297,7 @@ test('Antigravity PostToolUse drives DET-04 breaker via error field, writes stat
         },
         options: { homeDir: tmpHome, mode: 'strict', effectiveMode: 'auto' }
       },
-      { ipcPath }
+      { ipcPath, connectTimeoutMs: 250 }
     );
     assert.equal(trippedStrict?.fullVerdict, true);
     assert.equal(trippedStrict?.exitCode, 0);

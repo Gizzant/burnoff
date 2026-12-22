@@ -556,7 +556,7 @@ test('BUG-14: daemon RPC derives its pipe from event.workspacePaths[0] rather th
           toolCall: { name: 'run_command', args: { CommandLine: 'git push --force origin main' } }
         }
       },
-      { homeDir }
+      { homeDir, connectTimeoutMs: 250 }
     );
     assert.ok(res, 'warm daemon must be reachable via workspacePaths[0]');
     assert.equal(res.fullVerdict, true);
