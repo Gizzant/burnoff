@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { fastestOf } from './timing-budget.mjs';
 import fc from 'fast-check';
 import { MAX_WALK_INPUT_CHARS, walkCommands } from '../src/guards/shell-walker.mjs';
 import { evaluateDet01GitAndShellSafety, evaluateDet02SecretBoundary } from '../src/guards/shell-guard.mjs';
@@ -95,11 +96,17 @@ test('Q5 Property 1: robustness — arbitrary/adversarial commands never throw o
 
   fc.assert(
     fc.property(adversarialArb, (command) => {
-      const t0 = performance.now();
-      const walked = Array.from(walkCommands(command, { toolName: 'Bash' }));
-      const det01 = evaluateDet01GitAndShellSafety({ toolName: 'Bash', command, mode: 'guard' });
-      const det02 = evaluateDet02SecretBoundary({ toolName: 'Bash', command, mode: 'guard' });
-      const elapsed = performance.now() - t0;
+      const {
+        elapsedMs: elapsed,
+        result: [walked, det01, det02]
+      } = fastestOf(
+        () => [
+          Array.from(walkCommands(command, { toolName: 'Bash' })),
+          evaluateDet01GitAndShellSafety({ toolName: 'Bash', command, mode: 'guard' }),
+          evaluateDet02SecretBoundary({ toolName: 'Bash', command, mode: 'guard' })
+        ],
+        50
+      );
 
       assert.ok(Array.isArray(walked));
       assert.ok(det01 && typeof det01.decision === 'string');

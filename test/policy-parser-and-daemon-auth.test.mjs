@@ -114,7 +114,11 @@ test('Phase 2.4: BurnoffDaemon enforces authToken, normalizes Antigravity file:/
     });
     assert.match(String(rawResp?.error?.message || ''), /Unauthorized/i);
 
-    const okPing = await sendDaemonRpc('daemon.ping', {}, { ipcPath, authToken: 'secret-token-123' });
+    const okPing = await sendDaemonRpc(
+      'daemon.ping',
+      {},
+      { ipcPath, authToken: 'secret-token-123', connectTimeoutMs: 250 }
+    );
     assert.equal(okPing?.pong, true);
   } finally {
     await daemon.close();

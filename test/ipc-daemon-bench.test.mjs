@@ -65,7 +65,7 @@ test('BurnoffDaemon enforces FIFO enqueueSessionTask ordering, handles PreToolUs
   await daemon.listen();
 
   try {
-    const ping = await sendDaemonRpc('daemon.ping', {}, { ipcPath });
+    const ping = await sendDaemonRpc('daemon.ping', {}, { ipcPath, connectTimeoutMs: 250 });
     assert.equal(ping?.pong, true);
     assert.equal(ping?.pid, process.pid);
 
@@ -94,7 +94,7 @@ test('BurnoffDaemon enforces FIFO enqueueSessionTask ordering, handles PreToolUs
           tool_input: { command: 'git push --force origin main' }
         }
       },
-      { ipcPath }
+      { ipcPath, connectTimeoutMs: 250 }
     );
     assert.equal(blocked?.fullVerdict, true);
     assert.equal(blocked?.exitCode, 2);
@@ -105,7 +105,11 @@ test('BurnoffDaemon enforces FIFO enqueueSessionTask ordering, handles PreToolUs
       tool_name: 'Read',
       tool_input: { file_path: smallFile, offset: 1, limit: 20 }
     };
-    const allowed = await tryFastDaemonRpc('hook.claude.preToolUse', { event: safeReadEvent }, { ipcPath });
+    const allowed = await tryFastDaemonRpc(
+      'hook.claude.preToolUse',
+      { event: safeReadEvent },
+      { ipcPath, connectTimeoutMs: 250 }
+    );
     assert.equal(allowed?.fullVerdict, true);
     assert.equal(allowed?.exitCode, 0);
 
@@ -142,7 +146,7 @@ test('BurnoffDaemon enforces FIFO enqueueSessionTask ordering, handles PreToolUs
             tool_input: { command: 'npm test' }
           }
         },
-        { ipcPath }
+        { ipcPath, connectTimeoutMs: 250 }
       );
       warmRpcMs.push(performance.now() - tRpc);
       assert.equal(rRes?.exitCode, 0);
@@ -217,7 +221,7 @@ test('BUG-22: cold daemon probe bails immediately without connectTimeoutMs stall
       if (process.platform === 'win32') {
         assert.equal(fs.existsSync(markerPath), true, 'BurnoffDaemon should write Windows readiness marker');
       }
-      const ping = await sendDaemonRpc('daemon.ping', {}, { cwd: tmpDir, homeDir: tmpHome });
+      const ping = await sendDaemonRpc('daemon.ping', {}, { cwd: tmpDir, homeDir: tmpHome, connectTimeoutMs: 250 });
       assert.equal(ping?.pong, true);
       assert.equal(ping?.pid, process.pid);
     } finally {
@@ -250,7 +254,11 @@ test('Rank 3: BurnoffDaemon auto-reaps after idleTimeoutMs and maybeSpawnAutoDae
         : path.join(tmpDir, 'idle.sock');
     const daemon = new BurnoffDaemon({ cwd: tmpDir, homeDir: tmpHome, ipcPath, idleTimeoutMs: 120 });
     await daemon.listen();
-    const ping = await sendDaemonRpc('daemon.ping', {}, { cwd: tmpDir, homeDir: tmpHome, ipcPath });
+    const ping = await sendDaemonRpc(
+      'daemon.ping',
+      {},
+      { cwd: tmpDir, homeDir: tmpHome, ipcPath, connectTimeoutMs: 250 }
+    );
     assert.equal(ping?.pong, true);
     assert.equal(ping?.idleTimeoutMs, 120);
 

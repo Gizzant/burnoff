@@ -170,7 +170,7 @@ test('IPC fast-client rejects unauthenticated default workspace socket when mark
   const realDaemon = new BurnoffDaemon({ cwd: wsDir, homeDir, writeMarker: true, requireAuthToken: true });
   await realDaemon.listen();
   try {
-    const ping = await sendDaemonRpc('daemon.ping', {}, { cwd: wsDir, homeDir });
+    const ping = await sendDaemonRpc('daemon.ping', {}, { cwd: wsDir, homeDir, connectTimeoutMs: 250 });
     assert.equal(ping?.pong, true);
     const rpc = await tryFastDaemonRpc(
       'hook.claude.preToolUse',
@@ -182,10 +182,10 @@ test('IPC fast-client rejects unauthenticated default workspace socket when mark
           tool_input: { command: 'git status' }
         }
       },
-      { cwd: wsDir, homeDir }
+      { cwd: wsDir, homeDir, connectTimeoutMs: 250 }
     );
     assert.equal(rpc?.fullVerdict, true);
-    const ping2 = await sendDaemonRpc('daemon.ping', {}, { cwd: wsDir, homeDir });
+    const ping2 = await sendDaemonRpc('daemon.ping', {}, { cwd: wsDir, homeDir, connectTimeoutMs: 250 });
     assert.equal(ping2?.activeSessions >= 1, true);
   } finally {
     await realDaemon.close();
