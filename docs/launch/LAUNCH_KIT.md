@@ -38,7 +38,7 @@ Try the read-only 7-day audit first without editing `.claude/` or installing any
 npx burnoff
 ```
 
-If it catches real waste, wire hooks (`core` preset by default on new installs) + a compact footer in one command:
+If it catches real waste, wire hooks + a compact footer in one command:
 ```bash
 npx burnoff init
 ```
@@ -47,7 +47,7 @@ npx burnoff init
 - Keeps optional accidental-destruction/secret guards (`DET-01`/`DET-02`) off by default (`guards.safety: "off"`) so `dcg` or `cc-safety-net` stay in charge (opt in with `burnoff init --safety`), and warns via `BO-CFG-28` if OS sandboxing is disabled
 - Cleanly removes itself with `npx burnoff uninstall`
 
-Feedback on noise levels or default rules is super welcome (`preset: core` ships the 8 highest-signal rules with documented `<10%` false-positive override targets).
+Feedback on noise levels or default rules is super welcome (new installs run all rules in Coach mode).
 
 ---
 

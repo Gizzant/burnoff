@@ -32,8 +32,9 @@ export const BURNOFF_LOCAL_PATHS_MANIFEST = Object.freeze([
   {
     path: '.burnoff.yaml',
     scope: 'workspace',
-    access: 'read-write (`init` creates if missing; read-only in hooks)',
-    retention: 'Team-committed optional policy file (created by `burnoff init` if absent; never modified by hooks)'
+    access:
+      'read-write (`init` writes it only with `--preset`, `--safety`, `--mode`, or a budget flag; read-only in hooks)',
+    retention: 'Team-committed optional policy file (not created by a plain `burnoff init`; never modified by hooks)'
   },
   {
     path: '~/.burnoff/ledger/burnoff_ledger.jsonl',
