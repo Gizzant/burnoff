@@ -3,10 +3,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+// A policy file at the repo root changes hook behaviour for tests that use the repo as their workspace.
+// CI checks out none, so results can differ from a local run that has one.
+for (const name of ['.burnoff.yaml', '.burnoff.yml', '.burnoff.json']) {
+  if (fs.existsSync(path.join(process.cwd(), name))) {
+    console.warn(`[run-tests] ${name} found at the repo root: CI runs without it, so local results may differ.`);
+  }
+}
 
 const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'burnoff-test-home-'));
 try {
-  const args = ['--test', '--test-concurrency=1', ...process.argv.slice(2)];
+  const fsRetries = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fs-retries-preload.mjs');
+  const args = ['--import', pathToFileURL(fsRetries).href, '--test', '--test-concurrency=1', ...process.argv.slice(2)];
   /** @type {NodeJS.ProcessEnv} */
   const testEnv = {
     ...process.env,

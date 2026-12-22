@@ -91,7 +91,9 @@ test('BO-CFG-09 flags retired claude-sonnet-4-5 and deprecated claude-opus-4-5 p
       }),
       'utf8'
     );
-    const res = auditRetiredModelsAndDeprecatedFlags({ cwd: tmp, env: {}, settingsLayers: [] });
+    // Pin the clock: claude-opus-4-5 moves from deprecated (warn) to retired (error) on 2027-01-22.
+    const nowMs = Date.parse('2026-12-21T00:00:00Z');
+    const res = auditRetiredModelsAndDeprecatedFlags({ cwd: tmp, env: {}, settingsLayers: [], nowMs });
     const bySource = (s) => res.lints.find((l) => l.file === `package.json#scripts.${s}`);
     assert.equal(bySource('review')?.severity, 'error');
     assert.equal(bySource('plan')?.severity, 'warn');
