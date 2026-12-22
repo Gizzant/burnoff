@@ -66,6 +66,7 @@ for i in 1 2 3; do
   echo '{"session_id":"smoke-loop","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"pytest tests/test_checkout.py"},"error":"AssertionError: expected 200"}' | burnoff hook post >/dev/null
 done
 echo '{"session_id":"smoke-loop","tool_name":"Bash","tool_input":{"command":"pytest tests/test_checkout.py"}}' | burnoff hook pre; echo "exit=$?"
+echo '{"session_id":"smoke-loop","tool_name":"Bash","tool_input":{"command":"pytest tests/test_checkout.py"}}' | BURNOFF_MODE=auto burnoff hook pre; echo "exit=$?"
 ```
 
 **Windows PowerShell:**
@@ -74,9 +75,17 @@ echo '{"session_id":"smoke-loop","tool_name":"Bash","tool_input":{"command":"pyt
   '{"session_id":"smoke-loop","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"pytest tests/test_checkout.py"},"error":"AssertionError: expected 200"}' | burnoff hook post | Out-Null
 }
 '{"session_id":"smoke-loop","tool_name":"Bash","tool_input":{"command":"pytest tests/test_checkout.py"}}' | burnoff hook pre; "exit=$LASTEXITCODE"
+$env:BURNOFF_MODE = 'auto'
+'{"session_id":"smoke-loop","tool_name":"Bash","tool_input":{"command":"pytest tests/test_checkout.py"}}' | burnoff hook pre; "exit=$LASTEXITCODE"
+Remove-Item Env:BURNOFF_MODE
 ```
 
-Expected:
+Expected from the first `burnoff hook pre` (Coach mode, the default; the tip shows once per session, so repeating the line prints nothing):
+```json
+{"systemMessage":"Burnoff tip: The same command has failed 3 times in a row. Tell the agent to stop and try another way."}
+```
+
+Expected from the `BURNOFF_MODE=auto` line (the same decision you get after `burnoff mode auto`):
 ```json
 {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"[Burnoff DET-04 Consecutive Failure Breaker] 3 consecutive identical tool failures detected on Bash. Confirm retry, re-verify assumptions, or /rewind to the last clean checkpoint (warm prefix) before continuing."}}
 ```
@@ -124,7 +133,7 @@ Every single file path read or written by Burnoff in production (`src/config/loc
 | `~/.claude/settings.json` | User home (read-write, `--global`) | Only touched when `--client claude --global` is passed |
 | `.agents/hooks.json` | Workspace (read-write) | Antigravity hook wiring; git-excluded via `.git/info/exclude` |
 | `~/.gemini/config/hooks.json` | User home (read-write, `--global`) | Only touched when `--client antigravity --global` is passed |
-| `.burnoff.yaml` | Workspace (`init` creates if missing; read-only in hooks) | Optional team-committed policy overrides (never modified by hooks) |
+| `.burnoff.yaml` | Workspace (read-write; `init` writes it only when `--preset`, `--safety`, `--mode`, or a budget flag is passed; read-only in hooks) | Optional team-committed policy overrides (never modified by hooks) |
 | `~/.burnoff/ledger/burnoff_ledger.jsonl` | User home (read-write) | Local savings ledger + `.dedupe.json` (`0600`); monthly rotation via `burnoff doctor --gc` |
 | `~/.burnoff/cache/tool_logs_fts5.db` | User home (read-write) | Local FTS5 index (`0600`); 30-day TTL & `burnoff doctor --gc` prune |
 | `~/.burnoff/cache/burnoff_last_gc.json` | User home (read-write) | Garbage-collection timestamp marker (`0600`) |
@@ -195,7 +204,8 @@ Every single file path read or written by Burnoff in production (`src/config/loc
 - **Advisory PR Spend Report:** [`.github/workflows/burnoff-pr-gate.yml`](.github/workflows/burnoff-pr-gate.yml) defaults to advisory reporting (`source: self-reported` for `.burnoff-ci/pr-summary.json` via `burnoff pr-cost --write-summary`, informational only). For org-verified spend checks, attach `--provider-usage` from the optional zero-core [`packages/burnoff-usage-fetch/`](packages/burnoff-usage-fetch/README.md) CLI (`source: provider-reported`), or run CI-executed agent sessions via [`.github/workflows/burnoff-ci-agent-session.yml`](.github/workflows/burnoff-ci-agent-session.yml) (`source: ci-generated`). Pass `--strict` or set `ciBudgetGate.mode: enforce` in `.burnoff.yaml`:
 
 ```yaml
-preset: core # "core" (recommended for new installs) or "all"
+mode: coach # set it explicitly: a .burnoff.yaml with no "mode" key runs in auto
+preset: core # optional; "all" is the default when unset, "core" limits rules to the core set
 guards:
   mode: guard
   safety: off # "off" (default) | "on" (legacy "auto" is deprecated and treated as "off")

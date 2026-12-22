@@ -14,6 +14,7 @@
 - **Stop Long-Session Tip (`src/guards/session-hook.mjs`):** Uses `context_window.context_window_size` (and `model`) from Claude Code `>= 2.1.345` Stop payloads instead of the catalog ceiling when present.
 
 ### Fixed
+- **README Defaults & Smoke Test (`README.md`, `SECURITY.md`, `src/config/local-paths-manifest.mjs`, `docs/launch/LAUNCH_KIT.md`):** The `DET-04` smoke test now shows the Coach-mode tip a new workspace prints, plus the `ask` decision under `BURNOFF_MODE=auto`. Docs now state that the default preset is `all`, that a plain `burnoff init` does not create `.burnoff.yaml`, and that a `.burnoff.yaml` with no `mode` key runs in `auto`.
 - **`BO-CFG-27` on Claude Code `>= 2.1.347` (`src/cli/startup-audit/hook-audit.mjs`):** No longer warns about `~/.claude/CLAUDE.md` leaking into a custom `CLAUDE_CONFIG_DIR` profile, since `2.1.347` stops loading it; emits an `info` note about `@~/.claude/CLAUDE.md` instead (silent when the profile already imports it). Unknown versions keep the warning.
 - **`BO-CFG-09` Enterprise-Only Antigravity Models (`src/cli/startup-audit/telemetry-scan.mjs`):** `gemini-4-argon` and `gemini-3.8-flash` now warn as "removed from Free/Pro/Ultra, still listed for Enterprise" instead of failing as an error-level sunset.
 
